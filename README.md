@@ -45,6 +45,35 @@ and Admin Console (users, teams, storage, organization, permission policies, aud
 
 ### Viewing & editing
 
+- **Document editor (Word-style):** "Edit" on a document opens a ribbon editor with File, Home, Insert, Layout and View
+  tabs: fonts and sizes, bold/italic/underline/strike, sub/superscript, change case, text effects, highlight and font
+  colours, clear formatting, format painter, bullets/numbering/multilevel lists, indents, sort, show ¶, alignment,
+  line and paragraph spacing, shading, borders, a styles gallery (Normal, No Spacing, Heading 1–3, Title, Subtitle,
+  Quote), find & replace, tables (with row/column tools), pictures, links, page breaks, symbols, margins, orientation
+  and page size, zoom, word count, undo/redo, and Word's keyboard shortcuts. Uploaded .docx files open with their
+  formatting; "Download" produces a real .docx, and File → Print / Save as PDF prints it. The formatted body is stored
+  as sanitized HTML (`item.html`) with a plain-text copy (`item.content`) for search and compare. Pictures are kept
+  inside the document, so they are downscaled (and very large ones refused) to fit the browser's storage.
+- **Spreadsheet editor (Excel-style):** "Edit" on a spreadsheet opens a grid with a formula bar, Name Box and ribbon
+  (File, Home, Insert, Formulas, Data, View). Formulas with 100+ functions (SUM/IF/VLOOKUP/XLOOKUP/INDEX-MATCH/COUNTIFS,
+  text, date and lookup functions), cross-sheet references, click-to-insert references and function autocomplete.
+  Fonts, borders, fill and font colours, alignment, wrap, rotation, indent, merge, number formats (currency,
+  accounting, percent, dates, …), conditional formatting (rules, data bars, colour scales), table and cell styles.
+  Insert/delete/hide rows and columns (formulas adjust), resize by dragging, fill handle series, AutoSum, sort,
+  filter dropdowns, remove duplicates, find & replace, freeze panes, multiple sheets, undo/redo, copy/paste that works
+  with Excel, and Excel's keyboard shortcuts. Uploaded .xlsx and .csv files open with their sheets, formulas and
+  formatting; "Download" produces a real .xlsx (or .csv), and File → Print / Save as PDF prints the sheet. The workbook
+  is stored in `item.book`; `item.sheet` keeps the first sheet's displayed values for search, compare and previews.
+- **Presentation editor (PowerPoint-style):** "Edit" on a presentation opens a slide rail, the slide canvas and a notes
+  pane, with File, Home, Insert, Design, Transitions, Slide Show and View tabs. Slides: new slide from 7 layouts, change
+  layout, reset, duplicate, hide, delete, drag to reorder, Slide Sorter. Text: fonts, sizes, bold/italic/underline,
+  change case, highlight and font colours, bullets/numbering with levels, alignment, line spacing, text anchoring —
+  in the text being typed or on whole selected shapes. Drawing: 20 shapes, lines and arrows, text boxes, pictures,
+  tables; move, resize and rotate with handles and smart guides; arrange, align, distribute, flip; Quick Styles, fill,
+  outline and shadow. Themes, slide size (16:9 / 4:3), backgrounds, transitions, find & replace, undo/redo, and a
+  full-screen Slide Show (F5) with transitions. Uploaded .pptx files open with their layout, formatting, shapes,
+  pictures, tables and notes; "Download" produces a real .pptx (checked in PowerPoint), and File → Print / Save as
+  PDF prints the slides. The deck is stored in `item.deck`; `item.slides` keeps each slide's title and text.
 - **Compare versions:** Version history → "Compare versions" (or "Compare with current" on any version, or right-click →
   Compare versions). Text, documents, PDFs (text layer), slides and uploaded Word/Excel/PowerPoint files are shown side by
   side or inline with added, removed and changed lines and word-level highlights. "Only changes" folds unchanged lines.

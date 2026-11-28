@@ -16,7 +16,7 @@ function sideItem(item, ref) {
   const v = (item.versions || []).find((x) => x.id === ref);
   if (!v) return null;
   return {
-    item: { ...item, id: versionKey(item.id, v.no), content: v.content, sheet: v.sheet, slides: v.slides, dataUrl: v.dataUrl, mime: v.mime, size: v.size, thumb: item.thumb },
+    item: { ...item, id: versionKey(item.id, v.no), content: v.content, html: v.html, book: v.book, deck: v.deck, sheet: v.sheet, slides: v.slides, dataUrl: v.dataUrl, mime: v.mime, size: v.size, thumb: item.thumb },
     label: `Version ${v.no}`, at: v.at, by: v.by,
   };
 }

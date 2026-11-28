@@ -1,5 +1,5 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Trash2, Film, FileArchive, FileQuestion, Download, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Suspense, useContext, useEffect, useMemo, useState } from 'react';
+import { Film, FileArchive, FileQuestion, Download } from 'lucide-react';
 import { blobRegistry, useDrive } from '../../store/DriveStore';
 import { PdfPages, usePdfDocument, FindContext } from '../../viewing/PdfPages';
 import { genThumb, langOf, getFileType } from '../../utils/fileTypes';
@@ -12,6 +12,17 @@ import { FileGlyph } from '../common';
 import { fileBlob } from '../../store/useItemActions';
 import { readZipIndex, safeZipPath, ZipError } from '../../utils/zip';
 import { parseCsv } from '../../utils/csv';
+import { lazyNamed } from '../../utils/lazy';
+
+// The document editor and formatted view load when a document is first opened.
+const DocEditor = lazyNamed(() => import('../../editor/DocEditor'));
+const RichDocView = lazyNamed(() => import('../../editor/DocEditor'), 'RichDocView');
+const loadRich = () => import('../../editor/richText');
+const SheetEditor = lazyNamed(() => import('../../sheet/SheetEditor'));
+const loadBook = () => import('../../sheet/workbook');
+const SlideEditor = lazyNamed(() => import('../../slides/SlideEditor'));
+const loadDeck = () => import('../../slides/deck');
+const Loading = () => <div className="viewer-center"><div className="muted">Loading…</div></div>;
 
 /**
  * Contents read from an uploaded Office file's bytes with `read(blob)` (docx text, xlsx cells, pptx slides):
@@ -189,33 +200,26 @@ export function AudioViewer({ item }) {
   return <AudioPlayer item={item} />;
 }
 
-export function DocViewer({ item, editing, draft, setDraft, zoom }) {
-  const uploadedBinary = !!realUrl(item) && item.content == null;
-  const docx = useOfficeContent(item, uploadedBinary && item.ext === 'docx', async (b) => (await (await loadExtract()).docxParagraphs(b, 5000)).map((p) => p.text).join('\n\n'));
+/**
+ * Documents: the Word-style editor while editing, otherwise the formatted page. Uploaded .docx files are read
+ * with their formatting (headings, lists, tables, pictures); if that fails, their plain text is shown.
+ */
+export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast }) {
+  const uploadedBinary = !!realUrl(item) && item.content == null && !item.html;
+  const docx = useOfficeContent(item, uploadedBinary && item.ext === 'docx' && !editing, async (b) => {
+    try { return { html: await (await loadRich()).docxToHtml(b) }; } catch { /* fall back to the plain text */ }
+    return { text: (await (await loadExtract()).docxParagraphs(b, 5000)).map((p) => p.text).join('\n\n') };
+  });
+  if (editing) return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={draft} onChange={setDraft} name={item.name} onSave={onSave} toast={toast} /></Suspense>;
   if (uploadedBinary && item.ext === 'docx') {
-    if (docx === undefined) return <div className="viewer-center"><div className="muted">Loading…</div></div>;
-    if (docx) return <div className="viewer-scroll"><SimplifiedNote what="document’s text" /><PaperPages text={docx} zoom={zoom} /></div>;
+    if (docx === undefined) return <Loading />;
+    if (docx?.html) return <Suspense fallback={<Loading />}><RichDocView html={docx.html} zoom={zoom} /></Suspense>;
+    if (docx?.text) return <div className="viewer-scroll"><SimplifiedNote what="document’s text" /><PaperPages text={docx.text} zoom={zoom} /></div>;
   }
   if (uploadedBinary) return <NoPreview item={item} text="This document can’t be shown here. Download it to open it in Word or another word processor." />;
-  if (editing) {
-    return (
-      <div className="viewer-scroll">
-        <div className="paper editing" style={{ '--zoom': 1 }}>
-          <textarea className="doc-editor paper-editor" value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus placeholder="Start typing…" aria-label="Document body" />
-        </div>
-      </div>
-    );
-  }
-  const text = item.content ?? sampleText(item);
-  return <div className="viewer-scroll"><PaperPages text={text || ' '} zoom={zoom} /></div>;
+  return <Suspense fallback={<Loading />}><RichDocView item={item} fallbackText={sampleText(item)} zoom={zoom} /></Suspense>;
 }
 
-/** Spreadsheet column name: A … Z, AA, AB … */
-const col = (i) => { let n = i + 1; let s = ''; while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); } return s; };
-/** A plain number we can format (not "01234" codes, not blank, not 1e5-style text). */
-const isPlainNumber = (v) => typeof v === 'string' ? /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(v.trim()) : typeof v === 'number';
-
-/** Rows of an uploaded CSV read from its bytes: undefined while loading, null if unavailable. */
 /** Most text shown in a preview; bigger files show the start with a note (reading all of it can freeze the tab). */
 export const TEXT_PREVIEW_MAX = 2 * 1024 * 1024;
 
@@ -247,133 +251,69 @@ function useCsvRows(item, active) {
 /** True for a CSV the user uploaded (its rows come from the file, not item.sheet or sample data). */
 export const isUploadedCsv = (item) => item.ext === 'csv' && !item.sheet && (!!realUrl(item) || !!item.mime);
 
-const SHEET_MAX_ROWS = 1000;
-const SHEET_MAX_COLS = 50;
-
-export function SheetViewer({ item, editing, sheet, setSheet }) {
-  const uploadedBinary = !!realUrl(item) && !item.sheet;
+/**
+ * Spreadsheets: the Excel-style editor while editing, otherwise the same grid read-only. Uploaded .xlsx files are
+ * read with their sheets, formulas and formatting (falling back to the first sheet's values); uploaded CSVs show
+ * their own rows.
+ */
+export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast }) {
+  const uploadedBinary = !!realUrl(item) && !item.sheet && !item.book;
   const csv = isUploadedCsv(item);
   const csvRows = useCsvRows(item, csv && !editing);
   const xlsx = uploadedBinary && item.ext === 'xlsx' && !editing;
-  const xlsxRows = useOfficeContent(item, xlsx, async (b) => (await loadExtract()).xlsxGrid(b, SHEET_MAX_ROWS + 1, SHEET_MAX_COLS + 1));
-  if (xlsx && xlsxRows === undefined) return <div className="viewer-center"><div className="muted">Loading…</div></div>;
-  if (uploadedBinary && !csv && !(xlsx && xlsxRows?.length)) return <NoPreview item={item} text="This spreadsheet can’t be shown here. Download it to open it in Excel or another spreadsheet app." />;
-  if (csv && !editing && csvRows === undefined) return <div className="viewer-center"><div className="muted">Loading…</div></div>;
-  if (csv && !editing && csvRows === null) return <NoPreview item={item} text="This file's contents aren't available in this browser. Upload it again to preview it." />;
-  const all = editing ? sheet : csv ? csvRows : xlsx ? xlsxRows : sampleSheet(item);
-  // A big CSV (tens of thousands of rows) would be hundreds of thousands of table cells: show the start.
-  const capped = !editing && (all.length > SHEET_MAX_ROWS || all.some((r) => r.length > SHEET_MAX_COLS));
-  const rows = capped ? all.slice(0, SHEET_MAX_ROWS).map((r) => r.slice(0, SHEET_MAX_COLS)) : all;
-  const width = rows.reduce((w, r) => (r.length > w ? r.length : w), 6); // no spread: big CSVs have 100k+ rows
-  const height = Math.max(editing ? rows.length : 18, rows.length);
-  const set = (r, c, v) => setSheet((s) => {
-    const n = s.map((row) => [...row]);
-    while (n.length <= r) n.push([]);
-    while (n[r].length <= c) n[r].push('');
-    n[r][c] = v;
-    return n;
+  const xlsxBook = useOfficeContent(item, xlsx, async (b) => {
+    try { return { book: await (await loadBook()).xlsxToBook(b) }; } catch { /* fall back to the plain values */ }
+    return { book: { sheets: [{ name: 'Sheet1', data: await (await loadExtract()).xlsxGrid(b, 5000, 200) }] }, simplified: true };
   });
+  const version = `${item.id}@${item.version || 1}`;
+  if (editing) return <Suspense fallback={<Loading />}><SheetEditor key={item.id} book={sheet} onChange={setSheet} name={item.name} onSave={onSave} toast={toast} /></Suspense>;
+  if (xlsx && xlsxBook === undefined) return <Loading />;
+  if (uploadedBinary && !csv && !(xlsx && xlsxBook?.book?.sheets?.[0]?.data?.length)) return <NoPreview item={item} text="This spreadsheet can’t be shown here. Download it to open it in Excel or another spreadsheet app." />;
+  if (csv && csvRows === undefined) return <Loading />;
+  if (csv && csvRows === null) return <NoPreview item={item} text="This file's contents aren't available in this browser. Upload it again to preview it." />;
+  const book = item.book || (xlsx ? xlsxBook.book : { sheets: [{ name: item.name.replace(/\.[^.]+$/, '').slice(0, 31) || 'Sheet1', data: csv ? csvRows : sampleSheet(item) }] });
   return (
-    <div className="viewer-scroll sheet-scroll" tabIndex={0} role="region" aria-label="Spreadsheet">
-      {xlsx && <SimplifiedNote what="first sheet’s values" />}
-      {capped && <div className="sign-message" role="status">Showing the first {Math.min(all.length, SHEET_MAX_ROWS).toLocaleString()} of {all.length.toLocaleString()} rows{all.some((r) => r.length > SHEET_MAX_COLS) ? ` and the first ${SHEET_MAX_COLS} columns` : ''}. Download the file to see all of it.</div>}
-      <div className="sheet-wrap">
-        <table className="sheet">
-          <thead><tr><th className="corner" />{Array.from({ length: width }).map((_, c) => <th key={c}>{col(c)}</th>)}</tr></thead>
-          <tbody>
-            {Array.from({ length: height }).map((_, r) => (
-              <tr key={r}>
-                <th>{r + 1}</th>
-                {Array.from({ length: width }).map((_, c) => {
-                  const v = rows[r]?.[c] ?? '';
-                  const num = isPlainNumber(v);
-                  return editing ? (
-                    <td key={c} className="edit"><input value={v} onChange={(e) => set(r, c, e.target.value)} aria-label={`Cell ${col(c)}${r + 1}`} /></td>
-                  ) : <td key={c} className={`${num ? 'num' : ''} ${r === 0 ? 'hdr' : ''}`}>{num ? Number(v).toLocaleString() : v}</td>;
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {editing && (
-          <div className="sheet-tools">
-            <button className="btn btn-secondary btn-sm" onClick={() => setSheet((s) => [...s, Array(width).fill('')])}><Plus size={14} /> Row</button>
-            <button className="btn btn-secondary btn-sm" onClick={() => setSheet((s) => s.map((r) => [...r, '']))}><Plus size={14} /> Column</button>
-          </div>
-        )}
+    <Suspense fallback={<Loading />}>
+      <div className="sheet-view-wrap">
+        {xlsxBook?.simplified && <SimplifiedNote what="first sheet’s values" />}
+        <SheetEditor key={version} book={book} name={item.name} readOnly toast={toast} />
       </div>
-    </div>
+    </Suspense>
   );
 }
 
-export function SlidesViewer({ item, editing, slides, setSlides }) {
-  const uploadedBinary = !!realUrl(item) && !item.slides;
+/**
+ * Presentations: the PowerPoint-style editor while editing, otherwise the same slides read-only (rail, slide,
+ * notes, slide show). Uploaded .pptx files are read with their layout, text formatting, shapes and pictures
+ * (falling back to their plain text).
+ */
+export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast }) {
+  const uploadedBinary = !!realUrl(item) && !item.slides && !item.deck;
   const pptx = uploadedBinary && item.ext === 'pptx' && !editing;
-  const pptxSlides = useOfficeContent(item, pptx, async (b) => (await loadExtract()).pptxSlides(b));
-  const list = editing ? slides : pptx ? (pptxSlides?.length ? pptxSlides : []) : sampleSlides(item);
-  const [idx, setIdx] = useState(0);
-  useEffect(() => { setIdx(0); }, [item.id]); // each file starts on its first slide
-  // Find in file: slides containing the query are marked in the rail; if this slide has none, go to the first that does.
-  const findQ = (useContext(FindContext)?.query || '').toLowerCase();
-  const slideHit = (sl) => !!findQ && `${sl.title}\n${sl.body}`.toLowerCase().includes(findQ);
-  const listRef = useRef(list);
-  listRef.current = list;
+  const pptxDeck = useOfficeContent(item, pptx, async (b) => {
+    const m = await loadDeck();
+    try { return { deck: await m.pptxToDeck(b) }; } catch { /* fall back to the plain text */ }
+    const list = await (await loadExtract()).pptxSlides(b);
+    return list?.length ? { deck: m.deckFromSlides(list), simplified: true } : null;
+  });
+  const [fallback, setFallback] = useState(null);
   useEffect(() => {
-    if (!findQ || editing) return;
-    setIdx((i) => {
-      const l = listRef.current;
-      if (l[i] && `${l[i].title}\n${l[i].body}`.toLowerCase().includes(findQ)) return i;
-      const j = l.findIndex((sl) => `${sl.title}\n${sl.body}`.toLowerCase().includes(findQ));
-      return j >= 0 ? j : i;
-    });
-  }, [findQ, editing]);
-  useEffect(() => { if (idx >= list.length) setIdx(Math.max(0, list.length - 1)); }, [list.length, idx]);
-  useEffect(() => {
-    const onKey = (e) => {
-      if (editing || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || document.activeElement?.isContentEditable) return;
-      if (e.key === 'PageDown') setIdx((i) => Math.min(list.length - 1, i + 1));
-      if (e.key === 'PageUp') setIdx((i) => Math.max(0, i - 1));
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [editing, list.length]);
-  if (pptx && pptxSlides === undefined) return <div className="viewer-center"><div className="muted">Loading…</div></div>;
-  if (uploadedBinary && !(pptx && pptxSlides?.length)) return <NoPreview item={item} text="This presentation can’t be shown here. Download it to open it in PowerPoint or another presentation app." />;
-  const s = list[idx] || { title: '', body: '' };
-  const upd = (patch) => setSlides((arr) => arr.map((x, i) => (i === idx ? { ...x, ...patch } : x)));
+    let alive = true;
+    if (!editing && !item.deck && !uploadedBinary) loadDeck().then((m) => { if (alive) setFallback({ id: `${item.id}@${item.version || 1}`, deck: m.deckFromSlides(sampleSlides(item)) }); });
+    return () => { alive = false; };
+  }, [item.id, item.version, item.deck, editing, uploadedBinary]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (editing) return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={slides} onChange={setSlides} name={item.name} onSave={onSave} toast={toast} /></Suspense>;
+  if (pptx && pptxDeck === undefined) return <Loading />;
+  if (uploadedBinary && !(pptx && pptxDeck?.deck)) return <NoPreview item={item} text="This presentation can’t be shown here. Download it to open it in PowerPoint or another presentation app." />;
+  const deck = item.deck || pptxDeck?.deck || (fallback?.id === `${item.id}@${item.version || 1}` ? fallback.deck : null);
+  if (!deck) return <Loading />;
   return (
-    <div className="slides-viewer">
-      <div className="slide-rail">
-        {list.map((sl, i) => (
-          <button key={i} className={`slide-thumb ${i === idx ? 'active' : ''} ${slideHit(sl) ? 'find-hit' : ''}`} onClick={() => setIdx(i)} aria-label={`Slide ${i + 1}${slideHit(sl) ? ', contains a match' : ''}`}>
-            <span className="slide-n">{i + 1}</span>
-            <span className="slide-mini"><strong>{sl.title}</strong><span>{sl.body.split('\n')[0]}</span></span>
-          </button>
-        ))}
-        {editing && <button className="btn btn-secondary btn-sm full" onClick={() => { setSlides((a) => [...a, { title: 'New slide', body: '' }]); setIdx(list.length); }}><Plus size={14} /> Add slide</button>}
+    <Suspense fallback={<Loading />}>
+      <div className="slides-view-wrap">
+        {pptxDeck?.simplified && <SimplifiedNote what="slides’ text" />}
+        <SlideEditor key={`${item.id}@${item.version || 1}`} deck={deck} name={item.name} readOnly toast={toast} />
       </div>
-      <div className="slide-stage">
-        <div className="slide">
-          {editing ? (
-            <>
-              <input className="slide-title-input" value={s.title} onChange={(e) => upd({ title: e.target.value })} aria-label="Slide title" />
-              <textarea className="slide-body-input" value={s.body} onChange={(e) => upd({ body: e.target.value })} aria-label="Slide body" />
-            </>
-          ) : (
-            <>
-              <h2>{s.title}</h2>
-              <div className="slide-body">{s.body.split('\n').map((l, i) => <p key={i}>{l}</p>)}</div>
-            </>
-          )}
-        </div>
-        <div className="slide-nav">
-          <button className="icon-btn" disabled={idx === 0} onClick={() => setIdx(idx - 1)} aria-label="Previous slide"><ChevronLeft size={18} /></button>
-          <span>Slide {idx + 1} of {list.length}</span>
-          <button className="icon-btn" disabled={idx >= list.length - 1} onClick={() => setIdx(idx + 1)} aria-label="Next slide"><ChevronRight size={18} /></button>
-          {editing && list.length > 1 && <button className="icon-btn" onClick={() => setSlides((a) => a.filter((_, i) => i !== idx))} aria-label="Delete slide" data-tip="Delete slide"><Trash2 size={16} /></button>}
-        </div>
-      </div>
-    </div>
+    </Suspense>
   );
 }
 

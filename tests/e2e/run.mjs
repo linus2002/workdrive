@@ -136,7 +136,7 @@ console.log(`browser: ${executablePath}\napp: ${BASE}\n`);
 const browser = await chromium.launch({ executablePath, headless: !process.env.HEADED });
 try {
   // ---------------- desktop ----------------
-  const ctx = await browser.newContext({ viewport: { width: 1366, height: 860 } });
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 860 }, acceptDownloads: true });
   const page = await ctx.newPage();
   watch(page, 'desktop');
 
@@ -246,6 +246,249 @@ try {
     await pageB.reload();
     await pageB.getByText(folder, { exact: true }).first().waitFor({ timeout: 8000 });
     await pageB.close();
+  });
+
+  // ---------------- document editor ----------------
+  const openDoc = async (name = 'Portal Requirements.docx') => {
+    await page.goto(`${BASE}/folders`);
+    await page.getByText('Projects', { exact: true }).first().dblclick();
+    await page.getByText('Client Portal', { exact: true }).first().dblclick();
+    await page.getByText(name, { exact: true }).first().dblclick();
+    await page.locator('.preview-overlay .wd-page').first().waitFor({ timeout: 10000 });
+  };
+  await test('document editor: styles, formatting, lists, tables, find & replace, save, .docx round trip', async () => {
+    await openDoc();
+    await page.locator('.preview-bar').getByRole('button', { name: 'Edit', exact: true }).click();
+    const body = page.locator('.wd-editable');
+    await body.waitFor({ timeout: 10000 });
+    await body.click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('E2E Heading');
+    await page.locator('.wd-style', { hasText: 'Heading 1' }).click();
+    expect(await body.locator('h1', { hasText: 'E2E Heading' }).count() === 1, 'Heading 1 style did not apply');
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await page.locator('.wd-style', { hasText: 'Normal' }).click();
+    await page.keyboard.type('Plain then formatted');
+    await page.keyboard.down('Shift'); for (let i = 0; i < 9; i++) await page.keyboard.press('ArrowLeft'); await page.keyboard.up('Shift');
+    await page.keyboard.press('Control+b');
+    const size = page.getByRole('textbox', { name: 'Font size' });
+    await size.fill('18'); await size.press('Enter');
+    expect(await body.locator('b span[style*="font-size: 18pt"]', { hasText: 'formatted' }).count() === 1, 'bold + 18pt not applied to the selection');
+    expect(await size.inputValue() === '18', `font size box shows ${await size.inputValue()}, not 18`);
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('One');
+    await page.getByRole('button', { name: 'Bullets', exact: true }).click();
+    await page.keyboard.press('Enter'); await page.keyboard.type('Two');
+    await page.keyboard.press('Tab'); // second item one level deeper
+    expect(await body.locator('ul > li > ul > li', { hasText: 'Two' }).count() === 1, 'Tab did not indent the list item');
+    await page.keyboard.press('Enter'); await page.keyboard.press('Enter'); await page.keyboard.press('Enter'); // empty items step out of the list
+    await page.keyboard.type('After list');
+    expect(await body.locator('p', { hasText: 'After list' }).count() === 1 && !(await body.locator('li', { hasText: 'After list' }).count()), 'Enter on an empty bullet did not leave the list');
+    await page.keyboard.press('Control+e');
+    expect(await body.locator('p', { hasText: 'After list' }).evaluate((e) => getComputedStyle(e).textAlign) === 'center', 'Ctrl+E did not centre');
+    await page.getByRole('tab', { name: 'Insert' }).click();
+    await page.locator('[data-menu="table"] .wd-drop-btn').click();
+    await page.getByRole('button', { name: '2 by 2 table' }).click();
+    await page.keyboard.type('A1'); await page.keyboard.press('Tab'); await page.keyboard.type('B1');
+    expect(await body.locator('table td').nth(1).innerText() === 'B1', 'Tab did not move to the next table cell');
+    await page.getByRole('tab', { name: 'Table' }).click();
+    await page.getByRole('button', { name: 'Insert Below' }).click();
+    expect(await body.locator('table tr').count() === 3, 'Insert Below did not add a row');
+    await page.keyboard.press('Control+z');
+    expect(await body.locator('table tr').count() === 2, 'Ctrl+Z did not undo the row');
+    await page.keyboard.press('Control+h');
+    await page.getByRole('textbox', { name: 'Find in document' }).fill('After list');
+    await page.getByRole('textbox', { name: 'Replace with' }).fill('Replaced line');
+    await page.getByRole('button', { name: 'Replace All' }).click();
+    await page.keyboard.press('Escape');
+    expect(await body.locator('p', { hasText: 'Replaced line' }).count() === 1, 'Replace All did not replace');
+    expect(await page.locator('.preview-overlay').count() === 1 && !(await page.locator('.modal').count()), 'Esc in the find panel left the editor');
+    await page.getByRole('tab', { name: 'Layout' }).click();
+    await page.locator('[data-menu="orient"] .wd-drop-btn').click();
+    await page.getByRole('menuitem', { name: 'Landscape' }).click();
+    await shot(page, '05-doc-editor.png');
+    await page.keyboard.press('Control+s');
+    await page.locator('.wd-editable').waitFor({ state: 'detached', timeout: 5000 });
+    expect(await page.locator('.wd-page h1', { hasText: 'E2E Heading' }).count() === 1, 'saved heading not shown after saving');
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('.preview-bar').getByRole('button', { name: 'Download', exact: true }).click()]);
+    const file = path.join(OUT, 'e2e-doc.docx');
+    await dl.saveAs(file);
+    // Read the downloaded file back with the app's own .docx reader and check what survived.
+    const back = await page.evaluate(async (b64) => {
+      const m = await import('/src/editor/richText.js');
+      const html = await m.docxToHtml(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]));
+      const d = new DOMParser().parseFromString(html, 'text/html');
+      return {
+        heading: [...d.querySelectorAll('h1')].some((h) => h.textContent === 'E2E Heading'),
+        '18pt text': !!d.querySelector('[style*="font-size: 18pt"]'),
+        'nested list': [...d.querySelectorAll('ul > li > ul > li')].some((li) => li.textContent === 'Two'),
+        table: d.querySelectorAll('table tr').length === 2,
+        'landscape page': d.querySelector('.wd-doc')?.dataset.orient === 'landscape',
+      };
+    }, fs.readFileSync(file).toString('base64'));
+    for (const [what, ok] of Object.entries(back)) expect(ok, `the downloaded .docx lost the ${what}`);
+    await page.keyboard.press('Escape');
+  });
+  await test('a11y: document editor', async () => {
+    await openDoc();
+    await page.locator('.preview-bar').getByRole('button', { name: 'Edit', exact: true }).click();
+    await page.locator('.wd-editable').waitFor({ timeout: 10000 });
+    await axeCheck(page, 'document editor', { include: '.wd-editor' });
+    await page.getByRole('button', { name: 'Cancel editing' }).click();
+  });
+
+  // ---------------- spreadsheet editor ----------------
+  const openSheet = async (name = 'Sprint Timeline.xlsx') => {
+    await page.goto(`${BASE}/folders`);
+    await page.getByText('Projects', { exact: true }).first().dblclick();
+    await page.getByText('Client Portal', { exact: true }).first().dblclick();
+    await page.getByText(name, { exact: true }).first().dblclick();
+    await page.locator('.preview-overlay .sx-editor-root').first().waitFor({ timeout: 10000 });
+  };
+  await test('spreadsheet editor: formulas, formats, fill, paste, insert row, sheets, save, .xlsx round trip', async () => {
+    await openSheet();
+    await page.locator('.preview-bar').getByRole('button', { name: 'Edit', exact: true }).click();
+    await page.locator('.sx-ribbon').waitFor({ timeout: 10000 });
+    const cellText = async (r, c) => { const l = page.locator(`.sx-pane-main .sx-cell[data-r="${r}"][data-c="${c}"]`).first(); return (await l.count()) ? (await l.innerText()).trim() : ''; };
+    const nb = page.getByRole('textbox', { name: 'Name Box' });
+    const go = async (ref) => { await nb.fill(ref); await nb.press('Enter'); await page.waitForTimeout(60); };
+    const bar = () => page.getByRole('textbox', { name: 'Formula Bar' }).inputValue();
+    const type = async (ref, v) => { await go(ref); await page.keyboard.type(v); await page.keyboard.press('Enter'); };
+    await type('J2', '=sum(b2:g2)');
+    await go('J2');
+    expect(await bar() === '=SUM(B2:G2)', `formula not tidied: ${await bar()}`);
+    expect(await cellText(1, 9) === await cellText(1, 7), `SUM ${await cellText(1, 9)} ≠ Total ${await cellText(1, 7)}`);
+    await page.keyboard.press('Control+b');
+    await page.getByRole('button', { name: 'Accounting Number Format' }).click();
+    expect(/\$/.test(await cellText(1, 9)), `accounting format not shown: ${await cellText(1, 9)}`);
+    await type('J4', '12%'); await type('J5', '11/28/2026');
+    expect(await cellText(3, 9) === '12%' && await cellText(4, 9) === '11/28/2026', 'typed % / date not recognised');
+    await type('K12', '1'); await type('K13', '2');
+    await go('K12:K13');
+    await page.locator('.sx-pane-main .sx-sel').waitFor({ timeout: 3000 }); // the Name Box selects on the next tick
+    await page.waitForTimeout(100);
+    const hb = await page.locator('.sx-pane-main .sx-fill').boundingBox();
+    const tb = await page.locator('.sx-pane-main .sx-cell[data-r="15"][data-c="10"]').boundingBox();
+    await page.mouse.move(hb.x + 3, hb.y + 3); await page.mouse.down();
+    await page.mouse.move(hb.x + 3, tb.y + tb.height / 2, { steps: 8 }); await page.mouse.up();
+    expect(await cellText(15, 10) === '5', `fill handle gave ${await cellText(15, 10)}`);
+    await go('J2'); await page.keyboard.press('Control+c'); await go('L2'); await page.keyboard.press('Control+v');
+    await go('L2');
+    expect(await bar() === '=SUM(D2:I2)', `pasted formula didn't shift: ${await bar()}`);
+    await go('A2');
+    await page.locator('[data-menu="ins"] .wd-drop-btn').click();
+    await page.getByRole('menuitem', { name: 'Insert Sheet Rows' }).click();
+    await go('J3');
+    expect(await bar() === '=SUM(B3:G3)', `insert row broke the reference: ${await bar()}`);
+    await page.keyboard.press('Control+z');
+    await page.getByRole('button', { name: 'New sheet' }).click();
+    await type('A1', '=Sheet1!H2*2');
+    expect(/^-?[\d,]+$/.test(await cellText(0, 0)), `cross-sheet formula gave ${await cellText(0, 0)}`);
+    await page.locator('.sx-tab').first().click();
+    await shot(page, '06-sheet-editor.png');
+    await page.locator('.sx-sink').focus();
+    await page.keyboard.press('Control+s');
+    await page.locator('.sx-ribbon').waitFor({ state: 'detached', timeout: 5000 });
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('.preview-bar').getByRole('button', { name: 'Download', exact: true }).click()]);
+    const file = path.join(OUT, 'e2e-sheet.xlsx');
+    await dl.saveAs(file);
+    const back = await page.evaluate(async (b64) => {
+      const m = await import('/src/sheet/workbook.js');
+      const b = await m.xlsxToBook(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]));
+      return { formula: b.sheets[0].data[1][9], fmt: b.sheets[0].fmt['1,9'] || {}, sheets: b.sheets.length, other: b.sheets[1]?.data[0][0] };
+    }, fs.readFileSync(file).toString('base64'));
+    expect(back.formula === '=SUM(B2:G2)', `downloaded .xlsx lost the formula (${back.formula})`);
+    expect(back.fmt.b && back.fmt.nf === 'accounting', 'downloaded .xlsx lost the formatting');
+    expect(back.sheets === 2 && back.other === '=Sheet1!H2*2', 'downloaded .xlsx lost the second sheet');
+    await page.keyboard.press('Escape');
+  });
+  // ---------------- presentation editor ----------------
+  const openDeck = async () => {
+    await page.goto(`${BASE}/folders`);
+    await page.getByText('Reports', { exact: true }).first().dblclick();
+    await page.getByText('Board Deck Q3.pptx', { exact: true }).first().dblclick();
+    await page.locator('.preview-overlay .pp-root').first().waitFor({ timeout: 10000 });
+  };
+  await test('presentation editor: text, shapes, move/resize, new slide, theme, transition, show, save, .pptx round trip', async () => {
+    await openDeck();
+    await page.locator('.preview-bar').getByRole('button', { name: 'Edit', exact: true }).click();
+    await page.locator('.pp-ribbon').waitFor({ timeout: 10000 });
+    const slideText = () => page.locator('.pp-canvas-slide').innerText();
+    const title = page.locator('.pp-canvas-slide .pp-shape').first();
+    await title.click(); await title.click();
+    await page.locator('.pp-editing').waitFor({ timeout: 3000 });
+    await page.keyboard.press('Control+a'); await page.keyboard.type('E2E Deck Title'); await page.keyboard.press('Escape');
+    expect((await slideText()).includes('E2E Deck Title'), 'editing the title text did not stick');
+    await page.keyboard.press('Control+b');
+    expect(Number(await title.locator('.pp-text').evaluate((e) => getComputedStyle(e).fontWeight)) >= 700, 'Ctrl+B did not bold the selected shape');
+    const count = await page.locator('.pp-canvas-slide .pp-shape').count();
+    await page.locator('[data-menu="shapes"] .wd-drop-btn').click();
+    await page.getByRole('button', { name: 'Oval', exact: true }).click();
+    const sb = await page.locator('.pp-canvas-slide').boundingBox();
+    await page.mouse.move(sb.x + sb.width * 0.7, sb.y + sb.height * 0.6); await page.mouse.down();
+    await page.mouse.move(sb.x + sb.width * 0.85, sb.y + sb.height * 0.8, { steps: 6 }); await page.mouse.up();
+    expect(await page.locator('.pp-canvas-slide .pp-shape').count() === count + 1, 'drawing an oval did not add a shape');
+    const box = () => page.evaluate(() => { const el = document.querySelector('.pp-sel'); return { l: parseFloat(el.style.left), w: parseFloat(el.style.width) }; });
+    const b0 = await box();
+    const hb = await page.locator('.pp-h.h-se').boundingBox();
+    await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2); await page.mouse.down();
+    await page.mouse.move(hb.x + 60, hb.y + 30, { steps: 6 }); await page.mouse.up();
+    const b1 = await box();
+    expect(b1.w > b0.w + 40 && b1.w < b0.w + 120 && Math.abs(b1.l - b0.l) < 2, `corner resize gave ${b0.w} → ${b1.w}`);
+    await page.keyboard.type('Hi'); await page.keyboard.press('Escape');
+    expect((await slideText()).includes('Hi'), 'typing on a selected shape did not add text');
+    await page.locator('.pp-canvas').focus();
+    await page.keyboard.press('Control+m');
+    await page.locator('.pp-prompt').first().click();
+    await page.keyboard.type('E2E Next'); await page.keyboard.press('Escape');
+    await page.locator('.pp-prompt').first().click();
+    await page.keyboard.type('One'); await page.keyboard.press('Enter'); await page.keyboard.type('Two'); await page.keyboard.press('Escape');
+    expect(await page.locator('.pp-canvas-slide li').count() >= 2, 'the body placeholder did not make bullets');
+    await page.getByRole('textbox', { name: 'Speaker notes' }).fill('E2E notes');
+    await page.locator('.pp-canvas').click({ position: { x: 4, y: 4 } });
+    await page.getByRole('tab', { name: 'Design' }).click();
+    await page.getByRole('button', { name: 'Midnight', exact: true }).click();
+    await page.getByRole('tab', { name: 'Transitions' }).click();
+    await page.locator('.pp-transition', { hasText: 'Fade' }).click();
+    await shot(page, '07-slide-editor.png');
+    await page.locator('.pp-canvas').focus();
+    await page.keyboard.press('F5');
+    await page.locator('.pp-show').waitFor({ timeout: 4000 });
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Escape');
+    await page.locator('.pp-show').waitFor({ state: 'detached', timeout: 4000 });
+    await page.locator('.pp-canvas').focus();
+    await page.keyboard.press('Control+s');
+    await page.locator('.pp-ribbon').waitFor({ state: 'detached', timeout: 5000 });
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('.preview-bar').getByRole('button', { name: 'Download', exact: true }).click()]);
+    const file = path.join(OUT, 'e2e-deck.pptx');
+    await dl.saveAs(file);
+    const back = await page.evaluate(async (b64) => {
+      const m = await import('/src/slides/deck.js');
+      const d = await m.pptxToDeck(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]));
+      return { n: d.slides.length, text: m.deckToSlides(d).map((s) => `${s.title} ${s.body}`).join(' | '), oval: d.slides[0].shapes.some((s) => s.geom === 'ellipse'), tr: d.slides[1].transition.type, bg: d.slides[0].bg };
+    }, fs.readFileSync(file).toString('base64'));
+    expect(back.n === 5, `downloaded .pptx has ${back.n} slides`);
+    expect(back.text.includes('E2E Deck Title') && back.text.includes('E2E Next') && back.text.includes('One'), `downloaded .pptx lost text: ${back.text.slice(0, 200)}`);
+    expect(back.oval && back.tr === 'fade' && back.bg === '#111827', `downloaded .pptx lost the oval, transition or theme (${JSON.stringify(back)})`);
+    await page.keyboard.press('Escape');
+  });
+  await test('a11y: presentation editor', async () => {
+    await openDeck();
+    await page.locator('.preview-bar').getByRole('button', { name: 'Edit', exact: true }).click();
+    await page.locator('.pp-ribbon').waitFor({ timeout: 10000 });
+    await axeCheck(page, 'presentation editor', { include: '.pp-root' });
+    await page.getByRole('button', { name: 'Cancel editing' }).click();
+  });
+  await test('a11y: spreadsheet editor', async () => {
+    await openSheet();
+    await page.locator('.preview-bar').getByRole('button', { name: 'Edit', exact: true }).click();
+    await page.locator('.sx-ribbon').waitFor({ timeout: 10000 });
+    await axeCheck(page, 'spreadsheet editor', { include: '.sx-editor-root' });
+    await page.getByRole('button', { name: 'Cancel editing' }).click();
   });
 
   await test('signature request opens and the signing page renders the PDF', async () => {

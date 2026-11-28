@@ -26,7 +26,7 @@ export async function fileBlob(item) {
   }
   if (reg) return reg.blob;
   // A real upload whose bytes are missing must not be replaced by an invented sample (e.g. for signing).
-  if (item.mime && !item.dataUrl && !item.content && !item.sheet && !item.slides) {
+  if (item.mime && !item.dataUrl && !item.content && !item.html && !item.book && !item.deck && !item.sheet && !item.slides) {
     throw new Error('The contents of this file aren’t available in this browser.');
   }
   if (item.dataUrl) {
@@ -38,9 +38,13 @@ export async function fileBlob(item) {
   const mime = MIME[item.ext] || 'application/octet-stream';
   if (cat === 'text') return new Blob([item.content ?? ''], { type: mime });
   if (cat === 'pdf') return makePdf(item.name.replace(/\.pdf$/i, ''), sampleText(item));
-  if (item.ext === 'docx') return makeDocx(sampleText(item));
-  if (item.ext === 'xlsx') return makeXlsx(sampleSheet(item));
-  if (item.ext === 'csv') return new Blob([sampleSheet(item).map((r) => r.join(',')).join('\n')], { type: mime });
+  if (item.ext === 'pptx') { const dm = await import('../slides/deck'); return dm.deckToPptx(item.deck || dm.deckFromSlides(sampleSlides(item))); }
+  if (item.ext === 'docx') return item.html ? (await import('../editor/richText')).htmlToDocx(item.html) : makeDocx(sampleText(item));
+  if (item.ext === 'xlsx') return item.book ? (await import('../sheet/workbook')).bookToXlsx(item.book) : makeXlsx(sampleSheet(item));
+  if (item.ext === 'csv') {
+    const wb = await import('../sheet/workbook');
+    return new Blob([wb.toCsv(item.book ? wb.valuesOf(wb.normalizeBook(item.book), 0) : sampleSheet(item))], { type: mime });
+  }
   if (cat === 'image') {
     const svg = genThumb(item.thumb?.replace('gen:', '') || 1);
     if (item.ext === 'svg') return dataUrlToBlob(svg);

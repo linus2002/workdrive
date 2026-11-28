@@ -631,7 +631,7 @@ export function DriveStoreProvider({ children }) {
         id: o.id || uid('f'), name, type: o.type || 'file', ext: o.ext || '', size: o.size || 0,
         parentId: o.parentId || null, space, ownerId: s.meId, createdAt: now, modifiedAt: now, modifiedBy: s.meId,
         lastOpened: null, favorite: false, trashed: false, trashedAt: null, trashedBy: null, sharedWith: [], link: null,
-        content: o.content ?? null, sheet: o.sheet || null, slides: o.slides || null, dataUrl: o.dataUrl || null,
+        content: o.content ?? null, html: o.html || null, book: o.book || null, deck: o.deck || null, sheet: o.sheet || null, slides: o.slides || null, dataUrl: o.dataUrl || null,
         mime: o.mime || null, thumb: o.thumb || null, description: '',
         version: 1, versions: [], comments: [], lock: null,
         labels: o.labels || [], color: null, meta: o.meta || null,
@@ -647,7 +647,7 @@ export function DriveStoreProvider({ children }) {
       if (reg) registerBlob(versionKey(it.id, no), reg.blob);
       return {
         id: uid('v'), no, at: it.modifiedAt, by: it.modifiedBy || it.ownerId, size: it.size, note: it.versionNote || '',
-        content: it.content ?? null, sheet: it.sheet || null, slides: it.slides || null, dataUrl: reg ? null : (it.dataUrl || null), mime: it.mime || null,
+        content: it.content ?? null, html: it.html || null, book: it.book || null, deck: it.deck || null, sheet: it.sheet || null, slides: it.slides || null, dataUrl: reg ? null : (it.dataUrl || null), mime: it.mime || null,
         hasBlob: !!reg,
       };
     };
@@ -1253,7 +1253,7 @@ export function DriveStoreProvider({ children }) {
       },
 
       // ---- Version history ----
-      /** Save an in-place edit (content / sheet / slides) as a new version. Returns false if blocked by a lock. */
+      /** Save an in-place edit (content / html / sheet / slides) as a new version. Returns false if blocked by a lock. */
       saveVersion(id, patch, note = '') {
         // Right after a reload the previous bytes may not be loaded yet; snapshotting now would lose them.
         if (!blobsLoaded) { blobsReady.then(() => o.saveVersion(id, patch, note)); return !lockedByOther(get(), get().items[id]); }
@@ -1274,7 +1274,7 @@ export function DriveStoreProvider({ children }) {
         if (quotaError(get(), it.space, Math.max(0, file.size - (it.size || 0)))) return false;
         const snap = snapshotVersion(it);
         registerBlob(id, file);
-        commitVersion(id, snap, { size: file.size, mime: file.type || it.mime, content, dataUrl, sheet: null, slides: null }, 'New version uploaded', file.name, note || `Uploaded ${file.name}`);
+        commitVersion(id, snap, { size: file.size, mime: file.type || it.mime, content, html: null, book: null, deck: null, dataUrl, sheet: null, slides: null }, 'New version uploaded', file.name, note || `Uploaded ${file.name}`);
         return true;
       },
 
@@ -1287,7 +1287,7 @@ export function DriveStoreProvider({ children }) {
         const snap = snapshotVersion(it);
         const old = blobRegistry.get(versionKey(id, v.no));
         if (old) registerBlob(id, old.blob); else unregisterBlob(id);
-        commitVersion(id, snap, { size: v.size, mime: v.mime ?? it.mime, content: v.content, sheet: v.sheet, slides: v.slides, dataUrl: v.dataUrl }, 'Version restored', `Restored version ${v.no}`, `Restored from version ${v.no}`);
+        commitVersion(id, snap, { size: v.size, mime: v.mime ?? it.mime, content: v.content, html: v.html ?? null, book: v.book ?? null, deck: v.deck ?? null, sheet: v.sheet, slides: v.slides, dataUrl: v.dataUrl }, 'Version restored', `Restored version ${v.no}`, `Restored from version ${v.no}`);
         return true;
       },
 

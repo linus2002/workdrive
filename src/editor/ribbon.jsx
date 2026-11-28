@@ -1,0 +1,178 @@
+// Ribbon building blocks shared by the document and spreadsheet editors (buttons, groups, dropdowns, palettes).
+import { useEffect, useLayoutEffect, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
+
+const mix = (hex, to, amt) => {
+  const a = parseInt(hex, 16); const b = to === 'w' ? 0xffffff : 0;
+  const ch = (s) => Math.round(((a >> s) & 255) * (1 - amt) + ((b >> s) & 255) * amt);
+  return ((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0').toUpperCase();
+};
+const THEME = ['FFFFFF', '000000', 'E8E8E8', '0E2841', '156082', 'E97132', '196B24', '0F9ED5', 'A02B93', '4EA72E'];
+export const THEME_ROWS = [THEME, ...[[0.8, 'w'], [0.6, 'w'], [0.4, 'w'], [0.25, 'b'], [0.5, 'b']].map(([amt, to], r) => THEME.map((c, i) => (
+  i === 0 ? mix(c, 'b', [0.05, 0.15, 0.25, 0.35, 0.5][r]) : i === 1 ? mix(c, 'w', [0.5, 0.35, 0.25, 0.15, 0.05][r]) : mix(c, to, amt))))];
+export const STANDARD = ['C00000', 'FF0000', 'FFC000', 'FFFF00', '92D050', '00B050', '00B0F0', '0070C0', '002060', '7030A0'];
+
+/* ---------------- Ribbon pieces ---------------- */
+
+export const keep = (e) => e.preventDefault(); // ribbon clicks keep the caret / selection in the page
+
+export function Btn({ icon: Icon, label, tip, onClick, active, disabled, big, showLabel, className = '', children, ...rest }) {
+  return (
+    <button type="button" className={`wd-btn ${big ? 'big' : ''} ${active ? 'on' : ''} ${className}`} onMouseDown={keep} onClick={onClick}
+      disabled={disabled} aria-label={label} aria-pressed={active === undefined ? undefined : !!active} data-tip={tip || label} {...rest}>
+      {Icon && <Icon size={big ? 24 : 16} strokeWidth={big ? 1.6 : 2} />}
+      {(big || showLabel) && <span className="wd-btn-label">{label}</span>}
+      {children}
+    </button>
+  );
+}
+
+export function Group({ label, children, className = '' }) {
+  return (
+    <div className={`wd-group ${className}`} role="group" aria-label={label}>
+      <div className="wd-group-body">{children}</div>
+      <div className="wd-group-label">{label}</div>
+    </div>
+  );
+}
+
+/** A button with a dropdown arrow; `id` names its popover in the editor's single open-menu state. */
+export function Drop({ id, menu, setMenu, icon, label, tip, active, children, main, wide, showLabel, big, swatch, className = '' }) {
+  const open = menu === id;
+  const btn = (
+    <button type="button" className={`wd-btn wd-drop-btn ${big ? 'big' : ''} ${active ? 'on' : ''} ${main ? 'arrow-only' : ''}`} onMouseDown={keep}
+      onClick={() => setMenu(open ? null : id)} aria-label={main ? `${label} options` : label} aria-haspopup="true" aria-expanded={open} data-tip={tip || label}>
+      {!main && icon && (() => { const I = icon; return <I size={big ? 24 : 16} strokeWidth={big ? 1.6 : 2} />; })()}
+      {!main && (big || showLabel) && <span className="wd-btn-label">{label}</span>}
+      <ChevronDown size={12} className="wd-caret" />
+    </button>
+  );
+  return (
+    <div className={`wd-drop ${main ? 'split' : ''} ${className}`} data-menu={id}>
+      {main && (() => { const I = icon; return <button type="button" className={`wd-btn split-main ${active ? 'on' : ''}`} onMouseDown={keep} onClick={main} aria-label={label} data-tip={tip || label}><I size={16} />{swatch && <span className="wd-swatch" style={{ background: swatch }} />}</button>; })()}
+      {btn}
+      {open && <div className={`wd-pop ${wide ? 'wide' : ''}`} role="menu" onMouseDown={(e) => { if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) e.preventDefault(); }}>{children}</div>}
+    </div>
+  );
+}
+
+export function MenuItem({ icon: Icon, label, detail, onClick, active, style }) {
+  return (
+    <button type="button" role="menuitem" className={`wd-menu-item ${active ? 'on' : ''}`} onMouseDown={keep} onClick={onClick}>
+      {Icon ? <Icon size={16} /> : <span className="wd-mi-pad" />}
+      <span className="wd-mi-text"><span style={style}>{label}</span>{detail && <small>{detail}</small>}</span>
+    </button>
+  );
+}
+
+export function Palette({ onPick, none, noneLabel = 'No Color', automatic, custom = true }) {
+  return (
+    <div className="wd-palette">
+      {automatic && <button type="button" className="wd-menu-item" onMouseDown={keep} onClick={() => onPick(automatic)}><span className="wd-chip" style={{ background: '#000' }} /> Automatic</button>}
+      <div className="wd-pal-title">Theme Colors</div>
+      <div className="wd-pal-grid">
+        {THEME_ROWS.map((row, r) => row.map((c) => <button key={`${r}${c}`} type="button" className="wd-color" style={{ background: `#${c}` }} onMouseDown={keep} onClick={() => onPick(`#${c}`)} aria-label={`#${c}`} data-tip={`#${c}`} />))}
+      </div>
+      <div className="wd-pal-title">Standard Colors</div>
+      <div className="wd-pal-grid">
+        {STANDARD.map((c) => <button key={c} type="button" className="wd-color" style={{ background: `#${c}` }} onMouseDown={keep} onClick={() => onPick(`#${c}`)} aria-label={`#${c}`} data-tip={`#${c}`} />)}
+      </div>
+      {none && <button type="button" className="wd-menu-item" onMouseDown={keep} onClick={() => onPick(null)}><span className="wd-chip none" /> {noneLabel}</button>}
+      {custom && (
+        <label className="wd-menu-item wd-custom-color">
+          <span className="wd-chip rainbow" /> More Colors…
+          <input type="color" onChange={(e) => onPick(e.target.value)} aria-label="Pick a custom colour" />
+        </label>
+      )}
+    </div>
+  );
+}
+
+/** Font name / size box: type a value (Enter) or pick from the list. */
+export function Combo({ value, options, onPick, label, width, render, menu, setMenu, id }) {
+  const [text, setText] = useState(String(value ?? ''));
+  const [editing, setEditing] = useState(false);
+  useEffect(() => { if (!editing) setText(String(value ?? '')); }, [value, editing]);
+  const open = menu === id;
+  return (
+    <div className="wd-combo" style={{ width }} data-menu={id}>
+      <input className="wd-combo-input" value={text} aria-label={label} data-tip={label}
+        onFocus={(e) => { setEditing(true); e.target.select(); }} onBlur={() => setEditing(false)}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); if (text.trim()) onPick(text.trim()); setEditing(false); e.currentTarget.blur(); }
+          if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setText(String(value ?? '')); e.currentTarget.blur(); }
+        }} />
+      <button type="button" className="wd-combo-btn" onMouseDown={keep} onClick={() => setMenu(open ? null : id)} aria-label={`${label} list`} aria-expanded={open}><ChevronDown size={13} /></button>
+      {open && (
+        <div className="wd-pop wd-combo-list" role="listbox">
+          {options.map((o) => (
+            <button key={o} type="button" role="option" aria-selected={String(o) === String(value)} className={`wd-menu-item ${String(o) === String(value) ? 'on' : ''}`} onMouseDown={keep} onClick={() => { onPick(String(o)); setMenu(null); }}>
+              {render ? render(o) : o}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+
+/** Close the open ribbon menu on an outside click or Escape. */
+export function useMenuDismiss(menu, setMenu, onEscape) {
+  useEffect(() => {
+    if (!menu) return undefined;
+    const onDown = (e) => { if (!e.target.closest?.(`[data-menu="${menu}"]`)) setMenu(null); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setMenu(null); onEscape?.(); } };
+    document.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => { document.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey, true); };
+  }, [menu]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+/**
+ * Menus are placed in window coordinates under their button and kept inside the window, so a scrolled (phone)
+ * ribbon can't clip them. Scrolling the ribbon or resizing closes the open menu.
+ */
+export function useMenuPlacement(rootRef, menu, setMenu) {
+  useLayoutEffect(() => {
+    const anchor = menu && rootRef.current?.querySelector(`[data-menu="${menu}"]`);
+    const pop = anchor?.querySelector('.wd-pop');
+    if (!pop) return undefined;
+    const a = anchor.getBoundingClientRect();
+    const top = a.bottom + 4;
+    Object.assign(pop.style, { position: 'fixed', top: `${top}px`, right: 'auto', maxHeight: `${Math.max(160, window.innerHeight - top - 12)}px` });
+    const w = pop.offsetWidth;
+    const left = pop.classList.contains('wd-pop-end') || pop.classList.contains('wd-styles-pop') ? a.right - w : a.left;
+    pop.style.left = `${Math.max(8, Math.min(left, window.innerWidth - w - 8))}px`;
+    const close = () => setMenu(null);
+    const ribbon = rootRef.current.querySelector('.wd-ribbon');
+    ribbon?.addEventListener('scroll', close, { passive: true });
+    window.addEventListener('resize', close);
+    return () => { ribbon?.removeEventListener('scroll', close); window.removeEventListener('resize', close); };
+  }, [menu]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+/**
+ * Keep the ribbon on one row, like Office: when it doesn't fit, step down through compact levels
+ * (data-fit 1: no captions on small buttons, tighter groups; 2: smaller big buttons and boxes) and only as a last
+ * resort scroll sideways (data-fit 3). Re-measured when the ribbon resizes or its content (`dep`, the tab) changes.
+ */
+export function useRibbonFit(ref, dep) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const fit = () => {
+      for (const level of ['0', '1', '2', '3']) {
+        el.dataset.fit = level;
+        if (el.scrollWidth <= el.clientWidth + 1) break;
+      }
+    };
+    fit();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    let width = el.clientWidth;
+    const ro = new ResizeObserver(() => { if (el.clientWidth !== width) { width = el.clientWidth; fit(); } });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, dep]);
+}

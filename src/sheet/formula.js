@@ -1,0 +1,763 @@
+// Spreadsheet formulas: tokenizer, parser, evaluator and reference rewriting (copy / fill / insert / delete).
+// Values are numbers, strings, booleans, null (empty) or FErr. Ranges evaluate to { rows: value[][] }.
+
+export const MAX_ROWS = 1048576;
+export const MAX_COLS = 16384;
+
+export class FErr {
+  constructor(code) { this.code = code; }
+  toString() { return this.code; }
+}
+export const ERR = {
+  div0: new FErr('#DIV/0!'), name: new FErr('#NAME?'), ref: new FErr('#REF!'), value: new FErr('#VALUE!'),
+  na: new FErr('#N/A'), num: new FErr('#NUM!'), circ: new FErr('#CIRC!'), null: new FErr('#NULL!'),
+};
+const ERR_BY_CODE = Object.fromEntries(Object.values(ERR).map((e) => [e.code, e]));
+export const isErr = (v) => v instanceof FErr;
+
+/* ---------------- References ---------------- */
+
+/** Column index (0-based) → letters. */
+export function colName(c) {
+  let n = c + 1;
+  let s = '';
+  while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
+  return s;
+}
+export function colIndex(letters) {
+  let n = 0;
+  for (const ch of letters.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+export const cellName = (r, c) => `${colName(c)}${r + 1}`;
+/** "B3" → { r: 2, c: 1 } (null if not a reference). */
+export function parseCellName(s) {
+  const m = /^\$?([A-Za-z]{1,3})\$?(\d{1,7})$/.exec(String(s).trim());
+  if (!m) return null;
+  const r = Number(m[2]) - 1;
+  const c = colIndex(m[1]);
+  return r >= 0 && r < MAX_ROWS && c >= 0 && c < MAX_COLS ? { r, c } : null;
+}
+/** "A1:C3" / "B2" → range (null if neither). */
+export function parseRangeName(s) {
+  const [a, b] = String(s).trim().split(':');
+  const p = parseCellName(a);
+  const q = b ? parseCellName(b) : p;
+  if (!p || !q) return null;
+  return { r1: Math.min(p.r, q.r), c1: Math.min(p.c, q.c), r2: Math.max(p.r, q.r), c2: Math.max(p.c, q.c) };
+}
+export const rangeName = (g) => (g.r1 === g.r2 && g.c1 === g.c2 ? cellName(g.r1, g.c1) : `${cellName(g.r1, g.c1)}:${cellName(g.r2, g.c2)}`);
+const quoteSheet = (name) => (/^[A-Za-z_][\w.]*$/.test(name) ? name : `'${name.replace(/'/g, "''")}'`);
+
+/* ---------------- Tokenizer ---------------- */
+
+// Each token keeps its source text so a formula can be rebuilt after its references are rewritten.
+const SHEET_RE = String.raw`(?:'(?:[^']|'')+'|[A-Za-z_][\w.]*)!`;
+const CELL_RE = String.raw`\$?[A-Za-z]{1,3}\$?\d{1,7}`;
+const TOKEN_RE = new RegExp([
+  String.raw`(?<ws>\s+)`,
+  String.raw`(?<str>"(?:[^"]|"")*")`,
+  String.raw`(?<err>#(?:DIV\/0!|NAME\?|REF!|VALUE!|N\/A|NUM!|NULL!|CIRC!))`,
+  String.raw`(?<fn>[A-Za-z_][\w.]*)(?=\s*\()`,
+  `(?<range>(?:${SHEET_RE})?${CELL_RE}(?::${CELL_RE})?(?![\\w(]))`,
+  `(?<colrange>(?:${SHEET_RE})?\\$?[A-Za-z]{1,3}:\\$?[A-Za-z]{1,3}(?![\\w(]))`,
+  `(?<rowrange>(?:${SHEET_RE})?\\$?\\d{1,7}:\\$?\\d{1,7}(?![\\w(]))`,
+  String.raw`(?<num>(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)`,
+  String.raw`(?<bool>TRUE|FALSE)(?![\w(])`,
+  String.raw`(?<name>[A-Za-z_][\w.]*)`,
+  String.raw`(?<op><>|<=|>=|[-+*/^&=<>%(),:;])`,
+].join('|'), 'iy');
+
+export function tokenize(src) {
+  const out = [];
+  TOKEN_RE.lastIndex = 0;
+  let pos = 0;
+  while (pos < src.length) {
+    TOKEN_RE.lastIndex = pos;
+    const m = TOKEN_RE.exec(src);
+    if (!m) { out.push({ type: 'bad', text: src.slice(pos) }); break; }
+    const g = m.groups;
+    const type = Object.keys(g).find((k) => g[k] !== undefined);
+    out.push({ type, text: m[0] });
+    pos += m[0].length;
+  }
+  return out;
+}
+
+const unquote = (s) => (s.startsWith("'") ? s.slice(1, -1).replace(/''/g, "'") : s);
+function splitSheet(text) {
+  const i = text.lastIndexOf('!');
+  return i < 0 ? { sheet: null, ref: text } : { sheet: unquote(text.slice(0, i)), ref: text.slice(i + 1) };
+}
+function cellPart(s) {
+  const m = /^(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})$/.exec(s);
+  return { c: colIndex(m[2]), r: Number(m[4]) - 1, ac: !!m[1], ar: !!m[3] };
+}
+
+/* ---------------- Parser (precedence climbing) ---------------- */
+
+const BIN = { '=': 1, '<>': 1, '<': 1, '>': 1, '<=': 1, '>=': 1, '&': 2, '+': 3, '-': 3, '*': 4, '/': 4, '^': 5 };
+
+export function parse(src) {
+  const toks = tokenize(src).filter((t) => t.type !== 'ws');
+  let i = 0;
+  const peek = () => toks[i];
+  const next = () => toks[i++];
+  const fail = () => { throw new Error('syntax'); };
+
+  function primary() {
+    const t = next();
+    if (!t) fail();
+    switch (t.type) {
+      case 'num': return { t: 'num', v: Number(t.text) };
+      case 'str': return { t: 'str', v: t.text.slice(1, -1).replace(/""/g, '"') };
+      case 'bool': return { t: 'bool', v: t.text.toUpperCase() === 'TRUE' };
+      case 'err': return { t: 'err', v: ERR_BY_CODE[t.text.toUpperCase()] || ERR.value };
+      case 'range': {
+        const { sheet, ref } = splitSheet(t.text);
+        const [a, b] = ref.split(':');
+        const p = cellPart(a);
+        if (!b) return { t: 'ref', sheet, r: p.r, c: p.c };
+        const q = cellPart(b);
+        return { t: 'range', sheet, r1: Math.min(p.r, q.r), c1: Math.min(p.c, q.c), r2: Math.max(p.r, q.r), c2: Math.max(p.c, q.c) };
+      }
+      case 'colrange': {
+        const { sheet, ref } = splitSheet(t.text);
+        const [a, b] = ref.replace(/\$/g, '').split(':').map(colIndex);
+        return { t: 'range', sheet, r1: 0, r2: MAX_ROWS - 1, c1: Math.min(a, b), c2: Math.max(a, b) };
+      }
+      case 'rowrange': {
+        const { sheet, ref } = splitSheet(t.text);
+        const [a, b] = ref.replace(/\$/g, '').split(':').map((x) => Number(x) - 1);
+        return { t: 'range', sheet, r1: Math.min(a, b), r2: Math.max(a, b), c1: 0, c2: MAX_COLS - 1 };
+      }
+      case 'fn': {
+        const name = t.text.toUpperCase();
+        next(); // (
+        const args = [];
+        if (peek()?.text !== ')') {
+          for (;;) {
+            if (peek()?.text === ',' || peek()?.text === ';' || peek()?.text === ')') args.push({ t: 'missing' });
+            else args.push(expr(0));
+            if (peek()?.text === ',' || peek()?.text === ';') { next(); continue; }
+            break;
+          }
+        }
+        if (next()?.text !== ')') fail();
+        return { t: 'fn', name, args };
+      }
+      case 'name': return { t: 'name', v: t.text.toUpperCase() };
+      case 'op':
+        if (t.text === '(') { const e = expr(0); if (next()?.text !== ')') fail(); return e; }
+        if (t.text === '-' || t.text === '+') return { t: 'un', op: t.text, a: expr(6) };
+        fail();
+        break;
+      default: fail();
+    }
+    return null;
+  }
+  function expr(minPrec) {
+    let left = primary();
+    for (;;) {
+      const t = peek();
+      if (!t || t.type !== 'op') break;
+      if (t.text === '%') { next(); left = { t: 'pct', a: left }; continue; }
+      const p = BIN[t.text];
+      if (!p || p < minPrec) break;
+      next();
+      const right = expr(p + 1); // all binary operators are left-associative in Excel (2^3^2 = 64)
+      left = { t: 'bin', op: t.text, a: left, b: right };
+    }
+    return left;
+  }
+  const ast = expr(0);
+  if (i < toks.length) fail();
+  return ast;
+}
+
+const astCache = new Map();
+function parsed(src) {
+  let a = astCache.get(src);
+  if (a === undefined) {
+    try { a = parse(src); } catch { a = null; }
+    if (astCache.size > 5000) astCache.clear();
+    astCache.set(src, a);
+  }
+  return a;
+}
+
+/* ---------------- Values & coercion ---------------- */
+
+/** A typed literal: "12" → 12, "TRUE" → true, "#N/A" → error, else the text. */
+export function literal(raw) {
+  if (raw == null || raw === '') return null;
+  const s = String(raw);
+  if (/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(s.trim())) return Number(s);
+  const up = s.toUpperCase();
+  if (up === 'TRUE') return true;
+  if (up === 'FALSE') return false;
+  if (ERR_BY_CODE[up]) return ERR_BY_CODE[up];
+  return s;
+}
+
+function toNum(v) {
+  if (isErr(v)) throw v;
+  if (v == null || v === '') return 0;
+  if (typeof v === 'number') return v;
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  const n = literal(v);
+  if (typeof n === 'number') return n;
+  const d = parseDateText(v);
+  if (d != null) return d;
+  throw ERR.value;
+}
+function toStr(v) {
+  if (isErr(v)) throw v;
+  if (v == null) return '';
+  if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
+  if (typeof v === 'number') return formatGeneral(v);
+  return String(v);
+}
+function toBool(v) {
+  if (isErr(v)) throw v;
+  if (typeof v === 'boolean') return v;
+  if (v == null || v === '') return false;
+  if (typeof v === 'number') return v !== 0;
+  const u = String(v).toUpperCase();
+  if (u === 'TRUE') return true;
+  if (u === 'FALSE') return false;
+  throw ERR.value;
+}
+/** Number shown like Excel's General format (up to ~11 significant digits). */
+export function formatGeneral(n) {
+  if (!Number.isFinite(n)) return '#NUM!';
+  if (Number.isInteger(n) && Math.abs(n) < 1e11) return String(n);
+  const a = Math.abs(n);
+  if (a !== 0 && (a >= 1e11 || a < 1e-9)) return n.toExponential(5).replace(/\.?0+e/, 'E').replace('e', 'E');
+  return String(Number(n.toPrecision(11)));
+}
+
+/* ---------------- Dates (1900 system serials) ---------------- */
+
+const EPOCH = Date.UTC(1899, 11, 30);
+export const dateToSerial = (y, m, d) => (Date.UTC(y, m - 1, d) - EPOCH) / 86400000;
+export function serialToDate(n) {
+  const ms = EPOCH + Math.round(n * 86400000);
+  const d = new Date(ms);
+  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), hh: d.getUTCHours(), mm: d.getUTCMinutes(), ss: d.getUTCSeconds(), dow: d.getUTCDay() };
+}
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/** Recognise typed dates / times: 2026-11-28, 11/28/2026, 28-Nov-2026, Nov 28 2026, 14:30, 2:30 PM. Returns a serial or null. */
+export function parseDateText(s) {
+  const t = String(s).trim();
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(t);
+  if (m) return valid(+m[1], +m[2], +m[3]) + timeOf(m[4], m[5], m[6]);
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?)?$/.exec(t);
+  if (m) return valid(year(m[3]), +m[1], +m[2]) + timeOf(m[4], m[5], m[6], m[7]);
+  m = /^(\d{1,2})[-\s]([A-Za-z]{3,9})[-\s,]*(\d{2,4})$/.exec(t);
+  if (m && MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()) >= 0) return valid(year(m[3]), MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()) + 1, +m[1]);
+  m = /^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{2,4})$/.exec(t);
+  if (m && MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) >= 0) return valid(year(m[3]), MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1, +m[2]);
+  m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?$/.exec(t);
+  if (m) { const v = timeOf(m[1], m[2], m[3], m[4]); return Number.isNaN(v) ? null : v; }
+  return null;
+  function year(y) { const n = +y; return y.length <= 2 ? (n < 30 ? 2000 + n : 1900 + n) : n; }
+  function valid(y, mo, d) {
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return NaN;
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    return dt.getUTCMonth() === mo - 1 ? dateToSerial(y, mo, d) : NaN;
+  }
+  function timeOf(h, mi, se, ap) {
+    if (h == null) return 0;
+    let hh = +h;
+    if (ap) { if (hh > 12) return NaN; hh = (hh % 12) + (/p/i.test(ap) ? 12 : 0); }
+    if (hh > 23 || +mi > 59 || +(se || 0) > 59) return NaN;
+    return (hh * 3600 + +mi * 60 + +(se || 0)) / 86400;
+  }
+}
+
+/* ---------------- Evaluation ---------------- */
+
+/**
+ * Evaluates a workbook's cells on demand, caching results until the workbook changes.
+ * book: { sheets: [{ name, data: string[][] , fmt }] }
+ */
+export class Engine {
+  constructor(book) {
+    this.book = book;
+    this.cache = new Map();
+    this.busy = new Set();
+    this.sheetIdx = new Map(book.sheets.map((s, i) => [s.name.toUpperCase(), i]));
+  }
+  raw(si, r, c) { return this.book.sheets[si]?.data[r]?.[c] ?? ''; }
+  used(si) {
+    this.usedCache ||= new Map();
+    let u = this.usedCache.get(si);
+    if (!u) {
+      const d = this.book.sheets[si]?.data || [];
+      let cols = 0;
+      for (const row of d) if (row && row.length > cols) cols = row.length;
+      u = { rows: d.length, cols };
+      this.usedCache.set(si, u);
+    }
+    return u;
+  }
+  /** The value of a cell (number, string, boolean, null or FErr). */
+  value(si, r, c) {
+    const key = `${si}:${r}:${c}`;
+    if (this.cache.has(key)) return this.cache.get(key);
+    const raw = this.raw(si, r, c);
+    let v;
+    if (typeof raw === 'string' && raw.length > 1 && raw[0] === '=') {
+      if (this.busy.has(key)) return ERR.circ;
+      this.busy.add(key);
+      const prev = this.cur;
+      this.cur = { r, c };
+      const ast = parsed(raw.slice(1));
+      try {
+        v = ast ? this.eval(ast, si) : ERR.name;
+        if (v && typeof v === 'object' && v.rows) v = v.rows[0]?.[0] ?? null; // a range used as a value: its first cell
+        if (typeof v === 'number' && !Number.isFinite(v)) v = ERR.num;
+        if (v == null) v = 0; // =A1 where A1 is empty shows 0, like Excel
+      } catch (e) { v = isErr(e) ? e : ERR.value; }
+      this.busy.delete(key);
+      this.cur = prev;
+    } else {
+      const f = this.book.sheets[si]?.fmt?.[`${r},${c}`];
+      v = f?.nf === 'text' ? (raw === '' ? null : raw) : literal(raw);
+    }
+    this.cache.set(key, v);
+    return v;
+  }
+  sheetOf(name, si) {
+    if (name == null) return si;
+    const i = this.sheetIdx.get(name.toUpperCase());
+    if (i === undefined) throw ERR.ref;
+    return i;
+  }
+  rangeValues(n, si) {
+    const s = this.sheetOf(n.sheet, si);
+    const u = this.used(s);
+    const r2 = Math.min(n.r2, Math.max(u.rows - 1, n.r1));
+    const c2 = Math.min(n.c2, Math.max(u.cols - 1, n.c1));
+    if ((r2 - n.r1 + 1) * (c2 - n.c1 + 1) > 2_000_000) throw ERR.num;
+    const rows = [];
+    for (let r = n.r1; r <= r2; r++) {
+      const row = [];
+      for (let c = n.c1; c <= c2; c++) row.push(this.value(s, r, c));
+      rows.push(row);
+    }
+    return { rows, r1: n.r1, c1: n.c1, si: s };
+  }
+  eval(n, si) {
+    switch (n.t) {
+      case 'num': case 'str': case 'bool': return n.v;
+      case 'err': return n.v;
+      case 'missing': return null;
+      case 'ref': return this.value(this.sheetOf(n.sheet, si), n.r, n.c);
+      case 'range': return this.rangeValues(n, si);
+      case 'name': {
+        if (n.v === 'TRUE' || n.v === 'FALSE') return n.v === 'TRUE';
+        return ERR.name;
+      }
+      case 'un': { const v = toNum(scalar(this.eval(n.a, si))); return n.op === '-' ? -v : v; }
+      case 'pct': return toNum(scalar(this.eval(n.a, si))) / 100;
+      case 'bin': {
+        const a = scalar(this.eval(n.a, si));
+        const b = scalar(this.eval(n.b, si));
+        if (isErr(a)) return a;
+        if (isErr(b)) return b;
+        switch (n.op) {
+          case '+': return toNum(a) + toNum(b);
+          case '-': return toNum(a) - toNum(b);
+          case '*': return toNum(a) * toNum(b);
+          case '/': { const d = toNum(b); if (d === 0) return ERR.div0; return toNum(a) / d; }
+          case '^': return toNum(a) ** toNum(b);
+          case '&': return toStr(a) + toStr(b);
+          default: return compare(a, b, n.op);
+        }
+      }
+      case 'fn': {
+        const f = FUNCS[n.name];
+        if (!f) return ERR.name;
+        if (f.lazy) return f.fn(n.args, (x) => this.eval(x, si), this, si);
+        const args = n.args.map((a) => this.eval(a, si));
+        return f.fn(...args);
+      }
+      default: return ERR.value;
+    }
+  }
+}
+
+const scalar = (v) => (v && typeof v === 'object' && v.rows ? v.rows[0]?.[0] ?? null : v);
+
+function compare(a, b, op) {
+  const norm = (v) => (v == null ? '' : v);
+  let x = norm(a);
+  let y = norm(b);
+  if (x === '' && typeof y === 'number') x = 0;
+  if (y === '' && typeof x === 'number') y = 0;
+  let c;
+  if (typeof x === typeof y) {
+    if (typeof x === 'string') { const p = x.toLowerCase(); const q = y.toLowerCase(); c = p < q ? -1 : p > q ? 1 : 0; } else c = x < y ? -1 : x > y ? 1 : 0;
+  } else {
+    const rank = (v) => (typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : 2); // numbers < text < booleans
+    c = rank(x) - rank(y);
+  }
+  return { '=': c === 0, '<>': c !== 0, '<': c < 0, '>': c > 0, '<=': c <= 0, '>=': c >= 0 }[op];
+}
+
+/* ---------------- Functions ---------------- */
+
+/** All values of the arguments, flattened (ranges row by row). */
+function flat(args) {
+  const out = [];
+  for (const a of args) {
+    if (a && typeof a === 'object' && a.rows) for (const row of a.rows) for (const v of row) out.push({ v, fromRange: true });
+    else out.push({ v: a, fromRange: false });
+  }
+  return out;
+}
+/** Numbers for SUM-like functions: text and booleans inside ranges are skipped; typed arguments are converted. */
+function nums(args) {
+  const out = [];
+  for (const { v, fromRange } of flat(args)) {
+    if (isErr(v)) throw v;
+    if (fromRange) { if (typeof v === 'number') out.push(v); } else if (v !== null) out.push(toNum(v));
+  }
+  return out;
+}
+const grid = (a) => (a && typeof a === 'object' && a.rows ? a.rows : [[a]]);
+
+/** COUNTIF-style criteria: 5, ">5", "<>x", "a*", "=". */
+function matcher(crit) {
+  if (isErr(crit)) throw crit;
+  if (typeof crit === 'number' || typeof crit === 'boolean') return (v) => v === crit || (typeof v === 'string' && literal(v) === crit);
+  const s = String(crit ?? '');
+  const m = /^(<=|>=|<>|<|>|=)?(.*)$/s.exec(s);
+  const op = m[1] || '=';
+  const rhs = m[2];
+  const num = literal(rhs);
+  if (typeof num === 'number' && rhs !== '') return (v) => typeof v === 'number' && compare(v, num, op);
+  if (op === '=' || op === '<>') {
+    if (rhs === '') return op === '=' ? (v) => v == null || v === '' : (v) => !(v == null || v === '');
+    const re = new RegExp(`^${rhs.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/~\*/g, '\u0001').replace(/~\?/g, '\u0002').replace(/\*/g, '.*').replace(/\?/g, '.').replace(/\u0001/g, '\\*').replace(/\u0002/g, '\\?')}$`, 'is');
+    return op === '=' ? (v) => re.test(toStr(v ?? '')) : (v) => !re.test(toStr(v ?? ''));
+  }
+  return (v) => typeof v === 'string' && compare(v, rhs, op);
+}
+
+const round = (n, d) => { const f = 10 ** d; return Math.round((n + (n >= 0 ? 1e-12 : -1e-12) * Math.abs(n)) * f) / f; };
+
+function lookupIndex(needle, list, mode) {
+  // mode 0: exact (wildcards for text); 1: largest ≤ needle (sorted ascending); -1: smallest ≥ needle
+  if (mode === 0) {
+    const test = typeof needle === 'string' && /[*?]/.test(needle) ? matcher(needle) : (v) => compare(v, needle, '=');
+    return list.findIndex((v) => v !== null && test(v));
+  }
+  let best = -1;
+  for (let i = 0; i < list.length; i++) {
+    const v = list[i];
+    if (v === null || typeof v !== typeof needle) continue;
+    if (mode === 1 ? compare(v, needle, '<=') : compare(v, needle, '>=')) best = i; else if (mode === 1) break;
+  }
+  return best;
+}
+
+const fns = {
+  SUM: (...a) => nums(a).reduce((s, x) => s + x, 0),
+  PRODUCT: (...a) => nums(a).reduce((s, x) => s * x, 1),
+  AVERAGE: (...a) => { const n = nums(a); if (!n.length) return ERR.div0; return n.reduce((s, x) => s + x, 0) / n.length; },
+  MIN: (...a) => { const n = nums(a); return n.length ? Math.min(...n) : 0; },
+  MAX: (...a) => { const n = nums(a); return n.length ? Math.max(...n) : 0; },
+  MEDIAN: (...a) => { const n = nums(a).sort((x, y) => x - y); if (!n.length) return ERR.num; const h = n.length >> 1; return n.length % 2 ? n[h] : (n[h - 1] + n[h]) / 2; },
+  COUNT: (...a) => flat(a).filter(({ v, fromRange }) => typeof v === 'number' || (!fromRange && typeof literal(v) === 'number')).length,
+  COUNTA: (...a) => flat(a).filter(({ v }) => v !== null && v !== '').length,
+  COUNTBLANK: (...a) => flat(a).filter(({ v }) => v === null || v === '').length,
+  COUNTIF: (range, crit) => { const t = matcher(crit); return grid(range).flat().filter((v) => t(v)).length; },
+  SUMIF: (range, crit, sumRange) => {
+    const t = matcher(crit); const g = grid(range); const s = sumRange ? grid(sumRange) : g;
+    let total = 0;
+    g.forEach((row, i) => row.forEach((v, j) => { if (t(v)) { const x = s[i]?.[j]; if (typeof x === 'number') total += x; } }));
+    return total;
+  },
+  AVERAGEIF: (range, crit, avgRange) => {
+    const t = matcher(crit); const g = grid(range); const s = avgRange ? grid(avgRange) : g;
+    const vals = [];
+    g.forEach((row, i) => row.forEach((v, j) => { if (t(v)) { const x = s[i]?.[j]; if (typeof x === 'number') vals.push(x); } }));
+    return vals.length ? vals.reduce((p, x) => p + x, 0) / vals.length : ERR.div0;
+  },
+  COUNTIFS: (...a) => {
+    const pairs = []; for (let i = 0; i < a.length; i += 2) pairs.push([grid(a[i]), matcher(a[i + 1])]);
+    const [g0] = pairs[0];
+    let n = 0;
+    g0.forEach((row, i) => row.forEach((_, j) => { if (pairs.every(([g, t]) => t(g[i]?.[j] ?? null))) n++; }));
+    return n;
+  },
+  SUMIFS: (sumRange, ...a) => {
+    const s = grid(sumRange);
+    const pairs = []; for (let i = 0; i < a.length; i += 2) pairs.push([grid(a[i]), matcher(a[i + 1])]);
+    let total = 0;
+    s.forEach((row, i) => row.forEach((x, j) => { if (typeof x === 'number' && pairs.every(([g, t]) => t(g[i]?.[j] ?? null))) total += x; }));
+    return total;
+  },
+  SUMPRODUCT: (...a) => {
+    const gs = a.map(grid);
+    let total = 0;
+    gs[0].forEach((row, i) => row.forEach((_, j) => { total += gs.reduce((p, g) => p * (typeof g[i]?.[j] === 'number' ? g[i][j] : 0), 1); }));
+    return total;
+  },
+  ROUND: (n, d) => round(toNum(n), toNum(d ?? 0)),
+  ROUNDUP: (n, d) => { const f = 10 ** toNum(d ?? 0); const x = toNum(n); return (x < 0 ? -Math.ceil(-x * f - 1e-9) : Math.ceil(x * f - 1e-9)) / f; },
+  ROUNDDOWN: (n, d) => { const f = 10 ** toNum(d ?? 0); return Math.trunc(toNum(n) * f + 1e-9 * Math.sign(toNum(n))) / f; },
+  INT: (n) => Math.floor(toNum(n)),
+  TRUNC: (n, d) => { const f = 10 ** toNum(d ?? 0); return Math.trunc(toNum(n) * f) / f; },
+  ABS: (n) => Math.abs(toNum(n)),
+  SQRT: (n) => { const x = toNum(n); return x < 0 ? ERR.num : Math.sqrt(x); },
+  POWER: (a, b) => toNum(a) ** toNum(b),
+  EXP: (n) => Math.exp(toNum(n)),
+  LN: (n) => { const x = toNum(n); return x <= 0 ? ERR.num : Math.log(x); },
+  LOG10: (n) => { const x = toNum(n); return x <= 0 ? ERR.num : Math.log10(x); },
+  LOG: (n, b) => { const x = toNum(n); const base = b == null ? 10 : toNum(b); return x <= 0 || base <= 0 ? ERR.num : Math.log(x) / Math.log(base); },
+  MOD: (a, b) => { const d = toNum(b); if (d === 0) return ERR.div0; const x = toNum(a); return x - d * Math.floor(x / d); },
+  CEILING: (n, s) => { const st = toNum(s ?? 1); return st === 0 ? 0 : Math.ceil(toNum(n) / st) * st; },
+  FLOOR: (n, s) => { const st = toNum(s ?? 1); return st === 0 ? ERR.div0 : Math.floor(toNum(n) / st) * st; },
+  SIGN: (n) => Math.sign(toNum(n)),
+  PI: () => Math.PI,
+  RAND: () => Math.random(),
+  RANDBETWEEN: (a, b) => { const lo = Math.ceil(toNum(a)); const hi = Math.floor(toNum(b)); return lo + Math.floor(Math.random() * (hi - lo + 1)); },
+  STDEV: (...a) => { const n = nums(a); if (n.length < 2) return ERR.div0; const m = n.reduce((s, x) => s + x, 0) / n.length; return Math.sqrt(n.reduce((s, x) => s + (x - m) ** 2, 0) / (n.length - 1)); },
+  LARGE: (r, k) => { const n = nums([r]).sort((x, y) => y - x); const i = toNum(k) - 1; return n[i] ?? ERR.num; },
+  SMALL: (r, k) => { const n = nums([r]).sort((x, y) => x - y); const i = toNum(k) - 1; return n[i] ?? ERR.num; },
+  RANK: (v, r, order) => { const x = toNum(v); const n = nums([r]); const desc = !order || toNum(order) === 0; const i = n.sort((p, q) => (desc ? q - p : p - q)).indexOf(x); return i < 0 ? ERR.na : i + 1; },
+  AND: (...a) => { const v = flat(a).filter(({ v: x }) => x !== null && !(typeof x === 'string')); if (!v.length) return ERR.value; return v.every(({ v: x }) => toBool(x)); },
+  OR: (...a) => { const v = flat(a).filter(({ v: x }) => x !== null && !(typeof x === 'string')); if (!v.length) return ERR.value; return v.some(({ v: x }) => toBool(x)); },
+  NOT: (v) => !toBool(scalar(v)),
+  LEN: (s) => toStr(scalar(s)).length,
+  LEFT: (s, n) => toStr(scalar(s)).slice(0, n == null ? 1 : toNum(n)),
+  RIGHT: (s, n) => { const t = toStr(scalar(s)); const k = n == null ? 1 : toNum(n); return k <= 0 ? '' : t.slice(-k); },
+  MID: (s, st, n) => toStr(scalar(s)).substr(toNum(st) - 1, toNum(n)),
+  UPPER: (s) => toStr(scalar(s)).toUpperCase(),
+  LOWER: (s) => toStr(scalar(s)).toLowerCase(),
+  PROPER: (s) => toStr(scalar(s)).toLowerCase().replace(/(^|[^\p{L}])(\p{L})/gu, (_, a, b) => a + b.toUpperCase()),
+  TRIM: (s) => toStr(scalar(s)).trim().replace(/ {2,}/g, ' '),
+  CONCATENATE: (...a) => a.map((x) => toStr(scalar(x))).join(''),
+  CONCAT: (...a) => flat(a).map(({ v }) => toStr(v)).join(''),
+  TEXTJOIN: (d, ignore, ...a) => flat(a).map(({ v }) => v).filter((v) => !(toBool(ignore) && (v === null || v === ''))).map(toStr).join(toStr(d)),
+  REPT: (s, n) => toStr(scalar(s)).repeat(Math.max(0, toNum(n))),
+  SUBSTITUTE: (s, a, b) => toStr(scalar(s)).split(toStr(a)).join(toStr(b)),
+  FIND: (needle, hay, start) => { const i = toStr(hay).indexOf(toStr(needle), (start == null ? 1 : toNum(start)) - 1); return i < 0 ? ERR.value : i + 1; },
+  SEARCH: (needle, hay, start) => { const i = toStr(hay).toLowerCase().indexOf(toStr(needle).toLowerCase(), (start == null ? 1 : toNum(start)) - 1); return i < 0 ? ERR.value : i + 1; },
+  VALUE: (s) => toNum(scalar(s)),
+  TEXT: (v, f) => formatWith(scalar(v), toStr(f)),
+  EXACT: (a, b) => toStr(a) === toStr(b),
+  ISBLANK: (v) => scalar(v) === null,
+  ISNUMBER: (v) => typeof scalar(v) === 'number',
+  ISTEXT: (v) => typeof scalar(v) === 'string',
+  ISERROR: (v) => isErr(scalar(v)),
+  ISNA: (v) => scalar(v) === ERR.na,
+  NA: () => ERR.na,
+  TODAY: () => { const d = new Date(); return dateToSerial(d.getFullYear(), d.getMonth() + 1, d.getDate()); },
+  NOW: () => { const d = new Date(); return dateToSerial(d.getFullYear(), d.getMonth() + 1, d.getDate()) + (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) / 86400; },
+  DATE: (y, m, d) => (Date.UTC(toNum(y), toNum(m) - 1, toNum(d)) - EPOCH) / 86400000,
+  TIME: (h, m, s) => ((toNum(h) * 3600 + toNum(m) * 60 + toNum(s)) / 86400) % 1,
+  YEAR: (v) => serialToDate(toNum(scalar(v))).y,
+  MONTH: (v) => serialToDate(toNum(scalar(v))).m,
+  DAY: (v) => serialToDate(toNum(scalar(v))).d,
+  HOUR: (v) => serialToDate(toNum(scalar(v))).hh,
+  MINUTE: (v) => serialToDate(toNum(scalar(v))).mm,
+  WEEKDAY: (v) => serialToDate(toNum(scalar(v))).dow + 1,
+  EDATE: (v, k) => { const d = serialToDate(toNum(v)); return dateToSerial(d.y, d.m + toNum(k), d.d); },
+  EOMONTH: (v, k) => { const d = serialToDate(toNum(v)); return dateToSerial(d.y, d.m + toNum(k) + 1, 0); },
+  DAYS: (a, b) => Math.floor(toNum(a)) - Math.floor(toNum(b)),
+  NETWORKDAYS: (a, b) => { let s = Math.floor(toNum(a)); const e = Math.floor(toNum(b)); let n = 0; const step = s <= e ? 1 : -1; for (; step > 0 ? s <= e : s >= e; s += step) { const w = serialToDate(s).dow; if (w !== 0 && w !== 6) n += step; } return n; },
+  VLOOKUP: (needle, table, col, approx) => {
+    const g = grid(table); const k = toNum(col) - 1;
+    if (k < 0 || k >= (g[0]?.length || 0)) return ERR.ref;
+    const i = lookupIndex(scalar(needle), g.map((r) => r[0]), approx == null || toBool(approx) ? 1 : 0);
+    return i < 0 ? ERR.na : g[i][k];
+  },
+  HLOOKUP: (needle, table, row, approx) => {
+    const g = grid(table); const k = toNum(row) - 1;
+    if (k < 0 || k >= g.length) return ERR.ref;
+    const i = lookupIndex(scalar(needle), g[0], approx == null || toBool(approx) ? 1 : 0);
+    return i < 0 ? ERR.na : g[k][i];
+  },
+  MATCH: (needle, range, mode) => {
+    const g = grid(range); const list = g.length === 1 ? g[0] : g.map((r) => r[0]);
+    const i = lookupIndex(scalar(needle), list, mode == null ? 1 : toNum(mode));
+    return i < 0 ? ERR.na : i + 1;
+  },
+  INDEX: (range, r, c) => {
+    const g = grid(range);
+    let ri = r == null ? 1 : toNum(r); let ci = c == null ? 1 : toNum(c);
+    if (g.length === 1 && c == null) { ci = ri; ri = 1; }
+    const v = g[ri - 1]?.[ci - 1];
+    return v === undefined ? ERR.ref : v;
+  },
+  XLOOKUP: (needle, look, ret, notFound) => {
+    const g = grid(look); const vertical = g.length > 1 || g[0].length === 1;
+    const list = vertical ? g.map((r) => r[0]) : g[0];
+    const i = lookupIndex(scalar(needle), list, 0);
+    if (i < 0) return notFound === undefined ? ERR.na : notFound;
+    const rg = grid(ret);
+    return vertical ? rg[i]?.[0] ?? ERR.ref : rg[0]?.[i] ?? ERR.ref;
+  },
+  CHOOSE: (k, ...a) => a[toNum(k) - 1] ?? ERR.value,
+  ROWS: (r) => grid(r).length,
+  COLUMNS: (r) => grid(r)[0]?.length || 0,
+  PMT: (rate, n, pv, fv, type) => {
+    const r = toNum(rate); const k = toNum(n); const p = toNum(pv); const f = toNum(fv ?? 0); const t = toNum(type ?? 0);
+    if (r === 0) return -(p + f) / k;
+    const x = (1 + r) ** k;
+    return -(r * (p * x + f)) / ((1 + r * t) * (x - 1));
+  },
+};
+
+// Functions that need unevaluated arguments (short-circuit / error trapping / references).
+const lazy = {
+  IF: (args, ev) => {
+    const c = scalar(ev(args[0]));
+    if (isErr(c)) return c;
+    return toBool(c) ? (args[1] ? ev(args[1]) : true) : (args[2] ? ev(args[2]) : false);
+  },
+  IFERROR: (args, ev) => { try { const v = scalar(ev(args[0])); return isErr(v) ? ev(args[1]) : v; } catch { return ev(args[1]); } },
+  IFNA: (args, ev) => { const v = scalar(ev(args[0])); return v === ERR.na ? ev(args[1]) : v; },
+  IFS: (args, ev) => { for (let i = 0; i + 1 < args.length; i += 2) if (toBool(scalar(ev(args[i])))) return ev(args[i + 1]); return ERR.na; },
+  ROW: (args, ev, eng) => (args[0] ? args[0].r ?? args[0].r1 : eng.cur?.r ?? 0) + 1,
+  COLUMN: (args, ev, eng) => (args[0] ? args[0].c ?? args[0].c1 : eng.cur?.c ?? 0) + 1,
+};
+
+export const FUNCS = {
+  ...Object.fromEntries(Object.entries(fns).map(([k, fn]) => [k, { fn: (...a) => { try { return fn(...a); } catch (e) { if (isErr(e)) return e; return ERR.value; } } }])),
+  ...Object.fromEntries(Object.entries(lazy).map(([k, fn]) => [k, { lazy: true, fn: (...a) => { try { return fn(...a); } catch (e) { if (isErr(e)) return e; return ERR.value; } } }])),
+};
+
+/** Function names grouped like Excel's Formulas tab (also used for autocomplete hints). */
+export const FUNCTION_GROUPS = {
+  'Math & Trig': ['SUM', 'SUMIF', 'SUMIFS', 'SUMPRODUCT', 'PRODUCT', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'INT', 'TRUNC', 'ABS', 'SQRT', 'POWER', 'MOD', 'CEILING', 'FLOOR', 'EXP', 'LN', 'LOG', 'LOG10', 'PI', 'RAND', 'RANDBETWEEN', 'SIGN'],
+  Statistical: ['AVERAGE', 'AVERAGEIF', 'COUNT', 'COUNTA', 'COUNTBLANK', 'COUNTIF', 'COUNTIFS', 'MAX', 'MIN', 'MEDIAN', 'STDEV', 'LARGE', 'SMALL', 'RANK'],
+  Logical: ['IF', 'IFS', 'IFERROR', 'IFNA', 'AND', 'OR', 'NOT'],
+  Text: ['CONCAT', 'CONCATENATE', 'TEXTJOIN', 'LEFT', 'RIGHT', 'MID', 'LEN', 'UPPER', 'LOWER', 'PROPER', 'TRIM', 'SUBSTITUTE', 'FIND', 'SEARCH', 'REPT', 'TEXT', 'VALUE', 'EXACT'],
+  'Date & Time': ['TODAY', 'NOW', 'DATE', 'TIME', 'YEAR', 'MONTH', 'DAY', 'HOUR', 'MINUTE', 'WEEKDAY', 'EDATE', 'EOMONTH', 'DAYS', 'NETWORKDAYS'],
+  'Lookup & Reference': ['VLOOKUP', 'HLOOKUP', 'XLOOKUP', 'INDEX', 'MATCH', 'CHOOSE', 'ROWS', 'COLUMNS'],
+  Information: ['ISBLANK', 'ISNUMBER', 'ISTEXT', 'ISERROR', 'ISNA', 'NA'],
+  Financial: ['PMT'],
+};
+export const FUNCTION_NAMES = Object.keys(FUNCS).sort();
+
+/* ---------------- TEXT() formats (subset) ---------------- */
+
+function formatWith(v, f) {
+  if (typeof v !== 'number') return toStr(v);
+  const code = f.toLowerCase();
+  if (/[ymdhs]/.test(code) && !/0/.test(code)) {
+    const d = serialToDate(v);
+    const MN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const DN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    return f.replace(/yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss/gi, (t) => {
+      switch (t.toLowerCase()) {
+        case 'yyyy': return String(d.y);
+        case 'yy': return String(d.y).slice(-2);
+        case 'mmmm': return MN[d.m - 1];
+        case 'mmm': return MN[d.m - 1].slice(0, 3);
+        case 'mm': return String(d.m).padStart(2, '0');
+        case 'm': return String(d.m);
+        case 'dddd': return DN[d.dow];
+        case 'ddd': return DN[d.dow].slice(0, 3);
+        case 'dd': return String(d.d).padStart(2, '0');
+        case 'd': return String(d.d);
+        case 'hh': return String(d.hh).padStart(2, '0');
+        case 'h': return String(d.hh);
+        case 'ss': return String(d.ss).padStart(2, '0');
+        default: return t;
+      }
+    });
+  }
+  const pct = code.includes('%');
+  const n = pct ? v * 100 : v;
+  const dec = (/\.(0+)/.exec(code)?.[1] || '').length;
+  const comma = code.includes(',');
+  let s = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec, useGrouping: comma });
+  if (n < 0) s = `-${s}`;
+  const prefix = (/^[^#0]*/.exec(f)?.[0] || '').replace(/"/g, '');
+  return `${prefix}${s}${pct ? '%' : ''}`;
+}
+
+/* ---------------- Reference rewriting ---------------- */
+
+/**
+ * Rewrite every reference in a formula (without its leading "="). `map(ref)` gets
+ * { sheet, kind: 'cell'|'range'|'col'|'row', a: {r,c,ar,ac}, b } and returns a replacement object, or null for #REF!.
+ */
+function rewrite(src, map) {
+  return tokenize(src).map((t) => {
+    if (t.type !== 'range' && t.type !== 'colrange' && t.type !== 'rowrange') return t.text;
+    const { sheet, ref } = splitSheet(t.text);
+    const prefix = t.text.slice(0, t.text.length - ref.length);
+    const parts = ref.split(':');
+    let a; let b; let kind;
+    if (t.type === 'range') { kind = parts[1] ? 'range' : 'cell'; a = cellPart(parts[0]); b = parts[1] ? cellPart(parts[1]) : null; } else if (t.type === 'colrange') {
+      kind = 'col';
+      a = { c: colIndex(parts[0].replace('$', '')), ac: parts[0].startsWith('$'), r: 0, ar: true };
+      b = { c: colIndex(parts[1].replace('$', '')), ac: parts[1].startsWith('$'), r: MAX_ROWS - 1, ar: true };
+    } else {
+      kind = 'row';
+      a = { r: Number(parts[0].replace('$', '')) - 1, ar: parts[0].startsWith('$'), c: 0, ac: true };
+      b = { r: Number(parts[1].replace('$', '')) - 1, ar: parts[1].startsWith('$'), c: MAX_COLS - 1, ac: true };
+    }
+    const res = map({ sheet, kind, a, b });
+    if (!res) return '#REF!';
+    const cell = (p) => `${p.ac ? '$' : ''}${colName(p.c)}${p.ar ? '$' : ''}${p.r + 1}`;
+    const pre = res.sheet !== undefined ? (res.sheet ? `${quoteSheet(res.sheet)}!` : '') : prefix;
+    if (kind === 'col') return `${pre}${res.a.ac ? '$' : ''}${colName(res.a.c)}:${res.b.ac ? '$' : ''}${colName(res.b.c)}`;
+    if (kind === 'row') return `${pre}${res.a.ar ? '$' : ''}${res.a.r + 1}:${res.b.ar ? '$' : ''}${res.b.r + 1}`;
+    return `${pre}${cell(res.a)}${res.b ? `:${cell(res.b)}` : ''}`;
+  }).join('');
+}
+
+/** A formula copied dr rows down and dc columns right: relative references move with it. */
+export function shiftFormula(raw, dr, dc) {
+  if (typeof raw !== 'string' || raw[0] !== '=' || (!dr && !dc)) return raw;
+  return `=${rewrite(raw.slice(1), ({ kind, a, b }) => {
+    const mv = (p) => ({ ...p, r: p.ar ? p.r : p.r + dr, c: p.ac ? p.c : p.c + dc });
+    const na = kind === 'row' ? { ...a, r: a.ar ? a.r : a.r + dr } : kind === 'col' ? { ...a, c: a.ac ? a.c : a.c + dc } : mv(a);
+    const nb = b && (kind === 'row' ? { ...b, r: b.ar ? b.r : b.r + dr } : kind === 'col' ? { ...b, c: b.ac ? b.c : b.c + dc } : mv(b));
+    const bad = (p) => p && (p.r < 0 || p.c < 0 || p.r >= MAX_ROWS || p.c >= MAX_COLS);
+    return bad(na) || bad(nb) ? null : { a: na, b: nb };
+  })}`;
+}
+
+/**
+ * Rows / columns inserted (count > 0) or deleted (count < 0) at index `at` on sheet `sheetName`:
+ * references to that sheet move; references to deleted cells become #REF!.
+ */
+export function adjustFormula(raw, { formulaSheet, sheetName, axis, at, count }) {
+  if (typeof raw !== 'string' || raw[0] !== '=') return raw;
+  const k = axis === 'row' ? 'r' : 'c';
+  return `=${rewrite(raw.slice(1), ({ sheet, kind, a, b }) => {
+    if ((sheet ?? formulaSheet).toUpperCase() !== sheetName.toUpperCase()) return { a, b };
+    if ((kind === 'col' && k === 'r') || (kind === 'row' && k === 'c')) return { a, b };
+    const move = (p) => {
+      if (count > 0) return p[k] >= at ? { ...p, [k]: p[k] + count } : p;
+      const end = at - count; // first index after the deleted band
+      if (p[k] >= end) return { ...p, [k]: p[k] + count };
+      if (p[k] >= at) return { ...p, deleted: true };
+      return p;
+    };
+    let na = move(a);
+    let nb = b ? move(b) : null;
+    if (!nb) return na.deleted ? null : { a: na, b: null };
+    if (na.deleted && nb.deleted) return null;
+    if (na.deleted) na = { ...a, [k]: at }; // range starts inside the deleted band: start after it
+    if (nb.deleted) nb = { ...b, [k]: at - 1 };
+    if (nb[k] < na[k]) return null;
+    return { a: na, b: nb };
+  })}`;
+}
+
+/** References to a renamed sheet follow the new name. */
+export function renameSheetInFormula(raw, oldName, newName) {
+  if (typeof raw !== 'string' || raw[0] !== '=') return raw;
+  return `=${rewrite(raw.slice(1), ({ sheet, a, b }) => (sheet && sheet.toUpperCase() === oldName.toUpperCase() ? { sheet: newName, a, b } : { a, b }))}`;
+}

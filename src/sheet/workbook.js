@@ -1,0 +1,735 @@
+// Workbooks: the stored model, editing operations, conditional formatting, and .xlsx / .csv conversion.
+//
+// item.book = { sheets: [Sheet], active }   (item.sheet keeps the first sheet's displayed values for older code)
+// Sheet = { name, data: string[][] (what was typed, formulas start with "="), fmt: { "r,c": Fmt }, colFmt, rowFmt,
+//           colW: { c: px }, rowH: { r: px }, hiddenRows: [], hiddenCols: [], merges: [Range], freeze: { r, c },
+//           cf: [Rule], filter: null | { r1, c1, r2, c2, hide: { c: [text] } }, grid: true }
+// Fmt = { b, i, u, s, font, size, color, fill, ha, va, wrap, indent, rot, nf, dp, sep, bd: { t, r, b, l } }
+
+import { Engine, adjustFormula, renameSheetInFormula, shiftFormula, colName, cellName, isErr, literal, MAX_ROWS, MAX_COLS } from './formula';
+import { display, toExcelFormat, fromExcelFormat } from './format';
+import { makeZip } from '../utils/exporters';
+import { readZip } from '../utils/zip';
+
+export const DEFAULT_COL_W = 72;
+export const DEFAULT_ROW_H = 21;
+export const DEFAULT_FONT = 'Aptos Narrow';
+export const DEFAULT_SIZE = 11;
+
+/* ---------------- Model ---------------- */
+
+export function newSheet(name, data = []) {
+  return { name, data, fmt: {}, colFmt: {}, rowFmt: {}, colW: {}, rowH: {}, hiddenRows: [], hiddenCols: [], merges: [], freeze: { r: 0, c: 0 }, cf: [], filter: null, grid: true };
+}
+/** Fill in missing fields (older or imported workbooks). */
+export function normalizeBook(b) {
+  const sheets = (b?.sheets?.length ? b.sheets : [newSheet('Sheet1')]).map((s, i) => ({ ...newSheet(s.name || `Sheet${i + 1}`), ...s, data: (s.data || []).map((r) => (r || []).map((v) => (v == null ? '' : String(v)))) }));
+  return { sheets, active: Math.min(Math.max(0, b?.active || 0), sheets.length - 1) };
+}
+/** Workbook for an item: its own, or one made from its grid of values. */
+export function bookOf(item, fallbackRows = []) {
+  if (item?.book) return normalizeBook(structuredCloneSafe(item.book));
+  return normalizeBook({ sheets: [newSheet('Sheet1', (item?.sheet || fallbackRows).map((r) => [...r]))] });
+}
+const structuredCloneSafe = (o) => (typeof structuredClone === 'function' ? structuredClone(o) : JSON.parse(JSON.stringify(o)));
+export const cloneBook = structuredCloneSafe;
+
+export const key = (r, c) => `${r},${c}`;
+export const getRaw = (s, r, c) => s.data[r]?.[c] ?? '';
+export function setRaw(s, r, c, raw) {
+  if (raw === '' && !s.data[r]?.[c]) return;
+  while (s.data.length <= r) s.data.push([]);
+  const row = s.data[r];
+  while (row.length <= c) row.push('');
+  row[c] = raw;
+  if (raw === '') trim(s);
+}
+/** Drop empty trailing cells and rows. */
+export function trim(s) {
+  for (const row of s.data) { while (row.length && row[row.length - 1] === '') row.pop(); }
+  while (s.data.length && !s.data[s.data.length - 1].length) s.data.pop();
+}
+export function usedRange(s) {
+  let cols = 0;
+  for (const row of s.data) if (row.length > cols) cols = row.length;
+  return { rows: s.data.length, cols };
+}
+
+/** The formatting that applies to a cell: sheet column / row formatting under the cell's own. */
+export function effFmt(s, r, c) {
+  const cf = s.colFmt?.[c];
+  const rf = s.rowFmt?.[r];
+  const f = s.fmt[key(r, c)];
+  if (!cf && !rf) return f || EMPTY;
+  return { ...cf, ...rf, ...f, ...(cf?.bd || rf?.bd || f?.bd ? { bd: { ...cf?.bd, ...rf?.bd, ...f?.bd } } : {}) };
+}
+const EMPTY = Object.freeze({});
+
+const isFullCols = (g) => g.r1 === 0 && g.r2 >= MAX_ROWS - 1;
+const isFullRows = (g) => g.c1 === 0 && g.c2 >= MAX_COLS - 1;
+const applyPatch = (f, patch) => {
+  const n = { ...f };
+  for (const [k, v] of Object.entries(patch)) { if (v === undefined || v === null || v === false) delete n[k]; else n[k] = v; }
+  return n;
+};
+
+/** Apply a format patch (undefined / null / false removes a property) to a range; whole rows / columns are stored once. */
+export function patchFmt(s, g, patch) {
+  const set = (obj, k, f) => { const n = applyPatch(f || {}, patch); if (Object.keys(n).length) obj[k] = n; else delete obj[k]; };
+  const u = usedRange(s);
+  if (isFullCols(g) || isFullRows(g)) {
+    if (isFullCols(g)) for (let c = g.c1; c <= Math.min(g.c2, Math.max(g.c1, u.cols + 200)); c++) set(s.colFmt, c, s.colFmt[c]);
+    if (isFullRows(g) && !isFullCols(g)) for (let r = g.r1; r <= g.r2; r++) set(s.rowFmt, r, s.rowFmt[r]);
+    // Cells that have their own formatting take the change too, so it shows everywhere in the selection.
+    for (const k of Object.keys(s.fmt)) {
+      const [r, c] = k.split(',').map(Number);
+      if (r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2) set(s.fmt, k, s.fmt[k]);
+    }
+    return;
+  }
+  for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) set(s.fmt, key(r, c), s.fmt[key(r, c)]);
+}
+
+/** Clamp a selection (which may be whole rows / columns) to the cells worth visiting. */
+export function clampRange(s, g, extra = 0) {
+  const u = usedRange(s);
+  return { r1: g.r1, c1: g.c1, r2: Math.min(g.r2, Math.max(g.r1, u.rows - 1 + extra)), c2: Math.min(g.c2, Math.max(g.c1, u.cols - 1 + extra)) };
+}
+
+/* ---------------- Rows & columns ---------------- */
+
+function remapKeys(obj, axis, at, count) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    const parts = k.split(',').map(Number);
+    const i = axis === 'row' ? 0 : 1;
+    const n = parts[i];
+    if (count > 0) { if (n >= at) parts[i] = n + count; } else if (n >= at - count) parts[i] = n + count; else if (n >= at) continue;
+    out[parts.join(',')] = v;
+  }
+  return out;
+}
+function remapIndex(obj, at, count) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    const n = Number(k);
+    if (count > 0) out[n >= at ? n + count : n] = v;
+    else if (n >= at - count) out[n + count] = v;
+    else if (n < at) out[n] = v;
+  }
+  return out;
+}
+const remapList = (list, at, count) => (list || []).flatMap((n) => (count > 0 ? [n >= at ? n + count : n] : n >= at - count ? [n + count] : n >= at ? [] : [n]));
+function remapRange(g, axis, at, count) {
+  const [a, b] = axis === 'row' ? ['r1', 'r2'] : ['c1', 'c2'];
+  const n = { ...g };
+  if (count > 0) { if (n[a] >= at) n[a] += count; if (n[b] >= at) n[b] += count; return n; }
+  const end = at - count;
+  const mv = (x) => (x >= end ? x + count : x >= at ? at : x);
+  n[a] = mv(n[a]);
+  n[b] = n[b] >= end ? n[b] + count : n[b] >= at ? at - 1 : n[b];
+  return n[b] < n[a] ? null : n;
+}
+
+/** Insert (count > 0) or delete (count < 0) rows / columns at `at` in sheet `si`, keeping formulas pointing at the same cells. */
+export function shiftAxis(book, si, axis, at, count) {
+  const s = book.sheets[si];
+  if (axis === 'row') {
+    if (count > 0) s.data.splice(at, 0, ...Array.from({ length: count }, () => []));
+    else s.data.splice(at, -count);
+    s.rowFmt = remapIndex(s.rowFmt, at, count);
+    s.rowH = remapIndex(s.rowH, at, count);
+    s.hiddenRows = remapList(s.hiddenRows, at, count);
+  } else {
+    for (const row of s.data) {
+      if (count > 0) { if (row.length > at) row.splice(at, 0, ...Array(count).fill('')); } else row.splice(at, -count);
+    }
+    s.colFmt = remapIndex(s.colFmt, at, count);
+    s.colW = remapIndex(s.colW, at, count);
+    s.hiddenCols = remapList(s.hiddenCols, at, count);
+  }
+  s.fmt = remapKeys(s.fmt, axis, at, count);
+  s.merges = s.merges.map((g) => remapRange(g, axis, at, count)).filter((g) => g && (g.r1 !== g.r2 || g.c1 !== g.c2));
+  s.cf = s.cf.map((rule) => { const g = remapRange(rule.range, axis, at, count); return g ? { ...rule, range: g } : null; }).filter(Boolean);
+  if (s.filter) { const g = remapRange(s.filter, axis, at, count); s.filter = g ? { ...s.filter, ...g, hide: axis === 'col' ? {} : s.filter.hide } : null; }
+  for (const sh of book.sheets) {
+    for (const row of sh.data) for (let c = 0; c < row.length; c++) {
+      if (row[c][0] === '=') row[c] = adjustFormula(row[c], { formulaSheet: sh.name, sheetName: s.name, axis, at, count });
+    }
+  }
+  trim(s);
+}
+
+export function renameSheet(book, si, name) {
+  const old = book.sheets[si].name;
+  book.sheets[si].name = name;
+  for (const sh of book.sheets) for (const row of sh.data) for (let c = 0; c < row.length; c++) if (row[c][0] === '=') row[c] = renameSheetInFormula(row[c], old, name);
+}
+
+/** A sheet name that isn't taken yet: "Sheet2", "Sheet3", … */
+export function freshSheetName(book, base = 'Sheet') {
+  const taken = new Set(book.sheets.map((s) => s.name.toUpperCase()));
+  for (let i = 1; ; i++) if (!taken.has(`${base}${i}`.toUpperCase())) return `${base}${i}`;
+}
+
+/* ---------------- Copy, fill, sort ---------------- */
+
+/** Cells of a range as { raw, fmt } rows (for the clipboard and fill). */
+export function copyBlock(s, g) {
+  const out = [];
+  for (let r = g.r1; r <= g.r2; r++) {
+    const row = [];
+    for (let c = g.c1; c <= g.c2; c++) row.push({ raw: getRaw(s, r, c), fmt: s.fmt[key(r, c)] || null });
+    out.push(row);
+  }
+  return out;
+}
+/** Paste a block at (r, c); formulas shift by the distance from where they were copied unless `move`. */
+export function pasteBlock(s, r0, c0, block, { from, formats = true, values = true, move = false } = {}) {
+  block.forEach((row, i) => row.forEach((cell, j) => {
+    const r = r0 + i; const c = c0 + j;
+    if (values) setRaw(s, r, c, from && !move ? shiftFormula(cell.raw, r - (from.r + i), c - (from.c + j)) : cell.raw);
+    if (formats) { if (cell.fmt) s.fmt[key(r, c)] = { ...cell.fmt }; else delete s.fmt[key(r, c)]; }
+  }));
+}
+
+const SERIES = [
+  ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
+  ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
+  ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+  ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+  ['Q1', 'Q2', 'Q3', 'Q4'],
+];
+/**
+ * The k-th value continuing `src` (k counts from the first source value), like Excel's fill handle.
+ * `sign` is -1 when filling up / left (src is then listed starting from the cell next to the fill).
+ */
+function continueSeries(src, k, sign = 1) {
+  const n = src.length;
+  const raws = src.map((x) => x.raw);
+  const numsOnly = raws.every((v) => v !== '' && typeof literal(v) === 'number');
+  if (numsOnly && n >= 2) {
+    const v = raws.map(Number);
+    const step = (v[n - 1] - v[0]) / (n - 1);
+    return String(Number((v[0] + step * k).toPrecision(15)));
+  }
+  const base = src[k % n];
+  const cycle = Math.floor(k / n);
+  if (!base.raw || base.raw[0] === '=') return null; // formulas are shifted by the caller
+  const mod = (x, len) => ((x % len) + len) % len;
+  for (const list of SERIES) {
+    const i = list.findIndex((x) => x.toLowerCase() === raws[0].toLowerCase());
+    if (i >= 0 && raws.every((x, j) => x.toLowerCase() === list[mod(i + j * sign, list.length)].toLowerCase())) {
+      const w = list[mod(i + k * sign, list.length)];
+      return raws[0].length > 1 && raws[0] === raws[0].toUpperCase() ? w.toUpperCase() : w;
+    }
+  }
+  const m = /^(.*?)(\d+)(\D*)$/.exec(base.raw);
+  if (m && typeof literal(base.raw) !== 'number') return `${m[1]}${Number(m[2]) + sign * cycle * n}${m[3]}`;
+  return base.raw;
+}
+
+/** Fill handle: extend `src` over `dst` (which contains src and extends it in one direction). */
+export function fillRange(s, src, dst) {
+  const down = dst.r2 > src.r2; const up = dst.r1 < src.r1; const right = dst.c2 > src.c2; const left = dst.c1 < src.c1;
+  const vertical = down || up;
+  const lines = vertical ? [src.c1, src.c2] : [src.r1, src.r2];
+  for (let line = lines[0]; line <= lines[1]; line++) {
+    const cells = vertical
+      ? Array.from({ length: src.r2 - src.r1 + 1 }, (_, i) => ({ r: src.r1 + i, c: line }))
+      : Array.from({ length: src.c2 - src.c1 + 1 }, (_, i) => ({ r: line, c: src.c1 + i }));
+    const vals = cells.map(({ r, c }) => ({ raw: getRaw(s, r, c), fmt: s.fmt[key(r, c)], r, c }));
+    const n = vals.length;
+    const targets = vertical
+      ? (down ? range(src.r2 + 1, dst.r2) : range(dst.r1, src.r1 - 1).reverse()).map((r) => ({ r, c: line }))
+      : (right ? range(src.c2 + 1, dst.c2) : range(dst.c1, src.c1 - 1).reverse()).map((c) => ({ r: line, c }));
+    const seq = up || left ? [...vals].reverse() : vals;
+    const sign = up || left ? -1 : 1;
+    targets.forEach((t, i) => {
+      const k = n + i;
+      const from = seq[k % n];
+      const raw = from.raw[0] === '=' ? shiftFormula(from.raw, t.r - from.r, t.c - from.c) : continueSeries(seq, k, sign) ?? from.raw;
+      setRaw(s, t.r, t.c, raw);
+      if (from.fmt) s.fmt[key(t.r, t.c)] = { ...from.fmt }; else delete s.fmt[key(t.r, t.c)];
+    });
+  }
+}
+const range = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
+
+/** Sort the rows of `g` by column `col` (values, then text, blanks last). */
+export function sortRows(s, engine, si, g, col, desc) {
+  const rows = [];
+  for (let r = g.r1; r <= g.r2; r++) {
+    rows.push({ r, v: engine.value(si, r, col), cells: copyBlock(s, { r1: r, r2: r, c1: g.c1, c2: g.c2 })[0] });
+  }
+  const rank = (v) => (v === null || v === '' ? 3 : typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : 2);
+  rows.sort((a, b) => {
+    const ra = rank(a.v); const rb = rank(b.v);
+    if (ra === 3 || rb === 3) return ra - rb; // blanks always last
+    if (ra !== rb) return (ra - rb) * (desc ? -1 : 1);
+    const cmp = typeof a.v === 'string' ? a.v.localeCompare(b.v, undefined, { numeric: true, sensitivity: 'base' }) : a.v < b.v ? -1 : a.v > b.v ? 1 : 0;
+    return desc ? -cmp : cmp;
+  });
+  rows.forEach((row, i) => {
+    const target = g.r1 + i;
+    row.cells.forEach((cell, j) => {
+      setRaw(s, target, g.c1 + j, shiftFormula(cell.raw, target - row.r, 0));
+      if (cell.fmt) s.fmt[key(target, g.c1 + j)] = cell.fmt; else delete s.fmt[key(target, g.c1 + j)];
+    });
+  });
+}
+
+/** The block of non-empty cells around (r, c) (Excel's "current region"). */
+export function currentRegion(s, r, c) {
+  const filled = (rr, cc) => rr >= 0 && cc >= 0 && getRaw(s, rr, cc) !== '';
+  let g = { r1: r, r2: r, c1: c, c2: c };
+  for (let changed = true; changed;) {
+    changed = false;
+    const grow = (k, d, test) => { if (test()) { g = { ...g, [k]: g[k] + d }; changed = true; } };
+    grow('r1', -1, () => g.r1 > 0 && range(g.c1 - 1, g.c2 + 1).some((cc) => filled(g.r1 - 1, cc)));
+    grow('r2', 1, () => range(g.c1 - 1, g.c2 + 1).some((cc) => filled(g.r2 + 1, cc)));
+    grow('c1', -1, () => g.c1 > 0 && range(g.r1 - 1, g.r2 + 1).some((rr) => filled(rr, g.c1 - 1)));
+    grow('c2', 1, () => range(g.r1 - 1, g.r2 + 1).some((rr) => filled(rr, g.c2 + 1)));
+  }
+  return g;
+}
+
+/** Rows hidden by the sheet's filter. */
+export function filteredRows(s, engine, si) {
+  const out = new Set();
+  const f = s.filter;
+  if (!f || !Object.keys(f.hide || {}).length) return out;
+  const last = Math.max(f.r2, usedRange(s).rows - 1);
+  for (let r = f.r1 + 1; r <= last; r++) {
+    for (const [c, hidden] of Object.entries(f.hide)) {
+      if (hidden.includes(textOf(engine, s, si, r, Number(c)))) { out.add(r); break; }
+    }
+  }
+  return out;
+}
+export const textOf = (engine, s, si, r, c) => display(engine.value(si, r, c), effFmt(s, r, c)).text;
+
+/* ---------------- Conditional formatting ---------------- */
+
+export const CF_STYLES = {
+  red: { label: 'Light Red Fill with Dark Red Text', fill: '#FFC7CE', color: '#9C0006' },
+  yellow: { label: 'Yellow Fill with Dark Yellow Text', fill: '#FFEB9C', color: '#9C5700' },
+  green: { label: 'Green Fill with Dark Green Text', fill: '#C6EFCE', color: '#006100' },
+  redFill: { label: 'Light Red Fill', fill: '#FFC7CE' },
+  redText: { label: 'Red Text', color: '#FF0000' },
+};
+export const SCALES = {
+  gyr: { label: 'Green - Yellow - Red', stops: ['#63BE7B', '#FFEB84', '#F8696B'] },
+  ryg: { label: 'Red - Yellow - Green', stops: ['#F8696B', '#FFEB84', '#63BE7B'] },
+  wr: { label: 'White - Red', stops: ['#FFFFFF', '#F8696B'] },
+  wg: { label: 'White - Green', stops: ['#FFFFFF', '#63BE7B'] },
+};
+const mixHex = (a, b, t) => {
+  const p = parseInt(a.slice(1), 16); const q = parseInt(b.slice(1), 16);
+  const ch = (s) => Math.round(((p >> s) & 255) * (1 - t) + ((q >> s) & 255) * t);
+  return `#${((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0')}`;
+};
+
+/**
+ * Formatting that conditional rules add to (r, c): { fill, color, bar: { pct, color } } or null.
+ * `memo` caches per-rule statistics for one render.
+ */
+export function cfFor(s, engine, si, r, c, memo) {
+  if (!s.cf?.length) return null;
+  let out = null;
+  for (const rule of s.cf) {
+    const g = rule.range;
+    if (r < g.r1 || r > g.r2 || c < g.c1 || c > g.c2) continue;
+    const v = engine.value(si, r, c);
+    const stats = () => {
+      let st = memo.get(rule.id);
+      if (!st) {
+        const cg = clampRange(s, g);
+        const vals = [];
+        const counts = new Map();
+        for (let rr = cg.r1; rr <= cg.r2; rr++) for (let cc = cg.c1; cc <= cg.c2; cc++) {
+          const x = engine.value(si, rr, cc);
+          if (typeof x === 'number') vals.push(x);
+          if (x !== null && x !== '') { const k = typeof x === 'string' ? x.toLowerCase() : String(x); counts.set(k, (counts.get(k) || 0) + 1); }
+        }
+        const sorted = [...vals].sort((a, b) => b - a);
+        st = { min: Math.min(...vals), max: Math.max(...vals), counts, sorted };
+        memo.set(rule.id, st);
+      }
+      return st;
+    };
+    const num = typeof v === 'number';
+    const a = Number(rule.a); const b = Number(rule.b);
+    let hit = false;
+    switch (rule.type) {
+      case 'gt': hit = num && v > a; break;
+      case 'lt': hit = num && v < a; break;
+      case 'between': hit = num && v >= Math.min(a, b) && v <= Math.max(a, b); break;
+      case 'eq': hit = v !== null && (num ? v === a : String(v).toLowerCase() === String(rule.a).toLowerCase()); break;
+      case 'text': hit = v !== null && !isErr(v) && String(v).toLowerCase().includes(String(rule.a).toLowerCase()) && rule.a !== ''; break;
+      case 'dup': hit = v !== null && v !== '' && (stats().counts.get(typeof v === 'string' ? v.toLowerCase() : String(v)) || 0) > 1; break;
+      case 'top': hit = num && v >= (stats().sorted[Math.max(0, Math.min(stats().sorted.length, a || 10) - 1)] ?? Infinity); break;
+      case 'bottom': { const st = stats(); const asc = [...st.sorted].reverse(); hit = num && v <= (asc[Math.max(0, Math.min(asc.length, a || 10) - 1)] ?? -Infinity); break; }
+      case 'above': { const st = stats(); const avg = st.sorted.reduce((p, x) => p + x, 0) / (st.sorted.length || 1); hit = num && v > avg; break; }
+      case 'bars': if (num) { const st = stats(); const lo = Math.min(0, st.min); const span = st.max - lo || 1; out = { ...out, bar: { pct: Math.max(0, Math.min(1, (v - lo) / span)), color: rule.color || '#638EC6' } }; } continue;
+      case 'scale': if (num) {
+        const st = stats(); const stops = (SCALES[rule.scale] || SCALES.gyr).stops; const t = st.max === st.min ? 0.5 : (v - st.min) / (st.max - st.min);
+        const fill = stops.length === 2 ? mixHex(stops[0], stops[1], t) : t < 0.5 ? mixHex(stops[0], stops[1], t * 2) : mixHex(stops[1], stops[2], (t - 0.5) * 2);
+        out = { ...out, fill };
+      } continue;
+      default: break;
+    }
+    if (hit) { const st = CF_STYLES[rule.style] || CF_STYLES.red; out = { ...out, ...(st.fill ? { fill: st.fill } : {}), ...(st.color ? { color: st.color } : {}) }; }
+  }
+  return out;
+}
+
+/* ---------------- Values for older code (search, compare, thumbnails, CSV) ---------------- */
+
+/** Displayed text of a sheet's used cells, as rows of strings. */
+export function valuesOf(book, si = 0, engine = new Engine(book)) {
+  const s = book.sheets[si];
+  const u = usedRange(s);
+  const rows = [];
+  for (let r = 0; r < u.rows; r++) {
+    const row = [];
+    for (let c = 0; c < (s.data[r]?.length || 0); c++) row.push(textOf(engine, s, si, r, c));
+    rows.push(row);
+  }
+  return rows;
+}
+
+export function toCsv(rows) {
+  return rows.map((r) => r.map((v) => (/[",\n\r]/.test(v) || /^\s|\s$/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)).join(',')).join('\r\n');
+}
+
+/* ---------------- .xlsx export ---------------- */
+
+const xmlEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+const argb = (hex) => `FF${String(hex).replace('#', '').toUpperCase().padStart(6, '0')}`;
+const BORDER_XLSX = { thin: 'thin', medium: 'medium', thick: 'thick', double: 'double', dashed: 'dashed', dotted: 'dotted' };
+
+/** Build a real Excel (.xlsx) workbook: values, formulas (with their current results), formatting, sizes, merges, freeze panes. */
+export function bookToXlsx(bookIn) {
+  const book = normalizeBook(bookIn);
+  const engine = new Engine(book);
+  const fonts = [`<font><sz val="${DEFAULT_SIZE}"/><color theme="1"/><name val="${DEFAULT_FONT}"/><family val="2"/><scheme val="minor"/></font>`];
+  const fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>'];
+  const borders = ['<border><left/><right/><top/><bottom/><diagonal/></border>'];
+  const numFmts = [];
+  const xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'];
+  const idx = (list, xml) => { let i = list.indexOf(xml); if (i < 0) { list.push(xml); i = list.length - 1; } return i; };
+  const xfCache = new Map();
+  const styleId = (f) => {
+    if (!f || !Object.keys(f).length) return 0;
+    const k = JSON.stringify(f);
+    if (xfCache.has(k)) return xfCache.get(k);
+    const font = `<font>${f.b ? '<b/>' : ''}${f.i ? '<i/>' : ''}${f.s ? '<strike/>' : ''}${f.u ? '<u/>' : ''}<sz val="${f.size || DEFAULT_SIZE}"/>${f.color ? `<color rgb="${argb(f.color)}"/>` : '<color theme="1"/>'}<name val="${xmlEsc(f.font || DEFAULT_FONT)}"/><family val="2"/></font>`;
+    const fontId = idx(fonts, font);
+    const fillId = f.fill ? idx(fills, `<fill><patternFill patternType="solid"><fgColor rgb="${argb(f.fill)}"/><bgColor indexed="64"/></patternFill></fill>`) : 0;
+    const side = (k2, v) => (v ? `<${k2} style="${BORDER_XLSX[v] || 'thin'}"><color auto="1"/></${k2}>` : `<${k2}/>`);
+    const borderId = f.bd && Object.values(f.bd).some(Boolean) ? idx(borders, `<border>${side('left', f.bd.l)}${side('right', f.bd.r)}${side('top', f.bd.t)}${side('bottom', f.bd.b)}<diagonal/></border>`) : 0;
+    const ef = toExcelFormat(f);
+    let numFmtId = ef.id ?? 0;
+    if (ef.code) {
+      let found = numFmts.find((n) => n.code === ef.code);
+      if (!found) { found = { id: 164 + numFmts.length, code: ef.code }; numFmts.push(found); }
+      numFmtId = found.id;
+    }
+    const align = f.ha || f.va || f.wrap || f.indent || f.rot
+      ? `<alignment${f.ha ? ` horizontal="${f.ha}"` : ''}${f.va ? ` vertical="${f.va === 'middle' ? 'center' : f.va}"` : ''}${f.wrap ? ' wrapText="1"' : ''}${f.indent ? ` indent="${f.indent}"` : ''}${f.rot ? ` textRotation="${f.rot < 0 ? 90 - f.rot : f.rot}"` : ''}/>` : '';
+    const xf = `<xf numFmtId="${numFmtId}" fontId="${fontId}" fillId="${fillId}" borderId="${borderId}" xfId="0"${numFmtId ? ' applyNumberFormat="1"' : ''}${fontId ? ' applyFont="1"' : ''}${fillId ? ' applyFill="1"' : ''}${borderId ? ' applyBorder="1"' : ''}${align ? ' applyAlignment="1">' : '>'}${align}</xf>`;
+    const id = idx(xfs, xf);
+    xfCache.set(k, id);
+    return id;
+  };
+
+  const sheetXml = book.sheets.map((s, si) => {
+    const u = usedRange(s);
+    const rowsWithFmt = new Set(Object.keys(s.fmt).map((k) => Number(k.split(',')[0])));
+    const lastRow = Math.max(u.rows - 1, ...rowsWithFmt, ...Object.keys(s.rowH).map(Number), ...s.hiddenRows, -1);
+    const rows = [];
+    for (let r = 0; r <= lastRow; r++) {
+      const cells = [];
+      const width = Math.max(s.data[r]?.length || 0, ...Object.keys(s.fmt).filter((k) => k.startsWith(`${r},`)).map((k) => Number(k.split(',')[1]) + 1));
+      for (let c = 0; c < width; c++) {
+        const raw = getRaw(s, r, c);
+        const f = effFmt(s, r, c);
+        const st = styleId(f);
+        const ref = cellName(r, c);
+        const sAttr = st ? ` s="${st}"` : '';
+        if (raw === '') { if (st) cells.push(`<c r="${ref}"${sAttr}/>`); continue; }
+        if (raw[0] === '=' && raw.length > 1) {
+          const v = engine.value(si, r, c);
+          const formula = `<f>${xmlEsc(raw.slice(1))}</f>`;
+          if (isErr(v)) cells.push(`<c r="${ref}"${sAttr} t="e">${formula}<v>${xmlEsc(v.code)}</v></c>`);
+          else if (typeof v === 'number') cells.push(`<c r="${ref}"${sAttr}>${formula}<v>${v}</v></c>`);
+          else if (typeof v === 'boolean') cells.push(`<c r="${ref}"${sAttr} t="b">${formula}<v>${v ? 1 : 0}</v></c>`);
+          else cells.push(`<c r="${ref}"${sAttr} t="str">${formula}<v>${xmlEsc(v ?? '')}</v></c>`);
+          continue;
+        }
+        const v = engine.value(si, r, c);
+        if (typeof v === 'number') cells.push(`<c r="${ref}"${sAttr}><v>${v}</v></c>`);
+        else if (typeof v === 'boolean') cells.push(`<c r="${ref}"${sAttr} t="b"><v>${v ? 1 : 0}</v></c>`);
+        else if (isErr(v)) cells.push(`<c r="${ref}"${sAttr} t="e"><v>${xmlEsc(v.code)}</v></c>`);
+        else cells.push(`<c r="${ref}"${sAttr} t="inlineStr"><is><t xml:space="preserve">${xmlEsc(raw)}</t></is></c>`);
+      }
+      const h = s.rowH[r];
+      const hidden = s.hiddenRows.includes(r);
+      if (cells.length || h || hidden) rows.push(`<row r="${r + 1}"${h ? ` ht="${Math.round(h * 0.75 * 100) / 100}" customHeight="1"` : ''}${hidden ? ' hidden="1"' : ''}>${cells.join('')}</row>`);
+    }
+    const colIdx = [...new Set([...Object.keys(s.colW).map(Number), ...s.hiddenCols])].sort((a, b) => a - b);
+    const cols = colIdx.length ? `<cols>${colIdx.map((c) => `<col min="${c + 1}" max="${c + 1}" width="${Math.max(0, Math.round((((s.colW[c] ?? DEFAULT_COL_W) - 5) / 7) * 100) / 100)}" customWidth="1"${s.hiddenCols.includes(c) ? ' hidden="1"' : ''}/>`).join('')}</cols>` : '';
+    const fr = s.freeze || {};
+    const pane = fr.r || fr.c
+      ? `<pane${fr.c ? ` xSplit="${fr.c}"` : ''}${fr.r ? ` ySplit="${fr.r}"` : ''} topLeftCell="${cellName(fr.r || 0, fr.c || 0)}" activePane="${fr.r && fr.c ? 'bottomRight' : fr.r ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : '';
+    const view = `<sheetViews><sheetView workbookViewId="0"${si === book.active ? ' tabSelected="1"' : ''}${s.grid === false ? ' showGridLines="0"' : ''}>${pane}</sheetView></sheetViews>`;
+    const merges = s.merges.length ? `<mergeCells count="${s.merges.length}">${s.merges.map((g) => `<mergeCell ref="${cellName(g.r1, g.c1)}:${cellName(g.r2, g.c2)}"/>`).join('')}</mergeCells>` : '';
+    const filter = s.filter ? `<autoFilter ref="${cellName(s.filter.r1, s.filter.c1)}:${cellName(s.filter.r2, s.filter.c2)}"/>` : '';
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${view}<sheetFormatPr defaultRowHeight="15"/>${cols}<sheetData>${rows.join('')}</sheetData>${filter}${merges}</worksheet>`;
+  });
+
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${numFmts.length ? `<numFmts count="${numFmts.length}">${numFmts.map((n) => `<numFmt numFmtId="${n.id}" formatCode="${xmlEsc(n.code)}"/>`).join('')}</numFmts>` : ''}<fonts count="${fonts.length}">${fonts.join('')}</fonts><fills count="${fills.length}">${fills.join('')}</fills><borders count="${borders.length}">${borders.join('')}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="${book.active}"/></bookViews><sheets>${book.sheets.map((s, i) => `<sheet name="${xmlEsc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${book.sheets.some((s) => s.filter) ? `<definedNames>${book.sheets.map((s, i) => (s.filter ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${xmlEsc(s.name.replace(/'/g, "''"))}'!$${colName(s.filter.c1)}$${s.filter.r1 + 1}:$${colName(s.filter.c2)}$${s.filter.r2 + 1}</definedName>` : '')).join('')}</definedNames>` : ''}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`;
+  const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${book.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${book.sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+  const types = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${book.sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`;
+  const zip = makeZip([
+    { path: '[Content_Types].xml', data: types },
+    { path: '_rels/.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+    { path: 'xl/workbook.xml', data: workbook },
+    { path: 'xl/_rels/workbook.xml.rels', data: wbRels },
+    { path: 'xl/styles.xml', data: styles },
+    ...sheetXml.map((x, i) => ({ path: `xl/worksheets/sheet${i + 1}.xml`, data: x })),
+  ]);
+  return new Blob([zip], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+
+/* ---------------- .xlsx import ---------------- */
+
+const MAX_IMPORT_ROWS = 20000;
+const MAX_IMPORT_COLS = 300;
+const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+const RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const kids = (el, local) => [...(el?.childNodes || [])].filter((n) => n.nodeType === 1 && n.localName === local);
+const kid = (el, local) => kids(el, local)[0] || null;
+const INDEXED = ['000000', 'FFFFFF', 'FF0000', '00FF00', '0000FF', 'FFFF00', 'FF00FF', '00FFFF', '000000', 'FFFFFF', 'FF0000', '00FF00', '0000FF', 'FFFF00', 'FF00FF', '00FFFF', '800000', '008000', '000080', '808000', '800080', '008080', 'C0C0C0', '808080', '9999FF', '993366', 'FFFFCC', 'CCFFFF', '660066', 'FF8080', '0066CC', 'CCCCFF', '000080', 'FF00FF', 'FFFF00', '00FFFF', '800080', '800000', '008080', '0000FF', '00CCFF', 'CCFFFF', 'CCFFCC', 'FFFF99', '99CCFF', 'FF99CC', 'CC99FF', 'FFCC99', '3366FF', '33CCCC', '99CC00', 'FFCC00', 'FF9900', 'FF6600', '666699', '969696', '003366', '339966', '003300', '333300', '993300', '993366', '333399', '333333'];
+
+function tint(hex, t) {
+  if (!t) return hex;
+  const n = parseInt(hex, 16);
+  const ch = (s) => { const v = (n >> s) & 255; return Math.round(t < 0 ? v * (1 + t) : v + (255 - v) * t); };
+  return ((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0').toUpperCase();
+}
+
+/** Read an Excel (.xlsx) file into a workbook (values, formulas, formatting, sizes, merges, freeze panes, filters). */
+export async function xlsxToBook(blob) {
+  const entries = await readZip(blob, {
+    maxEntries: 5000,
+    only: (p) => /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|styles\.xml|theme\/theme1\.xml|worksheets\/[^/]+\.xml)$/.test(p),
+  });
+  const get = (p) => entries.find((e) => e.path === p);
+  const xml = (e) => (e ? new DOMParser().parseFromString(new TextDecoder().decode(e.data), 'application/xml') : null);
+  const wb = xml(get('xl/workbook.xml'));
+  if (!wb) throw new Error('This file doesn’t look like an Excel workbook.');
+  const rels = {};
+  const relDoc = xml(get('xl/_rels/workbook.xml.rels'));
+  for (const r of relDoc ? [...relDoc.getElementsByTagName('Relationship')] : []) rels[r.getAttribute('Id')] = r.getAttribute('Target');
+
+  // Theme colours: lt1, dk1, lt2, dk2, accent1–6 (the order "theme" indexes use).
+  let theme = ['FFFFFF', '000000', 'E8E8E8', '0E2841', '156082', 'E97132', '196B24', '0F9ED5', 'A02B93', '4EA72E'];
+  const th = xml(get('xl/theme/theme1.xml'));
+  if (th) {
+    const scheme = th.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'clrScheme')[0];
+    const val = (name) => { const el = scheme && [...scheme.children].find((x) => x.localName === name)?.firstElementChild; return el?.getAttribute('lastClr') || el?.getAttribute('val') || null; };
+    const t = ['lt1', 'dk1', 'lt2', 'dk2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6'].map(val);
+    if (t.every(Boolean)) theme = t.map((x) => x.toUpperCase());
+  }
+  const colorOf = (el) => {
+    if (!el) return null;
+    const t = Number(el.getAttribute('tint') || 0);
+    const rgb = el.getAttribute('rgb');
+    if (rgb) return `#${tint(rgb.slice(-6).toUpperCase(), t)}`;
+    if (el.getAttribute('theme') != null) { const c = theme[Number(el.getAttribute('theme'))]; return c ? `#${tint(c, t)}` : null; }
+    if (el.getAttribute('indexed') != null) { const c = INDEXED[Number(el.getAttribute('indexed'))]; return c ? `#${c}` : null; }
+    return null;
+  };
+
+  const strings = [];
+  const ss = xml(get('xl/sharedStrings.xml'));
+  if (ss) for (const si of ss.getElementsByTagNameNS(S, 'si')) strings.push([...si.getElementsByTagNameNS(S, 't')].filter((t) => t.parentNode.localName !== 'rPh').map((t) => t.textContent).join(''));
+
+  // Styles → our formats, by cellXfs index.
+  const st = xml(get('xl/styles.xml'));
+  const xfFmt = [];
+  if (st) {
+    const codes = {};
+    for (const n of st.getElementsByTagNameNS(S, 'numFmt')) codes[n.getAttribute('numFmtId')] = n.getAttribute('formatCode');
+    const fonts = [...(kid(st.documentElement, 'fonts')?.children || [])].map((f) => ({
+      b: !!kid(f, 'b') && kid(f, 'b').getAttribute('val') !== '0', i: !!kid(f, 'i') && kid(f, 'i').getAttribute('val') !== '0',
+      u: !!kid(f, 'u') && kid(f, 'u').getAttribute('val') !== 'none', s: !!kid(f, 'strike') && kid(f, 'strike').getAttribute('val') !== '0',
+      size: Number(kid(f, 'sz')?.getAttribute('val')) || null, font: kid(f, 'name')?.getAttribute('val') || null, color: colorOf(kid(f, 'color')),
+    }));
+    const fills = [...(kid(st.documentElement, 'fills')?.children || [])].map((f) => {
+      const p = kid(f, 'patternFill');
+      return p && p.getAttribute('patternType') === 'solid' ? colorOf(kid(p, 'fgColor')) : null;
+    });
+    const borders = [...(kid(st.documentElement, 'borders')?.children || [])].map((b) => {
+      const side = (n) => { const st2 = kid(b, n)?.getAttribute('style'); return st2 ? (['medium', 'mediumDashed'].includes(st2) ? 'medium' : st2 === 'thick' ? 'thick' : st2 === 'double' ? 'double' : /dash/.test(st2) ? 'dashed' : st2 === 'dotted' ? 'dotted' : 'thin') : null; };
+      const bd = { l: side('left'), r: side('right'), t: side('top'), b: side('bottom') };
+      return Object.values(bd).some(Boolean) ? Object.fromEntries(Object.entries(bd).filter(([, v]) => v)) : null;
+    });
+    const firstFont = fonts[0] || {};
+    for (const xf of kids(kid(st.documentElement, 'cellXfs'), 'xf')) {
+      const f = {};
+      const font = fonts[Number(xf.getAttribute('fontId') || 0)] || {};
+      if (font.b) f.b = true; if (font.i) f.i = true; if (font.u) f.u = true; if (font.s) f.s = true;
+      if (font.size && font.size !== firstFont.size) f.size = font.size;
+      if (font.font && font.font !== firstFont.font) f.font = font.font;
+      if (font.color && font.color !== '#000000' && font.color !== firstFont.color) f.color = font.color;
+      const fill = fills[Number(xf.getAttribute('fillId') || 0)];
+      if (fill) f.fill = fill;
+      const bd = borders[Number(xf.getAttribute('borderId') || 0)];
+      if (bd) f.bd = bd;
+      const id = Number(xf.getAttribute('numFmtId') || 0);
+      const nf = fromExcelFormat(id, codes[id]);
+      if (nf) Object.assign(f, nf);
+      const al = kid(xf, 'alignment');
+      if (al) {
+        const h = al.getAttribute('horizontal'); if (['left', 'center', 'right'].includes(h)) f.ha = h; else if (h === 'centerContinuous') f.ha = 'center';
+        const v = al.getAttribute('vertical'); if (v === 'top') f.va = 'top'; else if (v === 'center') f.va = 'middle';
+        if (al.getAttribute('wrapText') === '1') f.wrap = true;
+        if (Number(al.getAttribute('indent'))) f.indent = Number(al.getAttribute('indent'));
+        const rot = Number(al.getAttribute('textRotation') || 0); if (rot && rot !== 255) f.rot = rot > 90 ? 90 - rot : rot;
+      }
+      xfFmt.push(Object.keys(f).length ? f : null);
+    }
+  }
+
+  const sheets = [];
+  let truncated = false;
+  for (const sh of wb.getElementsByTagNameNS(S, 'sheet')) {
+    const name = sh.getAttribute('name') || `Sheet${sheets.length + 1}`;
+    const target = rels[sh.getAttributeNS(RNS, 'id') || sh.getAttribute('r:id')] || '';
+    const doc = xml(get(`xl/${target.replace(/^\/?xl\//, '').replace(/^\//, '')}`));
+    const s = newSheet(name);
+    if (sh.getAttribute('state') === 'hidden' || sh.getAttribute('state') === 'veryHidden') s.hiddenSheet = true;
+    if (!doc) { sheets.push(s); continue; }
+    const shared = {};
+    for (const row of doc.getElementsByTagNameNS(S, 'row')) {
+      const r = Number(row.getAttribute('r')) - 1;
+      if (r >= MAX_IMPORT_ROWS) { truncated = true; break; }
+      if (row.getAttribute('customHeight') === '1' && row.getAttribute('ht')) s.rowH[r] = Math.round(Number(row.getAttribute('ht')) / 0.75);
+      if (row.getAttribute('hidden') === '1') s.hiddenRows.push(r);
+      let cIdx = -1;
+      for (const cell of kids(row, 'c')) {
+        const ref = cell.getAttribute('r');
+        const m = ref && /^([A-Z]+)(\d+)$/.exec(ref);
+        const c = m ? [...m[1]].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1 : cIdx + 1;
+        cIdx = c;
+        if (c >= MAX_IMPORT_COLS) { truncated = true; continue; }
+        const fmt = xfFmt[Number(cell.getAttribute('s') || 0)];
+        if (fmt) s.fmt[key(r, c)] = { ...fmt };
+        const t = cell.getAttribute('t');
+        const fEl = kid(cell, 'f');
+        const vEl = kid(cell, 'v');
+        let raw = '';
+        if (fEl) {
+          const si = fEl.getAttribute('si');
+          if (fEl.getAttribute('t') === 'shared' && si != null) {
+            if (fEl.textContent) shared[si] = { r, c, text: fEl.textContent };
+            const base = shared[si];
+            raw = base ? (base.r === r && base.c === c ? `=${base.text}` : shiftFormula(`=${base.text}`, r - base.r, c - base.c)) : '';
+          } else if (fEl.textContent) raw = `=${fEl.textContent}`;
+        }
+        if (!raw) {
+          if (t === 's') raw = strings[Number(vEl?.textContent)] ?? '';
+          else if (t === 'inlineStr') raw = [...cell.getElementsByTagNameNS(S, 't')].map((x) => x.textContent).join('');
+          else if (t === 'b') raw = vEl?.textContent === '1' ? 'TRUE' : 'FALSE';
+          else raw = vEl?.textContent ?? '';
+          if (t === 's' || t === 'inlineStr' || t === 'str') {
+            if (typeof literal(raw) !== 'string' && raw !== '') s.fmt[key(r, c)] = { ...(s.fmt[key(r, c)] || {}), nf: 'text' }; // keep "00123" as text
+          }
+        }
+        if (raw !== '') setRaw(s, r, c, raw);
+      }
+    }
+    for (const col of doc.getElementsByTagNameNS(S, 'col')) {
+      const min = Number(col.getAttribute('min')) - 1; const max = Math.min(Number(col.getAttribute('max')) - 1, MAX_IMPORT_COLS - 1);
+      const w = Number(col.getAttribute('width'));
+      for (let c = min; c <= max && c - min < 300; c++) {
+        if (col.getAttribute('customWidth') === '1' && w) s.colW[c] = Math.round(w * 7 + 5);
+        if (col.getAttribute('hidden') === '1') s.hiddenCols.push(c);
+      }
+    }
+    for (const mc of doc.getElementsByTagNameNS(S, 'mergeCell')) {
+      const [a, b] = (mc.getAttribute('ref') || '').split(':');
+      const p = /^([A-Z]+)(\d+)$/.exec(a || ''); const q = /^([A-Z]+)(\d+)$/.exec(b || '');
+      if (!p || !q) continue;
+      const ci = (x) => [...x].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+      s.merges.push({ r1: Number(p[2]) - 1, c1: ci(p[1]), r2: Number(q[2]) - 1, c2: ci(q[1]) });
+    }
+    const pane = doc.getElementsByTagNameNS(S, 'pane')[0];
+    if (pane && /frozen/.test(pane.getAttribute('state') || '')) s.freeze = { r: Number(pane.getAttribute('ySplit') || 0), c: Number(pane.getAttribute('xSplit') || 0) };
+    const view = doc.getElementsByTagNameNS(S, 'sheetView')[0];
+    if (view?.getAttribute('showGridLines') === '0') s.grid = false;
+    const af = doc.getElementsByTagNameNS(S, 'autoFilter')[0];
+    if (af) {
+      const [a, b] = (af.getAttribute('ref') || '').split(':');
+      const ci = (x) => [...x].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+      const p = /^([A-Z]+)(\d+)$/.exec(a || ''); const q = /^([A-Z]+)(\d+)$/.exec(b || a || '');
+      if (p && q) s.filter = { r1: Number(p[2]) - 1, c1: ci(p[1]), r2: Number(q[2]) - 1, c2: ci(q[1]), hide: {} };
+    }
+    sheets.push(s);
+  }
+  const activeTab = Number(wb.getElementsByTagNameNS(S, 'workbookView')[0]?.getAttribute('activeTab') || 0);
+  const book = normalizeBook({ sheets: sheets.filter((s) => !s.hiddenSheet).length ? sheets.filter((s) => !s.hiddenSheet) : sheets, active: activeTab });
+  if (truncated) book.truncated = true;
+  return book;
+}
+
+/* ---------------- Printing ---------------- */
+
+const escHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+/** Print (or save as PDF) the used range of a sheet. */
+export function printSheet(bookIn, si, title = 'Sheet') {
+  const book = normalizeBook(bookIn);
+  const s = book.sheets[si];
+  const engine = new Engine(book);
+  const u = usedRange(s);
+  const memo = new Map();
+  let html = '<table>';
+  for (let r = 0; r < u.rows; r++) {
+    if (s.hiddenRows.includes(r)) continue;
+    html += `<tr style="height:${s.rowH[r] || DEFAULT_ROW_H}px">`;
+    for (let c = 0; c < u.cols; c++) {
+      if (s.hiddenCols.includes(c)) continue;
+      const m = s.merges.find((g) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2);
+      if (m && (m.r1 !== r || m.c1 !== c)) continue;
+      const f = effFmt(s, r, c);
+      const cf = cfFor(s, engine, si, r, c, memo);
+      const d = display(engine.value(si, r, c), f);
+      const css = [
+        `width:${s.colW[c] || DEFAULT_COL_W}px`, `text-align:${f.ha || d.align}`, f.b && 'font-weight:bold', f.i && 'font-style:italic',
+        (f.u || f.s) && `text-decoration:${[f.u && 'underline', f.s && 'line-through'].filter(Boolean).join(' ')}`,
+        (cf?.color || f.color) && `color:${cf?.color || f.color}`, (cf?.fill || f.fill) && `background:${cf?.fill || f.fill}`,
+        f.size && `font-size:${f.size}pt`, f.font && `font-family:'${f.font}'`, f.wrap ? 'white-space:pre-wrap' : 'white-space:nowrap',
+        `vertical-align:${f.va === 'top' ? 'top' : f.va === 'middle' ? 'middle' : 'bottom'}`,
+        ...['t', 'r', 'b', 'l'].map((k) => f.bd?.[k] && `border-${{ t: 'top', r: 'right', b: 'bottom', l: 'left' }[k]}:${f.bd[k] === 'thick' ? 2 : 1}px ${f.bd[k] === 'double' ? 'double' : f.bd[k] === 'dashed' ? 'dashed' : f.bd[k] === 'dotted' ? 'dotted' : 'solid'} #000`),
+      ].filter(Boolean).join(';');
+      html += `<td${m ? ` rowspan="${m.r2 - m.r1 + 1}" colspan="${m.c2 - m.c1 + 1}"` : ''} style="${css}">${escHtml(d.prefix ? `${d.prefix} ${d.text}` : d.text)}</td>`;
+    }
+    html += '</tr>';
+  }
+  html += '</table>';
+  const frame = document.createElement('iframe');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+  document.body.appendChild(frame);
+  const d = frame.contentDocument;
+  d.open();
+  d.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escHtml(title)}</title><style>@page{margin:0.6in}body{margin:0;font:${DEFAULT_SIZE}pt '${DEFAULT_FONT}',Calibri,Arial,sans-serif;color:#000}table{border-collapse:collapse;table-layout:fixed}td{padding:1px 4px;overflow:hidden;${s.grid === false ? '' : 'outline:0.5px solid #d4d4d4;'}}</style></head><body>${html}</body></html>`);
+  d.close();
+  const done = () => setTimeout(() => frame.remove(), 1000);
+  frame.contentWindow.addEventListener('afterprint', done);
+  setTimeout(() => { frame.contentWindow.focus(); frame.contentWindow.print(); setTimeout(done, 60000); }, 150);
+}

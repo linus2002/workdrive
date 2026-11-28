@@ -259,7 +259,7 @@ async function versionDownload(item, v) {
   const [base, ext] = splitName(item.name);
   const name = `${base} (version ${v.no})${ext ? `.${ext}` : ''}`;
   let blob = null;
-  try { blob = await fileBlob({ ...item, id: versionKey(item.id, v.no), size: v.size, content: v.content, sheet: v.sheet, slides: v.slides, dataUrl: v.dataUrl, mime: v.mime }); } catch { blob = null; }
+  try { blob = await fileBlob({ ...item, id: versionKey(item.id, v.no), size: v.size, content: v.content, html: v.html, book: v.book, deck: v.deck, sheet: v.sheet, slides: v.slides, dataUrl: v.dataUrl, mime: v.mime }); } catch { blob = null; }
   if (blob) { saveBlob(blob, name); return true; }
   saveBlob(new Blob([`${item.name} — version ${v.no}\n\nThis sample version has no downloadable contents in the prototype.\n${v.content || ''}`], { type: 'text/plain' }), `${name}.txt`);
   return false;

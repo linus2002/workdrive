@@ -369,7 +369,7 @@ export function CreateDocDialog({ kind = 'docx', template, onClose }) {
     const d = parseDest(dest);
     const body = template?.content ?? (kind === 'docx' ? '' : null);
     const sheet = template?.sheet || (kind === 'xlsx' ? [['', '', '', ''], ['', '', '', ''], ['', '', '', '']] : null);
-    const slides = template?.slides || (kind === 'pptx' ? [{ title: 'Click to add title', body: 'Click to add text' }] : null);
+    const slides = template?.slides || (kind === 'pptx' ? [{ title: '', body: '' }] : null); // empty placeholders show their prompts
     const content = body;
     const size = (content?.length || 0) + JSON.stringify(sheet || slides || '').length + 4096;
     const created = api.createFile({ name: `${name.trim()}.${k.ext}`, ext: k.ext, parentId: d.parentId, space: d.space, content, sheet, slides, size });

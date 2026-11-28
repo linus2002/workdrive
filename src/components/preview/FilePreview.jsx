@@ -17,9 +17,13 @@ import { MarkedImage, MarkedPdf, MarkupToolbar, useMarkup, supportsMarkup, downl
 import { Filmstrip, Slideshow } from '../../viewing/Gallery';
 import { signWaitingForMe } from '../../signatures/signing';
 import { FindContext } from '../../viewing/PdfPages';
+const loadRich = () => import('../../editor/richText');
+const loadBook = () => import('../../sheet/workbook');
+const loadDeck = () => import('../../slides/deck');
 
 /** File types whose preview shows text that can be searched with the find bar. */
-const SEARCHABLE = ['text', 'document', 'spreadsheet', 'presentation', 'pdf', 'archive'];
+// Spreadsheets have their own find (Ctrl+F in the grid), since only the visible cells are drawn.
+const SEARCHABLE = ['text', 'document', 'pdf', 'archive']; // presentations also have their own find
 const FIND_SKIP = 'button, textarea, input, select, script, style, .code-ln, .paper-num, .pdf-page-no, [aria-hidden="true"], [data-find-skip]';
 const FIND_BLOCK = 'p, li, td, th, h1, h2, h3, h4, h5, h6, pre, blockquote, dt, dd, .code-line, div, tr';
 const hasHighlights = () => typeof CSS !== 'undefined' && !!CSS.highlights && typeof window.Highlight === 'function';
@@ -187,8 +191,8 @@ export default function FilePreview() {
   const [info, setInfo] = useState(() => window.innerWidth > 1100);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
-  const [sheet, setSheet] = useState([]);
-  const [slides, setSlides] = useState([]);
+  const [sheet, setSheet] = useState(null); // the workbook being edited
+  const [slides, setSlides] = useState(null); // the deck being edited
   const [dirty, setDirty] = useState(false);
   const [infoTab, setInfoTab] = useState('details');
   const m = useMarkup(item);
@@ -249,8 +253,11 @@ export default function FilePreview() {
   const editable = item && canEdit(accessOf(state, item)) && !item.trashed;
   const lockedOther = item && lockedByOther(state, item);
   const lockHolder = lockedOther ? state.users.find((u) => u.id === item.lock.by)?.name : null;
-  const isLegacyBinary = item && !!realUrl(item) && item.content == null && !item.sheet && !item.slides;
-  const supportsEdit = item && (cat === 'text' || (['document', 'spreadsheet', 'presentation'].includes(cat) && !isLegacyBinary));
+  const isLegacyBinary = item && !!realUrl(item) && item.content == null && !item.sheet && !item.book && !item.slides && !item.deck;
+  // Uploaded Word files open in the editor with their formatting; other uploaded Office files stay read-only.
+  const supportsEdit = item && (cat === 'text' || (['document', 'spreadsheet', 'presentation'].includes(cat) && (!isLegacyBinary || (cat === 'document' && item.ext === 'docx') || (cat === 'spreadsheet' && ['xlsx', 'csv'].includes(item.ext)) || (cat === 'presentation' && item.ext === 'pptx'))));
+  // Documents and spreadsheets open in full editors with their own ribbon, status bar and keyboard handling.
+  const docEditing = editing && ['document', 'spreadsheet', 'presentation'].includes(cat);
 
   const unsaved = dirty || m.dirty;
   const unsavedRef = useRef(unsaved);
@@ -324,7 +331,12 @@ export default function FilePreview() {
       if (ui.dialog || ui.menu) return;
       const typing = typingIn(document.activeElement);
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f' && canFind) { e.preventDefault(); openFind(); return; }
-      if (e.key === 'Escape' && !typing) { e.preventDefault(); if (keysOpen) setKeysOpen(false); else if (findOpen) closeFind(); else if (m.active) cancelMarkup(); else close(); return; }
+      if (e.key === 'Escape' && !typing) {
+        e.preventDefault();
+        if (keysOpen) setKeysOpen(false); else if (findOpen) closeFind(); else if (m.active) cancelMarkup();
+        else if (!(editing && cat === 'document')) close(); // like Word, Esc never closes a document being edited
+        return;
+      }
       if (typing) {
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
         return;
@@ -332,6 +344,7 @@ export default function FilePreview() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { if (editing) { e.preventDefault(); save(); } return; }
       if (e.altKey || e.metaKey || e.ctrlKey) return; // Alt+← is browser Back, Ctrl/Cmd+± is browser zoom
       if (e.key === '?') { e.preventDefault(); setKeysOpen((o) => !o); return; }
+      if (editing) return; // while editing, arrows and +/− belong to the editor (its ribbon buttons included)
       // ← → go to the previous/next file, except where they already mean something: seeking a video or audio
       // track, a slider, or scrolling a wide spreadsheet / code view sideways.
       if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && ownsArrowKeys(document.activeElement, overlayRef.current)) return;
@@ -366,28 +379,60 @@ export default function FilePreview() {
   if (!preview || !item || gone) return null;
 
   const startEdit = async () => {
-    if (cat === 'spreadsheet' && isUploadedCsv(item)) {
-      // Edit the uploaded file's own rows, not sample data.
-      const blob = await fileBlob(item).catch(() => null);
-      if (!blob) { ui.toast("This file's contents aren't available in this browser", { type: 'error' }); return; }
-      setSheet(parseCsv(await blob.text()));
-    } else if (cat === 'spreadsheet') setSheet(sampleSheet(item).map((r) => [...r]));
-    else if (cat === 'presentation') setSlides(sampleSlides(item).map((s) => ({ ...s })));
+    if (cat === 'spreadsheet') {
+      const wb = await loadBook();
+      if (item.book) setSheet(item.book);
+      else if (isUploadedCsv(item) || (isLegacyBinary && item.ext === 'xlsx')) {
+        // Edit the uploaded file's own cells, not sample data.
+        const blob = await fileBlob(item).catch(() => null);
+        if (!blob) { ui.toast("This file's contents aren't available in this browser", { type: 'error' }); return; }
+        if (item.ext === 'xlsx') {
+          try {
+            const b = await wb.xlsxToBook(blob);
+            if (b.truncated) ui.toast('This workbook is very large; only the first 20,000 rows and 300 columns of each sheet are opened.', { type: 'warning', duration: 7000 });
+            setSheet(b);
+          } catch (e) { ui.toast(e?.message || 'This Excel file can’t be opened for editing', { type: 'error' }); return; }
+        } else setSheet(wb.bookOf({ sheet: parseCsv(await blob.text()) }));
+      } else setSheet(wb.bookOf(item, sampleSheet(item)));
+      if (window.innerWidth < 1700) setInfo(false);
+    } else if (cat === 'presentation') {
+      const dm = await loadDeck();
+      if (item.deck) setSlides(item.deck);
+      else if (isLegacyBinary) {
+        const blob = await fileBlob(item).catch(() => null);
+        if (!blob) { ui.toast("This file's contents aren't available in this browser", { type: 'error' }); return; }
+        try { setSlides(await dm.pptxToDeck(blob)); } catch (e) { ui.toast(e?.message || 'This PowerPoint file can’t be opened for editing', { type: 'error' }); return; }
+      } else setSlides(dm.deckFromSlides(sampleSlides(item)));
+      if (window.innerWidth < 1700) setInfo(false);
+    }
     else if (cat === 'text' && item.content == null && (realUrl(item) || item.mime)) {
       // Text kept only as bytes (large uploads): edit the real text, never an empty draft that would overwrite it.
       const blob = await fileBlob(item).catch(() => null);
       if (!blob) { ui.toast("This file's contents aren't available in this browser", { type: 'error' }); return; }
       if (blob.size > TEXT_PREVIEW_MAX) { ui.toast('This file is too large to edit here. Download it to edit it.', { type: 'warning' }); return; }
       setDraft(await blob.text());
-    } else setDraft(item.content ?? (cat === 'document' ? sampleText(item) : ''));
+    } else if (cat === 'document') {
+      const rich = await loadRich();
+      if (item.html) setDraft(item.html);
+      else if (isLegacyBinary) {
+        const blob = await fileBlob(item).catch(() => null);
+        if (!blob) { ui.toast("This file's contents aren't available in this browser", { type: 'error' }); return; }
+        try { setDraft(await rich.docxToHtml(blob)); } catch (e) { ui.toast(e?.message || 'This Word file can’t be opened for editing', { type: 'error' }); return; }
+      } else setDraft(rich.docHtmlOf(item, sampleText(item)));
+      if (window.innerWidth < 1700) setInfo(false); // the page and ribbon need the room
+    } else setDraft(item.content ?? '');
     setEditing(true);
     setDirty(false);
   };
-  function save() {
+  async function save() {
     if (!editing) return;
     if (!dirty) { ui.toast('No changes to save', { type: 'info' }); return; }
-    const patch = cat === 'spreadsheet' ? { sheet, size: JSON.stringify(sheet).length + 4096 }
-      : cat === 'presentation' ? { slides, size: JSON.stringify(slides).length + 8192 }
+    const rich = cat === 'document' ? await loadRich() : null;
+    const wb = cat === 'spreadsheet' ? await loadBook() : null;
+    const dm = cat === 'presentation' ? await loadDeck() : null;
+    const patch = cat === 'spreadsheet' ? (() => { const book = wb.cloneBook(sheet); delete book.truncated; return { book, sheet: wb.valuesOf(book, 0), size: JSON.stringify(book).length + 4096 }; })()
+      : cat === 'presentation' ? (() => { const deck = dm.normalizeDeck(dm.cloneDeck(slides)); return { deck, slides: dm.deckToSlides(deck), size: JSON.stringify(deck).length + 8192 }; })()
+      : cat === 'document' ? (() => { const html = rich.sanitizeDoc(draft); return { html, content: rich.htmlToText(html), size: new Blob([html]).size }; })()
       : { content: draft, size: new Blob([draft]).size };
     if (!api.saveVersion(item.id, patch)) {
       ui.toast(`${lockHolder || 'Someone else'} locked this file. Copy your changes before closing.`, { type: 'error', duration: 6000 });
@@ -458,9 +503,9 @@ export default function FilePreview() {
       case 'pdf': return pdfCanvas ? <MarkedPdf item={item} zoom={zoom} m={m} show={showMarkup} /> : <PdfViewer item={item} zoom={zoom} onDownload={() => actions.download([item])} />;
       case 'audio': return <AudioViewer item={item} />;
       case 'text': return <TextViewer item={item} editing={editing} draft={draft} setDraft={wrap(setDraft)} />;
-      case 'document': return <DocViewer item={item} editing={editing} draft={draft} setDraft={wrap(setDraft)} zoom={zoom} />;
-      case 'spreadsheet': return <SheetViewer item={item} editing={editing} sheet={sheet} setSheet={wrap(setSheet)} />;
-      case 'presentation': return <SlidesViewer item={item} editing={editing} slides={slides} setSlides={wrap(setSlides)} />;
+      case 'document': return <DocViewer item={item} editing={editing} draft={draft} setDraft={wrap(setDraft)} zoom={zoom} onSave={save} toast={ui.toast} />;
+      case 'spreadsheet': return <SheetViewer item={item} editing={editing} sheet={sheet} setSheet={wrap(setSheet)} onSave={save} toast={ui.toast} />;
+      case 'presentation': return <SlidesViewer item={item} editing={editing} slides={slides} setSlides={wrap(setSlides)} onSave={save} toast={ui.toast} />;
       case 'video': return <VideoViewer item={item} onDownload={() => actions.download([item])} />;
       case 'archive': return <ArchiveViewer item={item} onExtract={!item.trashed && item.ext === 'zip' ? () => { closePreview(); actions.extractZip(item); } : undefined} />;
       default: return <NoPreview item={item} onDownload={() => actions.download([item])} />;
@@ -565,16 +610,16 @@ export default function FilePreview() {
         </div>
       )}
       <div className="preview-body">
-        <div className={`preview-stage ${showStrip ? 'with-strip' : ''}`} ref={stageRef}>
+        <div className={`preview-stage ${showStrip ? 'with-strip' : ''} ${docEditing ? 'editing-doc' : ''}`} ref={stageRef}>
           <FindContext.Provider value={findCtx}>{viewer()}</FindContext.Provider>
           {findOpen && canFind && (
             <FindBar value={findText} onChange={setFindText} result={findResult} index={findIdx} unavailable={findEngine === 'none'} inputRef={findInput}
               onNext={() => stepFind(1)} onPrev={() => stepFind(-1)} onClose={() => { closeFind(); stageRef.current?.closest('.preview-overlay')?.focus?.(); }} />
           )}
           {showStrip && <Filmstrip ids={imageSiblings} current={item.id} onPick={pickImage} />}
-          {siblings.length > 1 && idx > 0 && !m.active && <button className="stage-arrow left" onClick={() => go(-1)} aria-label="Previous file"><ChevronLeft size={26} /></button>}
-          {siblings.length > 1 && idx < siblings.length - 1 && !m.active && <button className="stage-arrow right" onClick={() => go(1)} aria-label="Next file"><ChevronRight size={26} /></button>}
-          {editing && <div className="edit-hint"><Check size={13} /> Editing · Ctrl+S to save</div>}
+          {siblings.length > 1 && idx > 0 && !m.active && !docEditing && <button className="stage-arrow left" onClick={() => go(-1)} aria-label="Previous file"><ChevronLeft size={26} /></button>}
+          {siblings.length > 1 && idx < siblings.length - 1 && !m.active && !docEditing && <button className="stage-arrow right" onClick={() => go(1)} aria-label="Next file"><ChevronRight size={26} /></button>}
+          {editing && !docEditing && <div className="edit-hint"><Check size={13} /> Editing · Ctrl+S to save</div>}
         </div>
         {info && !m.active && (
           <aside className="preview-info slide-in">

@@ -8,6 +8,9 @@ import './styles/signatures.css';
 import './styles/app-extra.css';
 import './styles/viewer.css';
 import './styles/quality.css';
+import './styles/editor.css';
+import './styles/sheet.css';
+import './styles/slides.css';
 import PwaChrome from './pwa/PwaChrome';
 import { registerServiceWorker } from './pwa/register';
 
