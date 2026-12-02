@@ -358,4 +358,7 @@ export default {
   "Dismiss": "Descartar",
   "Install WorkDrive as an app": "Instalar WorkDrive como app",
   "Don’t show the install prompt again": "No volver a mostrar la sugerencia de instalación",
+  "Your access to \"{name}\" has expired. Ask a team admin to extend it.": "Tu acceso a \"{name}\" ha caducado. Pide a un administrador del equipo que lo amplíe.",
+  "You're not a member of \"{name}\". Ask a team admin to add you.": "No eres miembro de \"{name}\". Pide a un administrador del equipo que te añada.",
+  "Ask the owner to share this folder with you.": "Pide al propietario que comparta esta carpeta contigo.",
 };

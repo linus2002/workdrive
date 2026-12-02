@@ -42,7 +42,7 @@ function PurgeCell({ item, state }) {
 
 function OwnerCell({ userId, state }) {
   const u = state.users.find((x) => x.id === userId);
-  return <span className="cell-owner"><Avatar user={u} size={28} /><span className="truncate">{u ? (u.id === state.meId ? t('Me') : u.name) : t('Unknown')}</span></span>;
+  return <span className="cell-owner"><Avatar user={u} size={24} /><span className="truncate">{u ? (u.id === state.meId ? t('Me') : u.name) : t('Unknown')}</span></span>;
 }
 
 /** Column registry. Each column: label, sort (value getter), render, width */

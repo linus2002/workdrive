@@ -1,0 +1,150 @@
+/* ---------- App launcher (9 dots in the top bar) ---------- */
+.launcher-dots circle { fill: var(--primary); }
+.launcher-btn[aria-expanded="true"] { background: var(--primary-soft); }
+.launcher-pop { right: 0; left: auto; width: 276px; padding: 8px; box-shadow: var(--shadow-md); }
+.launcher-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; }
+.launcher-app { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 4px 9px; border-radius: var(--radius-lg); color: var(--text); text-decoration: none; text-align: center; }
+.launcher-app:hover { background: var(--bg-sub); }
+.launcher-app:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.launcher-app.active { background: var(--primary-soft); }
+.launcher-icon { width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; color: var(--primary); }
+.launcher-icon img { border-radius: 6px; object-fit: contain; }
+.launcher-label { font-size: 11.5px; line-height: 1.25; }
+
+/* ---------- Editor home pages (/docs, /sheets, /slides) ---------- */
+.eh-page { background: var(--bg); }
+/* .page is a scrolling flex column: keep sections at full height (the clipped band would otherwise shrink to fit). */
+.eh-page > * { flex-shrink: 0; }
+.eh-inner { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+.eh-appbar { display: flex; align-items: center; gap: 10px; padding: 14px 24px 10px; max-width: 1180px; width: 100%; margin: 0 auto; }
+.eh-title { font-size: 21px; font-weight: 500; margin: 0; }
+
+.eh-start { position: relative; background: var(--bg); border-bottom: 1px solid var(--border); padding: 4px 0 14px; }
+.eh-start > .eh-inner { position: relative; z-index: 1; }
+
+/* ---- Workspace banner: headline left, our logo + the three editors' icons tumbling in on the right ---- */
+.eh-banner {
+  position: relative; overflow: hidden; display: block;
+  margin: 4px 0 10px; padding: 0; border-radius: 16px;
+  /* Black, lit by soft blue / yellow / red / green glows (the editors' colours). */
+  background:
+    radial-gradient(120% 140% at 0% 100%, rgba(26, 115, 232, 0.55), rgba(26, 115, 232, 0) 45%),
+    radial-gradient(70% 120% at 38% 0%, rgba(251, 188, 4, 0.38), rgba(251, 188, 4, 0) 55%),
+    radial-gradient(70% 130% at 72% 100%, rgba(234, 67, 53, 0.42), rgba(234, 67, 53, 0) 55%),
+    radial-gradient(60% 120% at 100% 10%, rgba(52, 168, 83, 0.45), rgba(52, 168, 83, 0) 55%),
+    #07080b;
+  border: 1px solid rgba(255, 255, 255, 0.06); box-shadow: none;
+}
+/* Carousel: a track of full-width slides moved sideways; the background stays put on .eh-banner. */
+.eh-banner-track { display: flex; transition: transform 0.5s cubic-bezier(0.22, 0.61, 0.36, 1); }
+.eh-banner-slide { flex: 0 0 100%; min-width: 0; display: flex; align-items: center; justify-content: space-between; min-height: 100px; padding: 12px 24px 18px; }
+@media (prefers-reduced-motion: reduce) { .eh-banner-track { transition: none; } }
+.eh-banner-controls { position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; z-index: 2; }
+.eh-banner-dot { width: 6px; height: 6px; padding: 0; border: 0; border-radius: 999px; background: rgba(255, 255, 255, 0.4); cursor: pointer; transition: width 0.2s, background 0.2s; }
+.eh-banner-dot:hover { background: rgba(255, 255, 255, 0.75); }
+.eh-banner-dot.on { width: 18px; background: #fff; }
+/* Bigger hit area than the visible dot */
+.eh-banner-dot { position: relative; }
+.eh-banner-dot::after { content: ''; position: absolute; inset: -7px -3px; }
+.eh-banner-dot:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+/* One-app slides: the app's icon large and tilted, a smaller copy behind. */
+.eh-banner-art.single .eh-art-main { right: 40px; top: 10px; transform: rotate(-10deg); }
+.eh-banner-art.single .eh-art-echo { right: 118px; top: 34px; transform: rotate(14deg); opacity: 0.55; filter: blur(0.5px) drop-shadow(0 6px 12px rgba(0, 0, 0, 0.3)); }
+.eh-banner-art.single img { object-fit: contain; }
+
+.eh-banner-text { position: relative; z-index: 1; display: flex; align-items: center; gap: 14px; min-width: 0; }
+.eh-banner-badge { flex: none; width: 28px; height: 28px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.12); color: #fff; border: 1px solid rgba(255, 255, 255, 0.18); }
+.eh-banner-title { margin: 0; font-size: 19px; line-height: 1.25; font-weight: 600; letter-spacing: -0.01em; color: #fff; }
+.eh-banner-accent { background: linear-gradient(90deg, #6aa8ff, #ffd04d 45%, #ff7a6b 70%, #5fd38a); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.eh-banner-art { position: relative; width: 230px; height: 92px; flex: none; margin: -12px -8px -12px 0; }
+.eh-art { position: absolute; display: block; filter: drop-shadow(0 6px 12px rgba(16, 24, 40, 0.16)); }
+.eh-art .file-glyph, .eh-art img { display: block; }
+.eh-art-drive { width: 70px; height: 70px; object-fit: contain; right: 14px; top: 14px; transform: rotate(10deg); }
+.eh-art-doc { right: 86px; top: -4px; transform: rotate(-14deg); }
+.eh-art-sheet { right: 146px; top: 38px; transform: rotate(12deg); }
+.eh-art-slide { right: 74px; top: 52px; transform: rotate(-6deg); }
+/* soft glow behind the art */
+.eh-banner-art::before { content: ''; position: absolute; right: 24px; top: 6px; width: 170px; height: 84px; border-radius: 50%; background: radial-gradient(closest-side, rgba(22, 134, 217, 0.16), rgba(22, 134, 217, 0)); }
+
+/* ---- Templates: one line that slides sideways ---- */
+.eh-slider { position: relative; }
+.eh-start .eh-tpl-row {
+  display: flex; flex-wrap: nowrap; gap: 16px; margin-top: 6px; padding: 4px 2px 10px;
+  overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scroll-padding-inline: 2px; scrollbar-width: none;
+}
+.eh-start .eh-tpl-row::-webkit-scrollbar { display: none; }
+.eh-start .eh-tpl { flex: 0 0 160px; scroll-snap-align: start; }
+.eh-tpl-cap { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.eh-slide-btn {
+  position: absolute; top: calc(50% - 30px); z-index: 2; width: 38px; height: 38px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--bg); color: var(--text); border: 1px solid var(--border); box-shadow: var(--shadow-md); cursor: pointer;
+}
+.eh-slide-btn:hover { border-color: var(--primary); color: var(--primary); }
+.eh-slide-btn.prev { left: -12px; }
+.eh-slide-btn.next { right: -12px; }
+
+:root[data-theme='dark'] .eh-banner { border-color: rgba(255, 255, 255, 0.1); }
+.eh-start-head, .eh-recent-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
+.eh-start-head h2, .eh-recent-head h2 { font-size: 16px; font-weight: 500; margin: 0; }
+.eh-start-tools, .eh-recent-tools { display: flex; align-items: center; gap: 6px; }
+.eh-gallery-btn { gap: 6px; }
+
+.eh-tpl-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 18px; margin-top: 8px; }
+.eh-tpl { display: flex; flex-direction: column; align-items: stretch; text-align: left; gap: 0; padding: 0; background: none; border: 0; cursor: pointer; color: var(--text); min-width: 0; }
+.eh-tpl .eh-thumb { border: 1px solid var(--border); transition: border-color 0.12s, box-shadow 0.12s; margin-bottom: 8px; }
+.eh-tpl:hover .eh-thumb { border-color: var(--primary); }
+.eh-tpl:focus-visible { outline: none; }
+.eh-tpl:focus-visible .eh-thumb { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.eh-tpl-name { font-size: 14px; font-weight: 500; }
+.eh-tpl-desc { font-size: 12.5px; color: var(--text-2); }
+
+/* Thumbnails: same container-relative first-page renderer as the file grid cards. */
+.eh-thumb { position: relative; aspect-ratio: 3 / 4; background: #fff; border-radius: 6px; overflow: hidden; container-type: inline-size; }
+.eh-blank { display: flex; align-items: center; justify-content: center; color: var(--primary); }
+
+.eh-recent { padding: 18px 0 40px; }
+.eh-owner .select { height: 34px; }
+.eh-group { margin-top: 10px; }
+.eh-group-h { font-size: 13px; font-weight: 500; color: var(--text-2); margin: 16px 0 8px; }
+.eh-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 18px; }
+.eh-card { border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; background: var(--bg); display: flex; flex-direction: column; transition: border-color 0.12s, box-shadow 0.12s; min-width: 0; }
+.eh-card:hover, .eh-card:focus-within { border-color: var(--primary); box-shadow: var(--shadow-md); }
+.eh-card-open { display: block; padding: 0; border: 0; background: var(--bg-sub); cursor: pointer; border-bottom: 1px solid var(--border); }
+.eh-card-open .eh-thumb { aspect-ratio: 16 / 11; border-radius: 0; }
+.eh-card-open:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.eh-card-foot { padding: 10px 8px 8px 12px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.eh-card-name { font-size: 13.5px; font-weight: 500; text-align: left; background: none; border: 0; padding: 0; color: var(--text); cursor: pointer; }
+.eh-card-meta { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); min-width: 0; }
+.eh-card-meta > .truncate { flex: 1; min-width: 0; }
+
+.eh-list { margin-top: 6px; }
+.eh-list-row { display: grid; grid-template-columns: minmax(0, 1fr) 200px 150px 40px; align-items: center; gap: 12px; padding: 8px 6px; border-bottom: 1px solid var(--border); font-size: 13.5px; }
+.eh-list-row:not(.eh-list-head):hover { background: var(--bg-sub); }
+.eh-list-head { font-size: 12.5px; color: var(--text-2); font-weight: 500; }
+.eh-list .eh-group-h { padding: 0 6px; }
+.eh-list-name { display: flex; align-items: center; gap: 10px; }
+.eh-list-name > button { background: none; border: 0; padding: 0; color: var(--text); font-weight: 500; text-align: left; cursor: pointer; min-width: 0; }
+.eh-list-name > button:hover { text-decoration: underline; }
+
+@media (max-width: 760px) {
+  .eh-inner, .eh-appbar { padding-left: 16px; padding-right: 16px; }
+  .eh-start .eh-tpl { flex-basis: 128px; }
+  .eh-start .eh-tpl-row { gap: 12px; }
+  .eh-slide-btn { display: none; } /* swipe on phones */
+  .eh-banner-slide { min-height: 0; padding: 12px 14px 20px; }  .eh-banner-art.single { width: 90px; }
+  .eh-banner-art.single .eh-art-main { right: 8px; top: 8px; }
+  .eh-banner-art.single .eh-art-main .file-glyph, .eh-banner-art.single .eh-art-main img { width: 52px; height: 52px; }
+  .eh-banner-art.single .eh-art-echo { display: none; }
+  .eh-banner-text { gap: 10px; }
+  .eh-banner-title { font-size: 16px; }
+  .eh-banner-art { width: 96px; height: 76px; margin: -12px -8px -12px 0; }
+  .eh-art-drive { width: 50px; height: 50px; right: 4px; top: 16px; }
+  .eh-art-doc { right: 44px; top: 2px; }
+  .eh-art-doc .file-glyph { width: 40px; height: 40px; }
+  .eh-art-sheet, .eh-art-slide { display: none; }
+  .eh-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .eh-list-row { grid-template-columns: minmax(0, 1fr) 96px 36px; }
+  .eh-list-row > .hide-sm { display: none; }
+  .launcher-pop { width: min(276px, calc(100vw - 24px)); }
+}

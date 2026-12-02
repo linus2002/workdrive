@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Menu as MenuIcon, Plus, Upload, Bell, HelpCircle, FolderPlus, FileUp, FolderUp, FileText, Sheet, Presentation,
   LayoutTemplate, ChevronDown, User, SlidersHorizontal, HardDrive, Building2, LogOut, CheckCheck, Share2,
@@ -10,7 +10,7 @@ import { useUI } from '../../store/UIContext';
 import { useUploads } from '../../store/UploadContext';
 import { myUsage } from '../../store/selectors';
 import { formatDate, formatDateTime, formatSize } from '../../utils/format';
-import { Avatar, MenuList, usePopover, ProgressBar, EmptyState } from '../common';
+import { Avatar, MenuList, usePopover, ProgressBar, EmptyState, FileGlyph } from '../common';
 import SearchBar from './SearchBar';
 import { useT } from '../../i18n';
 
@@ -80,6 +80,16 @@ function NotificationsPanel() {
     return () => clearInterval(id);
   }, [pop.open]);
 
+  // The panel stays mounted after closing until it has slid back out to the right.
+  const [mounted, setMounted] = useState(false);
+  if (pop.open && !mounted) setMounted(true);
+  const leaving = mounted && !pop.open;
+  useEffect(() => {
+    if (!leaving) return undefined;
+    const id = setTimeout(() => setMounted(false), 230);
+    return () => clearTimeout(id);
+  }, [leaving]);
+
   // Ring the bell when the unread count goes up.
   const [ring, setRing] = useState(false);
   const prevUnread = useRef(unread);
@@ -118,8 +128,8 @@ function NotificationsPanel() {
         <Bell size={19} strokeWidth={1.8} />
         {unread > 0 && <span className={`dot-badge ${unread > 9 ? 'wide' : ''}`} aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
       </button>
-      {pop.open && (
-        <div className="popover pop-in notif-pop" role="dialog" aria-label={t('Notifications')} tabIndex={-1}>
+      {mounted && (
+        <div className={`popover notif-pop${pop.open ? '' : ' leaving'}`} role="dialog" aria-label={t('Notifications')} tabIndex={-1} aria-hidden={pop.open ? undefined : true}>
           <div className="pop-head">
             <strong>{t('Notifications')}</strong>
             <div className="pop-head-actions">
@@ -145,7 +155,7 @@ function NotificationsPanel() {
                   return (
                     <div key={n.id} className={`notif ${n.read ? '' : 'unread'}`}>
                       <button className="notif-main" onClick={() => { api.markNotification(n.id); pop.setOpen(false); if (n.link) navigate(n.link); }}>
-                        {actor ? <Avatar user={actor} size={32} /> : <span className="notif-sys"><Icon size={16} /></span>}
+                        {actor ? <Avatar user={actor} size={28} /> : <span className="notif-sys"><Icon size={14} /></span>}
                         <span className="notif-body">
                           <span>{actor && <strong>{actor.name} </strong>}{n.text}</span>
                           <span className="notif-meta"><Icon size={12} /> <time dateTime={new Date(n.at).toISOString()} title={formatDateTime(n.at)}>{formatDate(n.at)}</time></span>
@@ -242,6 +252,57 @@ function UserProfileMenu() {
   );
 }
 
+/** The 3×3 dots of the app launcher, in the brand blue. */
+function LauncherDots() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" className="launcher-dots">
+      {[3, 10, 17].flatMap((y) => [3, 10, 17].map((x) => <circle key={`${x}-${y}`} cx={x} cy={y} r="2.2" />))}
+    </svg>
+  );
+}
+
+/** Apps: back to the drive, the three editors' home pages, templates and signatures. */
+const APPS = [
+  { to: '/folders', label: 'WorkDrive', logo: true, match: (p) => /^\/(folders|team-folders|my-files|shared|recent|favorites|trash)/.test(p) },
+  { to: '/docs', label: 'Documents', ext: 'docx' },
+  { to: '/sheets', label: 'Spreadsheets', ext: 'xlsx' },
+  { to: '/slides', label: 'Presentations', ext: 'pptx' },
+  { to: '/templates', label: 'Templates', icon: LayoutTemplate },
+  { to: '/signatures', label: 'Signatures', icon: PenTool },
+];
+
+function AppLauncher() {
+  const t = useT();
+  const pop = usePopover();
+  const location = useLocation();
+  return (
+    <div className="popover-anchor" ref={pop.ref}>
+      <button className="icon-btn topbar-icon launcher-btn" onClick={pop.toggle} aria-haspopup="dialog" aria-expanded={pop.open} data-tip={t('Apps')} aria-label={t('Apps')}>
+        <LauncherDots />
+      </button>
+      {pop.open && (
+        <div className="popover pop-in launcher-pop" role="dialog" aria-label={t('Apps')}>
+          <nav className="launcher-grid" aria-label={t('Apps')}>
+            {APPS.map((a) => {
+              const here = a.match ? a.match(location.pathname) : location.pathname === a.to || location.pathname.startsWith(`${a.to}/`);
+              return (
+                <Link key={a.to} to={a.to} className={`launcher-app ${here ? 'active' : ''}`} aria-current={here ? 'page' : undefined} onClick={() => pop.setOpen(false)}>
+                  <span className="launcher-icon">
+                    {a.logo ? <img src="/logo.png" alt="" width={32} height={32} />
+                      : a.ext ? <FileGlyph ext={a.ext} size={32} />
+                        : <a.icon size={22} strokeWidth={1.8} />}
+                  </span>
+                  <span className="launcher-label">{t(a.label)}</span>
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Topbar() {
   const { setMobileNav, openDialog, mobileNav } = useUI();
   const t = useT();
@@ -257,6 +318,7 @@ export default function Topbar() {
         <span className="topbar-divider" />
         <NotificationsPanel />
         <button className="icon-btn topbar-icon hide-sm" onClick={() => openDialog('help')} data-tip={t('Help')} aria-label={t('Help')}><HelpCircle size={19} strokeWidth={1.8} /></button>
+        <AppLauncher />
         <UserProfileMenu />
       </div>
     </header>

@@ -205,12 +205,16 @@ export function AudioViewer({ item }) {
  * with their formatting (headings, lists, tables, pictures); if that fails, their plain text is shown.
  */
 export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast }) {
+  const { state, api } = useDrive();
+  // Mailings → Finish & Merge and Labels make a new document in the same folder.
+  const onCreateDoc = (base, html, text) => api.createFile({ name: `${base}.docx`, ext: 'docx', parentId: item.parentId ?? null, space: item.space || 'my', html, content: text, size: new Blob([html]).size }).name;
+  const author = state.users?.find((u) => u.id === state.meId)?.name || 'You'; // Insert → Comment, Quick Parts, Signature Line
   const uploadedBinary = !!realUrl(item) && item.content == null && !item.html;
   const docx = useOfficeContent(item, uploadedBinary && item.ext === 'docx' && !editing, async (b) => {
     try { return { html: await (await loadRich()).docxToHtml(b) }; } catch { /* fall back to the plain text */ }
     return { text: (await (await loadExtract()).docxParagraphs(b, 5000)).map((p) => p.text).join('\n\n') };
   });
-  if (editing) return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={draft} onChange={setDraft} name={item.name} onSave={onSave} toast={toast} /></Suspense>;
+  if (editing) return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={draft} onChange={setDraft} name={item.name} onSave={onSave} toast={toast} author={author} onCreateDoc={onCreateDoc} /></Suspense>;
   if (uploadedBinary && item.ext === 'docx') {
     if (docx === undefined) return <Loading />;
     if (docx?.html) return <Suspense fallback={<Loading />}><RichDocView html={docx.html} zoom={zoom} /></Suspense>;
@@ -257,6 +261,8 @@ export const isUploadedCsv = (item) => item.ext === 'csv' && !item.sheet && (!!r
  * their own rows.
  */
 export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast }) {
+  const { state } = useDrive();
+  const author = state.users?.find((u) => u.id === state.meId)?.name || 'You'; // Review → comments and Show Changes
   const uploadedBinary = !!realUrl(item) && !item.sheet && !item.book;
   const csv = isUploadedCsv(item);
   const csvRows = useCsvRows(item, csv && !editing);
@@ -266,7 +272,7 @@ export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast }) {
     return { book: { sheets: [{ name: 'Sheet1', data: await (await loadExtract()).xlsxGrid(b, 5000, 200) }] }, simplified: true };
   });
   const version = `${item.id}@${item.version || 1}`;
-  if (editing) return <Suspense fallback={<Loading />}><SheetEditor key={item.id} book={sheet} onChange={setSheet} name={item.name} onSave={onSave} toast={toast} /></Suspense>;
+  if (editing) return <Suspense fallback={<Loading />}><SheetEditor key={item.id} book={sheet} onChange={setSheet} name={item.name} onSave={onSave} toast={toast} author={author} /></Suspense>;
   if (xlsx && xlsxBook === undefined) return <Loading />;
   if (uploadedBinary && !csv && !(xlsx && xlsxBook?.book?.sheets?.[0]?.data?.length)) return <NoPreview item={item} text="This spreadsheet can’t be shown here. Download it to open it in Excel or another spreadsheet app." />;
   if (csv && csvRows === undefined) return <Loading />;
@@ -276,7 +282,7 @@ export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast }) {
     <Suspense fallback={<Loading />}>
       <div className="sheet-view-wrap">
         {xlsxBook?.simplified && <SimplifiedNote what="first sheet’s values" />}
-        <SheetEditor key={version} book={book} name={item.name} readOnly toast={toast} />
+        <SheetEditor key={version} book={book} name={item.name} readOnly toast={toast} author={author} />
       </div>
     </Suspense>
   );
@@ -288,6 +294,8 @@ export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast }) {
  * (falling back to their plain text).
  */
 export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast }) {
+  const { state } = useDrive();
+  const author = state.users?.find((u) => u.id === state.meId)?.name || 'You'; // Review → comments
   const uploadedBinary = !!realUrl(item) && !item.slides && !item.deck;
   const pptx = uploadedBinary && item.ext === 'pptx' && !editing;
   const pptxDeck = useOfficeContent(item, pptx, async (b) => {
@@ -302,7 +310,7 @@ export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast }
     if (!editing && !item.deck && !uploadedBinary) loadDeck().then((m) => { if (alive) setFallback({ id: `${item.id}@${item.version || 1}`, deck: m.deckFromSlides(sampleSlides(item)) }); });
     return () => { alive = false; };
   }, [item.id, item.version, item.deck, editing, uploadedBinary]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (editing) return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={slides} onChange={setSlides} name={item.name} onSave={onSave} toast={toast} /></Suspense>;
+  if (editing) return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={slides} onChange={setSlides} name={item.name} onSave={onSave} toast={toast} author={author} /></Suspense>;
   if (pptx && pptxDeck === undefined) return <Loading />;
   if (uploadedBinary && !(pptx && pptxDeck?.deck)) return <NoPreview item={item} text="This presentation can’t be shown here. Download it to open it in PowerPoint or another presentation app." />;
   const deck = item.deck || pptxDeck?.deck || (fallback?.id === `${item.id}@${item.version || 1}` ? fallback.deck : null);

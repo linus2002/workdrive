@@ -85,7 +85,7 @@ export const FileRow = memo(function FileRow({
     >
       <div className="cell cell-check" role="gridcell"><Checkbox checked={selected} onChange={() => toggleSelect(item)} label={`Select ${item.name}`} /></div>
       <div className="cell cell-name" role="gridcell">
-        <FileIcon item={item} size={30} thumbs teamColor={teamColor} />
+        <FileIcon item={item} size={24} thumbs teamColor={teamColor} />
         <div className="name-wrap min0">
           <button className="name-text truncate" onClick={(e) => { e.stopPropagation(); onOpen(item); }} title={item.name} tabIndex={-1}>
             <Highlight text={item.name} query={query} />

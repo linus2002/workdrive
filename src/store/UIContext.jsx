@@ -104,7 +104,16 @@ export function UIProvider({ children }) {
   const closeDialog = useCallback((key) => setDialogs((st) => (typeof key === 'string' ? st.filter((d) => d.key !== key) : st.slice(0, -1))), []);
   const closeAllDialogs = useCallback(() => setDialogs([]), []);
 
-  const openPreview = useCallback((id, sibs = []) => {
+  // A preview opened with { edit: true } (a file just created from a template) starts in the editor — once, so a
+  // refresh or Back/Forward later shows the file normally.
+  const pendingEdit = useRef(null);
+  const takePendingEdit = useCallback((id) => {
+    if (pendingEdit.current !== id) return false;
+    pendingEdit.current = null;
+    return true;
+  }, []);
+  const openPreview = useCallback((id, sibs = [], { edit = false } = {}) => {
+    pendingEdit.current = edit ? id : null;
     setMenu(null);
     setSiblings(sibs);
     const loc = locRef.current;
@@ -138,12 +147,12 @@ export function UIProvider({ children }) {
   const value = useMemo(() => ({
     toasts, toast, dismissToast, pauseToast, resumeToast,
     dialog, dialogs, openDialog, pushDialog, closeDialog, closeAllDialogs,
-    preview, openPreview, closePreview, setPreview,
+    preview, openPreview, closePreview, setPreview, takePendingEdit,
     menu, showMenu, hideMenu,
     detailsId, setDetailsId, detailsTab, requestDetailsTab,
     mobileNav, setMobileNav,
     cwd, setCwd,
-  }), [cwd, toasts, toast, dismissToast, pauseToast, resumeToast, dialog, dialogs, openDialog, pushDialog, closeDialog, closeAllDialogs, preview, openPreview, closePreview, setPreview, menu, showMenu, hideMenu, detailsId, detailsTab, requestDetailsTab, mobileNav]);
+  }), [cwd, toasts, toast, dismissToast, pauseToast, resumeToast, dialog, dialogs, openDialog, pushDialog, closeDialog, closeAllDialogs, preview, openPreview, closePreview, setPreview, takePendingEdit, menu, showMenu, hideMenu, detailsId, detailsTab, requestDetailsTab, mobileNav]);
 
   return <UICtx.Provider value={value}>{children}</UICtx.Provider>;
 }

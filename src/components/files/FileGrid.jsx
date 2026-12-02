@@ -66,7 +66,7 @@ export const FolderTile = memo(function FolderTile({ item, state, selected, focu
     <div className={`folder-tile ${selected ? 'selected' : ''} ${focused ? 'focused' : ''} ${drop.over ? 'drop-over' : ''}`} data-id={item.id} {...tap} onDoubleClick={() => onOpen(item)} onContextMenu={(e) => onContext(e, item)}
       {...dragSourceProps(item, selectedIds, draggable)} {...drop.props} role="row" id={`fi-${item.id}`} aria-selected={selected} aria-label={`${item.name}, folder, ${n} item${n === 1 ? '' : 's'}`}>
       <div className={`tile-check ${selected || selectionMode ? 'show' : ''}`} role="gridcell"><Checkbox checked={selected} onChange={() => toggleSelect(item)} label={`Select ${item.name}`} /></div>
-      {!(selected || selectionMode) && <FolderGlyph size={24} shared={item.sharedWith?.length > 0} color={item.color || teamColor} />}
+      {!(selected || selectionMode) && <FolderGlyph size={20} shared={item.sharedWith?.length > 0} color={item.color || teamColor} />}
       <div className="min0 grow" role="gridcell">
         <div className="card-name-row">
           <div className="tile-name truncate" title={`${item.name} · ${n} item${n === 1 ? '' : 's'}`}><Highlight text={item.name} query={query} /></div>
@@ -101,7 +101,7 @@ export const FileCard = memo(function FileCard({ item, state, selected, focused,
       <div className="card-body" role="gridcell">
         {/* While selecting, the checkbox takes the file icon's place (as on folder tiles). */}
         <div className={`tile-check ${selected || selectionMode ? 'show' : ''}`}><Checkbox checked={selected} onChange={() => toggleSelect(item)} label={`Select ${item.name}`} /></div>
-        {!(selected || selectionMode) && <FileIcon item={item} size={20} />}
+        {!(selected || selectionMode) && <FileIcon item={item} size={18} />}
         <div className="card-name-row min0 grow">
           <div className="card-name truncate" title={`${item.name}
 ${meta}`}><Highlight text={item.name} query={query} /></div>

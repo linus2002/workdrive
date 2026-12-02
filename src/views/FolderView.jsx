@@ -66,7 +66,7 @@ export default function FolderView({ mode }) {
       <div className="page">
         {missing
           ? <EmptyState icon={FolderX} title={t('Folder not found')} text={t('It may have been moved or deleted.')} action={<Link className="btn btn-primary" to="/folders">{t('Go to My Folders')}</Link>} />
-          : <EmptyState icon={Lock} title={t("You don't have access")} text={team && !folder ? (membershipExpired ? `Your access to "${team.name}" has expired. Ask a team admin to extend it.` : `You're not a member of "${team.name}". Ask a team admin to add you.`) : 'Ask the owner to share this folder with you.'} action={<Link className="btn btn-primary" to="/folders">Go to My Folders</Link>} />}
+          : <EmptyState icon={Lock} title={t("You don't have access")} text={team && !folder ? (membershipExpired ? t('Your access to "{name}" has expired. Ask a team admin to extend it.', { name: team.name }) : t('You\'re not a member of "{name}". Ask a team admin to add you.', { name: team.name })) : t('Ask the owner to share this folder with you.')} action={<Link className="btn btn-primary" to="/folders">{t('Go to My Folders')}</Link>} />}
       </div>
     );
   }

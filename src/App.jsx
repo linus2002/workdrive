@@ -24,6 +24,7 @@ const ActivityView = lazyNamed(() => import('./views/WorkViews'), 'ActivityView'
 const TeamFoldersView = lazyNamed(() => import('./views/TeamFoldersView'));
 const SearchView = lazyNamed(() => import('./views/SearchView'));
 const TemplatesView = lazyNamed(() => import('./views/TemplatesView'));
+const EditorHomeView = lazyNamed(() => import('./views/EditorHomeView'));
 const SettingsView = lazyNamed(() => import('./views/SettingsView'));
 const AdminView = lazyNamed(() => import('./views/AdminView'));
 const LoginView = lazyNamed(() => import('./views/LoginView'));
@@ -109,6 +110,10 @@ function Shell() {
         <Route path="favorites" element={<FavoritesView />} />
         <Route path="trash" element={<TrashView />} />
         <Route path="templates" element={<TemplatesView />} />
+        {/* Editor home pages (from the app launcher); `key` so switching editors starts each page fresh. */}
+        <Route path="docs" element={<EditorHomeView key="docs" kind="docs" />} />
+        <Route path="sheets" element={<EditorHomeView key="sheets" kind="sheets" />} />
+        <Route path="slides" element={<EditorHomeView key="slides" kind="slides" />} />
         <Route path="search" element={<SearchView />} />
         <Route path="settings" element={<SettingsView />} />
         <Route path="settings/:tab" element={<SettingsView />} />

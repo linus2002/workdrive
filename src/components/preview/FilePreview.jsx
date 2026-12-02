@@ -127,6 +127,8 @@ function FindBar({ value, onChange, result, index, unavailable, onNext, onPrev, 
 }
 
 const typingIn = (el) => !!el && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable);
+// The spreadsheet grid keeps focus in a hidden textarea (.sx-sink) to catch keys; for Escape that's the grid, not a text field.
+const gridSink = (el) => !!el?.classList?.contains('sx-sink');
 const NARROW = '(max-width: 480px)';
 
 function useNarrow() {
@@ -331,10 +333,10 @@ export default function FilePreview() {
       if (ui.dialog || ui.menu) return;
       const typing = typingIn(document.activeElement);
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f' && canFind) { e.preventDefault(); openFind(); return; }
-      if (e.key === 'Escape' && !typing) {
+      if (e.key === 'Escape' && (!typing || gridSink(document.activeElement))) {
         e.preventDefault();
         if (keysOpen) setKeysOpen(false); else if (findOpen) closeFind(); else if (m.active) cancelMarkup();
-        else if (!(editing && cat === 'document')) close(); // like Word, Esc never closes a document being edited
+        else if (!(editing && (cat === 'document' || cat === 'spreadsheet'))) close(); // like Word/Excel, Esc never closes a file being edited
         return;
       }
       if (typing) {
@@ -375,6 +377,14 @@ export default function FilePreview() {
     if (!overlayRef.current?.contains(document.activeElement)) overlayRef.current?.focus({ preventScroll: true });
     return () => { if (before?.isConnected && typeof before.focus === 'function') before.focus({ preventScroll: true }); };
   }, [isOpen]);
+
+  // Opened with { edit: true } (e.g. a new file from the Documents/Spreadsheets/Presentations home): go straight to
+  // the editor. startEdit is defined below the early return, so it's reached through a ref set on every render.
+  const startEditRef = useRef(null);
+  useEffect(() => {
+    if (!item || gone || editing || !supportsEdit || !editable || lockedOther) return;
+    if (ui.takePendingEdit(item.id)) startEditRef.current?.();
+  }, [item?.id, gone, supportsEdit, editable]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!preview || !item || gone) return null;
 
@@ -424,6 +434,7 @@ export default function FilePreview() {
     setEditing(true);
     setDirty(false);
   };
+  startEditRef.current = startEdit;
   async function save() {
     if (!editing) return;
     if (!dirty) { ui.toast('No changes to save', { type: 'info' }); return; }
@@ -514,9 +525,10 @@ export default function FilePreview() {
 
   return createPortal(
     <div className="preview-overlay fade-in" role="dialog" aria-modal="true" aria-label={`Preview of ${item.name}`} ref={overlayRef} tabIndex={-1}>
-      <div className="preview-bar" role="group" aria-label="File actions">
-        <button className="icon-btn on-dark" onClick={close} aria-label="Close preview" data-tip="Close (Esc)"><X size={20} /></button>
-        <FileIcon item={item} size={26} />
+      {/* While a document/spreadsheet/presentation is being edited the bar turns light and compact, like the ribbon below it. */}
+      <div className={`preview-bar ${docEditing ? 'light' : ''}`} role="group" aria-label="File actions">
+        <button className="icon-btn on-dark" onClick={close} aria-label="Close preview" data-tip="Close (Esc)"><X size={docEditing ? 18 : 20} /></button>
+        <FileIcon item={item} size={docEditing ? 20 : 26} />
         <div className="preview-title min0">
           <div className="truncate strong">{item.name}{unsaved && <span className="unsaved"> · Unsaved changes</span>}</div>
           <div className="preview-sub truncate">

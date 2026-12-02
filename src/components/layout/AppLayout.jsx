@@ -165,6 +165,35 @@ function useActiveTabInView(location) {
   }, []);
 }
 
+const APP_NAME = 'Bishnoi One WorkDrive';
+
+/**
+ * Names the browser tab after the page heading (and the previewed file), and announces the new page to screen
+ * readers after navigation — focus stays where it was, so without this nothing says the page changed.
+ * Headings come from the rendered <h1>, so lazily loaded screens and renamed folders are picked up as they appear.
+ */
+function usePageTitle(location, fileName) {
+  const [announcement, setAnnouncement] = useState('');
+  const announcedFor = useRef(location.pathname); // the first page needs no announcement
+  useEffect(() => {
+    const main = document.getElementById('main');
+    if (!main) return undefined;
+    const update = () => {
+      const heading = main.querySelector('h1')?.textContent.trim() || '';
+      const parts = [fileName, heading].filter(Boolean);
+      const title = parts.length ? `${parts.join(' · ')} · ${APP_NAME}` : APP_NAME;
+      if (document.title !== title) document.title = title;
+      if (heading && announcedFor.current !== location.pathname) { announcedFor.current = location.pathname; setAnnouncement(heading); }
+    };
+    update();
+    const observer = new MutationObserver(update);
+    observer.observe(main, { subtree: true, childList: true, characterData: true });
+    return () => observer.disconnect();
+  }, [location.pathname, fileName]);
+  useEffect(() => () => { document.title = APP_NAME; }, []);
+  return announcement;
+}
+
 export default function AppLayout() {
   useGlobalShortcuts();
   useIdleTimeout();
@@ -173,6 +202,7 @@ export default function AppLayout() {
   const { setMobileNav, hideMenu, closeDialog, closePreview, toast, preview } = useUI();
   const location = useLocation();
   useActiveTabInView(location);
+  const pageAnnouncement = usePageTitle(location, preview ? state.items[preview.id]?.name : null);
 
   // The organization requires 2FA and it isn't set up: the setup page is the only place to go.
   const navigateTo = useNavigate();
@@ -197,6 +227,7 @@ export default function AppLayout() {
   return (
     <div className={`app ${state.settings.sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
       <a href="#main" className="skip-link">Skip to content</a>
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{pageAnnouncement}</div>
       <Sidebar />
       <div className="app-main">
         <Topbar />

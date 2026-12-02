@@ -16,6 +16,10 @@ import { readZip, safeZipPath, ZipError } from '../utils/zip';
 import { readUploadExtras } from './UploadContext';
 import { useT } from '../i18n';
 
+// Time of the last folder open, shared by every list/grid so a double-click can't chain into a second folder.
+const FOLDER_OPEN_GUARD_MS = 500;
+let lastFolderOpen = 0;
+
 /** Produce a Blob for a file item: original bytes when available, otherwise a generated sample. */
 export async function fileBlob(item) {
   let reg = blobRegistry.get(item.id);
@@ -99,7 +103,13 @@ export function useItemActions() {
         });
         return;
       }
-      navigate(folderRoute(item));
+      const to = folderRoute(item);
+      // A double-click fires several opens (click on the name, dblclick on the row), and the second click can land on
+      // whatever is under the pointer in the folder that just opened. Only the first open counts, so Back works in one press.
+      const now = Date.now();
+      if (window.location.pathname.replace(/\/$/, '') === to || now - lastFolderOpen < FOLDER_OPEN_GUARD_MS) return;
+      lastFolderOpen = now;
+      navigate(to);
       return;
     }
     api.markOpened(item.id);

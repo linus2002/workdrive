@@ -133,7 +133,8 @@ export default function SearchBar() {
   const onBlur = (e) => { if (!pop.ref.current?.contains(e.relatedTarget)) { pop.setOpen(false); setHi(-1); } };
 
   return (
-    <div className={`searchbar ${pop.open ? 'focused' : ''}`} ref={pop.ref} onBlur={onBlur}>
+    // On the Search page the search box is the "you are here" marker (Search has no sidebar entry).
+    <div className={`searchbar ${pop.open ? 'focused' : ''} ${location.pathname === '/search' ? 'current' : ''}`} ref={pop.ref} onBlur={onBlur}>
       <Search size={17} className="search-icon" />
       <input
         ref={inputRef}

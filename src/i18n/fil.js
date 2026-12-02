@@ -358,4 +358,7 @@ export default {
   "Dismiss": "Isara",
   "Install WorkDrive as an app": "I-install ang WorkDrive bilang app",
   "Don’t show the install prompt again": "Huwag nang ipakita ang mungkahing i-install",
+  "Your access to \"{name}\" has expired. Ask a team admin to extend it.": "Nag-expire na ang access mo sa \"{name}\". Hilingin sa isang team admin na palawigin ito.",
+  "You're not a member of \"{name}\". Ask a team admin to add you.": "Hindi ka miyembro ng \"{name}\". Hilingin sa isang team admin na idagdag ka.",
+  "Ask the owner to share this folder with you.": "Hilingin sa may-ari na ibahagi sa iyo ang folder na ito.",
 };
