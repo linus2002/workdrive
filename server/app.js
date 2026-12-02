@@ -118,11 +118,14 @@ export function createApp(config = {}) {
   function cleanOrphanBlobs() {
     const cutoff = Date.now() - 86400000;
     for (const b of db.allBlobs()) {
-      if (b.created_at < cutoff && !ws.items[b.item_id]) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); }
+      if (b.created_at < cutoff && !ws.items[b.item_id]) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); ws.bytesChanged(b.item_id); }
     }
   }
   async function removeItemBlobs(ids) {
-    for (const id of ids) for (const b of db.blobsOfItem(id)) { db.deleteBlob(b.key); await files.remove(b.key).catch(() => {}); }
+    for (const id of ids) {
+      for (const b of db.blobsOfItem(id)) { db.deleteBlob(b.key); await files.remove(b.key).catch(() => {}); }
+      ws.bytesChanged(id);
+    }
   }
 
   // ---- share links ----
@@ -158,6 +161,8 @@ export function createApp(config = {}) {
     for (const f of ['favoriteBy', 'openedBy', 'lock', 'meta', 'description', 'annotations']) delete v[f];
     Object.assign(v, { favorite: false, lastOpened: null, sharedWith: [], comments: [], linkLog: [], versions: [], labels: [] });
     if (!full) for (const f of CONTENT) delete v[f];
+    const own = ws.bytesOf(it.id);
+    v._bytes = full && own[it.id] ? { [it.id]: own[it.id] } : {};
     if (it.id === root.id) {
       v.parentId = null;
       v.link = it.link ? { ...it.link, secretHash: it.link.secretHash || it.link.secret ? { alg: 'hidden' } : null } : null;
@@ -366,7 +371,9 @@ export function createApp(config = {}) {
     }
     const mime = String(req.headers['content-type'] || 'application/octet-stream').slice(0, 200);
     db.putBlob({ key, itemId: itemIdOf(key), size: r.size, mime, etag: r.etag, uploader: user.id });
+    ws.bytesChanged(itemIdOf(key));
     send(res, 200, { ok: true, size: r.size, etag: r.etag });
+    broadcast();
   });
 
   route('POST', '/api/files/:key/copy', async (req, res, p) => {
@@ -379,7 +386,9 @@ export function createApp(config = {}) {
     if (!src) throw new HttpError(404, 'No stored contents');
     await files.copy(from, p.key);
     db.putBlob({ key: p.key, itemId: itemIdOf(p.key), size: src.size, mime: src.mime, etag: src.etag, uploader: user.id });
+    ws.bytesChanged(itemIdOf(p.key));
     send(res, 200, { ok: true });
+    broadcast();
   });
 
   route('DELETE', '/api/files/:key', async (req, res, p) => {
@@ -389,7 +398,9 @@ export function createApp(config = {}) {
     if (!fileAccess(user.id, p.key, true)) throw new HttpError(403, 'You can’t change this file');
     db.deleteBlob(p.key);
     await files.remove(p.key);
+    ws.bytesChanged(itemIdOf(p.key));
     send(res, 200, { ok: true });
+    broadcast();
   });
 
   /** Stream stored bytes (with ETag revalidation and single byte ranges for audio/video seeking). */
@@ -452,7 +463,7 @@ export function createApp(config = {}) {
     const ok = await verifyLinkSecret(body.password, la.it.link.secretHash || la.it.link.secret);
     if (!ok) {
       linkLimit.fail(`l:${p.token}:${ip}`);
-      ws.patchItem(la.it.id, (it) => ({ ...it, linkLog: [...(it.linkLog || []), { id: `la_${randomToken(6)}`, at: Date.now(), event: 'password-failed', who: la.who ? { name: la.who.user.name, email: la.who.user.email } : null, ip, device: deviceOf(req.headers['user-agent']) }].slice(-500) }));
+      ws.patchItem(la.it.id, (it) => ({ ...it, linkLog: [{ id: `la_${randomToken(6)}`, at: Date.now(), event: 'password-failed', who: la.who ? { name: la.who.user.name, email: la.who.user.email } : null, ip, device: deviceOf(req.headers['user-agent']) }, ...(it.linkLog || [])].slice(0, 300) }));
       broadcast();
       throw new HttpError(401, 'That password is not correct.');
     }
@@ -484,7 +495,7 @@ export function createApp(config = {}) {
     };
     ws.patchItem(la.it.id, (it) => ({
       ...it,
-      linkLog: [...(it.linkLog || []), entry].slice(-500),
+      linkLog: [entry, ...(it.linkLog || [])].slice(0, 300),
       ...(event === 'downloaded' && !la.hasAccess && it.link ? { link: { ...it.link, downloads: (it.link.downloads || 0) + 1 } } : {}),
     }));
     send(res, 200, { ok: true });

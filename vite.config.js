@@ -7,7 +7,16 @@ export default defineConfig({
     port: Number(process.env.VITE_PORT || 5173),
     // The WorkDrive server (npm run server / npm run dev:full). When it isn't running, the app falls back to
     // the browser-only demo (see src/data/storage/mode.js).
-    proxy: { '/api': { target: process.env.API_URL || 'http://localhost:8787', changeOrigin: false } },
+    proxy: {
+      '/api': {
+        target: process.env.API_URL || 'http://localhost:8787',
+        changeOrigin: false,
+        // No server running: answer 404 (not 500) so the app quietly runs as the browser-only demo.
+        configure: (proxy) => proxy.on('error', (err, req, res) => {
+          if (res && !res.headersSent && !res.writableEnded && typeof res.writeHead === 'function') { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end('{"error":"WorkDrive server is not running"}'); }
+        }),
+      },
+    },
   },
   build: {
     // .vite/manifest.json lists every chunk; the service worker (public/sw.js) precaches them all at install.

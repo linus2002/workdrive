@@ -77,7 +77,7 @@ export function openDb(file) {
     blobPut: q('INSERT INTO blobs (key, item_id, size, mime, etag, uploader, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET item_id = excluded.item_id, size = excluded.size, mime = excluded.mime, etag = excluded.etag, uploader = excluded.uploader, created_at = excluded.created_at'),
     blobDelete: q('DELETE FROM blobs WHERE key = ?'),
     blobsOfItem: q('SELECT * FROM blobs WHERE item_id = ?'),
-    blobAll: q('SELECT key, item_id, size, uploader, created_at FROM blobs'),
+    blobAll: q('SELECT key, item_id, size, etag, uploader, created_at FROM blobs'),
   };
 
   const userRow = (r) => (r ? { ...r, profile: json(r.profile, {}) } : null);

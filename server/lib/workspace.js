@@ -21,6 +21,8 @@ const READER_FIELDS = new Set(['lastOpened', 'favorite', 'linkLog']);
 const COMMENT_FIELDS = new Set(['comments', 'annotations']);
 const MANAGE_FIELDS = new Set(['sharedWith', 'link', 'ownerId']);
 const SERVER_FIELDS = new Set(['favoriteBy', 'openedBy']);
+/** Set by the server on each item it sends: { blobKey: etag } for the bytes it stores (read-only for clients). */
+export const BYTES_FIELD = '_bytes';
 /** Fields that are personal although they sit on the item: stored per user, shown as the plain field. */
 const PER_USER = { favorite: 'favoriteBy', lastOpened: 'openedBy' };
 /** Stands in for a link password digest: the digest itself never leaves the server. */
@@ -68,7 +70,17 @@ export class Workspace {
     for (const it of Object.values(this.items)) if (it.link?.token) this.tokens.set(it.link.token, it.id);
     this.reloadUsers();
     this.arrays = new Map();
+    this.bytes = new Map(); // itemId -> { blobKey: etag }
+    for (const b of this.db.allBlobs()) this.bytes.set(b.item_id, { ...(this.bytes.get(b.item_id) || {}), [b.key]: b.etag });
   }
+
+  /** Stored bytes of an item changed (upload, copy, delete): re-read them. */
+  bytesChanged(itemId) {
+    const m = {};
+    for (const b of this.db.blobsOfItem(itemId)) m[b.key] = b.etag;
+    if (Object.keys(m).length) this.bytes.set(itemId, m); else this.bytes.delete(itemId);
+  }
+  bytesOf(itemId) { return this.bytes.get(itemId) || {}; }
 
   reloadUsers() {
     this.userRows = new Map(this.db.users().map((u) => [u.id, u]));
@@ -115,6 +127,7 @@ export class Workspace {
     if (it.space === 'my' && this.driveOwner(it) !== userId) v.space = 'user';
     if (it.parentId && !(visible ? visible.has(it.parentId) : this.items[it.parentId] && accessOf(S, this.items[it.parentId]) !== 'none')) v.parentId = null;
     if (it.link?.secretHash) v.link = { ...it.link, secretHash: HIDDEN_SECRET };
+    v[BYTES_FIELD] = this.bytesOf(it.id);
     return v;
   }
 
@@ -166,7 +179,8 @@ export class Workspace {
       const it = this.items[id];
       const spaceUser = it.space === 'my' && this.driveOwner(it) !== userId;
       const parentHidden = !!it.parentId && !vis.has(it.parentId);
-      const h = `${hashOf(it)}|${it.favoriteBy?.[userId] ? 1 : 0}|${it.openedBy?.[userId] || ''}|${spaceUser ? 1 : 0}|${parentHidden ? 1 : 0}`;
+      const bytes = this.bytes.get(id);
+      const h = `${hashOf(it)}|${it.favoriteBy?.[userId] ? 1 : 0}|${it.openedBy?.[userId] || ''}|${spaceUser ? 1 : 0}|${parentHidden ? 1 : 0}|${bytes ? JSON.stringify(bytes) : ''}`;
       out.set(entityKey('items', id), { c: 'items', id, h, get: () => this.viewItem(it, S, userId, vis) });
     }
     for (const [c, l] of this.lists) {
@@ -340,7 +354,7 @@ export class Workspace {
       const space = parentId ? this.items[parentId]?.space : (v.space === 'user' || !v.space ? 'my' : v.space);
       if (!this.canWriteTo(S, parentId, space, userId)) throw new Reject('You can’t add items here', 403);
       const it = { ...v, parentId, space, ownerId: userId, favoriteBy: v.favorite ? { [userId]: true } : {}, openedBy: v.lastOpened ? { [userId]: v.lastOpened } : {} };
-      delete it.favorite; delete it.lastOpened;
+      delete it.favorite; delete it.lastOpened; delete it[BYTES_FIELD];
       for (const f of SERVER_FIELDS) if (!(f in it)) it[f] = {};
       if (it.link) it.link = this.sanitizeLink(it.link, null, it.id);
       this.setItem(it);
@@ -363,8 +377,9 @@ export class Workspace {
       return;
     }
     if (op.op !== 'patch') throw new Reject('Unknown operation', 400);
-    const set = isObj(op.set) ? op.set : {};
-    const unset = Array.isArray(op.unset) ? op.unset.filter((f) => typeof f === 'string') : [];
+    const set = isObj(op.set) ? { ...op.set } : {};
+    delete set[BYTES_FIELD];
+    const unset = Array.isArray(op.unset) ? op.unset.filter((f) => typeof f === 'string' && f !== BYTES_FIELD) : [];
     const view = this.viewItem(cur, S, userId);
     this.checkBase({ ...op, set, unset }, view);
     const locked = cur.lock && cur.lock.by !== userId;

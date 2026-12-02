@@ -15,12 +15,16 @@ import './styles/slides.css';
 import './styles/apps.css';
 import PwaChrome from './pwa/PwaChrome';
 import { registerServiceWorker } from './pwa/register';
+import { detectMode } from './data/storage/mode';
 
-ReactDOM.createRoot(document.getElementById('root')).render(
-  <React.StrictMode>
-    <App />
-    <PwaChrome />
-  </React.StrictMode>,
-);
+// Server or browser-only demo? Decided before the first render (see src/data/storage/mode.js).
+detectMode().then(() => {
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    <React.StrictMode>
+      <App />
+      <PwaChrome />
+    </React.StrictMode>,
+  );
+});
 
 registerServiceWorker(); // production builds only
