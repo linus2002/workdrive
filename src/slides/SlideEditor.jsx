@@ -1,14 +1,17 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ClipboardPaste, Scissors, Copy, Paintbrush, Undo2, Redo2, Bold, Italic, Underline, Strikethrough, Baseline, Highlighter, RemoveFormatting,
   CaseSensitive, AArrowUp, AArrowDown, List, ListOrdered, IndentDecrease, IndentIncrease, ChevronsUpDown, AlignLeft, AlignCenter, AlignRight,
   AlignJustify, AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, Shapes, Layers, Sparkles, PaintBucket, PenLine,
   Search, Replace, MousePointer2, Plus, LayoutTemplate, RotateCcw, Image as ImageIcon, Type, Table, Omega, Palette as PaletteIcon, Ratio,
-  Play, MonitorPlay, EyeOff, Eye, ZoomIn, ZoomOut, Maximize, Grid3x3, StickyNote, LayoutGrid, Square, FileDown, Printer, Save, X, ChevronDown,
+  Play, MonitorPlay, EyeOff, Eye, Maximize, StickyNote, LayoutGrid, Square, FileDown, Printer, Save, X, ChevronDown,
   ChevronUp, ChevronLeft, ChevronRight, Trash2, CopyPlus, ArrowUpToLine, ArrowDownToLine, BringToFront, SendToBack, AlignStartVertical,
   AlignCenterVertical, AlignEndVertical, AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal, RotateCw, FlipHorizontal2, FlipVertical2,
-  Minus, Wand2, Clock,
+  Minus, Wand2, SlidersHorizontal, PanelRight, ArrowUp, ArrowDown, Ban, Link2, Eraser, Crosshair, MessageSquare, MessageSquarePlus,
+  SpellCheck, BookA, Accessibility, Video, Music, ChartColumn, Network, Smile, Hash, CalendarDays, FolderPlus, Pencil, Timer, Presentation,
+  BookOpen, NotebookText, ListTree, Contrast, ListChecks, Users, Captions, PanelBottom, ALargeSmall, Play as PlayIcon,
+  Group as GroupIcon, Ungroup, Combine, Crop, SunMedium, Droplet, Grid2x2, TableCellsMerge, TableCellsSplit, Columns3, ArrowLeftToLine, ArrowRightToLine, ListPlus, ArrowRightLeft, MousePointerClick, Sigma, Monitor, Disc, Mic, Film, BadgeCheck, Captions as CaptionsIcon, Box as BoxIcon, ZoomIn as ZoomIcon, Lasso, History, GitCompare, Languages, Globe, ArrowDownUp, Columns2,
 } from 'lucide-react';
 import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useRibbonFit } from '../editor/ribbon';
 import { imageToDataUrl } from '../editor/images';
@@ -16,8 +19,32 @@ import { sanitizeHtml } from '../editor/richText';
 import { saveBlob } from '../utils/exporters';
 import {
   SIZES, THEMES, LAYOUTS, PROMPT, GEOMS, TRANSITIONS, themeOf, themeDecor, textDefaults, geomPath, newSlide, applyLayout, layoutShapes, uid,
-  normalizeDeck, cloneDeck, deckToPptx, shapeText,
+  normalizeDeck, cloneDeck, deckToPptx, shapeText, linesToHtml, deckToSlides, pptxToDeck,
 } from './deck';
+import {
+  variantsOf, bgCss, validBg, validHf, hfShapes, sectionRanges, inkPath, thinPoints, inkShape, inkHit, embedUrl, validUrl, MAX_MEDIA, validShow,
+  showOrder, clock, accessibilityIssues, outlineOf,
+} from './extras';
+import { HeaderFooterDialog, LinkDialog, BackgroundPane, SetUpShowDialog, CustomShowsDialog, CommentsPane, RehearseBar, CustomColorsDialog, CustomFontsDialog, FONT_PAIRS } from './slideTools';
+import { svgToPng, SmartArtDialog, smartArt, IconSvg, ICON_NAMES, FieldsDialog } from '../editor/insertTools';
+import { SpellingPane, ThesaurusPane, AccessibilityPane } from '../editor/reviewDocUI';
+import { wordsIn, isKnown, suggest } from '../sheet/review';
+import { recognizeShape, pointInPoly } from '../sheet/ink';
+import { ACTIONS, actionTarget, TEXT_DIRS, textDirCss, columnsCss, fontsUsed, replaceFont, compareDecks, designIdeas } from './more';
+import { EquationDialog, eqHtml, MODELS, Shell } from '../editor/insertTools';
+import {
+  effectFilter, effectCss, innerShadow, textEffectCss, pictureFilter, cropImgStyle, cropTo, cropToRatio, fullBox, validFill, scalePath, inches, fromInches,
+  SHADOWS, GLOW_SIZES, SOFT_SIZES, RECOLORS, PICTURE_STYLES, MERGE_OPS, groupMembers, expandGroups, groupShapes, ungroupShapes,
+} from './format';
+import { FormatPane, SelectionPane, SizeBox } from './formatUI';
+import { ChartView, SmartArtView, graphicElement, ChartDataDialog, SmartArtTextDialog, CHART_SVG_CSS, CHART_PALETTES, paletteColors, transposeCsv } from './graphics';
+import { CHART_KINDS } from '../sheet/charts';
+import { dirsOf, DIR_LABEL, SOUNDS, transitionVars, playSound, morphPairs, morphCss } from './transitions';
+import { SMARTART } from '../editor/insertTools';
+import { TABLE_STYLES, TABLE_OPTIONS, TABLE_CSS, NEW_TABLE_CLASS, gridOf, posOf, insertRow, insertCol, deleteRows, deleteCols, mergeCells, splitCell, distribute as distributeTable, setBorders } from './table';
+
+import { EFFECTS, STARTS, makeAnim, animId, buildSequence, sequenceCss, sequenceLength, paraCount, markParas, triggerMap } from './anim';
+import { AnimationPane, EffectGallery, EffectTile, SecondsBox, shapeLabel } from './animUI';
 
 const FONTS = ['Aptos', 'Aptos Display', 'Arial', 'Arial Black', 'Calibri', 'Cambria', 'Century Gothic', 'Consolas', 'Courier New', 'Georgia', 'Impact', 'Segoe UI', 'Segoe UI Semibold', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'];
 const SIZES_PT = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96];
@@ -33,6 +60,17 @@ const QUICK_STYLES = [
   { name: 'Intense - Dark', fill: '#0E2841', line: 'none', color: '#FFFFFF', shadow: true },
 ];
 const SYMBOLS = ['©', '®', '™', '€', '£', '¥', '°', '±', '×', '÷', '≠', '≤', '≥', '∞', '•', '…', '—', '→', '←', '↑', '↓', '✓', '✗', '★', '♥', '½', 'α', 'β', 'π', 'Σ', 'Ω', 'µ'];
+const WORDART_STYLES = [
+  { cls: 'wa-1', label: 'Fill: Blue, Shadow' }, { cls: 'wa-2', label: 'Fill: White, Outline: Orange' }, { cls: 'wa-3', label: 'Gradient Fill: Blue' },
+  { cls: 'wa-4', label: 'Fill: Orange, Glow' }, { cls: 'wa-5', label: 'Fill: Black, Offset Shadow' }, { cls: 'wa-6', label: 'Outline: Purple' },
+];
+const A11Y_WHY = {
+  'Missing alternative text': 'Alt text helps people who can’t see the screen understand what’s in pictures and videos.',
+  'Missing slide title': 'People who use screen readers move between slides by their titles.',
+  'Duplicate slide title': 'Slides with the same title are hard to tell apart when moving between them.',
+  'Hard-to-read text contrast': 'Text needs enough contrast with what is behind it to be read easily.',
+  'Slide without speaker notes': 'Notes help you present, and help people who read the slides afterwards.',
+};
 const SHAPE_GALLERY = [['line', 'Line'], ['arrow', 'Line Arrow'], ['textbox', 'Text Box'], ...Object.entries(GEOMS)];
 
 /* ---------------- Rendering ---------------- */
@@ -53,6 +91,22 @@ export const SLIDE_CSS = `
 .pp-text th{font-weight:bold;}
 .pp-prompt{color:#7f7f7f !important;}
 .pp-text img{max-width:100%;}
+.pp-text a{color:inherit;text-decoration:underline;}
+.pp-text.wa-1{color:#156082 !important;text-shadow:2px 3px 4px rgba(0,0,0,.35);}
+.pp-text.wa-2{color:#fff !important;-webkit-text-stroke:1.5px #E97132;}
+.pp-text.wa-3{background:linear-gradient(180deg,#59a7dd,#0E4560);-webkit-background-clip:text;background-clip:text;color:transparent !important;}
+.pp-text.wa-4{color:#E97132 !important;text-shadow:0 0 10px rgba(233,113,50,.7);}
+.pp-text.wa-5{color:#000 !important;text-shadow:4px 4px 0 #bfbfbf;}
+.pp-text.wa-6{color:transparent !important;-webkit-text-stroke:1.5px #A02B93;}
+.pp-text[class*='wa-'] *{color:inherit !important;}
+.pp-text.wa-3 *{color:transparent !important;}
+${TABLE_CSS}
+${CHART_SVG_CSS}
+.pp-media{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:#1f1f1f;color:#fff;font:600 16px Aptos,Calibri,sans-serif;overflow:hidden;}
+.pp-media.audio{background:#f3f3f3;color:#333;border-radius:50%;}
+.pp-media video,.pp-media iframe{width:100%;height:100%;border:0;background:#000;}
+.pp-media audio{width:94%;}
+.pp-media small{font-weight:400;opacity:.75;font-size:12px;max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 `;
 function useSlideCss() {
   useEffect(() => {
@@ -74,15 +128,67 @@ const darker = (hex, k = 0.72) => {
 };
 const dashOf = (l) => (l?.dash === 'dash' ? '8 5' : l?.dash === 'dot' ? '2 4' : undefined);
 
-function ShapeView({ shape: s, theme, prompts, editing, textRef }) {
+/** Crop to Shape: the picture clipped to a shape's outline. */
+function maskClip(s) {
+  if (!s.mask || s.mask === 'rect') return undefined;
+  if (s.mask === 'ellipse') return 'ellipse(50% 50% at 50% 50%)';
+  if (s.mask === 'roundRect') return `inset(0 round ${Math.round(Math.min(s.w, s.h) * 0.17)}px)`;
+  const d = geomPath(s.mask);
+  return d ? `path('${scalePath(d, s.w, s.h)}')` : undefined;
+}
+
+/** The presentation a slide belongs to (Slide Zoom shapes draw another slide of it). */
+const DeckCtx = createContext(null);
+
+function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live }) {
+  const deckOf = useContext(DeckCtx);
   const d = textDefaults(s, theme);
   const flip = s.flipH || s.flipV ? `scale(${s.flipH ? -1 : 1},${s.flipV ? -1 : 1})` : undefined;
-  const style = { left: s.x, top: s.y, width: Math.max(1, s.w), height: Math.max(1, s.h), transform: s.rot ? `rotate(${s.rot}deg)` : undefined, filter: s.shadow ? 'drop-shadow(3px 4px 5px rgba(0,0,0,0.38))' : undefined };
+  const style = { left: s.x, top: s.y, width: Math.max(1, s.w), height: Math.max(1, s.h), transform: s.rot ? `rotate(${s.rot}deg)` : undefined, filter: effectFilter(s) || undefined, ...effectCss(s) };
+  if (s.kind === 'zoom') {
+    const t = deckOf?.deck.slides.find((x) => x.id === s.slideId);
+    const { w: W0, h: H0 } = SIZES[deckOf?.deck.size] || SIZES['16:9'];
+    const l = s.line && s.line !== 'none' ? s.line : null;
+    return (
+      <div className="pp-shape pp-zoom" style={{ ...style, overflow: 'hidden', outline: l ? `${l.w}px solid ${l.color}` : undefined }} data-id={s.id}>
+        {t && deckOf.depth < 1 ? <div style={{ transform: `scale(${s.w / W0})`, transformOrigin: '0 0', width: W0, height: H0, pointerEvents: 'none' }}><DeckCtx.Provider value={{ ...deckOf, depth: deckOf.depth + 1 }}><SlideView deck={deckOf.deck} slide={t} /></DeckCtx.Provider></div>
+          : <div className="pp-media"><span>{t ? 'Slide Zoom' : 'Missing slide'}</span></div>}
+      </div>
+    );
+  }
+  if (s.kind === 'chart' || s.kind === 'smartart') {
+    return <div className="pp-shape" style={style} data-id={s.id}>{s.kind === 'chart' ? <ChartView s={s} theme={theme} /> : <SmartArtView s={s} />}</div>;
+  }
+  if (s.kind === 'ink') {
+    const st = s.stroke || { pts: [] };
+    return (
+      <div className="pp-shape" style={style} data-id={s.id}>
+        <svg width="100%" height="100%" viewBox={`0 0 ${s.vw || s.w} ${s.vh || s.h}`} preserveAspectRatio="none" style={{ position: 'absolute', inset: 0, overflow: 'visible', transform: flip }} aria-hidden="true">
+          <path d={inkPath(st.pts)} pathLength="1" fill="none" stroke={st.color} strokeWidth={st.w} strokeOpacity={st.pen === 'highlighter' ? 0.5 : 1} strokeLinecap={st.pen === 'highlighter' ? 'square' : 'round'} strokeLinejoin="round" />
+        </svg>
+      </div>
+    );
+  }
+  if (s.kind === 'media') {
+    const label = s.media === 'audio' ? 'Audio' : 'Video';
+    return (
+      <div className="pp-shape" style={style} data-id={s.id}>
+        <div className={`pp-media ${s.media === 'audio' ? 'audio' : ''}`}>
+          {live && s.media === 'online' ? <iframe src={s.src} title={s.alt || s.title || 'Online video'} allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen sandbox="allow-scripts allow-same-origin allow-presentation allow-popups" referrerPolicy="strict-origin-when-cross-origin" />
+            : live && s.media === 'video' ? <video src={s.src} controls aria-label={s.alt || s.title} />
+              : live && s.media === 'audio' ? <audio src={s.src} controls aria-label={s.alt || s.title} />
+                : <><PlayIcon size={Math.min(56, s.h / 3)} aria-hidden="true" />{s.media !== 'audio' && <span>{s.media === 'online' ? 'Online video' : label}</span>}{s.media !== 'audio' && <small>{s.title}</small>}</>}
+        </div>
+      </div>
+    );
+  }
   if (s.kind === 'image') {
     const l = s.line && s.line !== 'none' ? s.line : null;
     return (
       <div className="pp-shape" style={style} data-id={s.id}>
-        <img src={s.src} alt={s.alt || ''} draggable={false} style={{ width: '100%', height: '100%', display: 'block', transform: flip, border: l ? `${l.w}px ${l.dash === 'dot' ? 'dotted' : l.dash === 'dash' ? 'dashed' : 'solid'} ${l.color}` : undefined, boxSizing: 'border-box' }} />
+        <div className="pp-pic" style={{ position: 'absolute', inset: 0, overflow: 'hidden', clipPath: maskClip(s), border: l ? `${l.w}px ${l.dash === 'dot' ? 'dotted' : l.dash === 'dash' ? 'dashed' : 'solid'} ${l.color}` : undefined, boxSizing: 'border-box', borderRadius: s.mask === 'ellipse' ? '50%' : undefined }}>
+          <img src={s.src} alt={s.alt || ''} draggable={false} style={{ display: 'block', transform: flip, filter: pictureFilter(s.adj) || undefined, ...cropImgStyle(s.crop) }} />
+        </div>
       </div>
     );
   }
@@ -90,17 +196,20 @@ function ShapeView({ shape: s, theme, prompts, editing, textRef }) {
     const l = s.line && s.line !== 'none' ? s.line : { color: theme.accent, w: 2 };
     const [x1, y1, x2, y2] = [s.flipH ? s.w : 0, s.flipV ? s.h : 0, s.flipH ? 0 : s.w, s.flipV ? 0 : s.h];
     const mid = `ah-${s.id}`;
+    const arrow = s.arrow || (s.geom === 'arrow' ? 'end' : null);
     return (
       <div className="pp-shape" style={{ ...style, width: Math.max(1, s.w), height: Math.max(1, s.h), overflow: 'visible' }} data-id={s.id}>
         <svg width={Math.max(1, s.w)} height={Math.max(1, s.h)} style={{ overflow: 'visible', position: 'absolute', left: 0, top: 0 }}>
-          {s.geom === 'arrow' && <defs><marker id={mid} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill={l.color} /></marker></defs>}
-          <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={l.color} strokeWidth={l.w || 2} strokeDasharray={dashOf(l)} markerEnd={s.geom === 'arrow' ? `url(#${mid})` : undefined} strokeLinecap="round" />
+          {arrow && <defs><marker id={mid} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill={l.color} /></marker></defs>}
+          <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={l.color} strokeWidth={l.w || 2} strokeDasharray={dashOf(l)} markerEnd={arrow === 'end' || arrow === 'both' ? `url(#${mid})` : undefined} markerStart={arrow === 'start' || arrow === 'both' ? `url(#${mid})` : undefined} strokeLinecap="round" />
         </svg>
       </div>
     );
   }
   const isText = s.kind === 'text';
-  const fill = isText ? (s.fill && s.fill !== 'none' ? s.fill : 'transparent') : s.fill === 'none' ? 'transparent' : s.fill || theme.accent;
+  const vf = validFill(s.fill);
+  const grad = vf?.type === 'gradient' ? vf : null;
+  const fill = grad ? `url(#gf-${s.id})` : isText ? (vf && vf !== 'none' ? vf : 'transparent') : vf === 'none' ? 'transparent' : vf || theme.accent;
   const line = isText ? (s.line && s.line !== 'none' ? s.line : null) : s.line === 'none' ? null : s.line || { color: darker(theme.accent), w: 1 };
   const path = !isText && geomPath(s.geom);
   const empty = !s.html || s.html === '<p><br></p>';
@@ -110,36 +219,48 @@ function ShapeView({ shape: s, theme, prompts, editing, textRef }) {
     justifyContent: d.valign === 'middle' ? 'center' : d.valign === 'bottom' ? 'flex-end' : 'flex-start',
     fontWeight: d.b ? 700 : undefined, fontStyle: d.i ? 'italic' : undefined, textDecoration: d.u ? 'underline' : undefined,
     lineHeight: s.text?.lh || undefined, opacity: s.text?.muted ? 0.8 : undefined,
+    ...(s.text?.padX != null || s.text?.padY != null ? { padding: `${s.text?.padY ?? 4.8}px ${s.text?.padX ?? 9.6}px` } : {}),
+    ...(s.text?.wrap === false ? { whiteSpace: 'pre', overflowWrap: 'normal' } : {}),
+    ...textEffectCss(s.text),
+    ...textDirCss(s.text?.dir),
+    ...columnsCss(s.text?.cols),
   };
   return (
     <div className="pp-shape" style={style} data-id={s.id}>
       {path ? (
         <svg className="pp-geom" viewBox="0 0 100 100" preserveAspectRatio="none" style={{ transform: flip, overflow: 'visible' }}>
+          {grad && <defs><linearGradient id={`gf-${s.id}`} gradientTransform={`rotate(${grad.angle - 90} 0.5 0.5)`}><stop offset="0" stopColor={grad.c1} /><stop offset="1" stopColor={grad.c2} /></linearGradient></defs>}
           <path d={path} fill={fill} stroke={line ? line.color : 'none'} strokeWidth={line ? line.w : 0} strokeDasharray={dashOf(line)} vectorEffect="non-scaling-stroke" />
         </svg>
       ) : (
-        <div className="pp-geom" style={{ background: fill, border: line ? `${line.w}px ${line.dash === 'dot' ? 'dotted' : line.dash === 'dash' ? 'dashed' : 'solid'} ${line.color}` : undefined, borderRadius: s.geom === 'ellipse' ? '50%' : s.geom === 'roundRect' ? Math.min(s.w, s.h) * 0.17 : undefined }} />
+        <div className="pp-geom" style={{ background: grad ? `linear-gradient(${grad.angle}deg, ${grad.c1}, ${grad.c2})` : fill, boxShadow: innerShadow(s), border: line ? `${line.w}px ${line.dash === 'dot' ? 'dotted' : line.dash === 'dash' ? 'dashed' : 'solid'} ${line.color}` : undefined, borderRadius: s.geom === 'ellipse' ? '50%' : s.geom === 'roundRect' ? Math.min(s.w, s.h) * 0.17 : undefined }} />
       )}
       {(isText || s.html || editing) && (editing ? (
-        <div key="edit" ref={textRef} className="pp-text pp-editing" style={textStyle} contentEditable suppressContentEditableWarning spellCheck role="textbox" aria-multiline="true" aria-label="Shape text" />
+        <div key="edit" ref={textRef} className={`pp-text pp-editing ${s.text?.wa || ''}`} style={textStyle} contentEditable suppressContentEditableWarning spellCheck role="textbox" aria-multiline="true" aria-label="Shape text" />
       ) : prompt ? (
         <div key="prompt" className="pp-text pp-prompt" style={{ ...textStyle, color: undefined }}>{s.ph === 'body' ? <ul><li>{PROMPT.body}</li></ul> : <p>{PROMPT[s.ph] || PROMPT.body}</p>}</div>
       ) : (
-        <div key="view" className="pp-text" style={textStyle} dangerouslySetInnerHTML={{ __html: s.html || '' }} />
+        <div key="view" className={`pp-text ${s.text?.wa || ''}`} style={textStyle} dangerouslySetInnerHTML={{ __html: paras ? markParas(s.html) : s.html || '' }} />
       ))}
     </div>
   );
 }
 
 /** One slide drawn at its design size (callers scale it). */
-export function SlideView({ deck, slide, prompts = false, editingId = null, textRef }) {
+export function SlideView({ deck, slide, prompts = false, editingId = null, textRef, animParas, live = false }) {
   const theme = themeOf(deck);
   const { w, h } = SIZES[deck.size] || SIZES['16:9'];
+  const hf = hfShapes(deck, slide, deck.slides.indexOf(slide), { w, h }, new Date().toLocaleDateString(undefined, { dateStyle: 'long' }));
+  const outer = useContext(DeckCtx);
   return (
-    <div className="pp-slide-view" style={{ width: w, height: h, background: slide.bg || theme.bg }}>
-      {themeDecor(theme, deck).map((s, i) => <ShapeView key={`deco${i}`} shape={{ ...s, id: `deco${i}` }} theme={theme} />)}
-      {slide.shapes.map((s) => <ShapeView key={s.id} shape={s} theme={theme} prompts={prompts} editing={editingId === s.id} textRef={editingId === s.id ? textRef : undefined} />)}
+    <DeckCtx.Provider value={outer && outer.deck === deck ? outer : { deck, depth: 0 }}>
+    <div className="pp-slide-view" style={{ width: w, height: h, ...bgCss(slide.bg || (slide !== deck.master ? deck.master?.bg : null), theme), '--pp-accent': theme.accent, '--pp-accent2': theme.accent2 }}>
+      {!slide.hideGraphics && themeDecor(theme, deck).map((s, i) => <ShapeView key={`deco${i}`} shape={{ ...s, id: `deco${i}` }} theme={theme} />)}
+      {!slide.hideGraphics && slide !== deck.master && (deck.master?.shapes || []).filter((s) => !s.hidden).map((s) => <ShapeView key={`m-${s.id}`} shape={{ ...s, id: `m-${s.id}` }} theme={theme} live={live} />)}
+      {hf.map((s) => <ShapeView key={s.id} shape={s} theme={theme} />)}
+      {slide.shapes.filter((s) => !s.hidden).map((s) => <ShapeView key={s.id} shape={s} theme={theme} prompts={prompts} editing={editingId === s.id} textRef={editingId === s.id ? textRef : undefined} paras={!!animParas?.has(s.id)} live={live} />)}
     </div>
+    </DeckCtx.Provider>
   );
 }
 
@@ -179,66 +300,339 @@ const caseOf = (mode, text) => {
 
 /* ---------------- Slide show ---------------- */
 
-function SlideShow({ deck, start, onClose }) {
+/**
+ * The slide show. mode: 'show' (full screen), 'reading' (in the window), 'presenter' (current and next slide, notes,
+ * timer) or 'rehearse' (records how long each slide is shown; onTimings gets { slideId: seconds }).
+ */
+function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimings, onNarration, onInk }) {
   useSlideCss();
-  const order = useMemo(() => deck.slides.map((s, i) => i).filter((i) => !deck.slides[i].hidden || i === start), [deck, start]);
-  const [pos, setPos] = useState(() => Math.max(0, order.indexOf(start)));
+  const settings = validShow(deck.show);
+  const order = useMemo(() => showOrder(deck, { custom, start }), [deck, start, custom]);
+  const seqs = useMemo(() => deck.slides.map((s) => buildSequence(s)), [deck]);
+  const trigs = useMemo(() => deck.slides.map((s) => triggerMap(s)), [deck]);
+  const [trig, setTrig] = useState({}); // trigger shape id → times clicked on this slide
+  const first = (si) => (!settings.anims ? seqs[si]?.length || 0 : seqs[si]?.[0]?.auto ? 1 : 0);
+  const trDur = (si) => (deck.slides[si]?.transition?.type && deck.slides[si].transition.type !== 'none' ? deck.slides[si].transition.dur || 0.6 : 0);
+  const [at, setAt] = useState(() => { const p = Math.max(0, order.indexOf(start)); return { pos: p, step: first(order[p]), still: !settings.anims, offset: 0, n: 0 }; });
   const [prev, setPrev] = useState(null);
   const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
   const [idle, setIdle] = useState(false);
+  const [tool, setTool] = useState('arrow'); // arrow | laser | pen | highlighter | eraser
+  const [ink, setInk] = useState({}); // slide index → strokes drawn during the show
+  const [live, setLive] = useState(null);
+  const [laser, setLaser] = useState(null);
+  const [screen, setScreen] = useState(null); // 'black' | 'white'
+  const [grid, setGrid] = useState(false);
+  const [toolMenu, setToolMenu] = useState(false);
+  const [typed, setTyped] = useState('');
+  const [clockNow, setClockNow] = useState(Date.now());
+  const [rh, setRh] = useState({ slide: 0, total: 0, paused: false });
+  const times = useRef({});
+  const auto = mode === 'export' || settings.kiosk; // advance on their own (Export to Video, kiosk)
+  const [caption, setCaption] = useState('');
+  // Record: one narration clip per slide, from the microphone.
+  const rec = useRef({ stream: null, recorder: null, chunks: [], slideId: null, clips: {} });
   const root = useRef(null);
+  const stageEl = useRef(null);
   const { w, h } = SIZES[deck.size];
-  const k = Math.min(view.w / w, view.h / h);
+  const windowed = mode === 'reading';
+  const presenter = mode === 'presenter';
+  const areaW = presenter ? view.w * 0.62 - 40 : view.w;
+  const areaH = presenter ? view.h - 220 : view.h - (windowed ? 84 : 0);
+  const k = Math.max(0.05, Math.min(areaW / w, areaH / h));
+  const { pos } = at;
   const ended = pos >= order.length;
-  const go = (d) => {
-    setPos((p) => {
-      const n = Math.max(0, Math.min(order.length, p + d));
-      if (n !== p && n < order.length) setPrev({ i: order[p] ?? null, key: Date.now(), dir: d });
-      return n;
-    });
+  const si = order[pos];
+  const cur = deck.slides[si];
+
+  const recordTime = () => { if ((mode === 'rehearse' || mode === 'record') && cur) times.current[cur.id] = Math.round(rh.slide); };
+  const stopClip = () => new Promise((res) => {
+    const r = rec.current;
+    if (!r.recorder || r.recorder.state !== 'recording') { res(); return; }
+    const id = r.slideId;
+    r.recorder.onstop = () => { const blob = new Blob(r.chunks, { type: r.recorder.mimeType || 'audio/webm' }); if (blob.size) r.clips[id] = blob; res(); };
+    r.recorder.stop();
+  });
+  const startClip = (slideId) => {
+    const r = rec.current;
+    if (!r.stream || typeof MediaRecorder === 'undefined') return;
+    r.chunks = []; r.slideId = slideId;
+    r.recorder = new MediaRecorder(r.stream);
+    r.recorder.ondataavailable = (e) => { if (e.data.size) r.chunks.push(e.data); };
+    r.recorder.start();
   };
+  const toSlide = (p, back) => {
+    let n = Math.max(0, Math.min(order.length, p));
+    if (n === order.length && (settings.loop || settings.kiosk) && mode !== 'rehearse' && mode !== 'record' && mode !== 'export') n = 0;
+    if (n === at.pos) return;
+    recordTime();
+    if (n < order.length) setPrev({ i: order[at.pos] ?? null, key: Date.now(), dir: back ? -1 : 1 });
+    const s2 = order[n];
+    setAt((a) => ({ pos: n, step: back || !settings.anims ? seqs[s2]?.length || 0 : first(s2), still: !!back || !settings.anims, offset: back ? 0 : trDur(s2), n: a.n + 1 }));
+    if (!back) playSound(deck.slides[s2]?.transition?.sound);
+    setRh((r) => ({ ...r, slide: 0 }));
+    setTrig({});
+    if (mode === 'record') stopClip().then(() => { if (n < order.length) startClip(deck.slides[order[n]].id); });
+  };
+  const next = () => {
+    setScreen(null);
+    if (!ended && at.step < (seqs[si]?.length || 0)) {
+      playSound(seqs[si][at.step]?.items.find((it) => it.anim.sound)?.anim.sound);
+      setAt((a) => ({ ...a, step: a.step + 1, still: false, offset: 0, n: a.n + 1 }));
+      return;
+    }
+    if (ended) finish(); else toSlide(pos + 1);
+  };
+  const back = () => {
+    setScreen(null);
+    if (!ended && at.step > first(si)) { setAt((a) => ({ ...a, step: a.step - 1, still: true, offset: 0, n: a.n + 1 })); return; }
+    toSlide(pos - 1, true);
+  };
+  const finish = async () => {
+    if (mode === 'rehearse') { recordTime(); onTimings?.({ ...times.current }, Math.round(rh.total)); }
+    if (mode === 'record') {
+      recordTime();
+      await stopClip();
+      rec.current.stream?.getTracks().forEach((t) => t.stop());
+      onNarration?.({ ...rec.current.clips }, { ...times.current });
+    }
+    // Pen and highlighter ink: offer to keep it on the slides (as PowerPoint asks).
+    const drawn = Object.entries(ink).filter(([, list]) => list.length);
+    if (drawn.length && onInk && mode !== 'export' && window.confirm('Do you want to keep your ink annotations?')) onInk(Object.fromEntries(drawn.map(([i, list]) => [deck.slides[i].id, list])));
+    onClose();
+  };
+  // Record: ask for the microphone and start the first clip.
+  useEffect(() => {
+    if (mode !== 'record') return undefined;
+    let dead = false;
+    const r = rec.current;
+    navigator.mediaDevices?.getUserMedia?.({ audio: true }).then((st) => { if (dead) { st.getTracks().forEach((t) => t.stop()); return; } r.stream = st; startClip(deck.slides[order[at.pos]]?.id); })
+      .catch(() => { r.stream = null; });
+    return () => { dead = true; r.stream?.getTracks().forEach((t) => t.stop()); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Narration recorded for a slide plays when the slide appears.
+  useEffect(() => {
+    if (mode === 'record' || !settings.narr || !cur?.narration || ended) return undefined;
+    const a = new Audio(cur.narration);
+    a.play().catch(() => {});
+    return () => a.pause();
+  }, [pos]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Live subtitles (Slide Show → Always Use Subtitles): the browser's speech recognition.
+  useEffect(() => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!settings.subs || !SR) return undefined;
+    const r = new SR();
+    r.continuous = true; r.interimResults = true; r.lang = navigator.language || 'en-US';
+    let alive = true;
+    r.onresult = (e) => { const last = e.results[e.results.length - 1]; setCaption(last[0].transcript); };
+    r.onend = () => { if (alive) { try { r.start(); } catch { /* already running */ } } };
+    try { r.start(); } catch { /* not allowed */ }
+    return () => { alive = false; try { r.stop(); } catch { /* stopped */ } };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Export to Video and kiosk mode: play each click's animations, then move on.
+  useEffect(() => {
+    if (!auto || ended || grid) return undefined;
+    if (at.step < (seqs[si]?.length || 0)) { const t = setTimeout(next, 1200); return () => clearTimeout(t); }
+    return undefined;
+  }, [at.n, pos]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const el = root.current;
     el?.focus();
-    el?.requestFullscreen?.().catch(() => {});
+    if (!windowed) el?.requestFullscreen?.().catch(() => {});
     const onResize = () => setView({ w: window.innerWidth, h: window.innerHeight });
-    const onFs = () => { if (!document.fullscreenElement && el?.isConnected) onClose(); };
+    const onFs = () => { if (!windowed && !document.fullscreenElement && el?.isConnected) onClose(); };
     window.addEventListener('resize', onResize);
     document.addEventListener('fullscreenchange', onFs);
     return () => { window.removeEventListener('resize', onResize); document.removeEventListener('fullscreenchange', onFs); if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {}); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (!prev) return undefined; const t = setTimeout(() => setPrev(null), (deck.slides[order[pos]]?.transition?.dur || 0.6) * 1000 + 50); return () => clearTimeout(t); }, [prev]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!prev) return undefined; const t = setTimeout(() => setPrev(null), (cur?.transition?.dur || 0.6) * 1000 + 50); return () => clearTimeout(t); }, [prev]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setIdle(false); const t = setTimeout(() => setIdle(true), 2500); return () => clearTimeout(t); }, [pos]);
+  // Slide timings: advance on their own after slide.transition.after seconds.
+  useEffect(() => {
+    const after = cur?.transition?.after ?? (auto ? 5 : null);
+    if (ended && mode === 'export') { const t = setTimeout(finish, 800); return () => clearTimeout(t); }
+    if (ended || mode === 'rehearse' || mode === 'record' || (!settings.timings && !auto) || after == null || grid || screen) return undefined;
+    if (auto && at.step < (seqs[si]?.length || 0)) return undefined; // wait for the slide's animations first
+    const t = setTimeout(() => toSlide(pos + 1), Math.max(0, after * 1000 + trDur(si) * 1000));
+    return () => clearTimeout(t);
+  }, [pos, grid, screen, at.step, ended]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Timers for presenter view and rehearsal.
+  useEffect(() => {
+    if (mode !== 'presenter' && mode !== 'rehearse' && mode !== 'record') return undefined;
+    const t = setInterval(() => {
+      setClockNow(Date.now());
+      setRh((r) => (r.paused ? r : { ...r, slide: r.slide + 0.5, total: r.total + 0.5 }));
+    }, 500);
+    return () => clearInterval(t);
+  }, [mode]);
+
   const onKey = (e) => {
     e.stopPropagation();
-    if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter', 'n', 'N'].includes(e.key)) { e.preventDefault(); if (ended) onClose(); else go(1); }
-    else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace', 'p', 'P'].includes(e.key)) { e.preventDefault(); go(-1); }
-    else if (e.key === 'Home') { e.preventDefault(); setPos(0); } else if (e.key === 'End') { e.preventDefault(); setPos(order.length - 1); }
-    else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    if (grid) { if (e.key === 'Escape' || e.key === '-') { e.preventDefault(); setGrid(false); } return; }
+    if (/^\d$/.test(e.key)) { setTyped((t) => (t + e.key).slice(-4)); return; }
+    if (e.key === 'Enter' && typed) { e.preventDefault(); const n = Number(typed) - 1; setTyped(''); const p = order.indexOf(n); if (p >= 0) toSlide(p, p < pos); return; }
+    const key = e.key.toLowerCase();
+    if (screen && !['b', 'w', '.', ','].includes(key)) { e.preventDefault(); setScreen(null); return; }
+    if ((e.ctrlKey || e.metaKey) && ['p', 'l', 'i', 'e', 'a'].includes(key)) { e.preventDefault(); setTool({ p: 'pen', l: 'laser', i: 'highlighter', e: 'eraser', a: 'arrow' }[key]); return; }
+    if (key === 'e' && !e.ctrlKey) { e.preventDefault(); setInk((m) => ({ ...m, [si]: [] })); return; }
+    if (key === 'b' || key === '.') { e.preventDefault(); setScreen((s) => (s === 'black' ? null : 'black')); return; }
+    if (key === 'w' || key === ',') { e.preventDefault(); setScreen((s) => (s === 'white' ? null : 'white')); return; }
+    if (key === 'g' || key === '-') { e.preventDefault(); setGrid(true); return; }
+    if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter', 'n', 'N'].includes(e.key)) { e.preventDefault(); next(); }
+    else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace', 'p', 'P'].includes(e.key)) { e.preventDefault(); back(); }
+    else if (e.key === 'Home') { e.preventDefault(); toSlide(0, true); } else if (e.key === 'End') { e.preventDefault(); toSlide(order.length - 1); }
+    else if (e.key === 'Escape') { e.preventDefault(); if (tool !== 'arrow') setTool('arrow'); else finish(); }
   };
-  const cur = deck.slides[order[pos]];
+  // Pointer: links, ink and the laser.
+  const toStage = (e) => { const r = stageEl.current.getBoundingClientRect(); return [(e.clientX - r.left) / k, (e.clientY - r.top) / k]; };
+  const onDown = (e) => {
+    if (e.button !== 0 || !stageEl.current?.contains(e.target) || ended) return;
+    if (tool === 'pen' || tool === 'highlighter') {
+      e.preventDefault();
+      const stroke = { pts: [toStage(e)], color: tool === 'pen' ? settings.pen : '#FFF100', w: tool === 'pen' ? 3 : 18, hl: tool === 'highlighter' };
+      setLive(stroke);
+      const move = (ev) => { stroke.pts = [...stroke.pts, toStage(ev)]; setLive({ ...stroke }); };
+      const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); setLive(null); setInk((m) => ({ ...m, [si]: [...(m[si] || []), { ...stroke, pts: thinPoints(stroke.pts) }] })); };
+      window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    } else if (tool === 'eraser') {
+      e.preventDefault();
+      const erase = (ev) => { const [x, y] = toStage(ev); setInk((m) => ({ ...m, [si]: (m[si] || []).filter((st) => !st.pts.some(([px, py]) => Math.hypot(px - x, py - y) < 14 + st.w / 2)) })); };
+      erase(e);
+      const up = () => { window.removeEventListener('pointermove', erase); window.removeEventListener('pointerup', up); };
+      window.addEventListener('pointermove', erase); window.addEventListener('pointerup', up);
+    }
+  };
+  const onClickShow = (e) => {
+    if (e.target.closest('.pp-show-bar, .pp-rehearse, .pp-pv-side, .pp-show-grid, .pp-show-menu, video, audio, iframe')) return;
+    if (screen) { setScreen(null); return; }
+    if (tool === 'pen' || tool === 'highlighter' || tool === 'eraser') return;
+    const a = e.target.closest('a[href]');
+    if (a) { e.preventDefault(); const u = validUrl(a.getAttribute('href')); if (u) window.open(u, '_blank', 'noopener'); return; }
+    const sid = e.target.closest('.pp-anim-on [data-id]')?.dataset.id;
+    const sh = sid && cur?.shapes.find((s) => s.id === sid);
+    // A trigger: clicking this object plays the animations set to start on its click.
+    if (sid && trigs[si]?.has(sid)) {
+      playSound(trigs[si].get(sid).find((a) => a.sound)?.sound);
+      setTrig((t) => ({ ...t, [sid]: (t[sid] || 0) + 1 }));
+      setAt((a) => ({ ...a, still: true, offset: 0, n: a.n + 1 }));
+      return;
+    }
+    if (sh?.link?.url) { window.open(sh.link.url, '_blank', 'noopener'); return; }
+    if (sh?.link?.action) { const tgt = actionTarget(sh.link.action, pos, order.length); if (tgt === 'end') finish(); else if (tgt != null) toSlide(tgt, tgt < pos); return; }
+    if (sh?.kind === 'zoom') { const n = deck.slides.findIndex((x) => x.id === sh.slideId); const p2 = order.indexOf(n); if (p2 >= 0) toSlide(p2, p2 < pos); return; }
+    if (sh?.link?.slide) { const n = deck.slides.findIndex((s) => s.id === sh.link.slide); const p = order.indexOf(n); if (p >= 0) toSlide(p, p < pos); return; }
+    if ((cur?.transition?.click === false || settings.kiosk || mode === 'export') && !ended) return;
+    next();
+  };
   const tr = cur?.transition || { type: 'none' };
-  const layer = (sl, cls, key) => (
-    <div key={key} className={`pp-show-slide ${cls}`} style={{ width: w * k, height: h * k, animationDuration: `${tr.dur || 0.6}s` }}>
-      <div style={{ transform: `scale(${k})`, transformOrigin: '0 0', width: w, height: h }}><SlideView deck={deck} slide={sl} /></div>
+  const animOf = (s2, step, still, offset, scope) => {
+    const groups = seqs[s2] || [];
+    const tm = trigs[s2] || new Map();
+    if (!groups.length && !tm.size) return null;
+    const tg = [...tm].map(([id, list]) => ({ id, groups: buildSequence(deck.slides[s2], { only: list, allAfter: true }) }));
+    const paras = new Set([...groups, ...tg.flatMap((x) => x.groups)].flatMap((g) => g.items.filter((it) => it.para != null).map((it) => it.shape.id)));
+    const trigCss = tg.map((x) => sequenceCss(x.groups, { pos: s2 === si && trig[x.id] ? 1 : 0, size: { w, h }, scope: `.${scope}` })).join('\n');
+    return { css: `${sequenceCss(groups, { pos: step, still, offset, size: { w, h }, scope: `.${scope}` })}\n${trigCss}`, paras };
+  };
+  // Morph: shapes on both slides glide from their old place to the new one; the rest fade.
+  const morph = tr.type === 'morph' && prev && prev.i != null ? morphPairs(deck.slides[prev.i], cur) : null;
+  const trCls = `d-${tr.dir || dirsOf(tr.type)?.[0] || 'x'}`;
+  const layer = (s2, cls, key, anim, scope, slideOverride) => (
+    <div key={key} className={`pp-show-slide ${cls} ${trCls}${/\bout\b/.test(cls) && (tr.type === 'uncover' || /in$/.test(tr.dir || '')) ? ' ontop' : ''}`}
+      style={{ width: w * k, height: h * k, animationDuration: `${tr.dur || 0.6}s`, ...transitionVars(tr), '--tback': prev?.dir < 0 ? -1 : 1 }}>
+      {anim && <style>{anim.css}</style>}
+      {morph && /\bin\b/.test(cls) && <style>{morphCss(morph, tr.dur || 0.6, `.${scope}`)}</style>}
+      <div key={`a${at.n}`} className={scope} style={{ transform: `scale(${k})`, transformOrigin: '0 0', width: w, height: h }}><SlideView deck={deck} slide={slideOverride || deck.slides[s2]} animParas={anim?.paras} live /></div>
     </div>
   );
-  return createPortal(
-    <div className={`pp-show ${idle ? 'idle' : ''}`} ref={root} tabIndex={-1} onKeyDown={onKey} role="dialog" aria-label="Slide show"
-      onMouseMove={() => setIdle(false)} onClick={(e) => { if (!e.target.closest('.pp-show-bar')) { if (ended) onClose(); else go(1); } }}
-      onContextMenu={(e) => { e.preventDefault(); go(-1); }}>
-      {ended ? <div className="pp-show-end">End of slide show, click to exit.</div> : (
-        <div className="pp-show-stage" style={{ width: w * k, height: h * k }}>
-          {prev && prev.i != null && tr.type !== 'none' && layer(deck.slides[prev.i], `out t-${tr.type}`, `p${prev.key}`)}
-          {layer(cur, prev && tr.type !== 'none' ? `in t-${tr.type} ${prev.dir < 0 ? 'back' : ''}` : '', `c${order[pos]}`)}
-        </div>
+  const strokes = [...(ink[si] || []), ...(live ? [live] : [])];
+  const stage = ended ? <div className="pp-show-end">End of slide show, click to exit.</div> : (
+    <div className={`pp-show-stage tool-${tool}`} ref={stageEl} style={{ width: w * k, height: h * k }} onPointerDown={onDown}
+      onPointerMove={(e) => { if (tool === 'laser') { const [x, y] = toStage(e); setLaser({ x, y }); } }} onPointerLeave={() => setLaser(null)}>
+      {prev && prev.i != null && tr.type !== 'none' && layer(prev.i, `out t-${tr.type}`, `p${prev.key}`, animOf(prev.i, seqs[prev.i]?.length || 0, true, 0, 'pp-anim-prev'), 'pp-anim-prev', morph ? { ...deck.slides[prev.i], shapes: morph.removed } : null)}
+      {layer(si, prev && tr.type !== 'none' ? `in t-${tr.type} ${prev.dir < 0 ? 'back' : ''}` : '', `c${si}`, animOf(si, at.step, at.still, at.offset, 'pp-anim-on'), 'pp-anim-on')}
+      {strokes.length > 0 && (
+        <svg className="pp-show-ink" viewBox={`0 0 ${w} ${h}`} width={w * k} height={h * k} aria-hidden="true">
+          {strokes.map((st, i) => <path key={i} d={inkPath(st.pts)} stroke={st.color} strokeWidth={st.w} strokeOpacity={st.hl ? 0.45 : 1} fill="none" strokeLinecap={st.hl ? 'square' : 'round'} strokeLinejoin="round" />)}
+        </svg>
       )}
-      <div className="pp-show-bar" role="toolbar" aria-label="Slide show controls">
-        <button type="button" onClick={() => go(-1)} aria-label="Previous slide"><ChevronLeft size={18} /></button>
-        <span>{Math.min(pos + 1, order.length)} / {order.length}</span>
-        <button type="button" onClick={() => go(1)} aria-label="Next slide"><ChevronRight size={18} /></button>
-        <button type="button" onClick={onClose} aria-label="End show"><X size={18} /></button>
+      {tool === 'laser' && laser && <span className="pp-laser" style={{ left: laser.x * k, top: laser.y * k }} aria-hidden="true" />}
+      {screen && <div className={`pp-show-screen ${screen}`} aria-label={screen === 'black' ? 'Black screen' : 'White screen'} />}
+    </div>
+  );
+  const toolBtn = (t, label, I) => <button type="button" className={tool === t ? 'on' : ''} onClick={() => { setTool(t); setToolMenu(false); }} aria-pressed={tool === t}><I size={15} /> {label}</button>;
+  const bar = (
+    <div className="pp-show-bar" role="toolbar" aria-label="Slide show controls" onClick={(e) => e.stopPropagation()}>
+      <button type="button" onClick={back} aria-label="Previous slide"><ChevronLeft size={18} /></button>
+      <span>{Math.min(pos + 1, order.length)} / {order.length}</span>
+      <button type="button" onClick={next} aria-label="Next slide"><ChevronRight size={18} /></button>
+      <span className="pp-show-tools">
+        <button type="button" onClick={() => setToolMenu(!toolMenu)} aria-label="Pen and laser pointer tools" aria-expanded={toolMenu} className={tool !== 'arrow' ? 'on' : ''}><PenLine size={17} /></button>
+        {toolMenu && (
+          <div className="pp-show-menu" role="menu">
+            {toolBtn('arrow', 'Arrow', MousePointer2)}
+            {toolBtn('laser', 'Laser Pointer', Crosshair)}
+            {toolBtn('pen', 'Pen', PenLine)}
+            {toolBtn('highlighter', 'Highlighter', Highlighter)}
+            {toolBtn('eraser', 'Eraser', Eraser)}
+            <button type="button" onClick={() => { setInk((m) => ({ ...m, [si]: [] })); setToolMenu(false); }}><Trash2 size={15} /> Erase All Ink on Slide</button>
+          </div>
+        )}
+      </span>
+      <button type="button" onClick={() => setGrid(true)} aria-label="See all slides"><LayoutGrid size={17} /></button>
+      <button type="button" onClick={() => setScreen(screen ? null : 'black')} aria-label="Black or unblack screen"><Square size={16} fill="currentColor" /></button>
+      <button type="button" onClick={finish} aria-label="End show"><X size={18} /></button>
+    </div>
+  );
+  const gridView = grid && (
+    <div className="pp-show-grid" role="dialog" aria-label="All slides" onClick={(e) => e.stopPropagation()}>
+      <div className="pp-show-grid-head"><strong>All slides</strong><button type="button" onClick={() => setGrid(false)} aria-label="Close"><X size={18} /></button></div>
+      <div className="pp-show-grid-list">
+        {order.map((s2, p) => (
+          <button key={deck.slides[s2].id} type="button" className={p === pos ? 'on' : ''} onClick={() => { setGrid(false); toSlide(p, p < pos); }} aria-label={`Slide ${s2 + 1}`}>
+            <Thumb deck={deck} slide={deck.slides[s2]} width={220} /><span>{s2 + 1}</span>
+          </button>
+        ))}
       </div>
+    </div>
+  );
+  if (presenter) {
+    const nxt = deck.slides[order[pos + 1]];
+    return createPortal(
+      <div className={`pp-show pp-presenter tool-${tool}`} ref={root} tabIndex={-1} onKeyDown={onKey} role="dialog" aria-label="Presenter view" onClick={onClickShow}>
+        <div className="pp-pv-top" onClick={(e) => e.stopPropagation()}>
+          <span className="pp-pv-timer" aria-label="Time presenting">{clock(rh.total)}</span>
+          <button type="button" onClick={() => setRh((r) => ({ ...r, paused: !r.paused }))}>{rh.paused ? 'Resume' : 'Pause'}</button>
+          <button type="button" onClick={() => setRh({ slide: 0, total: 0, paused: false })}>Reset</button>
+          <span className="grow" />
+          <span>{new Date(clockNow).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</span>
+          <button type="button" onClick={finish}>End Slide Show</button>
+        </div>
+        <div className="pp-pv-main">
+          <div className="pp-pv-cur">{stage}{bar}</div>
+          <div className="pp-pv-side" onClick={(e) => e.stopPropagation()}>
+            <div className="pp-pv-label">{nxt ? 'Next slide' : 'End of slide show'}</div>
+            {nxt ? <Thumb deck={deck} slide={nxt} width={Math.min(360, view.w * 0.3)} /> : <div className="pp-pv-endbox">End of slide show</div>}
+            <div className="pp-pv-label">Notes</div>
+            <div className="pp-pv-notes">{cur?.notes || <span className="muted">No notes for this slide.</span>}</div>
+          </div>
+        </div>
+        {gridView}
+      </div>,
+      document.body,
+    );
+  }
+  return createPortal(
+    <div className={`pp-show ${idle || mode === 'export' ? 'idle' : ''} ${windowed ? 'windowed' : ''} ${mode === 'export' ? 'exporting' : ''} tool-${tool}`} ref={root} tabIndex={-1} onKeyDown={onKey} role="dialog" aria-label={windowed ? 'Reading view' : 'Slide show'}
+      onMouseMove={() => setIdle(false)} onClick={onClickShow} onContextMenu={(e) => { e.preventDefault(); back(); }}>
+      {windowed && <div className="pp-reading-top" onClick={(e) => e.stopPropagation()}><strong>{deckToSlides(deck)[si]?.title || 'Presentation'}</strong><button type="button" onClick={onClose}>Exit Reading View</button></div>}
+      {stage}
+      {bar}
+      {caption && <div className="pp-subs" aria-live="polite">{caption}</div>}
+      {mode === 'record' && <div className="pp-rec-flag" aria-live="polite">● Recording narration{rec.current.stream ? '' : ' (no microphone — timings only)'}</div>}
+      {(mode === 'rehearse' || mode === 'record') && <RehearseBar slideSec={rh.slide} totalSec={rh.total} paused={rh.paused} onNext={next} onPause={() => setRh((r) => ({ ...r, paused: !r.paused }))} onRepeat={() => setRh((r) => ({ ...r, total: r.total - r.slide, slide: 0 }))} onEnd={finish} />}
+      {typed && <div className="pp-show-typed" aria-live="polite">Go to slide {typed}</div>}
+      {gridView}
     </div>,
     document.body,
   );
@@ -246,17 +640,35 @@ function SlideShow({ deck, start, onClose }) {
 
 /* ---------------- Printing ---------------- */
 
-async function printDeck(deck, title) {
+/** Print / Save as PDF; with `perPage` (1, 2, 3, 4, 6 or 9) it prints handouts on portrait pages instead. */
+async function printDeck(deck, title, perPage = 0) {
   const { renderToStaticMarkup } = await import('react-dom/server');
   const { w, h } = SIZES[deck.size];
-  const pages = deck.slides.filter((s) => !s.hidden).map((s) => `<div class="page">${renderToStaticMarkup(<SlideView deck={deck} slide={s} />)}</div>`).join('');
+  const list = deck.slides.filter((s) => !s.hidden);
+  if (perPage) {
+    const cols = perPage <= 3 ? 1 : perPage <= 6 ? 2 : 3;
+    const rows = Math.ceil(perPage / cols);
+    const cellW = perPage === 3 ? 330 : (720 - 40 * (cols - 1)) / cols;
+    const k = Math.min(cellW / w, ((960 - 60 * (rows - 1)) / rows) / h);
+    const pagesH = [];
+    for (let i = 0; i < list.length; i += perPage) {
+      const cells = list.slice(i, i + perPage).map((s) => `<div class="cell"><div class="thumb" style="width:${w * k}px;height:${h * k}px"><div style="transform:scale(${k});transform-origin:0 0;width:${w}px;height:${h}px">${renderToStaticMarkup(<SlideView deck={deck} slide={s} />)}</div></div>${perPage === 3 ? '<div class="lines"><i></i><i></i><i></i><i></i><i></i><i></i></div>' : ''}</div>`).join('');
+      pagesH.push(`<div class="hpage" style="grid-template-columns:repeat(${cols},1fr)">${cells}</div>`);
+    }
+    const css = `@page{size:8.5in 11in;margin:0.5in}html,body{margin:0;font-family:Aptos,Calibri,sans-serif}.hpage{display:grid;gap:40px;break-after:page;page-break-after:always;align-content:start}.cell{display:flex;gap:24px;align-items:flex-start}.thumb{border:1px solid #999;overflow:hidden;flex:none}.lines{flex:1;display:flex;flex-direction:column;gap:28px;padding-top:10px}.lines i{display:block;border-bottom:1px solid #999}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}${SLIDE_CSS}`;
+    return printHtml(title, css, pagesH.join(''));
+  }
+  const pages = list.map((s) => `<div class="page">${renderToStaticMarkup(<SlideView deck={deck} slide={s} />)}</div>`).join('');
+  return printHtml(title, `@page{size:${w / 96}in ${h / 96}in;margin:0}html,body{margin:0}.page{width:${w}px;height:${h}px;overflow:hidden;break-after:page;page-break-after:always}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}${SLIDE_CSS}`, pages);
+}
+function printHtml(title, css, body) {
   const frame = document.createElement('iframe');
   frame.setAttribute('aria-hidden', 'true');
   frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
   document.body.appendChild(frame);
   const doc = frame.contentDocument;
   doc.open();
-  doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${String(title).replace(/</g, '&lt;')}</title><style>@page{size:${w / 96}in ${h / 96}in;margin:0}html,body{margin:0}.page{width:${w}px;height:${h}px;overflow:hidden;break-after:page;page-break-after:always}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}${SLIDE_CSS}</style></head><body>${pages}</body></html>`);
+  doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${String(title).replace(/</g, '&lt;')}</title><style>${css}</style></head><body>${body}</body></html>`);
   doc.close();
   const done = () => setTimeout(() => frame.remove(), 1000);
   frame.contentWindow.addEventListener('afterprint', done);
@@ -269,7 +681,7 @@ async function printDeck(deck, title) {
  * PowerPoint-style presentation editor. `deck` is read when it opens; changes go to onChange(deck).
  * readOnly shows the slides (rail, slide, notes, slide show) without editing.
  */
-export default function SlideEditor({ deck: initial, onChange, name = 'Presentation', onSave, toast = () => {}, readOnly = false }) {
+export default function SlideEditor({ deck: initial, onChange, name = 'Presentation', onSave, toast = () => {}, readOnly = false, author = 'You' }) {
   useSlideCss();
   const deckRef = useRef(null);
   if (!deckRef.current) deckRef.current = normalizeDeck(cloneDeck(initial));
@@ -297,6 +709,26 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const [fillColor, setFillColor] = useState('#156082');
   const [lineColor, setLineColor] = useState('#000000');
   const [ctx, setCtx] = useState(null);
+  // Animations tab
+  const [selAnim, setSelAnim] = useState(null);
+  const [animPlay, setAnimPlay] = useState(null); // { css, paras, key } while previewing
+  const [autoPreview, setAutoPreview] = useState(true);
+  const [animPane, setAnimPane] = useState(false);
+  const [animPainter, setAnimPainter] = useState(null);
+  const previewTimer = useRef(0);
+  // Insert, Design, Review and View tabs
+  const [dlg, setDlg] = useState(null);
+  const [pane, setPane] = useState(null); // 'spell' | 'thes' | 'a11y' | 'comments' | 'bg'
+  const [proof, setProof] = useState({ issue: null, checked: 0 });
+  const [thes, setThes] = useState({ word: '', list: [] });
+  const [a11y, setA11y] = useState([]);
+  const [commentDraft, setCommentDraft] = useState('');
+  const [iconQuery, setIconQuery] = useState('');
+  const [viewMode, setViewMode] = useState('normal'); // normal | outline | notes
+  const [colorMode, setColorMode] = useState('color'); // color | gray | bw
+  const [guidesOn, setGuidesOn] = useState(false);
+  const [rulerOn, setRulerOn] = useState(false);
+  const mediaInput = useRef(null);
   const rootRef = useRef(null);
   const ribbonRef = useRef(null);
   const stageRef = useRef(null);
@@ -312,12 +744,16 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const live = useRef({});
-  live.current = { cur, sel, editing };
+  const [masterView, setMasterView] = useState(false);
+  live.current = { cur, sel, editing, master: masterView };
   useMenuDismiss(menu, setMenu);
   useMenuPlacement(rootRef, menu, setMenu);
   useRibbonFit(ribbonRef, `${tab}:${readOnly}`);
 
-  const slide = deck.slides[Math.min(cur, deck.slides.length - 1)];
+  if (!deck.master) deck.master = { shapes: [] };
+  const slide = masterView ? deck.master : deck.slides[Math.min(cur, deck.slides.length - 1)];
+  /** The slide being edited: the current slide, or the Slide Master in Slide Master view. */
+  const target = (d) => (live.current.master ? (d.master || (d.master = { shapes: [] })) : d.slides[live.current.cur]);
   const theme = themeOf(deck);
   const { w: SW, h: SH } = SIZES[deck.size];
   const fit = Math.max(0.1, Math.min((stage.w - 48) / SW, (stage.h - 40) / SH));
@@ -352,7 +788,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   /** Change the deck (fn gets the deck and the current slide), then record it for undo and report it. */
   const mutate = (fn) => {
     if (readOnly) return;
-    fn(deckRef.current, deckRef.current.slides[live.current.cur]);
+    if (deckRef.current.final) { toast('This presentation is marked as final. Choose Edit Anyway to change it.', { type: 'info' }); return; }
+    fn(deckRef.current, target(deckRef.current));
     changed();
   };
   const restore = (e) => {
@@ -377,7 +814,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     const html = el ? sanitizeHtml(el.innerHTML.replace(/\u200B/g, '')) : draftRef.current;
     setEditing(null);
     draftRef.current = null;
-    const sh = deckRef.current.slides[live.current.cur]?.shapes.find((s) => s.id === id);
+    const sh = target(deckRef.current)?.shapes.find((s) => s.id === id);
     if (!sh) return;
     const clean = html === '<p><br></p>' || html === '<ul><li><br></li></ul>' || !el?.textContent.trim() && !/<img|<table/.test(html) ? '' : html;
     if (clean !== (sh.html || '')) updShapes([id], (s) => ({ ...s, html: clean }));
@@ -575,7 +1012,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     mutate((d) => { d.slides.splice(at, 0, newSlide(d, lay === 'title' && d.slides.length ? 'content' : lay)); });
     setCur(at); setSel([]);
   };
-  const duplicateSlide = (i = cur) => { commitText(); mutate((d) => { const c = cloneDeck(d.slides[i]); c.id = uid('sl'); c.shapes.forEach((s) => { s.id = uid('sh'); }); d.slides.splice(i + 1, 0, c); }); setCur(i + 1); setSel([]); };
+  const duplicateSlide = (i = cur) => { commitText(); mutate((d) => { const c = cloneDeck(d.slides[i]); c.id = uid('sl'); const ids = {}; c.shapes.forEach((s) => { ids[s.id] = uid('sh'); s.id = ids[s.id]; }); c.anims = (c.anims || []).filter((a) => ids[a.shapeId]).map((a) => ({ ...a, id: animId(), shapeId: ids[a.shapeId] })); d.slides.splice(i + 1, 0, c); }); setCur(i + 1); setSel([]); };
   const deleteSlide = (i = cur) => {
     commitText();
     if (deckRef.current.slides.length < 2) { mutate((d) => { d.slides = [newSlide(d, 'title')]; }); setCur(0); return; }
@@ -593,7 +1030,9 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const setSize = (sz) => {
     if (sz === deck.size) return;
     const k = SIZES[sz].w / SIZES[deck.size].w;
-    mutate((d) => { d.size = sz; d.slides.forEach((s) => s.shapes.forEach((sh) => { sh.x = Math.round(sh.x * k); sh.w = Math.round(sh.w * k); })); });
+    const ky = SIZES[sz].h / SIZES[deck.size].h;
+    const fit = (sh) => { sh.x = Math.round(sh.x * k); sh.w = Math.round(sh.w * k); if (ky !== 1) { sh.y = Math.round(sh.y * ky); sh.h = Math.round(sh.h * ky); } };
+    mutate((d) => { d.size = sz; d.slides.forEach((s) => s.shapes.forEach(fit)); (d.master?.shapes || []).forEach(fit); });
   };
 
   /* ----- Shapes ----- */
@@ -609,11 +1048,15 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     return { id: uid('sh'), kind: 'shape', geom: kind, x, y, w, h, rot: 0, html: '', text: {}, ...extra };
   };
   const pickShape = (kind) => { setMenu(null); setInsertMode(kind); toast(kind === 'textbox' ? 'Click or drag on the slide to add a text box' : 'Drag on the slide to draw the shape (or click for the default size)', { type: 'info' }); focusCanvas(); };
-  const deleteShapes = () => { if (!sel.length) return; mutate((_, sl) => { sl.shapes = sl.shapes.filter((s) => !sel.includes(s.id)); }); setSel([]); };
+  const deleteShapes = () => { if (!sel.length) return; mutate((_, sl) => { sl.shapes = sl.shapes.filter((s) => !sel.includes(s.id)); sl.anims = (sl.anims || []).filter((a) => !sel.includes(a.shapeId)); }); setSel([]); };
   const duplicateShapes = () => {
     if (!sel.length) return;
-    const copies = selShapes.map((s) => ({ ...cloneDeck(s), id: uid('sh'), x: s.x + 20, y: s.y + 20, ph: null }));
+    const ids = {};
+    const copies = selShapes.map((s) => { ids[s.id] = uid('sh'); return { ...cloneDeck(s), id: ids[s.id], x: s.x + 20, y: s.y + 20, ph: null }; });
     addShapes(copies);
+    // Duplicates keep their animations (as in PowerPoint).
+    const extra = (slide.anims || []).filter((a) => ids[a.shapeId]).map((a) => ({ ...a, id: animId(), shapeId: ids[a.shapeId] }));
+    if (extra.length) mutate((_, sl) => { sl.anims = [...(sl.anims || []), ...extra]; });
   };
   const arrange = (op) => mutate((_, sl) => {
     const ids = new Set(sel);
@@ -703,7 +1146,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     const x2 = Math.max(...list.map((s) => s.x + s.w)); const y2 = Math.max(...list.map((s) => s.y + s.h));
     return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
   };
-  const liveEdit = (fn) => { fn(deckRef.current.slides[live.current.cur]); setVer((v) => v + 1); };
+  const liveEdit = (fn) => { fn(target(deckRef.current)); setVer((v) => v + 1); };
   const endLive = () => { changed(); };
 
   const onSlideDown = (e) => {
@@ -735,6 +1178,9 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
       return;
     }
+    const cropH = e.target.closest('[data-crop]')?.dataset.crop;
+    if (cropH && one && cropId === one.id) { startCropDrag(e, cropH, { ...one }); return; }
+    if (cropId) setCropId(null);
     const handle = e.target.closest('[data-handle]')?.dataset.handle;
     const hitEl = e.target.closest('.pp-canvas-slide .pp-shape[data-id]');
     const hitId = hitEl?.dataset.id;
@@ -751,7 +1197,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         const r = { x: Math.min(start.x, q.x), y: Math.min(start.y, q.y), w: Math.abs(q.x - start.x), h: Math.abs(q.y - start.y) };
         setMarquee(r);
         const inside = slide.shapes.filter((s) => s.x >= r.x && s.y >= r.y && s.x + s.w <= r.x + r.w && s.y + s.h <= r.y + r.h).map((s) => s.id);
-        setSel([...new Set([...base, ...inside])]);
+        setSel(expandGroups(slide.shapes, [...new Set([...base, ...inside])]));
       };
       const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); setMarquee(null); focusCanvas(); };
       window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
@@ -769,9 +1215,12 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       return;
     }
     const wasOnly = sel.length === 1 && sel[0] === hitId;
+    const members = groupMembers(slide.shapes, hitId);
+    // A click selects the whole group; a second click on it selects just that object (as in PowerPoint).
+    const wasGroup = members.length > 1 && sel.length === members.length && members.every((m) => sel.includes(m));
     let ids = sel;
-    if (e.shiftKey || e.ctrlKey) { ids = sel.includes(hitId) ? sel.filter((x) => x !== hitId) : [...sel, hitId]; setSel(ids); return; }
-    if (!sel.includes(hitId)) { ids = [hitId]; setSel(ids); }
+    if (e.shiftKey || e.ctrlKey) { ids = sel.includes(hitId) ? sel.filter((x) => !members.includes(x)) : [...new Set([...sel, ...members])]; setSel(ids); return; }
+    if (!sel.includes(hitId)) { ids = members; setSel(ids); }
     // Empty placeholders go straight into typing, like PowerPoint.
     if (hitShape.ph && !hitShape.html && !editing) { startEditing(hitId); return; }
     const startPos = Object.fromEntries(slide.shapes.filter((s) => ids.includes(s.id)).map((s) => [s.id, { x: s.x, y: s.y }]));
@@ -803,6 +1252,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp);
       setGuides([]);
       if (moved) endLive();
+      else if (wasGroup) setSel([hitId]);
       else if (wasOnly && (hitShape.kind === 'text' || hitShape.kind === 'shape')) startEditing(hitId, { x: ev.clientX, y: ev.clientY });
       else focusCanvas();
     };
@@ -846,11 +1296,24 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const onCanvasKey = (e) => {
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key;
+    if (mod && k.toLowerCase() === 'k') { e.preventDefault(); e.stopPropagation(); openLink(); return; }
+    if (k === 'F7') { e.preventDefault(); e.stopPropagation(); if (e.shiftKey) openThesaurus(); else startSpelling(); return; }
     if (editing) {
       if (k === 'Escape') { e.preventDefault(); e.stopPropagation(); commitText(); focusCanvas(); return; }
       if (mod && ['b', 'i', 'u'].includes(k.toLowerCase())) { e.preventDefault(); fmtText(k.toLowerCase()); return; }
       if (mod && k.toLowerCase() === 'z') { e.preventDefault(); document.execCommand(e.shiftKey ? 'redo' : 'undo'); return; }
       if (mod && k.toLowerCase() === 'y') { e.preventDefault(); document.execCommand('redo'); return; }
+      if (k === 'Tab' && !mod && caretCell()) {
+        // Tab moves between table cells; Tab in the last cell adds a row (as in PowerPoint).
+        e.preventDefault();
+        const cell = caretCell();
+        const table = cell.closest('table');
+        const all = [...table.querySelectorAll('td,th')];
+        let next = all[all.indexOf(cell) + (e.shiftKey ? -1 : 1)];
+        if (!next && !e.shiftKey) next = insertRow(table, cell, true).cells[0];
+        if (next) { const r = document.createRange(); r.selectNodeContents(next); const s2 = window.getSelection(); s2.removeAllRanges(); s2.addRange(r); rangeRef.current = r.cloneRange(); }
+        return;
+      }
       if (k === 'Tab' && !mod) {
         const li = window.getSelection()?.anchorNode?.parentElement?.closest('li');
         e.preventDefault();
@@ -861,9 +1324,12 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       return; // other keys type into the text (Ctrl+S reaches the preview)
     }
     const handled = () => { e.preventDefault(); e.stopPropagation(); };
-    if (k === 'F5') { handled(); setShow({ start: e.shiftKey ? cur : 0 }); return; }
+    if (k === 'F5') { handled(); setShow(e.altKey ? { start: cur, mode: 'presenter' } : { start: e.shiftKey ? cur : 0 }); return; }
+    if (k === 'Escape' && drawTool != null) { handled(); setDrawTool(null); return; }
+    if ((k === 'Escape' || k === 'Enter') && cropId) { handled(); setCropId(null); return; }
     if (mod) {
       const lk = k.toLowerCase();
+      if (lk === 'g') { handled(); if (e.shiftKey) doUngroup(); else doGroup(); return; }
       if (lk === 'z') { handled(); if (e.shiftKey) redo(); else undo(); return; }
       if (lk === 'y') { handled(); redo(); return; }
       if (lk === 'a' && !readOnly) { handled(); setSel(slide.shapes.map((s) => s.id)); return; }
@@ -1017,6 +1483,581 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     </>
   );
 
+  /* ----- Insert: pictures drawn from SVG (charts, SmartArt, icons) ----- */
+  const today = new Date().toLocaleDateString(undefined, { dateStyle: 'long' });
+  const insertDrawn = async (el, w, h, alt) => {
+    setDlg(null); setMenu(null);
+    try {
+      const src = await svgToPng(el, w, h);
+      const k = Math.min(1, (SW * 0.7) / w, (SH * 0.7) / h);
+      const ww = Math.round(w * k); const hh = Math.round(h * k);
+      addShapes([{ id: uid('sh'), kind: 'image', x: Math.round((SW - ww) / 2), y: Math.round((SH - hh) / 2), w: ww, h: hh, rot: 0, src, alt: String(alt || '').slice(0, 200) }]);
+    } catch (err) { toast(err?.message || 'Could not insert it', { type: 'error' }); }
+  };
+  const insertWordArt = (wa) => {
+    setMenu(null);
+    addShapes([{ id: uid('sh'), kind: 'text', x: Math.round(SW / 2 - 360), y: Math.round(SH / 2 - 70), w: 720, h: 140, rot: 0, html: '<p>Your text here</p>', text: { size: 66, align: 'center', valign: 'middle', b: true, wa } }], { edit: true });
+  };
+  const insertMedia = async (file, media) => {
+    if (!file) return;
+    if (file.size > MAX_MEDIA) { toast(`That file is too big to keep in the presentation (the limit is ${MAX_MEDIA / 1024 / 1024} MB). Use Online Video for longer clips.`, { type: 'warning' }); return; }
+    const src = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('Could not read the file')); r.readAsDataURL(file); });
+    const [w, h] = media === 'audio' ? [96, 96] : [640, 360];
+    addShapes([{ id: uid('sh'), kind: 'media', media, src, title: file.name, alt: file.name.replace(/\.[^.]+$/, ''), x: Math.round((SW - w) / 2), y: Math.round((SH - h) / 2), w, h, rot: 0 }]);
+  };
+  const insertOnlineVideo = ({ url, title }) => {
+    const src = embedUrl(url);
+    if (!src) { toast('That doesn’t look like a web address for a video', { type: 'warning' }); return; }
+    setDlg(null);
+    addShapes([{ id: uid('sh'), kind: 'media', media: 'online', src, title: title || url, alt: title || 'Online video', x: Math.round((SW - 640) / 2), y: Math.round((SH - 360) / 2), w: 640, h: 360, rot: 0 }]);
+  };
+  /** Insert → Link (Ctrl+K): a link on the text being edited, or on the selected objects. */
+  const openLink = () => {
+    setMenu(null);
+    if (editing) { restoreRange(); linkRange.current = rangeRef.current?.cloneRange() || null; setDlg({ kind: 'link', text: true }); return; }
+    if (!sel.length) { toast('Select an object or some text to link', { type: 'info' }); return; }
+    setDlg({ kind: 'link', link: one?.link || null });
+  };
+  const linkRange = useRef(null);
+  const applyLink = (link) => {
+    const d = dlg;
+    setDlg(null);
+    if (d?.text) {
+      const el = textRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      const s2 = window.getSelection();
+      if (linkRange.current) { s2.removeAllRanges(); s2.addRange(linkRange.current); }
+      const href = link.url || `#slide-${link.slide}`;
+      if (s2.isCollapsed) document.execCommand('insertHTML', false, `<a href="${href.replace(/"/g, '&quot;')}">${href.replace(/</g, '&lt;')}</a>`);
+      else document.execCommand('createLink', false, href);
+      return;
+    }
+    updShapes(sel, (s) => ({ ...s, link }));
+  };
+  const setHf = (hf) => { setDlg(null); mutate((d) => { d.hf = validHf(hf); }); };
+
+  /* ----- Home → Sections ----- */
+  const sections = sectionRanges(deck);
+  const sectionAt = (i) => sections.find((s) => i >= s.start && i <= s.end) || null;
+  const addSection = () => {
+    setMenu(null);
+    const name = window.prompt('Section name', 'Untitled Section');
+    if (name == null) return;
+    mutate((d) => { d.sections = [...(d.sections || []).filter((s) => s.first !== d.slides[cur].id), { id: uid('sec'), name: name.trim() || 'Untitled Section', first: d.slides[cur].id }]; });
+  };
+  const renameSection = (sec = sectionAt(cur)) => {
+    setMenu(null);
+    if (!sec || sec.id === '_default') { if (sec) addSection(); return; }
+    const name = window.prompt('Section name', sec.name);
+    if (name == null) return;
+    mutate((d) => { d.sections = d.sections.map((s) => (s.id === sec.id ? { ...s, name: name.trim() || s.name } : s)); });
+  };
+  const removeSection = (sec = sectionAt(cur), withSlides = false) => {
+    setMenu(null);
+    if (!sec) return;
+    mutate((d) => {
+      if (withSlides) { const ids = new Set(d.slides.slice(sec.start, sec.end + 1).map((s) => s.id)); d.slides = d.slides.filter((s) => !ids.has(s.id)); if (!d.slides.length) d.slides.push(newSlide(d, 'title')); }
+      d.sections = (d.sections || []).filter((s) => s.id !== sec.id);
+    });
+    if (withSlides) setCur(Math.max(0, Math.min(sec.start, deckRef.current.slides.length - 1)));
+  };
+  const foldSections = (collapsed, sec) => mutate((d) => { d.sections = (d.sections || []).map((s) => (!sec || s.id === sec.id ? { ...s, collapsed } : s)); });
+
+  /* ----- Draw ----- */
+  const [pens, setPens] = useState(() => [
+    { kind: 'pen', color: '#000000', w: 2.5 }, { kind: 'pen', color: '#E00000', w: 2.5 }, { kind: 'pencil', color: '#404040', w: 1.5 }, { kind: 'highlighter', color: '#FFF100', w: 16 },
+  ]);
+  const [drawTool, setDrawTool] = useState(null); // index of a pen, 'eraser', or null (select)
+  const [inkToShape, setInkToShape] = useState(false);
+  const [liveInk, setLiveInk] = useState(null);
+  const penOf = (t) => (typeof t === 'number' ? pens[t] : null);
+  const onDrawDown = (e) => {
+    const pen = penOf(drawTool);
+    e.preventDefault(); e.stopPropagation();
+    if (drawTool === 'eraser') {
+      const erase = (ev) => { const p = toSlide(ev); const hit = deckRef.current.slides[cur].shapes.filter((s) => inkHit(s, p.x, p.y, 8 / scale)).map((s) => s.id); if (hit.length) mutate((_, sl) => { sl.shapes = sl.shapes.filter((s) => !hit.includes(s.id)); }); };
+      erase(e);
+      const up = () => { window.removeEventListener('pointermove', erase); window.removeEventListener('pointerup', up); };
+      window.addEventListener('pointermove', erase); window.addEventListener('pointerup', up);
+      return;
+    }
+    if (!pen) return;
+    const p0 = toSlide(e);
+    const pts = [[p0.x, p0.y]];
+    setLiveInk({ pts: [...pts], pen });
+    const move = (ev) => { const p = toSlide(ev); pts.push([p.x, p.y]); setLiveInk({ pts: [...pts], pen }); };
+    const up = () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+      setLiveInk(null);
+      const thin = thinPoints(pts);
+      if (!thin.length) return;
+      const guess = inkToShape && recognizeShape(thin);
+      if (guess) {
+        const geom = { rect: 'rect', ellipse: 'ellipse', triangle: 'triangle', diamond: 'diamond' }[guess.shape];
+        const shape = guess.shape === 'line' || guess.shape === 'lineUp'
+          ? { id: uid('sh'), kind: 'line', geom: 'line', x: Math.round(guess.x), y: Math.round(guess.y), w: Math.round(guess.w), h: Math.round(guess.h), rot: 0, line: { color: pen.color, w: Math.max(1, pen.w) }, ...(guess.shape === 'lineUp' ? { flipH: true } : {}) }
+          : { id: uid('sh'), kind: 'shape', geom, x: Math.round(guess.x), y: Math.round(guess.y), w: Math.round(guess.w), h: Math.round(guess.h), rot: 0, fill: 'none', line: { color: pen.color, w: Math.max(1, pen.w) }, html: '' };
+        mutate((_, sl) => { sl.shapes.push(shape); });
+        return;
+      }
+      mutate((_, sl) => { sl.shapes.push(inkShape(uid('sh'), thin, pen)); });
+    };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  };
+
+  /* ----- Design ----- */
+  const setVariant = (v) => mutate((d) => { d.variant = v; });
+  const setBg = (bg) => mutate((_, sl) => { sl.bg = validBg(bg); });
+  const pickBgPicture = () => bgInput.current?.click();
+  const bgInput = useRef(null);
+  const onBgFile = async (file) => {
+    if (!file || !/^image\//.test(file.type)) return;
+    try { const { src } = await imageToDataUrl(file, 1920); setBg({ type: 'image', src }); } catch (err) { toast(err?.message || 'Could not use that picture', { type: 'error' }); }
+  };
+
+  /* ----- Review: spelling, thesaurus, accessibility, comments ----- */
+  const wordsMod = useRef(null);
+  const loadWords = async () => {
+    if (!wordsMod.current) { const m = await import('../sheet/words'); wordsMod.current = { ...m.loadDictionary(), synonyms: m.synonyms }; }
+    try { JSON.parse(localStorage.getItem('wd-dict') || '[]').forEach((w) => wordsMod.current.dict.add(String(w).toLowerCase())); } catch { /* none */ }
+    return wordsMod.current;
+  };
+  const ignored = useRef(new Set());
+  /** The next misspelling from slide `from` (and shape `afterShape`) on, wrapping round once. */
+  const findMisspelling = (m, from, afterShape) => {
+    const d = deckRef.current;
+    for (let n = 0; n <= d.slides.length; n += 1) {
+      const si = (from + n) % d.slides.length;
+      const sl = d.slides[si];
+      let shapes = sl.shapes;
+      if (n === 0 && afterShape) shapes = shapes.slice(shapes.findIndex((s) => s.id === afterShape) + 1);
+      for (const s of shapes) {
+        if (s.text?.noProof) continue;
+        const text = shapeText(s);
+        for (const w of wordsIn(text)) {
+          if (ignored.current.has(w.word.toLowerCase()) || isKnown(w.word, m.dict)) continue;
+          return { slide: si, shapeId: s.id, kind: 'Spelling', text: w.word, start: w.start, before: text.slice(Math.max(0, w.start - 30), w.start), after: text.slice(w.start + w.word.length, w.start + w.word.length + 30), suggestions: suggest(w.word, m.dict, m.rank), message: '' };
+        }
+      }
+    }
+    return null;
+  };
+  const startSpelling = async () => {
+    commitText(); setMenu(null);
+    const m = await loadWords();
+    const issue = findMisspelling(m, cur);
+    setPane('spell'); setProof({ issue, checked: deckRef.current.slides.length });
+    if (issue) { setCur(issue.slide); setSel([issue.shapeId]); }
+  };
+  const replaceIn = (s, from, to, all) => {
+    let done = false;
+    const html = editHtml(s.html, (root) => {
+      const walker = root.ownerDocument.createTreeWalker(root, 4);
+      const re = new RegExp(`(^|[^\\p{L}\\p{N}'])(${from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})(?![\\p{L}\\p{N}'])`, all ? 'gu' : 'u');
+      for (let t = walker.nextNode(); t && !(done && !all); t = walker.nextNode()) {
+        if (re.test(t.nodeValue)) { t.nodeValue = t.nodeValue.replace(re, (_, pre) => `${pre}${to}`); done = true; }
+        re.lastIndex = 0;
+      }
+    });
+    return done ? { ...s, html } : s;
+  };
+  const proofNext = async (issue) => {
+    const m = await loadWords();
+    const nextIssue = findMisspelling(m, issue.slide, issue.shapeId) || findMisspelling(m, issue.slide);
+    setProof((p) => ({ ...p, issue: nextIssue }));
+    if (nextIssue) { setCur(nextIssue.slide); setSel([nextIssue.shapeId]); }
+  };
+  const proofChange = (to, all) => {
+    const issue = proof.issue;
+    if (!issue) return;
+    mutate((d) => {
+      if (all) d.slides.forEach((sl) => { sl.shapes = sl.shapes.map((s) => (s.html ? replaceIn(s, issue.text, to, true) : s)); });
+      else { const sl = d.slides[issue.slide]; sl.shapes = sl.shapes.map((s) => (s.id === issue.shapeId ? replaceIn(s, issue.text, to, false) : s)); }
+    });
+    proofNext(issue);
+  };
+  const proofIgnore = (all, add) => {
+    const issue = proof.issue;
+    if (!issue) return;
+    const w = issue.text.toLowerCase();
+    ignored.current.add(w);
+    if (add) { try { const list = JSON.parse(localStorage.getItem('wd-dict') || '[]'); localStorage.setItem('wd-dict', JSON.stringify([...new Set([...list, w])])); } catch { /* storage blocked */ } }
+    if (!all && !add) { /* Ignore Once still skips this word for the rest of the check */ }
+    proofNext(issue);
+  };
+  const openThesaurus = async () => {
+    setMenu(null);
+    const s2 = window.getSelection();
+    const word = (editing && s2 ? s2.toString() : '').trim().split(/\s+/)[0] || '';
+    const m = await loadWords();
+    setThes({ word, list: word ? m.synonyms(word) : [] });
+    setPane('thes');
+  };
+  const runA11y = () => {
+    commitText(); setMenu(null);
+    const issues = accessibilityIssues(deckRef.current, {
+      textOf: shapeText, colorOf: (s) => textDefaults(s, theme).color,
+      bgOf: (sl) => { const b = validBg(sl.bg); return typeof b === 'string' ? b : b?.type === 'gradient' ? b.c1 : theme.bg; },
+    });
+    setA11y(issues.map((x) => ({ ...x, group: x.kind, title: x.text, why: A11Y_WHY[x.kind] || '', fix: x.fix === 'alt' ? 'alt' : undefined })));
+    setPane('a11y');
+  };
+  const myName = author || 'You';
+  const comments = slide.comments || [];
+  const addComment = (text) => {
+    mutate((_, sl) => { sl.comments = [...(sl.comments || []), { id: uid('cm'), author: myName, at: Date.now(), text, ...(one ? { shapeId: one.id } : {}), replies: [] }]; });
+    setCommentDraft('');
+  };
+  const editComment = (id, fn) => mutate((_, sl) => { sl.comments = (sl.comments || []).map((c) => (c.id === id ? fn({ ...c, replies: [...(c.replies || [])] }) : c)); });
+  const stepComment = (dir) => {
+    const d = deckRef.current;
+    for (let n = 1; n <= d.slides.length; n += 1) {
+      const i = (cur + dir * n + d.slides.length * n) % d.slides.length;
+      if (d.slides[i].comments?.length) { goSlide(i); setPane('comments'); return; }
+    }
+    if (comments.length) setPane('comments'); else toast('There are no comments in this presentation', { type: 'info' });
+  };
+
+  /* ----- View: outline ----- */
+  const setOutlineTitle = (si, text) => mutate((d) => {
+    const sl = d.slides[si];
+    let t = sl.shapes.find((s) => s.ph === 'title');
+    if (!t) { t = layoutShapes('titleOnly', d)[0]; sl.shapes.unshift(t); }
+    t.html = text.trim() ? `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>` : '';
+  });
+  const setOutlineBody = (si, text) => mutate((d) => {
+    const sl = d.slides[si];
+    let b = sl.shapes.find((s) => s.ph === 'body' || s.ph === 'subtitle');
+    if (!b) { if (!text.trim()) return; b = layoutShapes('content', d)[1]; sl.shapes.push(b); }
+    b.html = linesToHtml(text, b.ph === 'body');
+  });
+  const keepTimings = (times, total) => {
+    if (!Object.keys(times).length) return;
+    if (!window.confirm(`The total time for the slide show was ${clock(total)}. Do you want to keep the new slide timings?`)) return;
+    mutate((d) => d.slides.forEach((s) => { if (times[s.id] != null) s.transition = { ...(s.transition || { type: 'none', dur: 0.6 }), after: times[s.id] }; }));
+    toast('Slide timings saved', { type: 'success' });
+  };
+
+  /* ----- Shape Format / Picture Format ----- */
+  const [cropId, setCropId] = useState(null);
+  const changePicInput = useRef(null);
+  /** Apply a patch (object, or function of the shape) to every selected shape. */
+  const patchSel = (patch) => updShapes(sel, (s) => (typeof patch === 'function' ? patch(s) : { ...s, ...patch }));
+  const patchFx = (fx) => patchSel((s) => { const n = { ...s, fx: { ...(s.fx || {}), ...fx } }; if ('shadow' in fx) delete n.shadow; Object.keys(n.fx).forEach((k) => { if (n.fx[k] == null || n.fx[k] === false) delete n.fx[k]; }); return n; });
+  const doGroup = () => {
+    if (sel.length < 2) { toast('Select two or more objects to group', { type: 'info' }); return; }
+    const gid = uid('grp');
+    mutate((_, sl) => { sl.shapes = groupShapes(sl.shapes.map((s) => (sel.includes(s.id) ? (({ group, ...r }) => r)(s) : s)), sel, gid); });
+  };
+  const doUngroup = () => { if (!selShapes.some((s) => s.group)) return; mutate((_, sl) => { sl.shapes = ungroupShapes(sl.shapes, sel); }); };
+  const shapePath2D = (s) => {
+    const d = s.kind === 'shape' && geomPath(s.geom);
+    if (d) return new Path2D(scalePath(d, s.w, s.h));
+    const p = new Path2D();
+    if (s.geom === 'ellipse') p.ellipse(s.w / 2, s.h / 2, s.w / 2, s.h / 2, 0, 0, Math.PI * 2);
+    else if (s.geom === 'roundRect' && p.roundRect) p.roundRect(0, 0, s.w, s.h, Math.min(s.w, s.h) * 0.17);
+    else p.rect(0, 0, s.w, s.h);
+    return p;
+  };
+  /** Shape Format → Merge Shapes: draw the shapes' outlines combined and keep the result as a picture. */
+  const mergeShapes = (op) => {
+    setMenu(null);
+    const list = selShapes.filter((s) => s.kind === 'shape' || s.kind === 'text');
+    if (list.length < 2) { toast('Select two or more shapes to merge', { type: 'info' }); return; }
+    const bb = bounds(list);
+    const k = 2;
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.ceil(bb.w * k)); cv.height = Math.max(1, Math.ceil(bb.h * k));
+    const g = cv.getContext('2d');
+    g.scale(k, k);
+    const f0 = validFill(list[0].fill);
+    const color = typeof f0 === 'string' && f0 !== 'none' ? f0 : f0?.c1 || theme.accent;
+    list.forEach((s, i) => {
+      g.save();
+      g.globalCompositeOperation = i === 0 ? 'source-over' : MERGE_OPS[op][1];
+      g.translate(s.x - bb.x + s.w / 2, s.y - bb.y + s.h / 2);
+      g.rotate(((s.rot || 0) * Math.PI) / 180);
+      g.scale(s.flipH ? -1 : 1, s.flipV ? -1 : 1);
+      g.translate(-s.w / 2, -s.h / 2);
+      g.fillStyle = color;
+      g.fill(shapePath2D(s));
+      g.restore();
+    });
+    const merged = { id: uid('sh'), kind: 'image', x: Math.round(bb.x), y: Math.round(bb.y), w: Math.round(bb.w), h: Math.round(bb.h), rot: 0, src: cv.toDataURL('image/png'), alt: `Merged shape (${MERGE_OPS[op][0]})` };
+    const ids = list.map((s) => s.id);
+    mutate((_, sl) => {
+      const at = sl.shapes.findIndex((s) => ids.includes(s.id));
+      sl.shapes = sl.shapes.filter((s) => !ids.includes(s.id));
+      sl.shapes.splice(Math.max(0, at), 0, merged);
+      sl.anims = (sl.anims || []).filter((a) => !ids.includes(a.shapeId));
+    });
+    setSel([merged.id]);
+  };
+  const startCropDrag = (e, h, s0) => {
+    e.preventDefault(); e.stopPropagation();
+    const onMove = (ev) => { const q = toSlide(ev); const patch = cropTo(s0, h, q.x, q.y); liveEdit((sl) => { const s = sl.shapes.find((x) => x.id === s0.id); if (s) { Object.assign(s, patch); if (!patch.crop) delete s.crop; } }); };
+    const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); endLive(); };
+    window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
+  };
+  const startCrop = () => {
+    setMenu(null);
+    const pic = selShapes.find((s) => s.kind === 'image');
+    if (!pic) { toast('Select a picture to crop it', { type: 'info' }); return; }
+    commitText(); setSel([pic.id]); setCropId(cropId === pic.id ? null : pic.id); focusCanvas();
+  };
+  const cropRatio = (rw, rh) => { setMenu(null); updShapes(selShapes.filter((s) => s.kind === 'image').map((s) => s.id), (s) => { const p = cropToRatio(s, rw, rh); const n = { ...s, ...p }; if (!p.crop) delete n.crop; return n; }); };
+  const changePicture = async (file) => {
+    if (!file || !one || one.kind !== 'image') return;
+    try {
+      const { src, natW, natH } = await imageToDataUrl(file, 1600);
+      updShapes([one.id], (s) => { const n = { ...s, src, h: Math.round((s.w * natH) / natW), alt: file.name.replace(/\.[^.]+$/, '') }; delete n.crop; return n; });
+    } catch (err) { toast(err?.message || 'Could not use that picture', { type: 'error' }); }
+  };
+  const resetPicture = () => { setMenu(null); patchSel((s) => { const n = { ...s }; ['adj', 'alpha', 'fx', 'mask', 'shadow'].forEach((k) => delete n[k]); n.line = 'none'; return n; }); };
+  const selMove = (id, d) => mutate((_, sl) => {
+    const i = sl.shapes.findIndex((s) => s.id === id); const j = i + d;
+    if (i < 0 || j < 0 || j >= sl.shapes.length) return;
+    [sl.shapes[i], sl.shapes[j]] = [sl.shapes[j], sl.shapes[i]];
+  });
+
+  /* ----- Table Design / Layout ----- */
+  const [tblPen, setTblPen] = useState({ color: '#000000', w: 1 });
+  const [, setTblVer] = useState(0);
+  const isTableShape = (s) => !!s && s.kind === 'text' && /<table[\s>]/i.test(s.html || '');
+  const caretCell = () => { const a = window.getSelection()?.anchorNode; const el = a && (a.nodeType === 1 ? a : a.parentElement); return el && textRef.current?.contains(el) ? el.closest('td,th') : null; };
+  const tableShape = one && isTableShape(one) ? one : null;
+  /** Cells the selection covers (the caret's cell when nothing is selected). */
+  const selectedCells = (table) => {
+    const s2 = window.getSelection();
+    if (!s2?.rangeCount) return [];
+    const r = s2.getRangeAt(0);
+    const cells = [...table.querySelectorAll('td,th')].filter((c) => r.intersectsNode(c));
+    if (r.collapsed || cells.length <= 1) { const c = caretCell(); return c ? [c] : cells; }
+    return cells;
+  };
+  /**
+   * Run a table command. While typing in the table it changes the table in place (and keeps the caret); otherwise
+   * it changes the selected table shape, using its first cell for row/column commands.
+   */
+  const tableOp = (fn) => {
+    setMenu(null);
+    if (editing && textRef.current) {
+      const table = caretCell()?.closest('table') || textRef.current.querySelector('table');
+      if (!table) return;
+      const cells = selectedCells(table);
+      const keepCell = fn(table, cells.length ? cells : [table.rows[0]?.cells[0]].filter(Boolean));
+      const focus = (keepCell && keepCell.isConnected && keepCell) || table.querySelector('td,th');
+      if (focus && textRef.current.contains(focus)) {
+        const r = document.createRange(); r.selectNodeContents(focus); r.collapse(true);
+        const s2 = window.getSelection(); s2.removeAllRanges(); s2.addRange(r); rangeRef.current = r.cloneRange();
+      }
+      setTblVer((v) => v + 1);
+      return;
+    }
+    if (!tableShape) return;
+    updShapes([tableShape.id], (s) => ({ ...s, html: editHtml(s.html, (root) => { const t = root.querySelector('table'); if (t) fn(t, [t.rows[0]?.cells[0]].filter(Boolean)); }) }));
+  };
+  /** The classes of the table being edited or selected (for the ribbon's checkboxes and style). */
+  const tableCls = (() => {
+    if (editing && textRef.current) return textRef.current.querySelector('table')?.getAttribute('class') || '';
+    const m = /<table[^>]*class="([^"]*)"/i.exec(tableShape?.html || '');
+    return m ? m[1] : '';
+  })();
+  const setTableClass = (fn) => tableOp((t) => {
+    const cls = new Set((t.getAttribute('class') || '').split(/\s+/).filter(Boolean));
+    cls.add('pp-tbl');
+    fn(cls);
+    t.setAttribute('class', [...cls].join(' '));
+  });
+  const styleCells = (css) => tableOp((t, cells) => { cells.forEach((c) => Object.entries(css).forEach(([k, v]) => { if (v == null) c.style.removeProperty(k); else c.style.setProperty(k, v); })); return cells[0]; });
+  const splitTarget = useRef(null);
+
+  /* ----- Insert: equation, screenshot, screen recording, action buttons, zoom, 3D models ----- */
+  const [recording, setRecording] = useState(null); // { stop } while a screen recording runs
+  const insertEquation = (src) => {
+    setDlg(null);
+    if (!src.trim()) return;
+    if (editing) { restoreRange(); document.execCommand('insertHTML', false, `${eqHtml(src)}&nbsp;`); return; }
+    addShapes([{ id: uid('sh'), kind: 'text', x: Math.round(SW / 2 - 300), y: Math.round(SH / 2 - 50), w: 600, h: 100, rot: 0, html: `<p>${eqHtml(src)}</p>`, text: { size: 32, align: 'center', valign: 'middle' } }]);
+  };
+  const screenshot = async () => {
+    setMenu(null);
+    if (!navigator.mediaDevices?.getDisplayMedia) { toast('This browser can’t take screenshots', { type: 'warning' }); return; }
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const v = document.createElement('video'); v.srcObject = stream; v.muted = true;
+      await v.play();
+      await new Promise((r) => setTimeout(r, 300));
+      const cv = document.createElement('canvas'); cv.width = v.videoWidth; cv.height = v.videoHeight;
+      cv.getContext('2d').drawImage(v, 0, 0);
+      const src = cv.toDataURL('image/jpeg', 0.85);
+      const k = Math.min(1, (SW * 0.8) / cv.width, (SH * 0.8) / cv.height);
+      const w = Math.round(cv.width * k); const h = Math.round(cv.height * k);
+      addShapes([{ id: uid('sh'), kind: 'image', x: Math.round((SW - w) / 2), y: Math.round((SH - h) / 2), w, h, rot: 0, src, alt: 'Screenshot' }]);
+    } catch (err) { if (err?.name !== 'NotAllowedError') toast(err?.message || 'Could not take the screenshot', { type: 'error' }); }
+    finally { stream?.getTracks().forEach((t) => t.stop()); }
+  };
+  const screenRecording = async () => {
+    if (recording) { recording.stop(); return; }
+    if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaRecorder === 'undefined') { toast('This browser can’t record the screen', { type: 'warning' }); return; }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      const rec = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm', videoBitsPerSecond: 1_200_000 });
+      const chunks = [];
+      rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        setRecording(null);
+        const blob = new Blob(chunks, { type: 'video/webm' });
+        insertMedia(new File([blob], 'Screen Recording.webm', { type: 'video/webm' }), 'video').catch((err) => toast(err.message, { type: 'error' }));
+      };
+      stream.getVideoTracks()[0].addEventListener('ended', () => { if (rec.state === 'recording') rec.stop(); });
+      rec.start(1000);
+      setRecording({ stop: () => { if (rec.state === 'recording') rec.stop(); } });
+      toast('Recording the screen. Choose Stop Recording (or stop sharing) when you’re done.', { type: 'info' });
+    } catch (err) { if (err?.name !== 'NotAllowedError') toast(err?.message || 'Could not record the screen', { type: 'error' }); }
+  };
+  const insertAction = (action) => {
+    setMenu(null);
+    const [label, sym] = ACTIONS[action];
+    addShapes([{ id: uid('sh'), kind: 'shape', geom: 'roundRect', x: Math.round(SW - 150), y: Math.round(SH - 110), w: 90, h: 64, rot: 0, fill: theme.accent, line: 'none', html: `<p>${sym}</p>`, text: { size: 24, align: 'center', valign: 'middle' }, link: { action }, name: `Action Button: ${label}`, alt: label }]);
+  };
+  /** Zoom: a live thumbnail of another slide that jumps to it in the slide show. */
+  const zoomShape = (slideId, x, y, w) => ({ id: uid('sh'), kind: 'zoom', slideId, x, y, w, h: Math.round((w * SH) / SW), rot: 0, line: { color: '#BFBFBF', w: 1 }, name: 'Slide Zoom' });
+  const insertSlideZoom = (slideId) => { setMenu(null); addShapes([zoomShape(slideId, Math.round(SW / 2 - 200), Math.round(SH / 2 - 120), 400)]); };
+  const insertSummaryZoom = () => {
+    setMenu(null);
+    commitText();
+    const targets = deckRef.current.slides.filter((s) => !s.hidden).slice(0, 12);
+    if (!targets.length) { toast('Add more slides first', { type: 'info' }); return; }
+    const cols = Math.min(4, targets.length); const rows = Math.ceil(targets.length / cols);
+    const gap = 24; const w = Math.floor((SW - 160 - gap * (cols - 1)) / cols); const th = Math.round((w * SH) / SW);
+    const top = Math.max(170, Math.round((SH - rows * th - (rows - 1) * gap) / 2) + 40);
+    mutate((d) => {
+      const sl = newSlide(d, 'titleOnly', ['<p>Summary</p>']);
+      targets.forEach((t, i) => sl.shapes.push(zoomShape(t.id, 80 + (i % cols) * (w + gap), top + Math.floor(i / cols) * (th + gap), w)));
+      d.slides.splice(cur + 1, 0, sl);
+    });
+    setCur(cur + 1); setSel([]);
+  };
+  const insertModel = (m) => insertDrawn(m.svg(), 200, 200, `3D model: ${m.label}`);
+
+  /* ----- Home: text direction, columns, Replace Fonts, Reuse Slides, Designer ----- */
+  const setTextProp = (k, v) => { setMenu(null); patchSel((x) => ((x.kind === 'text' || x.kind === 'shape') ? { ...x, text: { ...(x.text || {}), [k]: v } } : x)); };
+  const reuseInput = useRef(null);
+  const onReuseFile = async (file) => {
+    if (!file) return;
+    try {
+      const other = await pptxToDeck(file);
+      setDlg({ kind: 'reuse', other, pick: other.slides.map((s) => s.id) });
+    } catch (err) { toast(err?.message || 'Could not read that presentation', { type: 'error' }); }
+  };
+  const reuseSlides = (other, ids) => {
+    setDlg(null);
+    const picked = other.slides.filter((s) => ids.includes(s.id));
+    if (!picked.length) return;
+    mutate((d) => {
+      const copies = picked.map((s) => { const c = cloneDeck(s); const map = {}; c.id = uid('sl'); c.shapes.forEach((x) => { map[x.id] = uid('sh'); x.id = map[x.id]; }); c.anims = (c.anims || []).filter((a) => map[a.shapeId]).map((a) => ({ ...a, id: animId(), shapeId: map[a.shapeId] })); return c; });
+      d.slides.splice(cur + 1, 0, ...copies);
+    });
+    toast(`${picked.length} slide${picked.length === 1 ? '' : 's'} added`, { type: 'success' });
+  };
+  const applyIdea = (idea) => mutate((_, sl) => {
+    sl.shapes = idea.shapes.map((x) => (String(x.id).startsWith('dz-') ? { ...x, id: uid('sh') } : x)).map((x) => { const n = { ...x }; if (n.crop === undefined) delete n.crop; return n; });
+  });
+
+  /* ----- Draw: lasso, ink replay ----- */
+  const [lasso, setLasso] = useState(null);
+  const [inkReplay, setInkReplay] = useState(0);
+  const onLassoDown = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const pts = [[toSlide(e).x, toSlide(e).y]];
+    setLasso([...pts]);
+    const move = (ev) => { const p2 = toSlide(ev); pts.push([p2.x, p2.y]); setLasso([...pts]); };
+    const up = () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+      setLasso(null);
+      const inside = slide.shapes.filter((x) => !x.hidden && pointInPoly([x.x + x.w / 2, x.y + x.h / 2], pts)).map((x) => x.id);
+      setSel(expandGroups(slide.shapes, inside));
+      setDrawTool(null);
+    };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  };
+  const replayCss = () => {
+    const inks = slide.shapes.filter((x) => x.kind === 'ink');
+    return inks.map((x, i) => `.pp-ink-replay [data-id="${x.id}"] path{stroke-dasharray:1;stroke-dashoffset:1;animation:pp-ink-draw 0.7s linear ${(i * 0.5).toFixed(2)}s forwards;}`).join('\n');
+  };
+
+  /* ----- Review: compare, language, Smart Lookup, Translate ----- */
+  const compareInput = useRef(null);
+  const onCompareFile = async (file) => {
+    if (!file) return;
+    try {
+      const other = await pptxToDeck(file);
+      setDlg({ kind: 'compare', name: file.name, diffs: compareDecks(deckToSlides(deckRef.current), deckToSlides(other)), other });
+    } catch (err) { toast(err?.message || 'Could not read that presentation', { type: 'error' }); }
+  };
+  const lookupText = () => {
+    const s2 = window.getSelection()?.toString().trim();
+    return s2 || (one ? shapeText(one).trim().slice(0, 200) : '');
+  };
+  const openWeb = (url) => { setMenu(null); window.open(url, '_blank', 'noopener'); };
+
+  /* ----- Record tab, Export to Video, ink kept after a show, Mark as Final ----- */
+  const toDataUrl = (blob) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('Could not read the recording')); r.readAsDataURL(blob); });
+  const keepNarration = async (clips, times) => {
+    const urls = {};
+    let big = 0;
+    for (const [id, blob] of Object.entries(clips)) { if (blob.size > MAX_MEDIA) { big += 1; continue; } urls[id] = await toDataUrl(blob); }
+    mutate((d) => d.slides.forEach((sl) => {
+      if (urls[sl.id]) sl.narration = urls[sl.id];
+      if (times[sl.id] != null) sl.transition = { ...(sl.transition || { type: 'none', dur: 0.6 }), after: times[sl.id] };
+    }));
+    const n = Object.keys(urls).length;
+    toast(n ? `Narration recorded on ${n} slide${n === 1 ? '' : 's'}${big ? ` (${big} too long to keep)` : ''}` : 'Slide timings recorded', { type: 'success' });
+  };
+  const keepInk = (map) => mutate((d) => d.slides.forEach((sl) => {
+    (map[sl.id] || []).forEach((st) => { if (st.pts.length) sl.shapes.push(inkShape(uid('sh'), st.pts, { kind: st.hl ? 'highlighter' : 'pen', color: st.color, w: st.w })); });
+  }));
+  const clearRecording = (what, all) => {
+    setMenu(null);
+    mutate((d) => (all ? d.slides : [d.slides[cur]]).forEach((sl) => {
+      if (what === 'narration') delete sl.narration;
+      if (what === 'timing' && sl.transition) delete sl.transition.after;
+    }));
+  };
+  const exportRec = useRef(null);
+  const exportVideo = async () => {
+    setMenu(null); commitText();
+    if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaRecorder === 'undefined') { toast('This browser can’t record video', { type: 'warning' }); return; }
+    toast('Choose “This tab” when the browser asks what to share. The show then plays and is saved as a video.', { type: 'info' });
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true, preferCurrentTab: true, selfBrowserSurface: 'include' });
+      const recd = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm', videoBitsPerSecond: 4_000_000 });
+      const chunks = [];
+      recd.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      recd.onstop = () => { stream.getTracks().forEach((t) => t.stop()); saveBlob(new Blob(chunks, { type: 'video/webm' }), `${name.replace(/\.[^.]+$/, '') || 'Presentation'}.webm`); toast('Video saved', { type: 'success' }); };
+      exportRec.current = recd;
+      recd.start(1000);
+      setShow({ start: 0, mode: 'export' });
+    } catch (err) { if (err?.name !== 'NotAllowedError') toast(err?.message || 'Could not record the video', { type: 'error' }); }
+  };
+  const setFinal = (on) => { setMenu(null); deckRef.current.final = on || undefined; if (!on) delete deckRef.current.final; changed(); if (on) toast('Marked as final: editing is turned off until someone chooses Edit Anyway', { type: 'info' }); };
+
+  const sectionsGroup = (
+    <Drop id="sections" {...P} icon={FolderPlus} label="Section" showLabel>
+      <MenuItem icon={FolderPlus} label="Add Section" onClick={addSection} />
+      <MenuItem label="Rename Section" onClick={() => renameSection()} />
+      <MenuItem label="Remove Section" onClick={() => removeSection()} />
+      <MenuItem label="Remove All Sections" onClick={() => { setMenu(null); mutate((d) => { d.sections = []; }); }} />
+      <div className="wd-sep" />
+      <MenuItem label="Collapse All" onClick={() => { setMenu(null); foldSections(true); }} />
+      <MenuItem label="Expand All" onClick={() => { setMenu(null); foldSections(false); }} />
+    </Drop>
+  );
+
   const home = (
     <>
       <Group label="Clipboard">
@@ -1047,6 +2088,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
               </div>
               <div className="wd-sep" />
               <MenuItem icon={CopyPlus} label="Duplicate Selected Slides" detail="Ctrl+D" onClick={() => { setMenu(null); duplicateSlide(); }} />
+              <MenuItem icon={FileDown} label="Reuse Slides…" detail="From another .pptx" onClick={() => { setMenu(null); reuseInput.current?.click(); }} />
             </div>
           )}
         </div>
@@ -1054,6 +2096,9 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           {layoutPicker(setLayout, 'layout', 'Layout', false, slide.layout)}
           <Btn icon={RotateCcw} label="Reset" showLabel tip="Reset the placeholders to the layout's positions" onClick={resetSlide} />
           <Btn icon={Trash2} label="Delete" showLabel tip="Delete slide" onClick={() => deleteSlide()} />
+        </div>
+        <div className="wd-col wide">
+          {sectionsGroup}
         </div>
       </Group>
       <Group label="Font">
@@ -1108,6 +2153,33 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           </div>
         </div>
       </Group>
+      <Group label="Text">
+        <div className="wd-col wide">
+          <Drop id="tdir" {...P} icon={ArrowDownUp} label="Text Direction" showLabel>
+            {Object.entries(TEXT_DIRS).map(([k, l]) => <MenuItem key={k} label={l} active={(one?.text?.dir || 'horz') === k} onClick={() => setTextProp('dir', k === 'horz' ? undefined : k)} />)}
+          </Drop>
+          <Drop id="tcols" {...P} icon={Columns2} label="Columns" showLabel>
+            {[1, 2, 3].map((n) => <MenuItem key={n} label={['One Column', 'Two Columns', 'Three Columns'][n - 1]} active={(one?.text?.cols || 1) === n} onClick={() => setTextProp('cols', n > 1 ? n : undefined)} />)}
+          </Drop>
+        </div>
+      </Group>
+      <Group label="Designer">
+        <Btn big icon={Sparkles} label="Designer" tip="Design Ideas for this slide" active={pane === 'designer'} onClick={() => setPane(pane === 'designer' ? null : 'designer')} />
+      </Group>
+      <Group label="Convert">
+        <Drop id="tosmart" {...P} big icon={Network} label="Convert to SmartArt">
+          {Object.entries(SMARTART).map(([k, v]) => (
+            <MenuItem key={k} label={v.label} onClick={() => {
+              setMenu(null);
+              const src = one && (one.kind === 'text' || one.kind === 'shape') && shapeText(one).trim() ? one : null;
+              if (!src) { toast('Select a text box or placeholder with some lines of text', { type: 'info' }); return; }
+              commitText();
+              const items = shapeText(src).split('\n').map((l) => l.replace(/^[•\-*]\s*/, '').trim()).filter(Boolean).slice(0, 12);
+              mutate((_, sl) => { const i = sl.shapes.findIndex((x) => x.id === src.id); if (i >= 0) sl.shapes[i] = { id: src.id, kind: 'smartart', layout: k, items, x: src.x, y: src.y, w: src.w, h: src.h, rot: 0, alt: `SmartArt: ${items.join(', ')}` }; });
+            }} />
+          ))}
+        </Drop>
+      </Group>
       <Group label="Drawing">
         {shapesGallery('shapes', true)}
         <Drop id="arrange" {...P} big icon={Layers} label="Arrange">
@@ -1156,11 +2228,503 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       <Group label="Editing">
         <div className="wd-col wide">
           <Btn icon={Search} label="Find" showLabel tip="Find (Ctrl+F)" onClick={() => openFind(false)} />
-          <Btn icon={Replace} label="Replace" showLabel tip="Replace (Ctrl+H)" onClick={() => openFind(true)} />
+          <Drop id="replacemenu" {...P} icon={Replace} label="Replace" showLabel>
+            <MenuItem icon={Replace} label="Replace…" detail="Ctrl+H" onClick={() => { setMenu(null); openFind(true); }} />
+            <MenuItem icon={Type} label="Replace Fonts…" onClick={() => { setMenu(null); const fonts = fontsUsed(deck, theme); setDlg({ kind: 'replacefonts', from: fonts[0], to: 'Aptos', fonts }); }} />
+          </Drop>
           <Drop id="select" {...P} icon={MousePointer2} label="Select" showLabel>
             <MenuItem label="Select All" detail="Ctrl+A" onClick={() => { setMenu(null); commitText(); setSel(slide.shapes.map((s) => s.id)); focusCanvas(); }} />
           </Drop>
         </div>
+      </Group>
+    </>
+  );
+
+  const fx1 = one?.fx || {};
+  const effectsMenu = (
+    <>
+      <div className="sx-menu-head">Shadow</div>
+      <MenuItem label="No Shadow" active={!fx1.shadow && !one?.shadow} onClick={() => { setMenu(null); patchFx({ shadow: null }); }} />
+      {Object.entries(SHADOWS).map(([k, l]) => <MenuItem key={k} label={l} active={fx1.shadow === k || (k === 'outer' && one?.shadow && !fx1.shadow)} onClick={() => { setMenu(null); patchFx({ shadow: k }); }} />)}
+      <div className="sx-menu-head">Glow</div>
+      <MenuItem label="No Glow" active={!fx1.glow} onClick={() => { setMenu(null); patchFx({ glow: null }); }} />
+      <div className="pp-glow-grid">
+        {['#156082', '#E97132', '#196B24', '#FFC000', '#A02B93', '#0F9ED5'].map((c) => GLOW_SIZES.slice(0, 3).map((g) => (
+          <button key={c + g} type="button" className="pp-glow" onMouseDown={keep} onClick={() => { setMenu(null); patchFx({ glow: { color: c, size: g } }); }} aria-label={`Glow ${g} point, ${c}`} data-tip={`${g} pt glow`}
+            style={{ boxShadow: `0 0 ${g}px ${c}` }} />
+        )))}
+      </div>
+      <div className="sx-menu-head">Soft Edges</div>
+      <div className="pp-chip-row">{SOFT_SIZES.map((v) => <button key={v} type="button" className={`pp-chip ${(fx1.soft || 0) === v ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); patchFx({ soft: v || null }); }}>{v ? `${v} pt` : 'None'}</button>)}</div>
+      <div className="sx-menu-head">Reflection</div>
+      <MenuItem label={fx1.reflect ? 'No Reflection' : 'Tight Reflection'} onClick={() => { setMenu(null); patchFx({ reflect: fx1.reflect ? null : true }); }} />
+      <div className="wd-sep" />
+      <MenuItem label="More Effects Options…" onClick={() => { setMenu(null); setPane('format'); }} />
+    </>
+  );
+  const arrangeGroup = (
+    <Group label="Arrange">
+      <div className="wd-col wide">
+        <Btn icon={BringToFront} label="Bring Forward" showLabel onClick={() => arrange('forward')} />
+        <Btn icon={SendToBack} label="Send Backward" showLabel onClick={() => arrange('backward')} />
+        <Btn icon={Layers} label="Selection Pane" showLabel active={pane === 'selection'} onClick={() => setPane(pane === 'selection' ? null : 'selection')} />
+      </div>
+      <div className="wd-col wide">
+        <Drop id="falign" {...P} icon={AlignStartVertical} label="Align" showLabel>
+          {[['left', 'Align Left', AlignStartVertical], ['center', 'Align Center', AlignCenterVertical], ['right', 'Align Right', AlignEndVertical], ['top', 'Align Top', AlignStartHorizontal], ['middle', 'Align Middle', AlignCenterHorizontal], ['bottom', 'Align Bottom', AlignEndHorizontal]].map(([k, l, I]) => <MenuItem key={k} icon={I} label={l} onClick={() => { setMenu(null); align(k); }} />)}
+          <div className="wd-sep" />
+          <MenuItem label="Distribute Horizontally" onClick={() => { setMenu(null); distribute('h'); }} />
+          <MenuItem label="Distribute Vertically" onClick={() => { setMenu(null); distribute('v'); }} />
+        </Drop>
+        <Drop id="fgroup" {...P} icon={GroupIcon} label="Group" showLabel>
+          <MenuItem icon={GroupIcon} label="Group" detail="Ctrl+G" onClick={() => { setMenu(null); doGroup(); }} />
+          <MenuItem icon={Ungroup} label="Ungroup" detail="Ctrl+Shift+G" onClick={() => { setMenu(null); doUngroup(); }} />
+        </Drop>
+        <Drop id="frotate" {...P} icon={RotateCw} label="Rotate" showLabel>
+          <MenuItem icon={RotateCw} label="Rotate Right 90°" onClick={() => { setMenu(null); patchSel((s) => ({ ...s, rot: ((s.rot || 0) + 90) % 360 })); }} />
+          <MenuItem icon={RotateCcw} label="Rotate Left 90°" onClick={() => { setMenu(null); patchSel((s) => ({ ...s, rot: ((s.rot || 0) + 270) % 360 })); }} />
+          <MenuItem icon={FlipVertical2} label="Flip Vertical" onClick={() => { setMenu(null); patchSel((s) => ({ ...s, flipV: !s.flipV })); }} />
+          <MenuItem icon={FlipHorizontal2} label="Flip Horizontal" onClick={() => { setMenu(null); patchSel((s) => ({ ...s, flipH: !s.flipH })); }} />
+        </Drop>
+      </div>
+    </Group>
+  );
+  const sizeGroup = one && (
+    <Group label="Size" launcher={() => setPane('format')} launcherTip="Size & Position">
+      <div className="wd-rows pp-size">
+        <SizeBox label="Height" value={inches(one.h)} onCommit={(v) => patchSel((s) => (s.lockRatio || s.kind === 'image' ? { ...s, h: fromInches(v), w: Math.round((fromInches(v) * s.w) / Math.max(1, s.h)) } : { ...s, h: fromInches(v) }))} />
+        <SizeBox label="Width" value={inches(one.w)} onCommit={(v) => patchSel((s) => (s.lockRatio || s.kind === 'image' ? { ...s, w: fromInches(v), h: Math.round((fromInches(v) * s.h) / Math.max(1, s.w)) } : { ...s, w: fromInches(v) }))} />
+      </div>
+    </Group>
+  );
+  const textShape = one && (one.kind === 'text' || one.kind === 'shape');
+  const shapeFormatTab = (
+    <>
+      <Group label="Insert Shapes">
+        {shapesGallery('fshapes', true)}
+        <Drop id="chgshape" {...P} big icon={Shapes} label="Edit Shape" wide>
+          <div className="sx-menu-head">Change Shape</div>
+          <div className="pp-geom-grid">
+            {Object.entries(GEOMS).map(([k, l]) => (
+              <button key={k} type="button" className="wd-shape" onMouseDown={keep} data-tip={l} aria-label={l} onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'shape' ? { ...s, geom: k } : s)); }}>
+                <svg width="20" height="20" viewBox="-4 -4 108 108" aria-hidden="true">{geomPath(k) ? <path d={geomPath(k)} fill="none" stroke="currentColor" strokeWidth="7" /> : k === 'ellipse' ? <ellipse cx="50" cy="50" rx="50" ry="50" fill="none" stroke="currentColor" strokeWidth="7" /> : <rect x="0" y="0" width="100" height="100" rx={k === 'roundRect' ? 18 : 0} fill="none" stroke="currentColor" strokeWidth="7" />}</svg>
+              </button>
+            ))}
+          </div>
+        </Drop>
+      </Group>
+      <Group label="Shape Styles" launcher={() => setPane('format')} launcherTip="Format Shape">
+        <div className="pp-anim-quick">
+          {QUICK_STYLES.slice(0, 5).map((q) => (
+            <button key={q.name} type="button" className="pp-quick-style pp-quick-inline" onMouseDown={keep} data-tip={q.name} aria-label={q.name}
+              style={{ background: q.fill === 'none' ? '#fff' : q.fill, color: q.color, border: q.line === 'none' ? '1px solid transparent' : `${Math.max(1, q.line.w)}px solid ${q.line.color}` }}
+              onClick={() => patchSel((s) => ({ ...s, fill: q.fill, line: q.line, shadow: !!q.shadow, text: { ...s.text, color: q.color } }))}>
+              <svg width="32" height="16" aria-hidden="true"><text x="16" y="12.5" textAnchor="middle" fill={q.color} fontSize="12" fontWeight="600" fontFamily="Aptos, Calibri, sans-serif">Abc</text></svg>
+            </button>
+          ))}
+        </div>
+        <div className="wd-col">
+          <Drop id="ffill" {...P} icon={PaintBucket} label="Shape Fill" showLabel swatch={fillColor} main={() => patchSel({ fill: fillColor })}>
+            <Palette none noneLabel="No Fill" onPick={(c) => { setMenu(null); if (c) setFillColor(c); patchSel({ fill: c || 'none' }); }} />
+            <div className="sx-menu-head">Gradient</div>
+            <div className="pp-chip-row">
+              {[[180, 'Linear Down'], [90, 'Linear Right'], [135, 'Linear Diagonal'], [0, 'Linear Up']].map(([a, l]) => (
+                <button key={a} type="button" className="pp-grad" onMouseDown={keep} data-tip={l} aria-label={l} style={{ background: `linear-gradient(${a}deg, ${fillColor}, #FFFFFF)` }}
+                  onClick={() => { setMenu(null); patchSel({ fill: { type: 'gradient', c1: fillColor, c2: '#FFFFFF', angle: a } }); }} />
+              ))}
+            </div>
+          </Drop>
+          <Drop id="fline" {...P} icon={PenLine} label="Shape Outline" showLabel swatch={lineColor} main={() => patchSel((s) => ({ ...s, line: { w: 1, ...(s.line && s.line !== 'none' ? s.line : {}), color: lineColor } }))}>
+            {outlineMenu}
+            {selShapes.some((s) => s.kind === 'line') && (
+              <>
+                <div className="sx-menu-head">Arrows</div>
+                {[['none', 'No Arrows'], ['end', 'End Arrow'], ['start', 'Start Arrow'], ['both', 'Both Ends']].map(([k, l]) => <MenuItem key={k} label={l} onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'line' ? { ...s, geom: 'line', arrow: k === 'none' ? undefined : k } : s)); }} />)}
+              </>
+            )}
+          </Drop>
+          <Drop id="ffx" {...P} icon={Sparkles} label="Shape Effects" showLabel>{effectsMenu}</Drop>
+        </div>
+      </Group>
+      {textShape && (
+        <Group label="WordArt Styles">
+          <div className="pp-anim-quick">
+            {WORDART_STYLES.slice(0, 4).map((w) => <button key={w.cls} type="button" className="pp-wa pp-wa-inline" onMouseDown={keep} onClick={() => patchSel((s) => ({ ...s, text: { ...(s.text || {}), wa: s.text?.wa === w.cls ? undefined : w.cls } }))} aria-label={w.label} data-tip={w.label}><span className={`pp-text-wa ${w.cls}`}>A</span></button>)}
+          </div>
+          <div className="wd-col">
+            <Drop id="tfill" {...P} icon={Baseline} label="Text Fill" showLabel swatch={fontColor} main={() => fmtText('color', fontColor)}>
+              <Palette automatic={theme.text} onPick={(c) => { setMenu(null); setFontColor(c); fmtText('color', c); }} />
+            </Drop>
+            <Drop id="tline" {...P} icon={Type} label="Text Outline" showLabel>
+              <Palette none noneLabel="No Outline" onPick={(c) => { setMenu(null); patchSel((s) => ({ ...s, text: { ...(s.text || {}), stroke: c ? { color: c, w: s.text?.stroke?.w || 1 } : undefined } })); }} />
+            </Drop>
+            <Drop id="tfx" {...P} icon={Sparkles} label="Text Effects" showLabel>
+              <MenuItem label="No Effect" onClick={() => { setMenu(null); patchSel((s) => ({ ...s, text: { ...(s.text || {}), tfx: undefined } })); }} />
+              <MenuItem label="Shadow" active={one?.text?.tfx === 'shadow'} onClick={() => { setMenu(null); patchSel((s) => ({ ...s, text: { ...(s.text || {}), tfx: 'shadow' } })); }} />
+              <MenuItem label="Glow" active={one?.text?.tfx === 'glow'} onClick={() => { setMenu(null); patchSel((s) => ({ ...s, text: { ...(s.text || {}), tfx: 'glow' } })); }} />
+            </Drop>
+          </div>
+        </Group>
+      )}
+      <Group label="Accessibility">
+        <Btn big icon={Captions} label="Alt Text" onClick={() => setDlg({ kind: 'alt' })} disabled={!one} />
+      </Group>
+      {arrangeGroup}
+      <Group label="Merge">
+        <Drop id="merge" {...P} big icon={Combine} label="Merge Shapes">
+          {Object.entries(MERGE_OPS).map(([k, [l]]) => <MenuItem key={k} label={l} onClick={() => mergeShapes(k)} />)}
+        </Drop>
+      </Group>
+      {sizeGroup}
+    </>
+  );
+
+  const pic = selShapes.find((s) => s.kind === 'image');
+  const picThumb = (style) => pic && <span className="pp-pic-thumb" style={style}><img src={pic.src} alt="" style={{ filter: style.filter }} /></span>;
+  const pictureFormatTab = (
+    <>
+      <Group label="Adjust">
+        <Drop id="pcorr" {...P} big icon={SunMedium} label="Corrections" wide>
+          <div className="sx-menu-head">Brightness/Contrast</div>
+          <div className="pp-pic-grid">
+            {[-40, -20, 0, 20, 40].map((c) => [-40, -20, 0, 20, 40].map((b) => (
+              <button key={`${b}${c}`} type="button" className={`pp-pic-opt ${(pic?.adj?.bright || 0) === b && (pic?.adj?.contrast || 0) === c ? 'on' : ''}`} onMouseDown={keep} aria-label={`Brightness ${b}%, contrast ${c}%`} data-tip={`Brightness: ${b}% Contrast: ${c}%`}
+                onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'image' ? { ...s, adj: { ...(s.adj || {}), bright: b || undefined, contrast: c || undefined } } : s)); }}>
+                {picThumb({ filter: pictureFilter({ bright: b, contrast: c }) })}
+              </button>
+            )))}
+          </div>
+          <MenuItem label="Picture Corrections Options…" onClick={() => { setMenu(null); setPane('format'); }} />
+        </Drop>
+        <Drop id="pcolor" {...P} big icon={PaletteIcon} label="Color" wide>
+          <div className="sx-menu-head">Color Saturation</div>
+          <div className="pp-pic-grid row">
+            {[0, 0.33, 0.66, 1, 1.33, 2].map((v) => (
+              <button key={v} type="button" className={`pp-pic-opt ${(pic?.adj?.sat ?? 1) === v ? 'on' : ''}`} onMouseDown={keep} aria-label={`Saturation ${Math.round(v * 100)}%`} data-tip={`Saturation: ${Math.round(v * 100)}%`}
+                onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'image' ? { ...s, adj: { ...(s.adj || {}), sat: v === 1 ? undefined : v } } : s)); }}>{picThumb({ filter: pictureFilter({ sat: v }) })}</button>
+            ))}
+          </div>
+          <div className="sx-menu-head">Recolor</div>
+          <div className="pp-pic-grid row">
+            {[['', 'No Recolor'], ...Object.entries(RECOLORS)].map(([k, l]) => (
+              <button key={k || 'none'} type="button" className={`pp-pic-opt ${(pic?.adj?.recolor || '') === k ? 'on' : ''}`} onMouseDown={keep} aria-label={l} data-tip={l}
+                onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'image' ? { ...s, adj: { ...(s.adj || {}), recolor: k || undefined } } : s)); }}>{picThumb({ filter: pictureFilter({ recolor: k }) })}</button>
+            ))}
+          </div>
+        </Drop>
+        <Drop id="ptrans" {...P} big icon={Droplet} label="Transparency">
+          <div className="pp-pic-grid row">
+            {[0, 15, 30, 50, 65, 80, 95].map((t) => (
+              <button key={t} type="button" className={`pp-pic-opt ${Math.round((1 - (pic?.alpha ?? 1)) * 100) === t ? 'on' : ''}`} onMouseDown={keep} aria-label={`Transparency ${t}%`} data-tip={`Transparency: ${t}%`}
+                onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'image' ? { ...s, alpha: t ? 1 - t / 100 : undefined } : s)); }}>{picThumb({ opacity: 1 - t / 100 })}</button>
+            ))}
+          </div>
+        </Drop>
+        <div className="wd-col wide">
+          <Btn icon={ImageIcon} label="Change Picture" showLabel onClick={() => changePicInput.current?.click()} />
+          <Btn icon={RotateCcw} label="Reset Picture" showLabel onClick={resetPicture} />
+        </div>
+      </Group>
+      <Group label="Picture Styles" launcher={() => setPane('format')} launcherTip="Format Picture">
+        <div className="pp-anim-quick pp-picstyles">
+          {PICTURE_STYLES.slice(0, 6).map((st) => (
+            <button key={st.id} type="button" className="pp-picstyle" onMouseDown={keep} data-tip={st.name} aria-label={st.name}
+              onClick={() => patchSel((s) => (s.kind === 'image' ? (() => { const n = { ...s, line: st.line, fx: { ...st.fx } }; delete n.shadow; if (st.mask) n.mask = st.mask; else delete n.mask; return n; })() : s))}>
+              <span className={`pp-picstyle-${st.id}`} />
+            </button>
+          ))}
+          <Drop id="pstyles" {...P} icon={null} label="More picture styles" className="pp-anim-more" wide>
+            <div className="pp-picstyle-grid">
+              {PICTURE_STYLES.map((st) => (
+                <button key={st.id} type="button" className="pp-picstyle" onMouseDown={keep} data-tip={st.name} aria-label={st.name}
+                  onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'image' ? (() => { const n = { ...s, line: st.line, fx: { ...st.fx } }; delete n.shadow; if (st.mask) n.mask = st.mask; else delete n.mask; return n; })() : s)); }}>
+                  <span className={`pp-picstyle-${st.id}`} />
+                </button>
+              ))}
+            </div>
+          </Drop>
+        </div>
+        <div className="wd-col">
+          <Drop id="pborder" {...P} icon={PenLine} label="Picture Border" showLabel>{outlineMenu}</Drop>
+          <Drop id="pfx" {...P} icon={Sparkles} label="Picture Effects" showLabel>{effectsMenu}</Drop>
+        </div>
+      </Group>
+      <Group label="Accessibility">
+        <Btn big icon={Captions} label="Alt Text" onClick={() => setDlg({ kind: 'alt' })} disabled={!one} />
+      </Group>
+      {arrangeGroup}
+      <Group label="Size" launcher={() => setPane('format')} launcherTip="Size & Position">
+        <Drop id="pcrop" {...P} big icon={Crop} label="Crop" active={!!cropId}>
+          <MenuItem icon={Crop} label="Crop" onClick={startCrop} />
+          <div className="sx-menu-head">Crop to Shape</div>
+          <div className="pp-geom-grid">
+            {['rect', 'roundRect', 'ellipse', 'triangle', 'diamond', 'pentagon', 'hexagon', 'star5', 'heart', 'rightArrow', 'chevron', 'parallelogram'].map((k) => (
+              <button key={k} type="button" className="wd-shape" onMouseDown={keep} data-tip={GEOMS[k]} aria-label={`Crop to ${GEOMS[k]}`} onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'image' ? (() => { const n = { ...s, mask: k }; if (k === 'rect') delete n.mask; return n; })() : s)); }}>
+                <svg width="20" height="20" viewBox="-4 -4 108 108" aria-hidden="true">{geomPath(k) ? <path d={geomPath(k)} fill="none" stroke="currentColor" strokeWidth="7" /> : k === 'ellipse' ? <ellipse cx="50" cy="50" rx="50" ry="50" fill="none" stroke="currentColor" strokeWidth="7" /> : <rect x="0" y="0" width="100" height="100" rx={k === 'roundRect' ? 18 : 0} fill="none" stroke="currentColor" strokeWidth="7" />}</svg>
+              </button>
+            ))}
+          </div>
+          <div className="sx-menu-head">Aspect Ratio</div>
+          <div className="pp-chip-row">{[[1, 1], [4, 3], [3, 4], [16, 9], [3, 2], [2, 3]].map(([a, b2]) => <button key={`${a}:${b2}`} type="button" className="pp-chip" onMouseDown={keep} onClick={() => cropRatio(a, b2)}>{a}:{b2}</button>)}</div>
+          <MenuItem label="Reset Crop" onClick={() => { setMenu(null); patchSel((s) => { if (s.kind !== 'image' || !s.crop) return s; const F = fullBox(s); const n = { ...s, x: Math.round(F.x), y: Math.round(F.y), w: Math.round(F.w), h: Math.round(F.h) }; delete n.crop; return n; }); }} />
+        </Drop>
+        {one && (
+          <div className="wd-rows pp-size">
+            <SizeBox label="Height" value={inches(one.h)} onCommit={(v) => patchSel((s) => ({ ...s, h: fromInches(v), w: Math.round((fromInches(v) * s.w) / Math.max(1, s.h)) }))} />
+            <SizeBox label="Width" value={inches(one.w)} onCommit={(v) => patchSel((s) => ({ ...s, w: fromInches(v), h: Math.round((fromInches(v) * s.h) / Math.max(1, s.w)) }))} />
+          </div>
+        )}
+      </Group>
+    </>
+  );
+
+  const tableDesignTab = (
+    <>
+      <Group label="Table Style Options">
+        <div className="pp-tbl-opts">
+          {Object.entries(TABLE_OPTIONS).map(([k, l]) => (
+            <label key={k} className="wd-check" onMouseDown={keep}><input type="checkbox" checked={tableCls.split(/\s+/).includes(k)} onChange={(e) => setTableClass((c) => { if (e.target.checked) c.add(k); else c.delete(k); })} /> {l}</label>
+          ))}
+        </div>
+      </Group>
+      <Group label="Table Styles">
+        <div className="pp-tbl-styles">
+          {Object.entries(TABLE_STYLES).map(([k, l]) => (
+            <button key={k} type="button" className={`pp-tbl-style ${tableCls.includes(`ts-${k}`) ? 'on' : ''}`} onMouseDown={keep} aria-label={l} data-tip={l} aria-pressed={tableCls.includes(`ts-${k}`)}
+              onClick={() => setTableClass((c) => { Object.keys(TABLE_STYLES).forEach((x) => c.delete(`ts-${x}`)); c.add(`ts-${k}`); })}>
+              <span className="pp-text" style={{ position: 'static', padding: 0, '--pp-accent': theme.accent, '--pp-accent2': theme.accent2 }}>
+                <table className={`pp-tbl ts-${k} tb-hdr tb-band`}><tbody>{[0, 1, 2, 3].map((r) => <tr key={r}>{[0, 1, 2].map((c) => <td key={c} />)}</tr>)}</tbody></table>
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="wd-col">
+          <Drop id="tshade" {...P} icon={PaintBucket} label="Shading" showLabel>
+            <Palette none noneLabel="No Fill" onPick={(c) => styleCells({ 'background-color': c || null })} />
+          </Drop>
+          <Drop id="tborders" {...P} icon={Grid2x2} label="Borders" showLabel>
+            {[['all', 'All Borders'], ['outside', 'Outside Borders'], ['inside', 'Inside Borders'], ['none', 'No Border'], ['top', 'Top Border'], ['bottom', 'Bottom Border'], ['left', 'Left Border'], ['right', 'Right Border']].map(([k, l]) => (
+              <MenuItem key={k} label={l} onClick={() => tableOp((t, cells) => { setBorders(t, cells, k, `${tblPen.w}px solid ${tblPen.color}`); return cells[0]; })} />
+            ))}
+          </Drop>
+        </div>
+      </Group>
+      <Group label="Draw Borders">
+        <div className="wd-col wide">
+          <Drop id="tpenw" {...P} icon={Minus} label={`Pen Weight: ${tblPen.w} pt`} showLabel>
+            {[0.5, 1, 1.5, 2.25, 3, 4.5, 6].map((w) => <MenuItem key={w} label={`${w} pt`} active={tblPen.w === w} onClick={() => { setMenu(null); setTblPen({ ...tblPen, w }); }} />)}
+          </Drop>
+          <Drop id="tpenc" {...P} icon={PenLine} label="Pen Color" showLabel swatch={tblPen.color}>
+            <Palette onPick={(c) => { setMenu(null); setTblPen({ ...tblPen, color: c }); }} />
+          </Drop>
+        </div>
+      </Group>
+    </>
+  );
+
+  const tableLayoutTab = (
+    <>
+      <Group label="Table">
+        <Drop id="tselect" {...P} big icon={MousePointer2} label="Select">
+          {[['cols', 'Select Column'], ['rows', 'Select Row'], ['table', 'Select Table']].map(([k, l]) => (
+            <MenuItem key={k} label={l} onClick={() => tableOp((t, cells) => {
+              const { grid } = gridOf(t);
+              const p = posOf(grid, cells[0]) || { r: 0, c: 0 };
+              const list = k === 'table' ? [...t.querySelectorAll('td,th')] : k === 'rows' ? [...new Set(grid[p.r])] : [...new Set(grid.map((row) => row[p.c]).filter(Boolean))];
+              setTimeout(() => { const r = document.createRange(); r.setStartBefore(list[0]); r.setEndAfter(list[list.length - 1]); const s2 = window.getSelection(); s2.removeAllRanges(); s2.addRange(r); rangeRef.current = r.cloneRange(); }, 0);
+              return null;
+            })} />
+          ))}
+        </Drop>
+      </Group>
+      <Group label="Rows & Columns">
+        <Drop id="tdelete" {...P} big icon={Trash2} label="Delete">
+          <MenuItem label="Delete Columns" onClick={() => tableOp((t, cells) => { deleteCols(t, cells); return null; })} />
+          <MenuItem label="Delete Rows" onClick={() => tableOp((t, cells) => { deleteRows(t, cells); return null; })} />
+          <MenuItem label="Delete Table" onClick={() => { setMenu(null); const id = (editing && slide.shapes.find((x) => x.id === editing)?.id) || tableShape?.id; if (editing) commitText(); if (id) mutate((_, sl) => { sl.shapes = sl.shapes.filter((x) => x.id !== id); }); setSel([]); }} />
+        </Drop>
+        <Btn big icon={ArrowUpToLine} label="Insert Above" onClick={() => tableOp((t, cells) => insertRow(t, cells[0], false).cells[0])} />
+        <Btn big icon={ArrowDownToLine} label="Insert Below" onClick={() => tableOp((t, cells) => insertRow(t, cells[cells.length - 1], true).cells[0])} />
+        <div className="wd-col wide">
+          <Btn icon={ArrowLeftToLine} label="Insert Left" showLabel onClick={() => tableOp((t, cells) => { insertCol(t, cells[0], false); return cells[0]; })} />
+          <Btn icon={ArrowRightToLine} label="Insert Right" showLabel onClick={() => tableOp((t, cells) => { insertCol(t, cells[cells.length - 1], true); return cells[0]; })} />
+        </div>
+      </Group>
+      <Group label="Merge">
+        <div className="wd-col wide">
+          <Btn icon={TableCellsMerge} label="Merge Cells" showLabel onClick={() => tableOp((t, cells) => { if (cells.length < 2) { toast('Select two or more cells to merge', { type: 'info' }); return cells[0]; } return mergeCells(t, cells); })} />
+          <Btn icon={TableCellsSplit} label="Split Cells" showLabel onClick={() => { if (!editing) { toast('Click in the cell you want to split', { type: 'info' }); return; } splitTarget.current = caretCell(); setDlg({ kind: 'split' }); }} />
+        </div>
+      </Group>
+      <Group label="Cell Size">
+        <div className="wd-col wide">
+          <Btn icon={ChevronsUpDown} label="Distribute Rows" showLabel onClick={() => tableOp((t, cells) => { distributeTable(t, 'rows', (editing ? slide.shapes.find((x) => x.id === editing) : tableShape)?.h || 200); return cells[0]; })} />
+          <Btn icon={Columns3} label="Distribute Columns" showLabel onClick={() => tableOp((t, cells) => { distributeTable(t, 'cols'); return cells[0]; })} />
+        </div>
+      </Group>
+      <Group label="Alignment">
+        <div className="wd-rows">
+          <div className="wd-row">
+            <Btn icon={AlignLeft} label="Align Left" onClick={() => styleCells({ 'text-align': null })} />
+            <Btn icon={AlignCenter} label="Center" onClick={() => styleCells({ 'text-align': 'center' })} />
+            <Btn icon={AlignRight} label="Align Right" onClick={() => styleCells({ 'text-align': 'right' })} />
+          </div>
+          <div className="wd-row">
+            <Btn icon={AlignVerticalJustifyStart} label="Align Top" onClick={() => styleCells({ 'vertical-align': null })} />
+            <Btn icon={AlignVerticalJustifyCenter} label="Center Vertically" onClick={() => styleCells({ 'vertical-align': 'middle' })} />
+            <Btn icon={AlignVerticalJustifyEnd} label="Align Bottom" onClick={() => styleCells({ 'vertical-align': 'bottom' })} />
+          </div>
+        </div>
+      </Group>
+      {arrangeGroup}
+    </>
+  );
+
+  /* Chart Design / SmartArt Design */
+  const chartDesignTab = one?.kind === 'chart' && (
+    <>
+      <Group label="Chart Layouts">
+        <Drop id="chelem" {...P} big icon={ListPlus} label="Add Chart Element">
+          <MenuItem label="Chart Title" active={!!one.chart?.title} onClick={() => { setMenu(null); updShapes([one.id], (x) => ({ ...x, chart: { ...x.chart, title: x.chart?.title ? '' : 'Chart Title' } })); }} />
+          <MenuItem label="Legend" active={one.chart?.legend !== false} onClick={() => { setMenu(null); updShapes([one.id], (x) => ({ ...x, chart: { ...x.chart, legend: x.chart?.legend === false ? undefined : false } })); }} />
+        </Drop>
+      </Group>
+      <Group label="Chart Styles">
+        <Drop id="chcolors" {...P} big icon={PaletteIcon} label="Change Colors">
+          {Object.entries(CHART_PALETTES).map(([k, l]) => (
+            <button key={k} type="button" role="menuitem" className={`wd-menu-item pp-pal-row ${(one.palette || 'colorful') === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); updShapes([one.id], (x) => ({ ...x, palette: k })); }}>
+              <span className="pp-pal-chips">{paletteColors(k, theme).slice(0, 6).map((c) => <i key={c} style={{ background: c }} />)}</span>{l}
+            </button>
+          ))}
+        </Drop>
+      </Group>
+      <Group label="Data">
+        <Btn big icon={ArrowRightLeft} label="Switch Row/Column" onClick={() => updShapes([one.id], (x) => ({ ...x, data: transposeCsv(x.data) }))} />
+        <Btn big icon={Table} label="Edit Data" onClick={() => setDlg({ kind: 'chartdata' })} />
+      </Group>
+      <Group label="Type">
+        <Drop id="chtype" {...P} big icon={ChartColumn} label="Change Chart Type">
+          {Object.entries(CHART_KINDS).map(([k, l]) => <MenuItem key={k} label={l} active={(one.chart?.kind || 'column') === k} onClick={() => { setMenu(null); updShapes([one.id], (x) => ({ ...x, chart: { ...x.chart, kind: k } })); }} />)}
+        </Drop>
+      </Group>
+    </>
+  );
+  const smartArtDesignTab = one?.kind === 'smartart' && (
+    <>
+      <Group label="Create Graphic">
+        <Btn big icon={Plus} label="Add Shape" onClick={() => updShapes([one.id], (x) => ({ ...x, items: [...(x.items || []), 'Text'].slice(0, 12) }))} />
+        <Btn big icon={Type} label="Text Pane" onClick={() => setDlg({ kind: 'smarttext' })} />
+      </Group>
+      <Group label="Layouts">
+        <div className="pp-anim-quick">
+          {Object.entries(SMARTART).map(([k, v]) => (
+            <button key={k} type="button" className={`pp-anim-tile ${one.layout === k ? 'on' : ''}`} onMouseDown={keep} aria-pressed={one.layout === k} data-tip={v.label} onClick={() => updShapes([one.id], (x) => ({ ...x, layout: k }))}>
+              <Network size={20} aria-hidden="true" /><span>{v.label}</span>
+            </button>
+          ))}
+        </div>
+      </Group>
+      <Group label="Convert">
+        <div className="wd-col wide">
+          <Btn icon={Type} label="Convert to Text" showLabel onClick={() => mutate((_, sl) => { const i = sl.shapes.findIndex((x) => x.id === one.id); if (i >= 0) sl.shapes[i] = { id: one.id, kind: 'text', x: one.x, y: one.y, w: one.w, h: one.h, rot: 0, html: linesToHtml((one.items || []).join('\n'), true), text: { size: 24 } }; })} />
+          <Btn icon={ImageIcon} label="Convert to Shapes" showLabel tip="Convert to a picture" onClick={() => { if (!one.png) return; mutate((_, sl) => { const i = sl.shapes.findIndex((x) => x.id === one.id); if (i >= 0) sl.shapes[i] = { id: one.id, kind: 'image', x: one.x, y: one.y, w: one.w, h: one.h, rot: 0, src: one.png, alt: one.alt || 'SmartArt' }; }); }} />
+        </div>
+      </Group>
+    </>
+  );
+  // Charts and SmartArt keep a picture of themselves for .pptx files (refreshed shortly after they change).
+  const graphicSig = (x) => JSON.stringify([x.kind, x.chart, x.data, x.palette, x.layout, x.items, Math.round(x.w), Math.round(x.h), theme.accent, theme.accent2]);
+  const pngTimer = useRef(0);
+  useEffect(() => {
+    if (readOnly) return undefined;
+    const stale = deckRef.current.slides.flatMap((sl) => sl.shapes).filter((x) => (x.kind === 'chart' || x.kind === 'smartart') && x.pngSig !== graphicSig(x));
+    if (!stale.length) return undefined;
+    clearTimeout(pngTimer.current);
+    pngTimer.current = setTimeout(async () => {
+      for (const x of stale) {
+        try {
+          const g = graphicElement(x, theme);
+          const src = await svgToPng(g.el, g.w, g.h);
+          deckRef.current.slides.forEach((sl) => sl.shapes.forEach((y) => { if (y.id === x.id) { y.png = src; y.pngSig = graphicSig(x); } }));
+        } catch { /* keep the old picture */ }
+      }
+      onChangeRef.current?.(deckRef.current);
+    }, 600);
+    return () => clearTimeout(pngTimer.current);
+  });
+
+  const colorsFontsMenus = (
+    <div className="wd-col wide">
+      <Drop id="thcolors" {...P} icon={PaletteIcon} label="Colors" showLabel>
+        <MenuItem label="Customize Colors…" onClick={() => { setMenu(null); setDlg({ kind: 'colors' }); }} />
+        <MenuItem label="Reset Theme Colors" onClick={() => { setMenu(null); mutate((d) => { if (d.custom) { ['bg', 'title', 'text', 'accent', 'accent2'].forEach((k) => delete d.custom[k]); if (!Object.keys(d.custom).length) delete d.custom; } }); }} />
+      </Drop>
+      <Drop id="thfonts" {...P} icon={Type} label="Fonts" showLabel>
+        {FONT_PAIRS.map(([n, h, b]) => (
+          <button key={n} type="button" role="menuitem" className={`wd-menu-item pp-font-pair ${theme.heading === h && theme.body === b ? 'on' : ''}`} onMouseDown={keep}
+            onClick={() => { setMenu(null); mutate((d) => { d.custom = { ...(d.custom || {}), heading: h, body: b }; }); }}>
+            <span className="wd-mi-text"><span>{n}</span><small style={{ fontFamily: `'${h}'` }}>{h}</small><small style={{ fontFamily: `'${b}'` }}>{b}</small></span>
+          </button>
+        ))}
+        <div className="wd-sep" />
+        <MenuItem label="Customize Fonts…" onClick={() => { setMenu(null); setDlg({ kind: 'fonts' }); }} />
+      </Drop>
+    </div>
+  );
+  const openMaster = () => { commitText(); setSel([]); setMasterView(true); setTab('master'); setPane(null); };
+  const closeMaster = () => { setSel([]); setMasterView(false); setTab('home'); };
+  const masterTab = (
+    <>
+      <Group label="Edit Master">
+        <Btn big icon={LayoutTemplate} label="Slide Master" active tip="Objects you add here appear on every slide" />
+      </Group>
+      <Group label="Edit Theme">
+        <Drop id="mthemes" {...P} big icon={PaletteIcon} label="Themes" wide>
+          <div className="pp-themes">
+            {Object.entries(THEMES).map(([k, t]) => (
+              <button key={k} type="button" className={`pp-theme ${deck.theme === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); setTheme(k); }} data-tip={t.name} aria-label={t.name} style={{ background: t.bg, color: t.title, fontFamily: `'${t.heading}'` }}>
+                <span>Aa</span><i style={{ background: t.accent }} /><i style={{ background: t.accent2 }} />
+              </button>
+            ))}
+          </div>
+        </Drop>
+        {colorsFontsMenus}
+      </Group>
+      <Group label="Background">
+        <Btn big icon={PaletteIcon} label="Background Styles" tip="Background for every slide" active={pane === 'bg'} onClick={() => setPane(pane === 'bg' ? null : 'bg')} />
+      </Group>
+      <Group label="Size">
+        <Drop id="mssize" {...P} big icon={Ratio} label="Slide Size">
+          {Object.entries(SIZES).map(([k, sz]) => <MenuItem key={k} label={sz.label} active={deck.size === k} onClick={() => { setMenu(null); setSize(k); }} />)}
+        </Drop>
+      </Group>
+      <Group label="Close">
+        <Btn big icon={X} label="Close Master View" onClick={closeMaster} />
+      </Group>
+    </>
+  );
+
+  const recordTab = (
+    <>
+      <Group label="Record">
+        <Drop id="recfrom" {...P} big icon={Mic} label="Record">
+          <MenuItem label="From Current Slide" onClick={() => startShow({ mode: 'record' })} />
+          <MenuItem label="From Beginning" onClick={() => startShow({ start: 0, mode: 'record' })} />
+        </Drop>
+        <Drop id="recclear" {...P} big icon={Trash2} label="Clear">
+          <MenuItem label="Clear Timing on Current Slide" onClick={() => clearRecording('timing', false)} />
+          <MenuItem label="Clear Timings on All Slides" onClick={() => clearRecording('timing', true)} />
+          <MenuItem label="Clear Narration on Current Slide" onClick={() => clearRecording('narration', false)} />
+          <MenuItem label="Clear Narrations on All Slides" onClick={() => clearRecording('narration', true)} />
+        </Drop>
+      </Group>
+      <Group label="Export">
+        <Btn big icon={Film} label="Export to Video" tip="Plays the show and saves it as a video (.webm)" onClick={exportVideo} />
+      </Group>
+      <Group label="Content">
+        <Btn big icon={Monitor} label="Screenshot" onClick={screenshot} />
+        <Btn big icon={Disc} label={recording ? 'Stop Recording' : 'Screen Recording'} active={!!recording} onClick={screenRecording} />
+        <Btn big icon={Music} label="Audio" onClick={() => { mediaInput.current.dataset.kind = 'audio'; mediaInput.current.accept = 'audio/mpeg,audio/mp4,audio/wav,audio/ogg,audio/webm'; mediaInput.current.click(); }} />
       </Group>
     </>
   );
@@ -1175,7 +2739,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           <div className="wd-table-pick"><div className="wd-pal-title">Insert Table</div>
             <div className="wd-tgrid">{Array.from({ length: 6 }, (_, r) => Array.from({ length: 8 }, (__, c) => (
               <button key={`${r}-${c}`} type="button" className="wd-tcell" onMouseDown={keep} aria-label={`${c + 1} by ${r + 1} table`}
-                onClick={() => { setMenu(null); const rows = Array.from({ length: r + 1 }, (___, ri) => `<tr>${Array.from({ length: c + 1 }, () => (ri === 0 ? '<th><br></th>' : '<td><br></td>')).join('')}</tr>`).join(''); addShapes([{ id: uid('sh'), kind: 'text', x: 120, y: 180, w: SW - 240, h: 60 * (r + 1), rot: 0, html: `<table><tbody>${rows}</tbody></table>`, text: { size: 18 } }]); }} />
+                onClick={() => { setMenu(null); const rows = Array.from({ length: r + 1 }, (___, ri) => `<tr>${Array.from({ length: c + 1 }, () => (ri === 0 ? '<th><br></th>' : '<td><br></td>')).join('')}</tr>`).join(''); addShapes([{ id: uid('sh'), kind: 'text', x: 120, y: 180, w: SW - 240, h: 60 * (r + 1), rot: 0, html: `<table class="${NEW_TABLE_CLASS}"><tbody>${rows}</tbody></table>`, text: { size: 18 } }]); }} />
             )))}</div></div>
         </Drop>
       </Group>
@@ -1184,15 +2748,88 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       </Group>
       <Group label="Illustrations">
         {shapesGallery('shapes2', true)}
+        <Drop id="icons" {...P} big icon={Smile} label="Icons" wide>
+          <input className="input wd-icon-search" placeholder="Search icons" value={iconQuery} onChange={(e) => setIconQuery(e.target.value)} aria-label="Search icons" />
+          <div className="wd-icon-grid">
+            {ICON_NAMES.filter((n) => n.toLowerCase().includes(iconQuery.toLowerCase())).slice(0, 81).map((n) => (
+              <button key={n} type="button" className="wd-shape" onMouseDown={keep} data-tip={n} aria-label={n} onClick={() => insertDrawn(<IconSvg name={n} size={256} color={theme.accent} />, 256, 256, n)}><IconSvg name={n} size={20} color="currentColor" /></button>
+            ))}
+          </div>
+        </Drop>
+        <Drop id="models" {...P} big icon={BoxIcon} label="3D Models">
+          <div className="wd-model-grid">{MODELS.map((m) => <button key={m.id} type="button" className="wd-model" onMouseDown={keep} onClick={() => insertModel(m)} aria-label={m.label}>{m.svg()}<span>{m.label}</span></button>)}</div>
+        </Drop>
+        <Btn big icon={Network} label="SmartArt" onClick={() => { setMenu(null); setDlg({ kind: 'smartart' }); }} />
+        <Btn big icon={ChartColumn} label="Chart" onClick={() => { setMenu(null); setDlg({ kind: 'chart' }); }} />
+      </Group>
+      <Group label="Links">
+        <Drop id="zoom" {...P} big icon={ZoomIcon} label="Zoom">
+          <MenuItem label="Summary Zoom" detail="A new slide that jumps to each slide" onClick={insertSummaryZoom} />
+          <div className="sx-menu-head">Slide Zoom</div>
+          {deck.slides.map((x, i) => <MenuItem key={x.id} label={`${i + 1}. ${deckToSlides(deck)[i]?.title || '(no title)'}`} onClick={() => insertSlideZoom(x.id)} />)}
+        </Drop>
+        <Btn big icon={Link2} label="Link" tip="Link (Ctrl+K)" onClick={openLink} />
+        <Drop id="action" {...P} big icon={MousePointerClick} label="Action">
+          <div className="sx-menu-head">Action Buttons</div>
+          {Object.entries(ACTIONS).map(([k, [l, sym]]) => <MenuItem key={k} label={`${sym}  ${l}`} onClick={() => insertAction(k)} />)}
+          {one && <><div className="wd-sep" /><MenuItem label="Run on click: go to next slide" onClick={() => { setMenu(null); patchSel((x) => ({ ...x, link: { action: 'next' } })); }} /></>}
+        </Drop>
+      </Group>
+      <Group label="Comments">
+        <Btn big icon={MessageSquarePlus} label="Comment" onClick={() => { commitText(); setPane('comments'); }} />
       </Group>
       <Group label="Text">
         <Btn big icon={Type} label="Text Box" onClick={() => pickShape('textbox')} />
-        <Btn big icon={Clock} label="Date & Time" onClick={() => addShapes([{ id: uid('sh'), kind: 'text', x: 80, y: SH - 70, w: 300, h: 40, rot: 0, html: `<p>${new Date().toLocaleDateString(undefined, { dateStyle: 'long' })}</p>`, text: { size: 14 } }])} />
+        <Btn big icon={PanelBottom} label="Header & Footer" onClick={() => { commitText(); setDlg({ kind: 'hf' }); }} />
+        <Drop id="wordart" {...P} big icon={ALargeSmall} label="WordArt">
+          <div className="pp-wa-grid">
+            {WORDART_STYLES.map((w) => <button key={w.cls} type="button" className="pp-wa" onMouseDown={keep} onClick={() => insertWordArt(w.cls)} aria-label={w.label} data-tip={w.label}><span className={`pp-text-wa ${w.cls}`}>A</span></button>)}
+          </div>
+        </Drop>
+        <div className="wd-col wide">
+          <Btn icon={CalendarDays} label="Date & Time" showLabel onClick={() => { commitText(); setDlg({ kind: 'hf' }); }} />
+          <Btn icon={Hash} label="Slide Number" showLabel active={deck.hf?.number} onClick={() => mutate((d) => { d.hf = { ...validHf(d.hf), number: !validHf(d.hf).number }; })} />
+        </div>
       </Group>
       <Group label="Symbols">
+        <Btn big icon={Sigma} label="Equation" tip="Equation (Alt+=)" onClick={() => { setMenu(null); setDlg({ kind: 'equation' }); }} />
         <Drop id="sym" {...P} big icon={Omega} label="Symbol">
           <div className="wd-sym-grid">{SYMBOLS.map((c) => <button key={c} type="button" className="wd-sym" onMouseDown={keep} onClick={() => { setMenu(null); if (editing) { restoreRange(); document.execCommand('insertText', false, c); } else addShapes([{ id: uid('sh'), kind: 'text', x: SW / 2 - 40, y: SH / 2 - 40, w: 80, h: 80, rot: 0, html: `<p>${c}</p>`, text: { size: 40, align: 'center', valign: 'middle' } }]); }} aria-label={`Insert ${c}`}>{c}</button>)}</div>
         </Drop>
+      </Group>
+      <Group label="Media">
+        <Drop id="video" {...P} big icon={Video} label="Video">
+          <MenuItem label="This Device…" onClick={() => { setMenu(null); mediaInput.current.dataset.kind = 'video'; mediaInput.current.accept = 'video/mp4,video/webm,video/ogg'; mediaInput.current.click(); }} />
+          <MenuItem label="Online Video…" onClick={() => { setMenu(null); setDlg({ kind: 'video' }); }} />
+        </Drop>
+        <Btn big icon={Disc} label={recording ? 'Stop Recording' : 'Screen Recording'} active={!!recording} onClick={screenRecording} />
+        <Btn big icon={Monitor} label="Screenshot" tip="Screenshot: pick a window or screen to capture" onClick={screenshot} />
+        <Btn big icon={Music} label="Audio" tip="Audio on My PC" onClick={() => { mediaInput.current.dataset.kind = 'audio'; mediaInput.current.accept = 'audio/mpeg,audio/mp4,audio/wav,audio/ogg,audio/webm'; mediaInput.current.click(); }} />
+      </Group>
+    </>
+  );
+
+  const drawTab = (
+    <>
+      <Group label="Drawing Tools">
+        <Btn big icon={MousePointer2} label="Select" active={drawTool == null} onClick={() => setDrawTool(null)} />
+        {pens.map((p, i) => (
+          <Drop key={i} id={`pen${i}`} {...P} big icon={p.kind === 'highlighter' ? Highlighter : p.kind === 'pencil' ? Pencil : PenLine} label={`${p.kind === 'highlighter' ? 'Highlighter' : p.kind === 'pencil' ? 'Pencil' : 'Pen'}`}
+            active={drawTool === i} main={() => setDrawTool(drawTool === i ? null : i)} swatch={p.color}>
+            <div className="wd-pal-title">Thickness</div>
+            <div className="pp-pen-sizes">{(p.kind === 'highlighter' ? [8, 12, 16, 22, 30] : [1, 1.5, 2.5, 4, 6]).map((w) => <button key={w} type="button" className={`pp-pen-size ${p.w === w ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setPens(pens.map((x, j) => (j === i ? { ...x, w } : x))); setDrawTool(i); setMenu(null); }} aria-label={`${w} point`}><i style={{ height: Math.min(14, Math.max(1, w / (p.kind === 'highlighter' ? 2 : 1))), background: p.color }} /></button>)}</div>
+            <div className="wd-pal-title">Colors</div>
+            <div className="wd-pal-grid">{(p.kind === 'highlighter' ? ['#FFF100', '#00FF00', '#00FFFF', '#FF00FF', '#FF8C00', '#7FBA00'] : ['#000000', '#7F7F7F', '#FFFFFF', '#E00000', '#FF8C00', '#FFF100', '#0F8A3C', '#00B0F0', '#1F4E99', '#7030A0']).map((c) => <button key={c} type="button" className="wd-color" style={{ background: c }} onMouseDown={keep} onClick={() => { setPens(pens.map((x, j) => (j === i ? { ...x, color: c } : x))); setDrawTool(i); setMenu(null); }} aria-label={c} />)}</div>
+          </Drop>
+        ))}
+        <Btn big icon={Eraser} label="Eraser" tip="Eraser: click or drag over ink to remove it" active={drawTool === 'eraser'} onClick={() => setDrawTool(drawTool === 'eraser' ? null : 'eraser')} />
+        <Btn big icon={Lasso} label="Lasso Select" tip="Lasso Select: draw around objects to select them" active={drawTool === 'lasso'} onClick={() => setDrawTool(drawTool === 'lasso' ? null : 'lasso')} />
+      </Group>
+      <Group label="Replay">
+        <Btn big icon={History} label="Ink Replay" tip="Ink Replay: watch the ink on this slide being drawn" onClick={() => { if (!slide.shapes.some((x) => x.kind === 'ink')) { toast('There is no ink on this slide', { type: 'info' }); return; } setInkReplay(Date.now()); setTimeout(() => setInkReplay(0), (slide.shapes.filter((x) => x.kind === 'ink').length * 0.5 + 1.2) * 1000); }} />
+      </Group>
+      <Group label="Convert">
+        <Btn big icon={Shapes} label="Ink to Shape" tip="Ink to Shape: drawings become neat shapes" active={inkToShape} onClick={() => setInkToShape(!inkToShape)} />
       </Group>
     </>
   );
@@ -1202,22 +2839,147 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       <Group label="Themes">
         <div className="pp-themes">
           {Object.entries(THEMES).map(([k, t]) => (
-            <button key={k} type="button" className={`pp-theme ${deck.theme === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTheme(k)} data-tip={t.name} aria-label={t.name} aria-pressed={deck.theme === k}
+            <button key={k} type="button" className={`pp-theme ${deck.theme === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => { mutate((d) => { d.variant = 0; }); setTheme(k); }} data-tip={t.name} aria-label={t.name} aria-pressed={deck.theme === k}
               style={{ background: t.bg, color: t.title, fontFamily: `'${t.heading}'` }}>
               <span>Aa</span><i style={{ background: t.accent }} /><i style={{ background: t.accent2 }} />
             </button>
           ))}
         </div>
       </Group>
+      <Group label="Variants">
+        <div className="pp-themes">
+          {variantsOf(deck.theme, THEMES[deck.theme] || THEMES.office).map((v, i) => {
+            const t = { ...(THEMES[deck.theme] || THEMES.office), ...v };
+            return (
+              <button key={i} type="button" className={`pp-theme pp-variant ${(deck.variant || 0) === i ? 'on' : ''}`} onMouseDown={keep} onClick={() => setVariant(i)} aria-label={`Variant ${i + 1}`} aria-pressed={(deck.variant || 0) === i} data-tip={`Variant ${i + 1}`}
+                style={{ background: t.bg, color: t.title }}>
+                <span>Aa</span><i style={{ background: t.accent }} /><i style={{ background: t.accent2 }} />
+              </button>
+            );
+          })}
+        </div>
+      </Group>
+      <Group label="Theme Colors & Fonts">
+        {colorsFontsMenus}
+      </Group>
       <Group label="Customize">
         <Drop id="ssize" {...P} big icon={Ratio} label="Slide Size">
           {Object.entries(SIZES).map(([k, s]) => <MenuItem key={k} label={s.label} active={deck.size === k} onClick={() => { setMenu(null); setSize(k); }} />)}
         </Drop>
-        <Drop id="bg" {...P} big icon={PaletteIcon} label="Format Background">
-          <Palette none noneLabel="Theme Background" onPick={(c) => { setMenu(null); mutate((_, sl) => { sl.bg = c; }); }} />
-          <div className="wd-sep" />
-          <MenuItem label="Apply to All" onClick={() => { setMenu(null); const bg = slide.bg; mutate((d) => d.slides.forEach((s) => { s.bg = bg; })); }} />
+        <Btn big icon={PaletteIcon} label="Format Background" active={pane === 'bg'} onClick={() => { setMenu(null); setPane(pane === 'bg' ? null : 'bg'); }} />
+      </Group>
+    </>
+  );
+
+  const transitionsExtra = (
+    <Group label="Advance Slide">
+      <div className="wd-rows pp-timing">
+        <label className="wd-dlg-check"><input type="checkbox" checked={slide.transition?.click !== false} onChange={(e) => mutate((_, sl) => { sl.transition = { ...(sl.transition || { type: 'none', dur: 0.6 }), click: e.target.checked ? undefined : false }; })} /> On Mouse Click</label>
+        <div className="pp-after">
+          <label className="wd-dlg-check"><input type="checkbox" checked={slide.transition?.after != null} onChange={(e) => mutate((_, sl) => { const t = { ...(sl.transition || { type: 'none', dur: 0.6 }) }; if (e.target.checked) t.after = 5; else delete t.after; sl.transition = t; })} /> After:</label>
+          <SecondsBox label="" value={slide.transition?.after ?? null} disabled={slide.transition?.after == null} max={3600} onCommit={(v) => mutate((_, sl) => { sl.transition = { ...(sl.transition || { type: 'none', dur: 0.6 }), after: v }; })} />
+        </div>
+      </div>
+    </Group>
+  );
+
+  const startShow = (opts) => { commitText(); setMenu(null); setShow({ start: cur, ...opts }); };
+  const showTab = (
+    <>
+      <Group label="Start Slide Show">
+        <Btn big icon={Play} label="From Beginning" tip="From Beginning (F5)" onClick={() => startShow({ start: 0 })} />
+        <Btn big icon={MonitorPlay} label="From Current Slide" tip="From Current Slide (Shift+F5)" onClick={() => startShow({})} />
+        <Drop id="custom" {...P} big icon={ListChecks} label="Custom Slide Show">
+          {(deck.customShows || []).map((c) => <MenuItem key={c.id} label={c.name} onClick={() => startShow({ start: 0, custom: c.id })} />)}
+          {(deck.customShows || []).length > 0 && <div className="wd-sep" />}
+          <MenuItem label="Custom Shows…" onClick={() => { setMenu(null); setDlg({ kind: 'custom' }); }} />
         </Drop>
+      </Group>
+      <Group label="Set Up">
+        <Btn big icon={Presentation} label="Set Up Slide Show" onClick={() => { setMenu(null); setDlg({ kind: 'setup' }); }} />
+        <Btn big icon={slide.hidden ? Eye : EyeOff} label={slide.hidden ? 'Unhide Slide' : 'Hide Slide'} active={slide.hidden} onClick={() => mutate((_, sl) => { sl.hidden = !sl.hidden; })} />
+        <Btn big icon={Timer} label="Rehearse Timings" onClick={() => startShow({ start: 0, mode: 'rehearse' })} />
+        <div className="wd-col wide">
+          <label className="wd-check"><input type="checkbox" checked={validShow(deck.show).timings} onChange={(e) => mutate((d) => { d.show = { ...validShow(d.show), timings: e.target.checked }; })} /> Use Timings</label>
+          <label className="wd-check"><input type="checkbox" checked={!validShow(deck.show).anims} onChange={(e) => mutate((d) => { d.show = { ...validShow(d.show), anims: !e.target.checked }; })} /> Without Animation</label>
+        </div>
+      </Group>
+      <Group label="Captions & Subtitles">
+        <label className="wd-check" data-tip="Live subtitles use the browser’s speech recognition (which may send audio to the browser maker’s service)"><input type="checkbox" checked={validShow(deck.show).subs} onChange={(e) => mutate((d) => { d.show = { ...validShow(d.show), subs: e.target.checked }; })} /> <CaptionsIcon size={15} /> Always Use Subtitles</label>
+      </Group>
+      <Group label="Monitors">
+        <Btn big icon={Users} label="Presenter View" tip="Presenter View: your notes, the next slide and a timer (Alt+F5)" onClick={() => startShow({ mode: 'presenter' })} />
+      </Group>
+    </>
+  );
+
+  const reviewTab = (
+    <>
+      <Group label="Proofing">
+        <Btn big icon={SpellCheck} label="Spelling" tip="Spelling (F7)" onClick={startSpelling} />
+        <Btn big icon={BookA} label="Thesaurus" tip="Thesaurus (Shift+F7)" onClick={openThesaurus} />
+      </Group>
+      <Group label="Accessibility">
+        <Btn big icon={Accessibility} label="Check Accessibility" onClick={runA11y} />
+        <Btn big icon={Captions} label="Alt Text" tip="Alt Text: describe the selected picture or video" disabled={!one || !['image', 'media', 'shape'].includes(one.kind)} onClick={() => setDlg({ kind: 'alt' })} />
+      </Group>
+      <Group label="Insights">
+        <Btn big icon={Search} label="Smart Lookup" tip="Smart Lookup: search the web for the selected text (opens a new tab)" onClick={() => { const q = lookupText(); if (!q) { toast('Select some text first', { type: 'info' }); return; } openWeb(`https://www.bing.com/search?q=${encodeURIComponent(q)}`); }} />
+      </Group>
+      <Group label="Language">
+        <Btn big icon={Globe} label="Translate" tip="Translate the selected text (opens Microsoft Translator in a new tab)" onClick={() => { const q = lookupText(); if (!q) { toast('Select some text first', { type: 'info' }); return; } openWeb(`https://www.bing.com/translator?text=${encodeURIComponent(q)}`); }} />
+        <Btn big icon={Languages} label="Language" onClick={() => setDlg({ kind: 'language' })} />
+      </Group>
+      <Group label="Comments">
+        <Btn big icon={MessageSquarePlus} label="New Comment" onClick={() => { commitText(); setPane('comments'); }} />
+        <Drop id="delcomm" {...P} big icon={Trash2} label="Delete">
+          <MenuItem label="Delete All Comments on This Slide" onClick={() => { setMenu(null); mutate((_, sl) => { sl.comments = []; }); }} />
+          <MenuItem label="Delete All Comments in This Presentation" onClick={() => { setMenu(null); if (window.confirm('Delete all comments in this presentation?')) mutate((d) => d.slides.forEach((s) => { s.comments = []; })); }} />
+        </Drop>
+        <div className="wd-col wide">
+          <Btn icon={ChevronLeft} label="Previous" showLabel onClick={() => stepComment(-1)} />
+          <Btn icon={ChevronRight} label="Next" showLabel onClick={() => stepComment(1)} />
+          <Btn icon={MessageSquare} label="Show Comments" showLabel active={pane === 'comments'} onClick={() => setPane(pane === 'comments' ? null : 'comments')} />
+        </div>
+      </Group>
+      <Group label="Compare">
+        <Btn big icon={GitCompare} label="Compare" tip="Compare with another version of this presentation (.pptx)" onClick={() => compareInput.current?.click()} />
+      </Group>
+    </>
+  );
+
+  const viewTab = (
+    <>
+      <Group label="Presentation Views">
+        <Btn big icon={Square} label="Normal" active={!sorter && viewMode === 'normal'} onClick={() => { setSorter(false); setViewMode('normal'); }} />
+        <Btn big icon={ListTree} label="Outline View" active={!sorter && viewMode === 'outline'} onClick={() => { commitText(); setSorter(false); setViewMode('outline'); }} />
+        <Btn big icon={LayoutGrid} label="Slide Sorter" active={sorter} onClick={() => { commitText(); setSorter(true); }} />
+        <Btn big icon={NotebookText} label="Notes Page" active={!sorter && viewMode === 'notes'} onClick={() => { commitText(); setSorter(false); setViewMode('notes'); }} />
+        <Btn big icon={BookOpen} label="Reading View" onClick={() => startShow({ mode: 'reading' })} />
+      </Group>
+      <Group label="Master Views">
+        <Btn big icon={LayoutTemplate} label="Slide Master" onClick={openMaster} />
+      </Group>
+      <Group label="Show">
+        <div className="wd-col wd-checks">
+          <label className="wd-check"><input type="checkbox" checked={gridlines} onChange={(e) => setGridlines(e.target.checked)} /> Gridlines</label>
+          <label className="wd-check"><input type="checkbox" checked={rulerOn} onChange={(e) => setRulerOn(e.target.checked)} /> Ruler</label>
+          <label className="wd-check"><input type="checkbox" checked={guidesOn} onChange={(e) => setGuidesOn(e.target.checked)} /> Guides</label>
+          <label className="wd-check"><input type="checkbox" checked={notesOpen} onChange={(e) => setNotesOpen(e.target.checked)} /> Notes</label>
+        </div>
+      </Group>
+      <Group label="Zoom">
+        <Drop id="zoomdlg" {...P} big icon={Search} label="Zoom">
+          {[400, 300, 200, 100, 66, 50, 33].map((z) => <MenuItem key={z} label={`${z}%`} active={Math.round(scale * 100) === z} onClick={() => { setMenu(null); setZoom(z / 100); }} />)}
+        </Drop>
+        <Btn big icon={Maximize} label="Fit to Window" active={zoom === 'fit'} onClick={() => setZoom('fit')} />
+      </Group>
+      <Group label="Color/Grayscale">
+        <div className="wd-col wide">
+          <Btn icon={PaletteIcon} label="Color" showLabel active={colorMode === 'color'} onClick={() => setColorMode('color')} />
+          <Btn icon={Contrast} label="Grayscale" showLabel active={colorMode === 'gray'} onClick={() => setColorMode('gray')} />
+          <Btn icon={Square} label="Black and White" showLabel active={colorMode === 'bw'} onClick={() => setColorMode('bw')} />
+        </div>
       </Group>
     </>
   );
@@ -1238,8 +3000,20 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           ))}
         </div>
       </Group>
+      <Group label="Effect Options">
+        <Drop id="tropts" {...P} big icon={SlidersHorizontal} label="Effect Options">
+          {dirsOf(slide.transition?.type) ? dirsOf(slide.transition.type).map((d) => (
+            <MenuItem key={d} label={DIR_LABEL[d]} active={(slide.transition.dir || dirsOf(slide.transition.type)[0]) === d} onClick={() => { setMenu(null); mutate((_, sl) => { sl.transition = { ...sl.transition, dir: d }; }); setPreview((n) => n + 1); }} />
+          )) : <div className="wd-dlg-note pp-pop-note">This transition has no options.</div>}
+        </Drop>
+      </Group>
       <Group label="Timing">
         <div className="wd-rows">
+          <label className="wd-mini">Sound
+            <select value={slide.transition?.sound || 'none'} onChange={(e) => { const v = e.target.value; mutate((_, sl) => { sl.transition = { ...(sl.transition || { type: 'none', dur: 0.6 }), sound: v === 'none' ? undefined : v }; }); playSound(v); }} aria-label="Transition sound">
+              {Object.entries(SOUNDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            </select>
+          </label>
           <label className="wd-mini">Duration
             <select value={String(slide.transition?.dur ?? 0.6)} onChange={(e) => mutate((_, sl) => { sl.transition = { ...(sl.transition || { type: 'none' }), dur: Number(e.target.value) }; })} aria-label="Transition duration">
               {[0.3, 0.6, 1, 1.5, 2].map((v) => <option key={v} value={v}>{v.toFixed(2)} s</option>)}
@@ -1248,42 +3022,230 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           <Btn icon={Layers} label="Apply To All" showLabel onClick={() => { const t = slide.transition; mutate((d) => d.slides.forEach((s) => { s.transition = { ...t }; })); toast('Transition applied to all slides', { type: 'success' }); }} />
         </div>
       </Group>
+      {transitionsExtra}
     </>
   );
 
-  const showTab = (
-    <>
-      <Group label="Start Slide Show">
-        <Btn big icon={Play} label="From Beginning" tip="From Beginning (F5)" onClick={() => { commitText(); setShow({ start: 0 }); }} />
-        <Btn big icon={MonitorPlay} label="From Current Slide" tip="From Current Slide (Shift+F5)" onClick={() => { commitText(); setShow({ start: cur }); }} />
-      </Group>
-      <Group label="Set Up">
-        <Btn big icon={slide.hidden ? Eye : EyeOff} label={slide.hidden ? 'Unhide Slide' : 'Hide Slide'} active={slide.hidden} onClick={() => mutate((_, sl) => { sl.hidden = !sl.hidden; })} />
-      </Group>
-    </>
-  );
+  /* ----- Animations ----- */
+  const shapeIds = new Set(slide.shapes.map((s) => s.id));
+  const anims = (slide.anims || []).filter((a) => shapeIds.has(a.shapeId));
+  const curAnim = anims.find((a) => a.id === selAnim && (!sel.length || sel.includes(a.shapeId))) || anims.find((a) => sel.includes(a.shapeId)) || null;
+  /** The animations the Timing group and Effect Options change: the one picked in the pane, else the selected objects'. */
+  const targetAnims = () => (curAnim && anims.some((a) => a.id === selAnim) ? [curAnim] : anims.filter((a) => sel.includes(a.shapeId)));
+  const stopPreview = () => { clearTimeout(previewTimer.current); setAnimPlay(null); };
+  /** Play animations on the slide in the editor (all of them back to back, or just `ids`; `from` plays from one on). */
+  const previewAnims = ({ ids, from } = {}) => {
+    commitText();
+    const sl = deckRef.current.slides[live.current.cur];
+    let list = (sl.anims || []).filter((a) => sl.shapes.some((s) => s.id === a.shapeId));
+    if (ids) list = list.filter((a) => ids.includes(a.id));
+    if (from) list = list.slice(Math.max(0, list.findIndex((a) => a.id === from)));
+    if (!list.length) { toast('There are no animations to preview', { type: 'info' }); return; }
+    const groups = buildSequence(sl, { only: list, allAfter: true });
+    const css = sequenceCss(groups, { pos: 1, size: { w: SW, h: SH }, scope: '.pp-anim-on' });
+    const paras = new Set(groups.flatMap((g) => g.items.filter((it) => it.para != null).map((it) => it.shape.id)));
+    clearTimeout(previewTimer.current);
+    setAnimPlay({ css, paras, key: Date.now() });
+    previewTimer.current = setTimeout(() => setAnimPlay(null), (sequenceLength(groups) + 0.4) * 1000);
+  };
+  useEffect(() => () => clearTimeout(previewTimer.current), []);
+  /** Animation gallery (replaces the selected object's animation) or Add Animation (adds another). */
+  const pickEffect = (cls, effect, add = false) => {
+    setMenu(null);
+    commitText();
+    if (!sel.length) { toast('Select an object on the slide to animate it', { type: 'info' }); return; }
+    const made = [];
+    mutate((_, sl) => {
+      sl.anims = sl.anims || [];
+      sel.forEach((sid, i) => {
+        const shape = sl.shapes.find((s) => s.id === sid);
+        if (!shape) return;
+        const existing = !add && (sl.anims.find((a) => a.id === curAnim?.id && a.shapeId === sid) || sl.anims.find((a) => a.shapeId === sid));
+        const e = EFFECTS[cls][effect];
+        if (existing) {
+          const keepDir = e.dirs?.some(([d]) => d === existing.dir);
+          Object.assign(existing, { cls, effect, dur: e.dur, dir: e.dirs ? (keepDir ? existing.dir : e.dirs[0][0]) : undefined });
+          if (!e.dirs) delete existing.dir;
+          made.push(existing.id);
+        } else {
+          const byPara = shape.ph === 'body' && paraCount(shape.html) > 1 && cls !== 'path';
+          const a = makeAnim(sid, cls, effect, { start: i === 0 ? 'click' : 'with', ...(byPara ? { seq: 'para' } : {}) });
+          sl.anims.push(a);
+          made.push(a.id);
+        }
+      });
+    });
+    if (made.length) setSelAnim(made[made.length - 1]);
+    if (autoPreview && made.length) setTimeout(() => previewAnims({ ids: made }), 0);
+  };
+  const removeAnims = (ids) => {
+    stopPreview();
+    mutate((_, sl) => { sl.anims = (sl.anims || []).filter((a) => !ids.includes(a.id)); });
+    setSelAnim(null);
+  };
+  const setAnimProps = (patch) => {
+    const ids = targetAnims().map((a) => a.id);
+    if (!ids.length) return;
+    mutate((_, sl) => { sl.anims.forEach((a) => { if (ids.includes(a.id)) Object.assign(a, patch); if (patch.seq === 'one' && ids.includes(a.id)) delete a.seq; }); });
+  };
+  /** Move Earlier / Move Later. */
+  const moveAnim = (d) => {
+    const a = curAnim;
+    if (!a) return;
+    mutate((_, sl) => {
+      const i = sl.anims.findIndex((x) => x.id === a.id);
+      const j = i + d;
+      if (i < 0 || j < 0 || j >= sl.anims.length) return;
+      [sl.anims[i], sl.anims[j]] = [sl.anims[j], sl.anims[i]];
+    });
+    setSelAnim(a.id);
+  };
+  const selectAnim = (a) => { commitText(); setSelAnim(a.id); setSel([a.shapeId]); };
+  // Animation Painter: copy the selected object's animations, then click another object to give it the same ones.
+  useEffect(() => {
+    const p = animPainter;
+    if (!p || sel.length !== 1 || sel[0] === p.from) return;
+    const to = sel[0];
+    mutate((_, sl) => {
+      sl.anims = (sl.anims || []).filter((a) => a.shapeId !== to);
+      p.anims.forEach((a, i) => sl.anims.push({ ...a, id: animId(), shapeId: to, start: i === 0 ? 'click' : a.start }));
+    });
+    setAnimPainter(null);
+    toast('Animation copied', { type: 'success' });
+  }, [sel]); // eslint-disable-line react-hooks/exhaustive-deps
+  const animBadges = () => {
+    if (tab !== 'animations' || animPlay || !anims.length) return null;
+    const nums = new Map();
+    buildSequence({ ...slide, anims }).forEach((g) => g.items.forEach((it) => {
+      const l = nums.get(it.shape.id) || [];
+      if (!l.includes(it.num)) l.push(it.num);
+      nums.set(it.shape.id, l);
+    }));
+    return slide.shapes.filter((s) => nums.has(s.id)).map((s) => {
+      const list = nums.get(s.id);
+      const on = curAnim?.shapeId === s.id;
+      return (
+        <button key={`badge-${s.id}`} type="button" className={`pp-anim-badge ${on ? 'on' : ''}`} style={{ left: s.x, top: s.y, transform: `translate(-100%, 0) translate(${-3 / scale}px, 0) scale(${1 / scale})` }}
+          onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); const a = anims.find((x) => x.shapeId === s.id); if (a) selectAnim(a); }}
+          aria-label={`Animations ${list.join(', ')}`}>
+          {list.length > 3 ? `${list[0]}–${list[list.length - 1]}` : list.join(',')}
+        </button>
+      );
+    });
+  };
+  useEffect(() => { stopPreview(); setSelAnim(null); }, [cur]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const viewTab = (
+  const curEffect = curAnim ? EFFECTS[curAnim.cls][curAnim.effect] : null;
+  const canPara = !!curAnim && (() => { const s = slide.shapes.find((x) => x.id === curAnim.shapeId); return !!s && (s.kind === 'text' || s.kind === 'shape') && paraCount(s.html) > 0; })();
+  const QUICK = [['entr', 'appear'], ['entr', 'fade'], ['entr', 'fly'], ['entr', 'float'], ['entr', 'split'], ['entr', 'wipe'], ['entr', 'zoom']];
+  const animationsTab = (
     <>
-      <Group label="Presentation Views">
-        <Btn big icon={Square} label="Normal" active={!sorter} onClick={() => setSorter(false)} />
-        <Btn big icon={LayoutGrid} label="Slide Sorter" active={sorter} onClick={() => { commitText(); setSorter(true); }} />
+      <Group label="Preview">
+        <Btn big icon={Play} label="Preview" tip="Preview the animations on this slide" onClick={() => (animPlay ? stopPreview() : previewAnims())} active={!!animPlay} />
+        <div className="wd-col wide">
+          <Btn icon={Eye} label="AutoPreview" showLabel tip="AutoPreview: play an effect when you choose it" active={autoPreview} onClick={() => setAutoPreview(!autoPreview)} />
+        </div>
       </Group>
-      <Group label="Show">
-        <Btn big icon={StickyNote} label="Notes" active={notesOpen} onClick={() => setNotesOpen(!notesOpen)} />
-        <Btn big icon={Grid3x3} label="Gridlines" active={gridlines} onClick={() => setGridlines(!gridlines)} />
+      <Group label="Animation">
+        <div className="pp-anim-quick">
+          <button type="button" className={`pp-anim-tile ${!curAnim ? 'on' : ''}`} onMouseDown={keep} onClick={() => { if (sel.length) removeAnims(anims.filter((a) => sel.includes(a.shapeId)).map((a) => a.id)); }} data-tip="None: remove the animation" disabled={!sel.length}>
+            <Ban size={20} color="#888" aria-hidden="true" /><span>None</span>
+          </button>
+          {QUICK.map(([c, e]) => <EffectTile key={e} cls={c} effect={e} active={curAnim?.cls === c && curAnim?.effect === e} onPick={(cl, ef) => pickEffect(cl, ef)} />)}
+          <Drop id="agallery" {...P} icon={null} label="More effects" tip="More effects" className="pp-anim-more" wide>
+            <EffectGallery current={curAnim} onPick={(cl, ef) => pickEffect(cl, ef)} onNone={() => { setMenu(null); if (sel.length) removeAnims(anims.filter((a) => sel.includes(a.shapeId)).map((a) => a.id)); }} />
+          </Drop>
+        </div>
+        <Drop id="aopts" {...P} big icon={SlidersHorizontal} label="Effect Options" tip="Effect Options: direction and sequence">
+          {!curAnim && <div className="wd-dlg-note pp-pop-note">Select an animated object first.</div>}
+          {curEffect?.dirs && (
+            <>
+              <div className="sx-menu-head">Direction</div>
+              {curEffect.dirs.map(([d, l]) => <MenuItem key={d} label={l} active={curAnim.dir === d} onClick={() => { setMenu(null); setAnimProps({ dir: d }); if (autoPreview) setTimeout(() => previewAnims({ ids: targetAnims().map((a) => a.id) }), 0); }} />)}
+            </>
+          )}
+          {canPara && (
+            <>
+              <div className="sx-menu-head">Sequence</div>
+              <MenuItem label="As One Object" active={curAnim.seq !== 'para'} onClick={() => { setMenu(null); setAnimProps({ seq: 'one' }); }} />
+              <MenuItem label="By Paragraph" active={curAnim.seq === 'para'} onClick={() => { setMenu(null); setAnimProps({ seq: 'para' }); }} />
+            </>
+          )}
+          {curAnim && !curEffect?.dirs && !canPara && <div className="wd-dlg-note pp-pop-note">This effect has no options.</div>}
+        </Drop>
       </Group>
-      <Group label="Zoom">
-        <Btn big icon={ZoomOut} label="Zoom Out" onClick={() => setZoom(Math.max(0.1, Math.round(((zoom === 'fit' ? fit : zoom) - 0.1) * 10) / 10))} />
-        <Btn big icon={ZoomIn} label="Zoom In" onClick={() => setZoom(Math.min(4, Math.round(((zoom === 'fit' ? fit : zoom) + 0.1) * 10) / 10))} />
-        <Btn big icon={Maximize} label="Fit to Window" active={zoom === 'fit'} onClick={() => setZoom('fit')} />
+      <Group label="Advanced Animation">
+        <Drop id="aadd" {...P} big icon={Sparkles} label="Add Animation" tip="Add Animation: give the selected object another effect" wide>
+          <EffectGallery current={null} onPick={(cl, ef) => pickEffect(cl, ef, true)} />
+        </Drop>
+        <div className="wd-col wide">
+          <Btn icon={PanelRight} label="Animation Pane" showLabel active={animPane} onClick={() => setAnimPane(!animPane)} />
+          <Btn icon={Paintbrush} label="Animation Painter" showLabel tip="Animation Painter: copy this object's animation to another object" active={!!animPainter}
+            onClick={() => {
+              if (animPainter) { setAnimPainter(null); return; }
+              const one1 = sel.length === 1 ? sel[0] : null;
+              const list = anims.filter((a) => a.shapeId === one1);
+              if (!list.length) { toast('Select an animated object to copy its animation', { type: 'info' }); return; }
+              setAnimPainter({ from: one1, anims: list.map((a) => ({ ...a })) });
+              toast('Now click the object to give this animation to', { type: 'info' });
+            }} />
+          <Drop id="atrigger" {...P} icon={MousePointerClick} label="Trigger" showLabel>
+            <div className="sx-menu-head">On Click of</div>
+            <MenuItem label="(No trigger: play in sequence)" active={!curAnim?.trigger} onClick={() => { setMenu(null); setAnimProps({ trigger: undefined }); }} />
+            {slide.shapes.filter((x) => x.id !== curAnim?.shapeId).map((x) => <MenuItem key={x.id} label={shapeLabel(x, slide.shapes.indexOf(x))} active={curAnim?.trigger === x.id} onClick={() => { setMenu(null); if (!curAnim) return; setAnimProps({ trigger: x.id }); }} />)}
+          </Drop>
+        </div>
+      </Group>
+      <Group label="Timing">
+        <div className="wd-rows pp-timing">
+          <label className="wd-mini">Repeat:
+            <select value={curAnim?.repeat || 1} disabled={!curAnim} onChange={(e) => setAnimProps({ repeat: Number(e.target.value) > 1 ? Number(e.target.value) : undefined })} aria-label="Repeat">
+              {[1, 2, 3, 4, 5, 10].map((n) => <option key={n} value={n}>{n === 1 ? '(none)' : n}</option>)}
+            </select>
+          </label>
+          <label className="wd-mini">Sound:
+            <select value={curAnim?.sound || 'none'} disabled={!curAnim} onChange={(e) => { setAnimProps({ sound: e.target.value === 'none' ? undefined : e.target.value }); playSound(e.target.value); }} aria-label="Animation sound">
+              {Object.entries(SOUNDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            </select>
+          </label>
+          <label className="wd-check"><input type="checkbox" checked={!!curAnim?.rewind} disabled={!curAnim} onChange={(e) => setAnimProps({ rewind: e.target.checked || undefined })} /> Rewind when done</label>
+        </div>
+        <div className="wd-rows pp-timing">
+          <label className="wd-mini">Start:
+            <select value={curAnim?.start || 'click'} disabled={!curAnim} onChange={(e) => setAnimProps({ start: e.target.value })} aria-label="Start">
+              {Object.entries(STARTS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            </select>
+          </label>
+          <SecondsBox label="Duration:" value={curAnim ? curAnim.dur : null} disabled={!curAnim} onCommit={(v) => setAnimProps({ dur: v })} />
+          <SecondsBox label="Delay:" value={curAnim ? curAnim.delay : null} disabled={!curAnim} onCommit={(v) => setAnimProps({ delay: v })} />
+        </div>
+        <div className="wd-col wide">
+          <div className="sx-menu-head pp-reorder-head">Reorder Animation</div>
+          <Btn icon={ArrowUp} label="Move Earlier" showLabel disabled={!curAnim || anims[0]?.id === curAnim.id} onClick={() => moveAnim(-1)} />
+          <Btn icon={ArrowDown} label="Move Later" showLabel disabled={!curAnim || anims[anims.length - 1]?.id === curAnim.id} onClick={() => moveAnim(1)} />
+        </div>
       </Group>
     </>
   );
 
   /* ----- Selection handles ----- */
   const handles = () => {
-    if (readOnly || !selShapes.length) return null;
+    if (readOnly || !selShapes.length || animPlay) return null;
+    if (cropId && one?.id === cropId && one.kind === 'image') {
+      const F = fullBox(one);
+      const hs = 12 / scale;
+      const pos = { nw: [0, 0], n: [0.5, 0], ne: [1, 0], e: [1, 0.5], se: [1, 1], s: [0.5, 1], sw: [0, 1], w: [0, 0.5] };
+      return (
+        <>
+          <img className="pp-crop-ghost" src={one.src} alt="" style={{ left: F.x, top: F.y, width: F.w, height: F.h }} />
+          <div className="pp-crop-box" style={{ left: one.x, top: one.y, width: one.w, height: one.h, borderWidth: 1.5 / scale }}>
+            {Object.entries(pos).map(([k, [fx, fy]]) => (
+              <span key={k} data-crop={k} className={`pp-crop-h h-${k}`} style={{ left: `calc(${fx * 100}% - ${hs / 2}px)`, top: `calc(${fy * 100}% - ${hs / 2}px)`, width: hs, height: hs, borderWidth: 3 / scale }} />
+            ))}
+          </div>
+        </>
+      );
+    }
     return selShapes.map((s) => {
       const showHandles = selShapes.length === 1 && !editing;
       const hs = 9 / scale;
@@ -1299,8 +3261,29 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     });
   };
 
-  const tabs = readOnly ? [] : [['home', 'Home'], ['insert', 'Insert'], ['design', 'Design'], ['transitions', 'Transitions'], ['show', 'Slide Show'], ['view', 'View']];
-  const thumbW = typeof window !== 'undefined' && window.innerWidth <= 760 ? 84 : 176;
+  const tabs = readOnly ? [] : masterView ? [['master', 'Slide Master'], ['home', 'Home'], ['insert', 'Insert'], ['draw', 'Draw'], ['review', 'Review'], ['view', 'View']] : [['home', 'Home'], ['insert', 'Insert'], ['draw', 'Draw'], ['design', 'Design'], ['transitions', 'Transitions'], ['animations', 'Animations'], ['show', 'Slide Show'], ['record', 'Record'], ['review', 'Review'], ['view', 'View']];
+  const inTable = (editing && isTableShape(slide.shapes.find((x) => x.id === editing))) || (!editing && selShapes.length === 1 && isTableShape(selShapes[0]));
+  const fmtTabs = readOnly ? [] : inTable ? [['tbldesign', 'Table Design'], ['tbllayout', 'Layout']] : !selShapes.length || editing ? [] : [
+    ...(one?.kind === 'chart' ? [['chartdesign', 'Chart Design']] : []),
+    ...(one?.kind === 'smartart' ? [['smartdesign', 'SmartArt Design']] : []),
+    ...(selShapes.some((x) => x.kind !== 'image' && x.kind !== 'media') ? [['shapefmt', 'Shape Format']] : []),
+    ...(selShapes.some((x) => x.kind === 'image') ? [['picfmt', 'Picture Format']] : []),
+  ];
+  const tabNow = (['shapefmt', 'picfmt', 'tbldesign', 'tbllayout', 'chartdesign', 'smartdesign'].includes(tab) && !fmtTabs.some(([k]) => k === tab)) || (tab === 'master' && !masterView) ? 'home' : tab;
+  const phone = typeof window !== 'undefined' && window.innerWidth <= 760;
+  // Thumbnails fill the rail's real inner width (what's left after its scrollbar), so they never slide under it.
+  const railListRef = useRef(null);
+  const [railInner, setRailInner] = useState(0);
+  useEffect(() => {
+    const el = railListRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => setRailInner(el.clientWidth));
+    ro.observe(el);
+    setRailInner(el.clientWidth);
+    return () => ro.disconnect();
+  }, [sorter]);
+  // Number column (22px + 4px gap, hidden on phones) and room for the 2.5px selection ring.
+  const thumbW = railInner ? Math.max(48, Math.floor(railInner - (phone ? 0 : 26) - 3)) : (phone ? 84 : 176);
 
   return (
     <div className={`pp-root wd-editor ${readOnly ? 'readonly' : ''}`} ref={rootRef} onPaste={onPaste} onCopy={(e) => copyShapes(e, false)} onCut={(e) => { if (!readOnly) copyShapes(e, true); }}>
@@ -1314,12 +3297,17 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
                   {onSave && <MenuItem icon={Save} label="Save" detail="Ctrl+S" onClick={() => { setMenu(null); commitText(); setTimeout(() => onSave(), 0); }} />}
                   <MenuItem icon={FileDown} label="Download as PowerPoint (.pptx)" onClick={download} />
                   <MenuItem icon={Printer} label="Print / Save as PDF" detail="Ctrl+P" onClick={() => { setMenu(null); commitText(); printDeck(deckRef.current, name); }} />
+                  <MenuItem icon={Printer} label="Print Handouts…" onClick={() => { setMenu(null); commitText(); setDlg({ kind: 'handouts', per: 3 }); }} />
+                  <MenuItem icon={Film} label="Export to Video" onClick={exportVideo} />
                   <MenuItem icon={Play} label="Slide Show" detail="F5" onClick={() => { setMenu(null); commitText(); setShow({ start: 0 }); }} />
+                  <div className="wd-sep" />
+                  <MenuItem icon={BadgeCheck} label={deck.final ? 'Unmark as Final' : 'Mark as Final'} onClick={() => setFinal(!deck.final)} />
                 </div>
               )}
             </div>
             <div className="wd-tablist" role="tablist" aria-label="Ribbon">
-              {tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={`wd-tab ${tab === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{l}</button>)}
+              {tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tabNow === k} className={`wd-tab ${tabNow === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{l}</button>)}
+              {fmtTabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tabNow === k} className={`wd-tab ctx ${tabNow === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{l}</button>)}
             </div>
             <div className="wd-tabs-right">
               <Btn icon={Undo2} label="Undo" tip="Undo (Ctrl+Z)" onClick={undo} disabled={!hist.undo} />
@@ -1328,16 +3316,34 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
             </div>
           </div>
           <div className="wd-ribbon pp-ribbon" ref={ribbonRef} role="toolbar" aria-label={`${tab} tools`}>
-            {tab === 'home' && home}
-            {tab === 'insert' && insertTab}
-            {tab === 'design' && designTab}
-            {tab === 'transitions' && transitionsTab}
-            {tab === 'show' && showTab}
-            {tab === 'view' && viewTab}
+            {tabNow === 'master' && masterTab}
+            {tabNow === 'home' && home}
+            {tabNow === 'insert' && insertTab}
+            {tabNow === 'draw' && drawTab}
+            {tabNow === 'review' && reviewTab}
+            {tabNow === 'design' && designTab}
+            {tabNow === 'transitions' && transitionsTab}
+            {tabNow === 'animations' && animationsTab}
+            {tabNow === 'show' && showTab}
+            {tabNow === 'view' && viewTab}
+            {tabNow === 'record' && recordTab}
+            {tabNow === 'shapefmt' && shapeFormatTab}
+            {tabNow === 'picfmt' && pictureFormatTab}
+            {tabNow === 'tbldesign' && tableDesignTab}
+            {tabNow === 'tbllayout' && tableLayoutTab}
+            {tabNow === 'chartdesign' && chartDesignTab}
+            {tabNow === 'smartdesign' && smartArtDesignTab}
           </div>
         </>
       )}
       <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) insertPicture(f); }} />
+      {deck.final && !readOnly && <div className="pp-final-bar" role="status"><BadgeCheck size={16} /> <strong>Marked as Final.</strong> An author has marked this presentation as final to discourage editing. <button type="button" className="btn btn-secondary btn-sm" onClick={() => setFinal(false)}>Edit Anyway</button></div>}
+      <input ref={reuseInput} type="file" accept=".pptx" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; onReuseFile(f); }} />
+      <input ref={compareInput} type="file" accept=".pptx" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; onCompareFile(f); }} />
+      {recording && <button type="button" className="pp-rec-bar" onClick={() => recording.stop()}><Disc size={14} /> Stop Recording</button>}
+      <input ref={changePicInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; changePicture(f); }} />
+      <input ref={mediaInput} type="file" hidden onChange={(e) => { const f = e.target.files?.[0]; const kind = e.target.dataset.kind || 'video'; e.target.value = ''; if (f) insertMedia(f, kind).catch((err) => toast(err.message, { type: 'error' })); }} />
+      <input ref={bgInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; onBgFile(f); }} />
 
       {sorter ? (
         <div className="pp-sorter" role="listbox" aria-label="Slides" tabIndex={0} onKeyDown={onRailKey}>
@@ -1353,19 +3359,53 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       ) : (
         <div className="pp-main">
           <div className="pp-rail">
-            <div className="pp-rail-list" role="listbox" aria-label="Slides" tabIndex={0} onKeyDown={onRailKey}>
-            {deck.slides.map((sl, i) => (
-              <div key={sl.id} className={`pp-rail-item ${i === cur ? 'on' : ''} ${sl.hidden ? 'hidden-slide' : ''} ${dragSlide != null && dragSlide !== i ? 'drop-ok' : ''}`} role="option" aria-selected={i === cur}
+            {masterView ? (
+              <div className="pp-rail-list" role="listbox" aria-label="Slide Master">
+                <div className="pp-rail-item on" role="option" aria-selected="true"><span className="pp-rail-n">M</span><Thumb deck={deck} slide={deck.master} width={thumbW} /></div>
+                <p className="wd-comments-empty">Objects, text and pictures you add to the master appear on every slide (behind the slide's own content). Use Close Master View to go back.</p>
+              </div>
+            ) : viewMode === 'outline' ? (
+              <div className="pp-outline" role="list" aria-label="Outline">
+                {outlineOf(deck, shapeText).map((o, i) => (
+                  <div key={o.id} role="listitem" className={`pp-outline-item ${i === cur ? 'on' : ''}`} onClick={() => { if (i !== cur) goSlide(i); }}>
+                    <span className="pp-outline-n">{i + 1}</span>
+                    <div className="pp-outline-text">
+                      <input key={`t${o.id}${o.title}`} className="pp-outline-title" defaultValue={o.title} placeholder="Slide title" aria-label={`Slide ${i + 1} title`} readOnly={readOnly}
+                        onBlur={(e) => { if (e.target.value !== o.title) setOutlineTitle(i, e.target.value); }} onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }} />
+                      <textarea key={`b${o.id}${o.body}`} className="pp-outline-body" defaultValue={o.body} placeholder="Text" rows={Math.max(1, o.body.split('\n').length)} aria-label={`Slide ${i + 1} text`} readOnly={readOnly}
+                        onBlur={(e) => { if (e.target.value !== o.body) setOutlineBody(i, e.target.value); }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+            <div className="pp-rail-list" ref={railListRef} role="listbox" aria-label="Slides" tabIndex={0} onKeyDown={onRailKey}>
+            {deck.slides.map((sl, i) => {
+              const sec = sections.find((x) => x.start === i);
+              const folded = sections.find((x) => i >= x.start && i <= x.end)?.collapsed;
+              return (
+              <Fragment key={sl.id}>
+              {sec && (
+                <div className="pp-section" role="presentation">
+                  <button type="button" className="pp-section-btn" onClick={() => foldSections(!sec.collapsed, sec)} onDoubleClick={() => renameSection(sec)} aria-expanded={!sec.collapsed}>
+                    {sec.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}<span>{sec.name}</span><small>({sec.end - sec.start + 1})</small>
+                  </button>
+                </div>
+              )}
+              {!folded && <div className={`pp-rail-item ${i === cur ? 'on' : ''} ${sl.hidden ? 'hidden-slide' : ''} ${dragSlide != null && dragSlide !== i ? 'drop-ok' : ''}`} role="option" aria-selected={i === cur}
                 draggable={!readOnly} onClick={() => goSlide(i)}
                 onContextMenu={(e) => { e.preventDefault(); goSlide(i); if (!readOnly) setCtx({ x: e.clientX, y: e.clientY, kind: 'slide', i }); }}
                 onDragStart={(e) => { setDragSlide(i); e.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => setDragSlide(null)}
                 onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (dragSlide != null) { const r = e.currentTarget.getBoundingClientRect(); moveSlide(dragSlide, e.clientY > r.top + r.height / 2 ? i + 1 : i); } setDragSlide(null); }}>
-                <span className="pp-rail-n"><span className="sr-only">Slide </span>{i + 1}{sl.hidden ? <span className="sr-only">, hidden</span> : null}{sl.transition?.type && sl.transition.type !== 'none' ? <i title="Has a transition" aria-hidden="true">★</i> : null}</span>
+                <span className="pp-rail-n"><span className="sr-only">Slide </span>{i + 1}{sl.hidden ? <span className="sr-only">, hidden</span> : null}{sl.comments?.length ? <i className="pp-rail-cm" title="Has comments" aria-hidden="true">💬</i> : null}{(sl.transition?.type && sl.transition.type !== 'none') || sl.anims?.length ? <i title="Has a transition or animations" aria-hidden="true">★</i> : null}</span>
                 <Thumb deck={deck} slide={sl} width={thumbW} />
-              </div>
-            ))}
+              </div>}
+              </Fragment>
+              );
+            })}
             </div>
-            {!readOnly && <button type="button" className="pp-rail-add" onClick={() => addSlide()}><Plus size={14} /> New slide</button>}
+            )}
+            {!readOnly && !masterView && <button type="button" className="pp-rail-add" onClick={() => addSlide()}><Plus size={14} /> New slide</button>}
           </div>
           <div className="pp-center">
             {find.open && (
@@ -1390,36 +3430,112 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
               </div>
             )}
             <div className="pp-stage" ref={stageRef}>
-              <div className={`pp-canvas ${insertMode ? 'drawing' : ''}`} ref={canvasRef} tabIndex={0} role="group" aria-label={`Slide ${cur + 1} of ${deck.slides.length}`}
+              <div className={`pp-canvas ${insertMode || drawTool != null ? 'drawing' : ''} cm-${colorMode}`} ref={canvasRef} tabIndex={0} role="group" aria-label={`Slide ${cur + 1} of ${deck.slides.length}`}
                 onKeyDown={onCanvasKey} onPointerDown={onSlideDown}
-                onDoubleClick={(e) => { const id = e.target.closest('.pp-canvas-slide .pp-shape[data-id]')?.dataset.id; const s = id && slide.shapes.find((x) => x.id === id); if (s && !readOnly && (s.kind === 'text' || s.kind === 'shape') && editing !== id) startEditing(id, { x: e.clientX, y: e.clientY }); }}
+                onDoubleClick={(e) => { const id = e.target.closest('.pp-canvas-slide .pp-shape[data-id]')?.dataset.id; const s = id && slide.shapes.find((x) => x.id === id); if (s && !readOnly && (s.kind === 'text' || s.kind === 'shape') && editing !== id) startEditing(id, { x: e.clientX, y: e.clientY }); if (s && !readOnly && s.kind === 'chart') { setSel([id]); setDlg({ kind: 'chartdata' }); } if (s && !readOnly && s.kind === 'smartart') { setSel([id]); setDlg({ kind: 'smarttext' }); } }}
                 onContextMenu={(e) => { if (readOnly || editing) return; e.preventDefault(); const id = e.target.closest('.pp-canvas-slide .pp-shape[data-id]')?.dataset.id; if (id && !sel.includes(id)) setSel([id]); setCtx({ x: e.clientX, y: e.clientY, kind: id ? 'shape' : 'slide-bg' }); }}
                 onDragOver={(e) => { if ([...e.dataTransfer.items].some((it) => it.type.startsWith('image/'))) e.preventDefault(); }}
                 onDrop={(e) => { const f = [...e.dataTransfer.files].find((x) => x.type.startsWith('image/')); if (f && !readOnly) { e.preventDefault(); e.stopPropagation(); insertPicture(f, toSlide(e)); } }}>
                 <div className="pp-canvas-slide" style={{ width: SW * scale, height: SH * scale }}>
-                  <div key={`pv${preview}`} className={`pp-scale ${preview && slide.transition?.type !== 'none' ? `pp-preview t-${slide.transition?.type}` : ''}`} style={{ transform: `scale(${scale})`, width: SW, height: SH, animationDuration: `${slide.transition?.dur || 0.6}s` }}>
-                    <SlideView deck={deck} slide={slide} prompts={!readOnly} editingId={editing} textRef={textRef} />
+                  {rulerOn && (
+                    <>
+                      <div className="pp-ruler h" aria-hidden="true">{Array.from({ length: Math.floor(SW / 12) + 1 }, (_, i) => <i key={i} className={i % 8 === 0 ? 'big' : i % 4 === 0 ? 'mid' : ''} style={{ left: i * 12 * scale }}>{i % 8 === 0 && i ? Math.round(Math.abs(i / 8 - SW / 192)) : ''}</i>)}</div>
+                      <div className="pp-ruler v" aria-hidden="true">{Array.from({ length: Math.floor(SH / 12) + 1 }, (_, i) => <i key={i} className={i % 8 === 0 ? 'big' : i % 4 === 0 ? 'mid' : ''} style={{ top: i * 12 * scale }}>{i % 8 === 0 && i ? Math.round(Math.abs(i / 8 - SH / 192)) : ''}</i>)}</div>
+                    </>
+                  )}
+                  {animPlay && <style>{animPlay.css}</style>}
+                  {inkReplay > 0 && <style>{replayCss()}</style>}
+                  {preview > 0 && slide.transition?.type === 'morph' && cur > 0 && !masterView && <style>{morphCss(morphPairs(deck.slides[cur - 1], slide), slide.transition.dur || 0.6, '.pp-morph-pv')}</style>}
+                  <div key={`pv${preview}-${animPlay?.key || 0}`} className={`pp-scale ${preview && slide.transition?.type !== 'none' ? `pp-preview t-${slide.transition?.type} d-${slide.transition?.dir || dirsOf(slide.transition?.type)?.[0] || 'x'}` : ''}${preview && slide.transition?.type === 'morph' ? ' pp-morph-pv' : ''}${animPlay ? ' pp-anim-on' : ''}${inkReplay ? ' pp-ink-replay' : ''}`} style={{ transform: `scale(${scale})`, width: SW, height: SH, animationDuration: `${slide.transition?.dur || 0.6}s`, ...transitionVars(slide.transition) }}>
+                    <SlideView deck={deck} slide={slide} prompts={!readOnly && !animPlay} editingId={editing} textRef={textRef} animParas={animPlay?.paras} />
                     {gridlines && <div className="pp-gridlines" />}
                     {guides.map((g, i) => <div key={i} className={`pp-guide ${g.v ? 'v' : 'h'}`} style={g.v ? { left: g.at, borderLeftWidth: 1 / scale } : { top: g.at, borderTopWidth: 1 / scale }} />)}
+                    {masterView && (
+                      <>
+                        <span className="pp-master-badge">Slide Master</span>
+                        {(LAYOUTS.content.phs || []).map((ph, i) => <div key={i} className="pp-master-ph" style={{ left: ph.x * (SW / 1280), top: ph.y, width: ph.w * (SW / 1280), height: ph.h, fontSize: ph.size * 0.75 }}>{ph.ph === 'title' ? 'Click to edit Master title style' : '• Click to edit Master text styles'}</div>)}
+                      </>
+                    )}
                     {handles()}
+                    {animBadges()}
+                    {guidesOn && <><div className="pp-guide v fixed" style={{ left: SW / 2, borderLeftWidth: 1 / scale }} /><div className="pp-guide h fixed" style={{ top: SH / 2, borderTopWidth: 1 / scale }} /></>}
+                    {(tab === 'review' || pane === 'comments') && comments.map((c, ci) => {
+                      const anchor = c.shapeId && slide.shapes.find((x) => x.id === c.shapeId);
+                      return <button key={c.id} type="button" className={`pp-cm-marker ${c.resolved ? 'resolved' : ''}`} style={{ left: anchor ? anchor.x + anchor.w : 12 + ci * 30 / scale, top: anchor ? anchor.y : 12, transform: `scale(${1 / scale})` }}
+                        onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setPane('comments'); }} aria-label={`Comment by ${c.author}`}><MessageSquare size={18} /></button>;
+                    })}
+                    {tab === 'draw' && drawTool === 'lasso' && !readOnly && (
+                      <div className="pp-draw-layer" onPointerDown={onLassoDown}>
+                        {lasso && <svg width={SW} height={SH} aria-hidden="true"><polygon points={lasso.map((q) => q.join(',')).join(' ')} fill="rgba(24,90,189,0.08)" stroke="#185abd" strokeDasharray="6 4" strokeWidth={1.5 / scale} /></svg>}
+                      </div>
+                    )}
+                    {tab === 'draw' && drawTool != null && drawTool !== 'lasso' && !readOnly && (
+                      <div className={`pp-draw-layer ${drawTool === 'eraser' ? 'erase' : ''}`} onPointerDown={onDrawDown}>
+                        {liveInk && <svg width={SW} height={SH} aria-hidden="true"><path d={inkPath(liveInk.pts)} fill="none" stroke={liveInk.pen.color} strokeWidth={liveInk.pen.w} strokeOpacity={liveInk.pen.kind === 'highlighter' ? 0.5 : 1} strokeLinecap="round" strokeLinejoin="round" /></svg>}
+                      </div>
+                    )}
                     {marquee && <div className={`pp-marquee ${marquee.draw ? 'draw' : ''}`} style={{ left: marquee.x, top: marquee.y, width: marquee.w, height: marquee.h, borderWidth: 1 / scale }} />}
                   </div>
                 </div>
               </div>
             </div>
-            {notesOpen && (
+            {viewMode === 'notes' && !sorter && (
+              <div className="pp-notes-page" role="region" aria-label="Notes page">
+                <div className="pp-np-sheet">
+                  <Thumb deck={deck} slide={slide} width={Math.min(560, Math.max(240, stage.w - 160))} />
+                  <textarea key={`np${slide.id}`} className="pp-np-notes" placeholder={readOnly ? '' : 'Click to add text'} aria-label="Speaker notes" readOnly={readOnly} defaultValue={slide.notes}
+                    onBlur={(e) => { if (e.target.value !== (slide.notes || '')) mutate((_, sl) => { sl.notes = e.target.value; }); }} />
+                </div>
+              </div>
+            )}
+            {notesOpen && viewMode !== 'notes' && !masterView && (
               <textarea className="pp-notes" placeholder={readOnly ? '' : 'Click to add notes'} aria-label="Speaker notes" readOnly={readOnly}
                 key={slide.id} defaultValue={slide.notes} onFocus={commitText}
                 onBlur={(e) => { if (e.target.value !== (slide.notes || '')) mutate((_, sl) => { sl.notes = e.target.value; }); }}
                 onKeyDown={(e) => { if (e.key === 'Escape') { e.target.blur(); focusCanvas(); } }} />
             )}
           </div>
+          {pane === 'spell' && <SpellingPane key={proof.issue ? `${proof.issue.slide}:${proof.issue.shapeId}:${proof.issue.text}` : 'done'} issue={proof.issue} checked={proof.checked} onClose={() => setPane(null)}
+            onChange={(w) => proofChange(w, false)} onChangeAll={(w) => proofChange(w, true)} onIgnore={() => proofIgnore(false)} onIgnoreAll={() => proofIgnore(true)} onAdd={() => proofIgnore(true, true)} />}
+          {pane === 'thes' && <ThesaurusPane key={thes.word} word={thes.word} list={thes.list} onClose={() => setPane(null)} onSearch={async (w) => { const m = await loadWords(); setThes({ word: w, list: m.synonyms(w) }); }}
+            onInsert={(w) => { if (editing) { restoreRange(); document.execCommand('insertText', false, w); } else toast('Click into some text to insert the word', { type: 'info' }); }} />}
+          {pane === 'a11y' && <AccessibilityPane issues={a11y} running={false} onRunning={() => {}} onClose={() => setPane(null)}
+            onGo={(x) => { goSlide(x.slide); if (x.shapeId) setSel([x.shapeId]); }} onFix={(x) => { goSlide(x.slide); if (x.shapeId) { setSel([x.shapeId]); setDlg({ kind: 'alt', id: x.shapeId }); } }} />}
+          {pane === 'comments' && <CommentsPane comments={comments} slideNo={cur + 1} draft={commentDraft} setDraft={setCommentDraft} onAdd={addComment} onClose={() => setPane(null)}
+            onReply={(id, text) => editComment(id, (c) => ({ ...c, replies: [...c.replies, { author: myName, at: Date.now(), text }] }))}
+            onResolve={(id, on) => editComment(id, (c) => { const n = { ...c }; if (on) n.resolved = true; else delete n.resolved; return n; })}
+            onDelete={(id) => mutate((_, sl) => { sl.comments = (sl.comments || []).filter((c) => c.id !== id); })}
+            onGo={(c) => { if (c.shapeId) setSel([c.shapeId]); }} shapeName={(id) => { const i = slide.shapes.findIndex((x) => x.id === id); return i >= 0 ? shapeText(slide.shapes[i]).slice(0, 60) || `Object ${i + 1}` : ''; }} />}
+          {pane === 'designer' && !readOnly && (
+            <aside className="wd-comments pp-side-pane" aria-label="Designer">
+              <div className="wd-comments-head"><strong>Designer</strong><button type="button" className="icon-btn sm" onClick={() => setPane(null)} aria-label="Close Designer"><X size={16} /></button></div>
+              {(() => { const ideas = designIdeas(slide, { w: SW, h: SH }, theme); return ideas.length ? ideas.map((idea) => (
+                <button key={idea.name} type="button" className="pp-idea" onClick={() => applyIdea(idea)} aria-label={`Design idea: ${idea.name}`}>
+                  <Thumb deck={deck} slide={{ ...slide, shapes: idea.shapes }} width={250} /><span>{idea.name}</span>
+                </button>
+              )) : <p className="wd-comments-empty">Add a title or a picture to this slide to see design ideas.</p>; })()}
+            </aside>
+          )}
+          {pane === 'format' && !readOnly && <FormatPane shape={one || selShapes[0]} themeAccent={theme.accent} onClose={() => setPane(null)} onPatch={patchSel} />}
+          {pane === 'selection' && !readOnly && <SelectionPane shapes={slide.shapes} selected={sel} onClose={() => setPane(null)}
+            onSelect={(id, add) => { commitText(); setSel(add ? (sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]) : [id]); }}
+            onToggle={(id) => updShapes([id], (x) => { const n = { ...x }; if (n.hidden) delete n.hidden; else n.hidden = true; return n; })}
+            onRename={(id, nm) => updShapes([id], (x) => ({ ...x, name: nm.slice(0, 80) }))} onMove={selMove}
+            onShowAll={(show) => mutate((_, sl) => { sl.shapes = sl.shapes.map((x) => { const n = { ...x }; if (show) delete n.hidden; else n.hidden = true; return n; }); })} />}
+          {pane === 'bg' && !readOnly && <BackgroundPane bg={validBg(slide.bg)} theme={theme} hideGraphics={slide.hideGraphics} onChange={setBg} onPicture={pickBgPicture} onClose={() => setPane(null)}
+            onHideGraphics={(on) => mutate((_, sl) => { if (on) sl.hideGraphics = true; else delete sl.hideGraphics; })}
+            onReset={() => mutate((_, sl) => { sl.bg = null; delete sl.hideGraphics; })}
+            onApplyAll={() => { const b = slide.bg; const hg = slide.hideGraphics; mutate((d) => d.slides.forEach((x) => { x.bg = b; if (hg) x.hideGraphics = true; else delete x.hideGraphics; })); toast('Background applied to all slides', { type: 'success' }); }} />}
+          {animPane && !readOnly && (
+            <AnimationPane slide={{ ...slide, anims }} selected={curAnim?.id} onSelect={selectAnim} onClose={() => setAnimPane(false)}
+              onPlay={(from) => previewAnims(from ? { from } : {})} onMove={moveAnim} onRemove={(id) => removeAnims([id])} />
+          )}
         </div>
       )}
 
       <div className="wd-status pp-status" role="status" aria-live="off">
-        <span>Slide {cur + 1} of {deck.slides.length}</span>
-        <span className="hide-narrow">{LAYOUTS[slide.layout]?.name || 'Custom'}</span>
+        <span>{masterView ? 'Slide Master' : `Slide ${cur + 1} of ${deck.slides.length}`}</span>
+        {!masterView && <span className="hide-narrow">{LAYOUTS[slide.layout]?.name || 'Custom'}</span>}
         {readOnly && <span className="sx-ro">Read-only</span>}
         <span className="grow" />
         <button type="button" className={`wd-status-btn ${notesOpen ? 'on' : ''}`} onClick={() => setNotesOpen(!notesOpen)} aria-pressed={notesOpen} aria-label="Notes"><StickyNote size={14} /> <span className="hide-narrow">Notes</span></button>
@@ -1465,7 +3581,81 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           </div>
         </>
       )}
-      {show && <SlideShow deck={deck} start={show.start} onClose={() => { setShow(null); focusCanvas(); }} />}
+      {show && <SlideShow deck={deck} start={show.start} mode={show.mode} custom={show.custom} onTimings={keepTimings} onNarration={keepNarration} onInk={keepInk}
+        onClose={() => { if (show.mode === 'export' && exportRec.current?.state === 'recording') exportRec.current.stop(); exportRec.current = null; setShow(null); focusCanvas(); }} />}
+      {dlg?.kind === 'handouts' && (
+        <Shell title="Print Handouts" width={380} onCancel={() => setDlg(null)} okLabel="Print" onOk={() => { const per = dlg.per; setDlg(null); printDeck(deckRef.current, name, per); }}>
+          <label className="wd-dlg-field">Slides per page
+            <select value={dlg.per} onChange={(e) => setDlg({ ...dlg, per: Number(e.target.value) })}>{[1, 2, 3, 4, 6, 9].map((n) => <option key={n} value={n}>{n}{n === 3 ? ' (with lines for notes)' : ''}</option>)}</select>
+          </label>
+        </Shell>
+      )}
+      {dlg?.kind === 'split' && <FieldsDialog title="Split Cells" okLabel="OK" onCancel={() => setDlg(null)}
+        fields={[{ key: 'cols', label: 'Number of columns', value: '2', type: 'number', min: 1, max: 20 }, { key: 'rows', label: 'Number of rows', value: '1', type: 'number', min: 1, max: 20 }]}
+        valid={(v) => Number(v.cols) >= 1 && Number(v.rows) >= 1 && Number(v.cols) * Number(v.rows) > 1}
+        onOk={(v) => { setDlg(null); const cell = splitTarget.current; if (!cell?.isConnected) return; textRef.current?.focus({ preventScroll: true }); const t = cell.closest('table'); const made = splitCell(t, cell, Math.min(20, Math.round(Number(v.cols))), Math.min(20, Math.round(Number(v.rows)))); const r = document.createRange(); r.selectNodeContents(made[0]); r.collapse(true); const s2 = window.getSelection(); s2.removeAllRanges(); s2.addRange(r); setTblVer((x) => x + 1); }} />}
+      {dlg?.kind === 'colors' && <CustomColorsDialog theme={theme} onCancel={() => setDlg(null)} onOk={(c) => { setDlg(null); mutate((d) => { d.custom = { ...(d.custom || {}), ...c }; }); }}
+        onReset={() => { setDlg(null); mutate((d) => { if (d.custom) { ['bg', 'title', 'text', 'accent', 'accent2'].forEach((k) => delete d.custom[k]); if (!Object.keys(d.custom).length) delete d.custom; } }); }} />}
+      {dlg?.kind === 'fonts' && <CustomFontsDialog theme={theme} onCancel={() => setDlg(null)} onOk={(f) => { setDlg(null); mutate((d) => { d.custom = { ...(d.custom || {}), ...f }; }); }} />}
+      {dlg?.kind === 'equation' && <EquationDialog onCancel={() => setDlg(null)} onOk={insertEquation} />}
+      {dlg?.kind === 'replacefonts' && (
+        <Shell title="Replace Font" width={400} onCancel={() => setDlg(null)} okLabel="Replace" onOk={() => { const { from, to } = dlg; setDlg(null); let n = 0; mutate((d) => { n = replaceFont(d, from, to); const th = themeOf(d); if (th.heading === from) { d.custom = { ...(d.custom || {}), heading: to }; n += 1; } if (th.body === from) { d.custom = { ...(d.custom || {}), body: to }; n += 1; } }); toast(n ? `Replaced ${from} with ${to} in ${n} place${n === 1 ? '' : 's'}` : `${from} isn’t used on any slide`, { type: n ? 'success' : 'info' }); }}>
+          <label className="wd-dlg-field">Replace<select value={dlg.from} onChange={(e) => setDlg({ ...dlg, from: e.target.value })}>{dlg.fonts.map((f) => <option key={f} value={f}>{f}</option>)}</select></label>
+          <label className="wd-dlg-field">With<select value={dlg.to} onChange={(e) => setDlg({ ...dlg, to: e.target.value })}>{FONTS.map((f) => <option key={f} value={f}>{f}</option>)}</select></label>
+        </Shell>
+      )}
+      {dlg?.kind === 'reuse' && (
+        <Shell title="Reuse Slides" width={620} onCancel={() => setDlg(null)} okLabel="Insert" okDisabled={!dlg.pick.length} onOk={() => reuseSlides(dlg.other, dlg.pick)}>
+          <p className="wd-dlg-note">Choose the slides to insert after slide {cur + 1}. They keep their own formatting.</p>
+          <div className="pp-reuse-grid">
+            {dlg.other.slides.map((x, i) => (
+              <label key={x.id} className={`pp-reuse ${dlg.pick.includes(x.id) ? 'on' : ''}`}>
+                <input type="checkbox" checked={dlg.pick.includes(x.id)} onChange={(e) => setDlg({ ...dlg, pick: e.target.checked ? [...dlg.pick, x.id] : dlg.pick.filter((y) => y !== x.id) })} />
+                <Thumb deck={dlg.other} slide={x} width={170} /><span>{i + 1}</span>
+              </label>
+            ))}
+          </div>
+        </Shell>
+      )}
+      {dlg?.kind === 'compare' && (
+        <Shell title={`Compare with ${dlg.name}`} width={640} onCancel={() => setDlg(null)}>
+          {dlg.diffs.length === 0 ? <p className="wd-dlg-note">The two presentations have the same slides and text.</p> : (
+            <div className="pp-cmp-list">
+              {dlg.diffs.map((x, i) => (
+                <div key={i} className={`pp-cmp ${x.kind}`}>
+                  <strong>{x.kind === 'added' ? 'Only in the other version' : x.kind === 'removed' ? 'Only in this presentation' : 'Changed'}: {x.title || '(no title)'}</strong>
+                  {x.before && <div className="pp-cmp-before">{x.before}</div>}
+                  {x.after && <div className="pp-cmp-after">{x.after}</div>}
+                  {x.kind === 'added' && <button type="button" className="btn btn-secondary btn-sm" onClick={() => reuseSlides(dlg.other, [dlg.other.slides[x.other].id])}>Insert this slide</button>}
+                </div>
+              ))}
+            </div>
+          )}
+        </Shell>
+      )}
+      {dlg?.kind === 'language' && (
+        <Shell title="Language" width={420} onCancel={() => setDlg(null)} onOk={() => { const { noProof } = dlg; setDlg(null); if (one) patchSel((x) => ({ ...x, text: { ...(x.text || {}), noProof: noProof || undefined } })); }}>
+          <p className="wd-dlg-note">Spelling is checked in English. You can turn checking off for the selected text box.</p>
+          <label className="wd-dlg-check"><input type="checkbox" disabled={!one} checked={!!dlg.noProof} onChange={(e) => setDlg({ ...dlg, noProof: e.target.checked })} /> Do not check spelling or grammar {one ? 'in the selected text box' : '(select a text box first)'}</label>
+        </Shell>
+      )}
+      {dlg?.kind === 'hf' && <HeaderFooterDialog hf={deck.hf} today={today} onApply={setHf} onCancel={() => setDlg(null)} />}
+      {dlg?.kind === 'link' && <LinkDialog link={dlg.link} slides={deckToSlides(deck).map((x, i) => ({ id: deck.slides[i].id, title: x.title }))} onOk={applyLink} onCancel={() => setDlg(null)}
+        onRemove={() => { setDlg(null); updShapes(sel, (x) => { const n = { ...x }; delete n.link; return n; }); }} />}
+      {dlg?.kind === 'smartart' && <SmartArtDialog onCancel={() => setDlg(null)} onOk={(layout, items) => { setDlg(null); const a2 = smartArt(layout, items); const k2 = Math.min(1, (SW * 0.75) / a2.w, (SH * 0.6) / a2.h); const w2 = Math.round(a2.w * k2); const h2 = Math.round(a2.h * k2); addShapes([{ id: uid('sh'), kind: 'smartart', layout, items, x: Math.round((SW - w2) / 2), y: Math.round((SH - h2) / 2), w: w2, h: h2, rot: 0, alt: `SmartArt: ${items.join(', ')}` }]); }} />}
+      {dlg?.kind === 'chart' && <ChartDataDialog insert theme={theme} onCancel={() => setDlg(null)} onOk={(v) => { setDlg(null); const w2 = Math.round(SW * 0.6); const h2 = Math.round(SH * 0.6); addShapes([{ id: uid('sh'), kind: 'chart', ...v, x: Math.round((SW - w2) / 2), y: Math.round((SH - h2) / 2), w: w2, h: h2, rot: 0, alt: v.chart.title || 'Chart' }]); }} />}
+      {dlg?.kind === 'chartdata' && one?.kind === 'chart' && <ChartDataDialog shape={one} theme={theme} onCancel={() => setDlg(null)} onOk={(v) => { setDlg(null); updShapes([one.id], (x) => ({ ...x, ...v })); }} />}
+      {dlg?.kind === 'smarttext' && one?.kind === 'smartart' && <SmartArtTextDialog shape={one} onCancel={() => setDlg(null)} onOk={(v) => { setDlg(null); updShapes([one.id], (x) => ({ ...x, ...v })); }} />}
+      {dlg?.kind === 'video' && <FieldsDialog title="Online Video" okLabel="Insert" onCancel={() => setDlg(null)} note="Paste the address of a YouTube or Vimeo video, or any video page. It plays during the slide show."
+        fields={[{ key: 'url', label: 'Video address', placeholder: 'https://www.youtube.com/watch?v=…' }, { key: 'title', label: 'Title (optional)', placeholder: 'Product demo' }]}
+        valid={(v) => !!embedUrl(v.url)} onOk={insertOnlineVideo} />}
+      {dlg?.kind === 'alt' && (() => { const target = slide.shapes.find((x) => x.id === (dlg.id || one?.id)); return target ? (
+        <FieldsDialog title="Alt Text" okLabel="OK" onCancel={() => setDlg(null)} note="How would you describe this to someone who can’t see it? (1–2 sentences recommended)"
+          fields={[{ key: 'alt', label: 'Description', value: target.alt || '' }]} onOk={(v) => { setDlg(null); updShapes([target.id], (x) => ({ ...x, alt: v.alt.trim() })); if (pane === 'a11y') setTimeout(runA11y, 0); }} />
+      ) : null; })()}
+      {dlg?.kind === 'setup' && <SetUpShowDialog show={validShow(deck.show)} onCancel={() => setDlg(null)} onOk={(v) => { setDlg(null); mutate((d) => { d.show = validShow(v); }); }} />}
+      {dlg?.kind === 'custom' && <CustomShowsDialog shows={deck.customShows || []} slides={deckToSlides(deck).map((x, i) => ({ id: deck.slides[i].id, title: x.title }))} onCancel={() => setDlg(null)}
+        onSave={(list) => { setDlg(null); mutate((d) => { d.customShows = list; }); }} onShow={(id) => { setTimeout(() => startShow({ start: 0, custom: id }), 0); }} />}
     </div>
   );
 }

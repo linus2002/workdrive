@@ -1,7 +1,7 @@
 // Presentations: the stored deck model, layouts and themes, and .pptx conversion.
 //
 // item.deck = { size: '16:9' | '4:3', theme, slides: [Slide] }   (item.slides keeps [{ title, body }] text for older code)
-// Slide = { id, layout, bg, hidden, notes, transition: { type, dur }, shapes: [Shape] }
+// Slide = { id, layout, bg, hidden, notes, transition: { type, dur }, shapes: [Shape], anims: [Anim] (see anim.js) }
 // Shape = { id, kind: 'text' | 'shape' | 'image' | 'line', geom, x, y, w, h, rot, flipH, flipV, fill, line: { color, w, dash },
 //           shadow, ph: 'title' | 'subtitle' | 'body' | null, html, text: { size, font, color, b, i, u, align, valign }, src, alt }
 // Geometry is in CSS pixels on a 96-dpi slide (16:9 = 1280 × 720), so font sizes in pt render at their real size.
@@ -9,8 +9,18 @@
 import { sanitizeHtml, htmlToText } from '../editor/richText';
 import { makeZip } from '../utils/exporters';
 import { readZip } from '../utils/zip';
+import { validAnims, timingXml, readTiming } from './anim';
+import { validFill, validCrop } from './format';
+import { tableFrameXml } from './table';
+import { transitionChildXml, readTransition } from './transitions';
+import { applyVariant, validBg, validHf, validSections, validShow, validCustomShows, validComments, hfShapes, ooxmlAngle } from './extras';
 
-export const SIZES = { '16:9': { w: 1280, h: 720, label: 'Widescreen (16:9)' }, '4:3': { w: 960, h: 720, label: 'Standard (4:3)' } };
+export const SIZES = {
+  '16:9': { w: 1280, h: 720, label: 'Widescreen (16:9)' }, '4:3': { w: 960, h: 720, label: 'Standard (4:3)' },
+  '16:10': { w: 1152, h: 720, label: 'On-screen Show (16:10)' }, a4: { w: 1040, h: 720, label: 'A4 Paper (210 × 297 mm)' },
+  letter: { w: 960, h: 742, label: 'Letter Paper (8.5 × 11 in)' }, square: { w: 720, h: 720, label: 'Square (1:1)' },
+  banner: { w: 1280, h: 320, label: 'Banner (4:1)' },
+};
 export const EMU = 9525; // per CSS pixel
 
 export const THEMES = {
@@ -21,9 +31,23 @@ export const THEMES = {
   ion: { name: 'Ion', bg: '#0F5257', title: '#FFFFFF', text: '#E6F4F1', accent: '#F2C14E', accent2: '#7FD1AE', heading: 'Century Gothic', body: 'Century Gothic', deco: 'bar' },
   midnight: { name: 'Midnight', bg: '#111827', title: '#FFFFFF', text: '#D1D5DB', accent: '#3B82F6', accent2: '#F59E0B', heading: 'Segoe UI Semibold', body: 'Segoe UI', deco: 'band' },
 };
-export const themeOf = (deck) => THEMES[deck?.theme] || THEMES.office;
+/** The deck's theme with its Design → Variants choice applied. */
+export const themeOf = (deck) => {
+  const k = THEMES[deck?.theme] ? deck.theme : 'office';
+  const t = deck?.variant ? applyVariant(k, THEMES[k], deck.variant) : THEMES[k];
+  return deck?.custom ? { ...t, ...deck.custom } : t; // Design → Variants → Colors / Fonts
+};
+const HEX6 = /^#[0-9a-f]{6}$/i;
+/** Customized theme colours and fonts (only known keys and safe values). */
+export function validCustom(c) {
+  if (!c || typeof c !== 'object') return undefined;
+  const out = {};
+  for (const k of ['bg', 'title', 'text', 'accent', 'accent2']) if (HEX6.test(c[k] || '')) out[k] = c[k];
+  for (const k of ['heading', 'body']) if (typeof c[k] === 'string' && /^[\w .-]{1,40}$/.test(c[k])) out[k] = c[k];
+  return Object.keys(out).length ? out : undefined;
+}
 
-export const TRANSITIONS = [['none', 'None'], ['fade', 'Fade'], ['push', 'Push'], ['wipe', 'Wipe'], ['cover', 'Cover'], ['zoom', 'Zoom']];
+export { TRANSITIONS } from './transitions';
 
 export const GEOMS = {
   rect: 'Rectangle', roundRect: 'Rounded Rectangle', ellipse: 'Oval', triangle: 'Isosceles Triangle', rtTriangle: 'Right Triangle',
@@ -131,10 +155,24 @@ export function deckFromSlides(slides = []) {
 
 export function normalizeDeck(d) {
   const deck = { size: SIZES[d?.size] ? d.size : '16:9', theme: THEMES[d?.theme] ? d.theme : 'office', slides: (d?.slides || []).map((s) => ({
-    id: s.id || uid('sl'), layout: s.layout || 'blank', bg: s.bg || null, hidden: !!s.hidden, notes: s.notes || '',
+    id: s.id || uid('sl'), layout: s.layout || 'blank', bg: validBg(s.bg), hidden: !!s.hidden, notes: s.notes || '',
+    ...(s.hideGraphics ? { hideGraphics: true } : {}), comments: s.comments,
+    ...(typeof s.narration === 'string' && /^data:audio\/[\w.+-]+(;[\w=.-]+)*;base64,/.test(s.narration) ? { narration: s.narration } : {}),
     transition: { type: 'none', dur: 0.6, ...(s.transition || {}) },
     shapes: (s.shapes || []).map((sh) => ({ id: sh.id || uid('sh'), rot: 0, ...sh, html: sh.html ? sanitizeHtml(sh.html) : sh.html })),
+    anims: s.anims,
   })) };
+  deck.slides.forEach((sl) => { sl.anims = validAnims(sl.anims, sl.shapes); sl.comments = validComments(sl.comments, sl.shapes); });
+  deck.variant = [1, 2, 3].includes(Number(d?.variant)) ? Number(d.variant) : 0;
+  deck.custom = validCustom(d?.custom);
+  if (d?.final) deck.final = true; // File → Info → Mark as Final
+  if (!deck.custom) delete deck.custom;
+  // Slide Master: objects shown on every slide (behind the slide's own), and an optional background for all slides.
+  deck.master = { shapes: (d?.master?.shapes || []).map((sh) => ({ id: sh.id || uid('sh'), rot: 0, ...sh, ph: null, html: sh.html ? sanitizeHtml(sh.html) : sh.html })), bg: validBg(d?.master?.bg) };
+  deck.hf = validHf(d?.hf);
+  deck.show = validShow(d?.show);
+  deck.sections = validSections(d?.sections, deck.slides);
+  deck.customShows = validCustomShows(d?.customShows, deck.slides);
   if (!deck.slides.length) deck.slides.push(newSlide(deck, 'title'));
   return deck;
 }
@@ -270,7 +308,19 @@ const lineXml = (line, fallback) => {
   const dash = l.dash && l.dash !== 'solid' ? `<a:prstDash val="${l.dash === 'dot' ? 'sysDot' : 'dash'}"/>` : '';
   return `<a:ln w="${Math.round((l.w || 1) * 12700)}"><a:solidFill><a:srgbClr val="${hex(l.color) || '000000'}"/></a:solidFill>${dash}</a:ln>`;
 };
-const shadowXml = (on) => (on ? '<a:effectLst><a:outerShdw blurRad="76200" dist="38100" dir="2700000" algn="tl" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>' : '');
+/** <a:effectLst> for a shape's Shape Effects (in the schema's order: glow, inner shadow, outer shadow, reflection, soft edge). */
+const fxXml = (s) => {
+  const fx = s.fx || {};
+  const sh = fx.shadow || (s.shadow ? 'outer' : null);
+  let x = '';
+  if (fx.glow?.color) x += `<a:glow rad="${Math.round((fx.glow.size || 8) * 12700)}"><a:srgbClr val="${hex(fx.glow.color)}"><a:alpha val="60000"/></a:srgbClr></a:glow>`;
+  if (sh === 'inner') x += '<a:innerShdw blurRad="63500" dist="50800" dir="2700000"><a:srgbClr val="000000"><a:alpha val="50000"/></a:srgbClr></a:innerShdw>';
+  if (sh === 'outer') x += '<a:outerShdw blurRad="76200" dist="38100" dir="2700000" algn="tl" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw>';
+  if (sh === 'persp') x += '<a:outerShdw blurRad="152400" dist="317500" dir="5400000" sx="90000" sy="-19000" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="15000"/></a:srgbClr></a:outerShdw>';
+  if (fx.reflect) x += '<a:reflection blurRad="6350" stA="50000" endA="300" endPos="55000" dist="25400" dir="5400000" sy="-100000" algn="bl" rotWithShape="0"/>';
+  if (fx.soft > 0) x += `<a:softEdge rad="${Math.round(fx.soft * 12700)}"/>`;
+  return x ? `<a:effectLst>${x}</a:effectLst>` : '';
+};
 
 /** Decoration shapes a theme puts on every slide (also exported, so the file looks the same). */
 export function themeDecor(theme, deck) {
@@ -291,12 +341,15 @@ export function deckToPptx(deckIn) {
     const rels = ['<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'];
     let id = 2;
     const shapes = [];
+    const spids = new Map(); // our shape id → id in the file (for animations)
     const add = (s) => {
+      if ((s.kind === 'chart' || s.kind === 'smartart')) { if (s.png) add({ ...s, kind: 'image', src: s.png, alt: s.alt || (s.kind === 'chart' ? 'Chart' : 'SmartArt') }); return; }
       const sid = id++;
-      const name = xmlEsc(s.ph === 'title' ? `Title ${sid}` : s.kind === 'image' ? `Picture ${sid}` : s.kind === 'line' ? `Connector ${sid}` : s.kind === 'text' ? `TextBox ${sid}` : `${GEOMS[s.geom] || 'Shape'} ${sid}`);
+      spids.set(s.id, { sid, sp: s.kind === 'text' || s.kind === 'shape' });
+      const name = xmlEsc(s.name ? s.name : s.ph === 'title' ? `Title ${sid}` : s.kind === 'image' ? `Picture ${sid}` : s.kind === 'line' ? `Connector ${sid}` : s.kind === 'text' ? `TextBox ${sid}` : `${GEOMS[s.geom] || 'Shape'} ${sid}`);
       if (s.kind === 'image') {
         const m = /^data:image\/(png|jpe?g|gif);base64,(.*)$/i.exec(s.src || '');
-        if (!m) return;
+        if (!m) { spids.delete(s.id); return; }
         const ext = m[1].toLowerCase() === 'jpg' ? 'jpeg' : m[1].toLowerCase();
         const bin = atob(m[2]);
         const data = new Uint8Array(bin.length);
@@ -305,27 +358,78 @@ export function deckToPptx(deckIn) {
         media.push({ path: `ppt/media/${file}`, data, ext });
         const rid = `rId${rels.length + 1}`;
         rels.push(`<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${file}"/>`);
-        shapes.push(`<p:pic><p:nvPicPr><p:cNvPr id="${sid}" name="${name}" descr="${xmlEsc(s.alt || '')}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrmXml(s)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${s.line && s.line !== 'none' ? lineXml(s.line) : ''}${shadowXml(s.shadow)}</p:spPr></p:pic>`);
+        // Picture Format: corrections, grayscale and transparency on the picture; crop; Crop to Shape
+        const adj = s.adj || {};
+        const blipFx = `${s.alpha != null && s.alpha < 1 ? `<a:alphaModFix amt="${Math.round(s.alpha * 100000)}"/>` : ''}${adj.recolor === 'gray' || adj.recolor === 'bw' ? '<a:grayscl/>' : ''}${adj.bright || adj.contrast ? `<a:lum bright="${Math.round((adj.bright || 0) * 1000)}" contrast="${Math.round((adj.contrast || 0) * 1000)}"/>` : ''}`;
+        const c = validCrop(s.crop);
+        const src = c ? `<a:srcRect l="${Math.round(c.l * 100000)}" t="${Math.round(c.t * 100000)}" r="${Math.round(c.r * 100000)}" b="${Math.round(c.b * 100000)}"/>` : '';
+        shapes.push(`<p:pic><p:nvPicPr><p:cNvPr id="${sid}" name="${name}" descr="${xmlEsc(s.alt || '')}"${s.hidden ? ' hidden="1"' : ''}/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${rid}">${blipFx}</a:blip>${src}<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrmXml(s)}<a:prstGeom prst="${PRST[s.mask] || 'rect'}"><a:avLst/></a:prstGeom>${s.line && s.line !== 'none' ? lineXml(s.line) : ''}${fxXml(s)}</p:spPr></p:pic>`);
+        return;
+      }
+      if (s.kind === 'ink') {
+        // a freeform shape: the stroke as a path in the shape's own box
+        const st = s.stroke || { pts: [] };
+        const kx = s.w / (s.vw || s.w || 1); const ky = s.h / (s.vh || s.h || 1);
+        const pts = st.pts.map(([x, y]) => [E(x * kx), E(y * ky)]);
+        if (pts.length < 2) return;
+        const path = `<a:moveTo><a:pt x="${pts[0][0]}" y="${pts[0][1]}"/></a:moveTo>${pts.slice(1).map(([x, y]) => `<a:lnTo><a:pt x="${x}" y="${y}"/></a:lnTo>`).join('')}`;
+        const alpha = st.pen === 'highlighter' ? '<a:alpha val="50000"/>' : '';
+        shapes.push(`<p:sp><p:nvSpPr><p:cNvPr id="${sid}" name="Ink ${sid}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${xfrmXml(s)}<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="${Math.max(1, E(s.w))}" h="${Math.max(1, E(s.h))}" fill="none">${path}</a:path></a:pathLst></a:custGeom><a:noFill/><a:ln w="${Math.round((st.w || 2) * 12700)}" cap="rnd"><a:solidFill><a:srgbClr val="${hex(st.color) || '000000'}">${alpha}</a:srgbClr></a:solidFill><a:round/></a:ln></p:spPr></p:sp>`);
         return;
       }
       if (s.kind === 'line') {
         const l = s.line && s.line !== 'none' ? s.line : { color: theme.accent, w: 2 };
-        const tail = s.geom === 'arrow' ? '<a:tailEnd type="triangle"/>' : '';
-        shapes.push(`<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${sid}" name="${name}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>${xfrmXml(s)}<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${Math.round((l.w || 2) * 12700)}"><a:solidFill><a:srgbClr val="${hex(l.color) || '000000'}"/></a:solidFill>${l.dash && l.dash !== 'solid' ? `<a:prstDash val="${l.dash === 'dot' ? 'sysDot' : 'dash'}"/>` : ''}${tail}</a:ln></p:spPr></p:cxnSp>`);
+        const arrow = s.arrow || (s.geom === 'arrow' ? 'end' : null);
+        const tail = `${arrow === 'start' || arrow === 'both' ? '<a:headEnd type="triangle"/>' : ''}${arrow === 'end' || arrow === 'both' ? '<a:tailEnd type="triangle"/>' : ''}`;
+        shapes.push(`<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${sid}" name="${name}"${s.hidden ? ' hidden="1"' : ''}/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>${xfrmXml(s)}<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${Math.round((l.w || 2) * 12700)}"><a:solidFill><a:srgbClr val="${hex(l.color) || '000000'}"/></a:solidFill>${l.dash && l.dash !== 'solid' ? `<a:prstDash val="${l.dash === 'dot' ? 'sysDot' : 'dash'}"/>` : ''}${tail}</a:ln></p:spPr></p:cxnSp>`);
         return;
       }
       const isText = s.kind === 'text';
-      const fill = s.fill && s.fill !== 'none' ? `<a:solidFill><a:srgbClr val="${hex(s.fill) || '156082'}"/></a:solidFill>` : isText || s.fill === 'none' ? '<a:noFill/>' : `<a:solidFill><a:srgbClr val="${hex(theme.accent)}"/></a:solidFill>`;
+      // A text box holding just a table is written as a real PowerPoint table.
+      if (isText && /^<table[\s>][\s\S]*<\/table>$/i.test((s.html || '').trim())) {
+        const tdoc = new DOMParser().parseFromString(`<body>${s.html}</body>`, 'text/html');
+        const t = tdoc.querySelector('table');
+        const xml = t && tableFrameXml(t, s, theme, { sid, name, E, sizePt: textDefaults(s, theme).size });
+        if (xml) { shapes.push(xml); return; }
+      }
+      const vf = validFill(s.fill);
+      const alphaX = s.alpha != null && s.alpha < 1 ? `<a:alpha val="${Math.round(s.alpha * 100000)}"/>` : '';
+      const clr = (c) => `<a:srgbClr val="${hex(c) || '156082'}">${alphaX}</a:srgbClr>`;
+      const fill = vf?.type === 'gradient' ? `<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0">${clr(vf.c1)}</a:gs><a:gs pos="100000">${clr(vf.c2)}</a:gs></a:gsLst><a:lin ang="${ooxmlAngle(vf.angle)}" scaled="0"/></a:gradFill>`
+        : vf && vf !== 'none' ? `<a:solidFill>${clr(vf)}</a:solidFill>` : isText || vf === 'none' ? '<a:noFill/>' : `<a:solidFill>${clr(theme.accent)}</a:solidFill>`;
       const ln = isText ? (s.line && s.line !== 'none' ? lineXml(s.line) : '<a:ln><a:noFill/></a:ln>') : lineXml(s.line, s.line === undefined ? { color: theme.accent, w: 1 } : null);
-      shapes.push(`<p:sp><p:nvSpPr><p:cNvPr id="${sid}" name="${name}"/><p:cNvSpPr${isText ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr><p:spPr>${xfrmXml(s)}<a:prstGeom prst="${PRST[s.geom] || 'rect'}"><a:avLst/></a:prstGeom>${fill}${ln}${shadowXml(s.shadow)}</p:spPr>${txBodyXml(s, theme)}</p:sp>`);
+      const url = s.link?.url && /^(https?:|mailto:)/i.test(s.link.url) ? s.link.url : null;
+      let hl = '';
+      if (url) { const rid = `rId${rels.length + 1}`; rels.push(`<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${xmlEsc(url)}" TargetMode="External"/>`); hl = `<a:hlinkClick r:id="${rid}"/>`; }
+      shapes.push(`<p:sp><p:nvSpPr><p:cNvPr id="${sid}" name="${name}"${s.hidden ? ' hidden="1"' : ''}>${hl}</p:cNvPr><p:cNvSpPr${isText ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr><p:spPr>${xfrmXml(s)}<a:prstGeom prst="${PRST[s.geom] || 'rect'}"><a:avLst/></a:prstGeom>${fill}${ln}${fxXml(s)}</p:spPr>${txBodyXml(s, theme)}</p:sp>`);
     };
-    themeDecor(theme, deck).forEach(add);
-    sl.shapes.forEach((s) => { if (!(s.ph && !htmlToText(s.html || '').trim())) add(s); }); // empty placeholders aren't content
-    const bg = sl.bg || theme.bg;
-    const bgXml = `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${hex(bg) || 'FFFFFF'}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>`;
-    const tr = sl.transition?.type && sl.transition.type !== 'none'
-      ? `<p:transition spd="${(sl.transition.dur || 0.6) < 0.5 ? 'fast' : (sl.transition.dur || 0.6) > 1 ? 'slow' : 'med'}">${{ fade: '<p:fade/>', push: '<p:push dir="u"/>', wipe: '<p:wipe dir="r"/>', cover: '<p:cover dir="l"/>', zoom: '<p:zoom/>' }[sl.transition.type] || '<p:fade/>'}</p:transition>` : '';
-    const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NS}${sl.hidden ? ' show="0"' : ''}><p:cSld>${bgXml}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${shapes.join('')}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${tr}</p:sld>`;
+    if (!sl.hideGraphics) themeDecor(theme, deck).forEach(add);
+    if (!sl.hideGraphics) (deck.master?.shapes || []).filter((x) => !x.hidden).forEach((x) => add({ ...x, id: `m-${x.id}` }));
+    sl.shapes.forEach((s) => { if (s.kind !== 'media' && !(s.ph && !htmlToText(s.html || '').trim())) add(s); }); // empty placeholders aren't content
+    hfShapes(deck, sl, i, { w, h }, new Date().toLocaleDateString(undefined, { dateStyle: 'long' })).forEach(add);
+    const b = validBg(sl.bg) || validBg(deck.master?.bg) || theme.bg;
+    let fillXml = `<a:solidFill><a:srgbClr val="${hex(typeof b === 'string' ? b : theme.bg) || 'FFFFFF'}"/></a:solidFill>`;
+    if (b.type === 'gradient') fillXml = `<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="${hex(b.c1)}"/></a:gs><a:gs pos="100000"><a:srgbClr val="${hex(b.c2)}"/></a:gs></a:gsLst><a:lin ang="${ooxmlAngle(b.angle)}" scaled="0"/></a:gradFill>`;
+    if (b.type === 'image') {
+      const m = /^data:image\/(png|jpe?g|gif);base64,(.*)$/i.exec(b.src);
+      if (m) {
+        const ext = m[1].toLowerCase() === 'jpg' ? 'jpeg' : m[1].toLowerCase();
+        const bin = atob(m[2]); const data = new Uint8Array(bin.length);
+        for (let k = 0; k < bin.length; k++) data[k] = bin.charCodeAt(k);
+        const file = `image${media.length + 1}.${ext}`;
+        media.push({ path: `ppt/media/${file}`, data, ext });
+        const rid = `rId${rels.length + 1}`;
+        rels.push(`<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${file}"/>`);
+        fillXml = `<a:blipFill dpi="0" rotWithShape="1"><a:blip r:embed="${rid}"/><a:srcRect/><a:stretch><a:fillRect/></a:stretch></a:blipFill>`;
+      }
+    }
+    const bgXml = `<p:bg><p:bgPr>${fillXml}<a:effectLst/></p:bgPr></p:bg>`;
+    const t = sl.transition || {};
+    const adv = `${t.click === false ? ' advClick="0"' : ''}${t.after != null ? ` advTm="${Math.round(t.after * 1000)}"` : ''}`;
+    const tr = t.type && t.type !== 'none'
+      ? `<p:transition spd="${(t.dur || 0.6) < 0.5 ? 'fast' : (t.dur || 0.6) > 1 ? 'slow' : 'med'}"${adv}>${transitionChildXml(t)}</p:transition>`
+      : adv ? `<p:transition${adv}/>` : '';
+    const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NS}${sl.hidden ? ' show="0"' : ''}><p:cSld>${bgXml}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${shapes.join('')}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${tr}${timingXml(sl, { spidOf: (sid) => spids.get(sid)?.sid ?? null, isSp: (sid) => !!spids.get(sid)?.sp, size: { w, h } })}</p:sld>`;
     return { path: `ppt/slides/slide${i + 1}.xml`, xml, rels: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join('')}</Relationships>` };
   });
 
@@ -403,7 +507,8 @@ export async function pptxToDeck(blob) {
   const sz = desc(pres, P, 'sldSz');
   const cx = Number(sz?.getAttribute('cx')) || 12192000;
   const cy = Number(sz?.getAttribute('cy')) || 6858000;
-  const size = cx / cy < 1.55 ? '4:3' : '16:9';
+  const ratio = cx / cy;
+  const size = Object.entries(SIZES).reduce((best, [k, v]) => (Math.abs(v.w / v.h - ratio) < Math.abs(SIZES[best].w / SIZES[best].h - ratio) ? k : best), '16:9');
   const target = SIZES[size];
   const k = target.w / (cx / EMU); // file pixels → our pixels
   const px = (emu) => (Number(emu) / EMU) * k;
@@ -480,6 +585,9 @@ export async function pptxToDeck(blob) {
     const tx1 = scheme[desc(masterDoc, P, 'clrMap')?.getAttribute('tx1') || 'dk1'];
     const txColor = tx1 ? `#${tx1}` : null;
     const shapes = [];
+    // File shape id → our shape id, so the slide's animations find their shapes.
+    const spids = new Map();
+    const fileId = (node) => { const id = uid('sh'); const f = desc(node, P, 'cNvPr')?.getAttribute('id'); if (f) spids.set(f, id); return id; };
 
     const readXfrm = (el) => {
       const x = desc(el, A, 'xfrm');
@@ -562,7 +670,7 @@ export async function pptxToDeck(blob) {
           if (!xf && inherited) xf = readXfrm(kid(inherited, 'spPr')) || readXfrm(kid(findPh(masterPhs, key)?.sp, 'spPr'));
           if (!xf) continue;
           xf = tf(xf);
-          const base = { id: uid('sh'), x: px(xf.x), y: px(xf.y), w: px(xf.cx), h: px(xf.cy), rot: xf.rot || 0, ...(xf.flipH ? { flipH: true } : {}), ...(xf.flipV ? { flipV: true } : {}) };
+          const base = { id: fileId(node), x: px(xf.x), y: px(xf.y), w: px(xf.cx), h: px(xf.cy), rot: xf.rot || 0, ...(xf.flipH ? { flipH: true } : {}), ...(xf.flipV ? { flipV: true } : {}) };
           const lnEl = kid(spPr, 'ln');
           const line = lnEl ? (kid(lnEl, 'noFill') ? 'none' : { color: colorOf(kid(lnEl, 'solidFill')) || '#000000', w: Math.max(0.5, Number(lnEl.getAttribute('w') || 12700) / 12700) }) : undefined;
           if (name === 'cxnSp' || geomOf(spPr) === 'line' || geomOf(spPr) === 'straightConnector1') {
@@ -604,7 +712,13 @@ export async function pptxToDeck(blob) {
           const ext = file?.split('.').pop().toLowerCase();
           const mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif' }[ext];
           if (!e || !mime || e.data.length > MAX_IMG) continue;
-          shapes.push({ id: uid('sh'), kind: 'image', x: px(xf.x), y: px(xf.y), w: px(xf.cx), h: px(xf.cy), rot: xf.rot || 0, src: `data:${mime};base64,${b64(e.data)}`, alt: desc(node, P, 'cNvPr')?.getAttribute('descr') || '' });
+          const sr = desc(node, A, 'srcRect');
+          const pct = (k) => Number(sr?.getAttribute(k) || 0) / 100000;
+          const crop = sr ? validCrop({ l: pct('l'), t: pct('t'), r: pct('r'), b: pct('b') }) : null;
+          const maskPrst = desc(kid(node, 'spPr'), A, 'prstGeom')?.getAttribute('prst');
+          const mask = Object.entries(PRST).find(([, v]) => v === maskPrst && maskPrst !== 'rect')?.[0];
+          const hiddenPic = desc(node, P, 'cNvPr')?.getAttribute('hidden') === '1';
+          shapes.push({ ...(crop ? { crop } : {}), ...(mask ? { mask } : {}), ...(hiddenPic ? { hidden: true } : {}), id: fileId(node), kind: 'image', x: px(xf.x), y: px(xf.y), w: px(xf.cx), h: px(xf.cy), rot: xf.rot || 0, src: `data:${mime};base64,${b64(e.data)}`, alt: desc(node, P, 'cNvPr')?.getAttribute('descr') || '' });
           continue;
         }
         if (name === 'graphicFrame') {
@@ -612,8 +726,20 @@ export async function pptxToDeck(blob) {
           const off = desc(desc(node, P, 'xfrm'), A, 'off'); const ext = desc(desc(node, P, 'xfrm'), A, 'ext');
           if (!tbl || !off || !ext) continue;
           const xf = tf({ x: Number(off.getAttribute('x')), y: Number(off.getAttribute('y')), cx: Number(ext.getAttribute('cx')), cy: Number(ext.getAttribute('cy')) });
-          const rows = kids(tbl, 'tr').map((tr, ri) => `<tr>${kids(tr, 'tc').map((tc) => { const t = esc([...tc.getElementsByTagNameNS(A, 'p')].map((p) => [...p.getElementsByTagNameNS(A, 't')].map((x) => x.textContent).join('')).join('\n')); return ri === 0 ? `<th>${t}</th>` : `<td>${t}</td>`; }).join('')}</tr>`).join('');
-          shapes.push({ id: uid('sh'), kind: 'text', x: px(xf.x), y: px(xf.y), w: px(xf.cx), h: px(xf.cy), rot: 0, html: sanitizeHtml(`<table><tbody>${rows}</tbody></table>`), text: { size: 16, valign: 'top' } });
+          const tblPr = kid(tbl, 'tblPr');
+          const firstRow = tblPr?.getAttribute('firstRow') === '1';
+          const rows = kids(tbl, 'tr').map((tr, ri) => `<tr>${kids(tr, 'tc').filter((tc) => tc.getAttribute('hMerge') !== '1' && tc.getAttribute('vMerge') !== '1').map((tc) => {
+            const t = [...tc.getElementsByTagNameNS(A, 'p')].map((p) => esc([...p.getElementsByTagNameNS(A, 't')].map((x) => x.textContent).join(''))).join('<br>');
+            const tcPr = kid(tc, 'tcPr');
+            const fill = colorOf(kid(tcPr, 'solidFill'));
+            const rPr = desc(tc, A, 'rPr');
+            const color = colorOf(kid(rPr, 'solidFill'));
+            const st = [fill && `background-color: ${fill}`, color && `color: ${color}`, rPr?.getAttribute('b') === '1' && 'font-weight: bold', { ctr: 'vertical-align: middle', b: 'vertical-align: bottom' }[tcPr?.getAttribute('anchor')]].filter(Boolean).join('; ');
+            const span = `${Number(tc.getAttribute('gridSpan')) > 1 ? ` colspan="${tc.getAttribute('gridSpan')}"` : ''}${Number(tc.getAttribute('rowSpan')) > 1 ? ` rowspan="${tc.getAttribute('rowSpan')}"` : ''}`;
+            const tag = ri === 0 && firstRow ? 'th' : 'td';
+            return `<${tag}${span}${st ? ` style="${st}"` : ''}>${t || '<br>'}</${tag}>`;
+          }).join('')}</tr>`).join('');
+          shapes.push({ id: fileId(node), kind: 'text', x: px(xf.x), y: px(xf.y), w: px(xf.cx), h: px(xf.cy), rot: 0, html: sanitizeHtml(`<table class="pp-tbl ts-plain${firstRow ? ' tb-hdr' : ''}"><tbody>${rows}</tbody></table>`), text: { size: 16, valign: 'top' } });
         }
       }
     };
@@ -633,8 +759,10 @@ export async function pptxToDeck(blob) {
     const trType = trEl?.firstElementChild?.localName;
     slides.push({
       id: uid('sl'), layout: 'blank', bg: bgOf(doc) || bgOf(layoutDoc) || bgOf(masterDoc) || null, hidden: doc.documentElement.getAttribute('show') === '0', notes,
-      transition: { type: ['fade', 'push', 'wipe', 'cover', 'zoom'].includes(trType) ? trType : trEl ? 'fade' : 'none', dur: 0.6 },
+      transition: { ...(trType ? readTransition(trEl.firstElementChild) : { type: 'none' }), dur: 0.6,
+        ...(trEl?.getAttribute('advTm') ? { after: Number(trEl.getAttribute('advTm')) / 1000 } : {}), ...(trEl?.getAttribute('advClick') === '0' ? { click: false } : {}) },
       shapes,
+      anims: readTiming(desc(doc, P, 'timing'), (f) => spids.get(String(f)) || null, target),
     });
     if (slides.length >= 300) break;
   }
