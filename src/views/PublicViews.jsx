@@ -16,6 +16,7 @@ import { saveBlob } from '../utils/exporters';
 import { linkStatus, requestStatus, deviceLabel, sessionIp } from '../utils/sharing';
 import { verifySecret, hasSecret, storedSecret } from '../data/storage/secrets';
 import { checkShare, scanPending } from '../dlp/dlp';
+import { isServerMode } from '../data/storage/mode';
 import { isGuest } from '../sharing/guests';
 import { useSearchIndex, indexStatus } from '../search/searchIndex';
 import { FileIcon, Toasts, ProgressBar } from '../components/common';
@@ -147,9 +148,21 @@ export function viewerFor(item, onDownload) {
 /* /link/:id — what a recipient sees when opening a shared link        */
 /* ------------------------------------------------------------------ */
 export function PublicLinkView() {
-  const { id } = useParams();
+  const { id: param } = useParams(); // the link's token (older demo links: the item id)
   const loc = useLocation();
   const { state, api } = useDrive();
+  // Server mode: ask the server what this link shows (works without an account when the link allows it).
+  const server = isServerMode();
+  const [linkInfo, setLinkInfo] = useState(null); // { itemId, allowed } | 'missing'
+  useEffect(() => {
+    if (!server) return undefined;
+    let alive = true;
+    api.openLink(param).then((r) => { if (alive) setLinkInfo(r || 'missing'); });
+    return () => { alive = false; };
+  }, [server, param, state.signedOut, api]);
+  const id = server
+    ? (linkInfo && linkInfo !== 'missing' ? linkInfo.itemId : null)
+    : (Object.values(state.items).find((i) => i.link?.token === param)?.id || param);
   const ui = useUI();
   const signedIn = useMe();
   useSearchIndex(); // the DLP check reads indexed text; re-render once it has loaded
@@ -189,7 +202,7 @@ export function PublicLinkView() {
   // "Anyone at {org}" links: a signed-in outsider or Guest-role account is not "at" the organization.
   const notInOrg = status.ok && status.link.access === 'org' && !!me && !hasAccess && isGuest({ ...state, meId: null }, me);
   const noPermission = status.ok && status.link.access === 'restricted' && me && !hasAccess;
-  const needsPassword = status.ok && status.passwordProtected && !unlocked && !hasAccess;
+  const needsPassword = status.ok && status.passwordProtected && !unlocked && !hasAccess && !(server && linkInfo?.allowed);
   const canView = status.ok && !dlpPending && !dlpBlocked && !needsSignIn && !notInOrg && !noPermission && !needsPassword;
 
   useEffect(() => { if (alive && status.reason === 'expired') logOnce('expired', { event: 'blocked-expired' }); }); // eslint-disable-line react-hooks/exhaustive-deps
@@ -197,6 +210,12 @@ export function PublicLinkView() {
   useEffect(() => { if (canView) logOnce('viewed', { event: 'viewed' }); }); // eslint-disable-line react-hooks/exhaustive-deps
 
   const tryPassword = async (pwd) => {
+    if (server) {
+      // The server checks the password and remembers it for this browser (a cookie for this link only).
+      const err = await api.unlockLink(param, pwd);
+      if (!err) { setUnlocked(true); setPwdError(''); setLinkInfo((li) => (li && li !== 'missing' ? { ...li, allowed: true } : li)); } else setPwdError(err);
+      return;
+    }
     let ok = false;
     try { ok = await verifySecret(pwd, storedSecret(status.link)); } catch { /* treated as wrong */ }
     if (ok) { setUnlocked(true); setPwdError(''); return; }
@@ -219,6 +238,11 @@ export function PublicLinkView() {
       if (!indexStatus().loaded || scanPending(fresh, fresh.items[id])) { ui.toast('Still checking this file. Try again in a moment.', { type: 'info' }); return; }
       if (checkShare(fresh, fresh.items[id], 'public').decision === 'block') { ui.toast('This file can’t be downloaded: it contains sensitive information.', { type: 'error' }); return; }
     }
+    if (server && !previewOnly && !hasAccess) {
+      // The server counts the download and refuses it when the link's limit is reached.
+      const err = await api.linkDownload(param, file.id, via);
+      if (err) { ui.toast(err, { type: 'error' }); return; }
+    }
     let blob;
     try {
       blob = (await fileBlob(file)) || new Blob([`${file.name}\n\nSample file in the prototype.`], { type: 'text/plain' });
@@ -239,6 +263,9 @@ export function PublicLinkView() {
     </span>
   ) : <Link className="btn btn-secondary btn-sm" to={`/login?next=${encodeURIComponent(loc.pathname)}`}><LogIn size={14} /> Sign in</Link>;
 
+  if (server && !linkInfo) {
+    return <PublicShell right={right}><Gate icon={Loader2} title="Checking…" text="Getting this link ready." /></PublicShell>;
+  }
   if (!alive || status.reason === 'off') {
     return <PublicShell right={right}><Gate icon={Link2Off} title="This link is no longer available" text="The item may have been deleted, or the owner turned off link sharing." /></PublicShell>;
   }
@@ -261,7 +288,7 @@ export function PublicLinkView() {
     return (
       <PublicShell right={right}>
         <Gate icon={LogIn} title={`Sign in to ${state.org.name}`} text={status.link.access === 'org' ? `This link only works for people at ${state.org.name}.` : 'This link only works for people it was shared with.'}>
-          <Link className="btn btn-primary" to={`/login?next=${encodeURIComponent(`/link/${id}`)}`}>Sign in</Link>
+          <Link className="btn btn-primary" to={`/login?next=${encodeURIComponent(`/link/${param}`)}`}>Sign in</Link>
         </Gate>
       </PublicShell>
     );

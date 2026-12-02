@@ -11,7 +11,8 @@ import { Avatar, Switch, ProgressBar } from '../components/common';
 import { colourName } from '../components/dialogs/OrganizeDialogs';
 import { lazyNamed } from '../utils/lazy';
 import LanguagePicker from '../i18n/LanguagePicker';
-import { checkPassword, passwordPatch, twoFactorOn } from '../store/account';
+import { checkPassword, changeOwnPassword, twoFactorOn } from '../store/account';
+import { isServerMode } from '../data/storage';
 import { newTotpSecret, verifyTotp, totpUri, groupSecret } from '../utils/totp';
 import { qrSvg } from '../sharing/qr';
 import { useUnsavedGuard } from '../utils/useUnsavedGuard';
@@ -113,13 +114,13 @@ function Preferences() {
       <SettingRow title="Collapse sidebar" desc="Show only icons in the navigation sidebar.">
         <Switch checked={s.sidebarCollapsed} onChange={(v) => api.updateSettings({ sidebarCollapsed: v })} label="Collapse sidebar" />
       </SettingRow>
-      <SettingRow title="Reset demo data" desc={holds ? `Not available while ${holds} legal hold${holds === 1 ? ' is' : 's are'} active (Admin Console → Data retention).` : 'Restore the original sample files, teams and settings.'}>
+      {!isServerMode() && <SettingRow title="Reset demo data" desc={holds ? `Not available while ${holds} legal hold${holds === 1 ? ' is' : 's are'} active (Admin Console → Data retention).` : 'Restore the original sample files, teams and settings.'}>
         <button className="btn btn-danger-outline" disabled={!!holds} onClick={() => openDialog('confirm', {
           title: 'Reset demo data?', message: 'All files, teams and settings go back to the original samples. Your changes will be lost.',
           confirmLabel: 'Reset demo data', danger: true,
           onConfirm: () => { if (api.reset()) toast('Demo data restored', { type: 'success' }); else toast('Release active legal holds before resetting', { type: 'error' }); },
         })}><RotateCcw size={15} /> Reset</button>
-      </SettingRow>
+      </SettingRow>}
     </Section>
   );
 }
@@ -149,12 +150,12 @@ function Notifications() {
         <SettingRow title="Pop-up alerts" desc="Show a short message in the corner when something new arrives."><Switch checked={n.popups !== false} onChange={set('popups')} label="Pop-up alerts" /></SettingRow>
         <SettingRow title="Weekly digest" desc="A summary of activity in your team folders every Monday."><Switch checked={n.weeklyDigest} onChange={set('weeklyDigest')} label="Weekly digest" /></SettingRow>
       </Section>
-      <Section title="Live activity" desc="Teammates comment, share, upload and assign tasks on your workspace every minute or two, and you're notified as it happens (demo).">
-        <SettingRow title="Live teammate activity"><Switch checked={n.live !== false} onChange={set('live')} label="Live teammate activity" /></SettingRow>
+      {!isServerMode() && <Section title="Live activity" desc="Teammates comment, share, upload and assign tasks on your workspace every minute or two, and you're notified as it happens (demo).">
+        <SettingRow title="Live teammate activity"><Switch checked={n.live === true} onChange={set('live')} label="Live teammate activity" /></SettingRow>
         <SettingRow title="Try it now" desc="Have a teammate do something right away.">
           <button className="btn btn-secondary btn-sm" onClick={() => api.simulateActivity()}>Simulate activity</button>
         </SettingRow>
-      </Section>
+      </Section>}
       <Section title="Activity" desc="Pick which events notify you.">
         <SettingRow title="Someone shares a file with me"><Switch checked={n.shares} onChange={set('shares')} label="Shares" /></SettingRow>
         <SettingRow title="Comments and mentions"><Switch checked={n.comments} onChange={set('comments')} label="Comments" /></SettingRow>
@@ -226,9 +227,17 @@ function Security() {
     e.preventDefault();
     if (pwProblem || pwBusy) return;
     setPwBusy(true);
+    if (isServerMode()) {
+      // The server checks the current password, saves the new one and signs out your other devices.
+      try { await changeOwnPassword(state, pw.cur, pw.next); } catch (err) { setPwBusy(false); setPwError(err.message); return; }
+      setPwBusy(false); setPwError('');
+      toast('Password changed. Your other devices were signed out.', { type: 'success' });
+      setPw({ cur: '', next: '', confirm: '' });
+      return;
+    }
     const ok = await checkPassword(state, pw.cur);
     if (!ok) { setPwBusy(false); setPwError('Your current password is wrong'); api.logEvent('Password change failed', 'Account', 'Wrong current password'); return; }
-    api.updateSettings(await passwordPatch(state, pw.next));
+    api.updateSettings(await changeOwnPassword(state, pw.cur, pw.next));
     setPwBusy(false); setPwError('');
     toast('Password changed. Use it the next time you sign in.', { type: 'success' });
     setPw({ cur: '', next: '', confirm: '' });

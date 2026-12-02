@@ -5,9 +5,10 @@ import { useDrive } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { effectiveShares, accessOf, canEdit, canManage } from '../../store/selectors';
 import { formatDate, formatDateTime } from '../../utils/format';
-import { LINK_EVENTS, linkStatus } from '../../utils/sharing';
+import { LINK_EVENTS, linkStatus, linkPath } from '../../utils/sharing';
 import { hashSecret, hasSecret } from '../../data/storage/secrets';
 import { checkShare, summarize, isExternalUser } from '../../dlp/dlp';
+import { isServerMode } from '../../data/storage/mode';
 import { Modal, Avatar, RoleSelect, Switch, FileIcon, CommitDateInput } from '../common';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -71,6 +72,8 @@ export default function ShareDialog({ id, onClose }) {
     const existing = state.users.find((u) => u.email.toLowerCase() === v.toLowerCase());
     if (existing) { addPending(existing); return; }
     if (!EMAIL.test(v)) { toast('Enter a valid email address', { type: 'error' }); return; }
+    // Server mode: there's no email server, and accounts are created by an admin (with a password).
+    if (isServerMode()) { toast(`${v} doesn’t have a WorkDrive account yet. An admin must create it first (Admin Console → Users); then share with them here.`, { type: 'error', duration: 8000 }); return; }
     if (pending.some((p) => p.email && p.email.toLowerCase() === v.toLowerCase())) { toast(`${v} is already in the list`, { type: 'info' }); return; }
     const blocked = policyBlock(v);
     if (blocked) { toast(blocked, { type: 'error' }); return; }
@@ -114,7 +117,9 @@ export default function ShareDialog({ id, onClose }) {
       entries.push({ userId, role, sharedAt: now, sharedBy: state.meId, ...(guest && guestExpiry ? { expires: guestExpiry } : {}) });
     }
     api.setShares(item.id, [...item.sharedWith, ...entries]);
-    toast(`Shared "${item.name}" with ${entries.length} ${entries.length === 1 ? 'person' : 'people'}${notify ? ' · notification sent' : ''}`, { type: 'success' });
+    toast(isServerMode()
+      ? `Shared "${item.name}" with ${entries.length} ${entries.length === 1 ? 'person' : 'people'}. They’ll be notified in WorkDrive and find it in Shared with Me.`
+      : `Shared "${item.name}" with ${entries.length} ${entries.length === 1 ? 'person' : 'people'}${notify ? ' · notification sent' : ''}`, { type: 'success' });
     setPending([]);
     setMessage('');
   };
@@ -135,7 +140,7 @@ export default function ShareDialog({ id, onClose }) {
 
   const link = item.link || { enabled: false, access: 'org', role: 'viewer', expires: null, password: false };
   const setLink = (patch) => api.setLink(item.id, { ...link, ...patch });
-  const linkUrl = `${window.location.origin}/link/${item.id}`;
+  const linkUrl = `${window.location.origin}${linkPath(item)}`;
   // Admin policy: public links must have a password (the toggle is locked on and the link waits for one).
   const pwdForced = !!policies.linkPasswordRequired && link.access === 'anyone';
   const pwdOn = !!link.password || pwdForced;
@@ -311,7 +316,7 @@ export default function ShareDialog({ id, onClose }) {
             <div className="share-compose">
               <div className="muted small">{ROLE_HELP[role]}</div>
               <textarea className="input textarea" rows={2} placeholder="Add a message (optional)" value={message} onChange={(e) => setMessage(e.target.value)} />
-              <label className="check-row"><input type="checkbox" className="cb" checked={notify} onChange={(e) => setNotify(e.target.checked)} /> Notify people by email</label>
+              {!isServerMode() && <label className="check-row"><input type="checkbox" className="cb" checked={notify} onChange={(e) => setNotify(e.target.checked)} /> Notify people by email</label>}
               {guestExpiry && pending.some(isExternalPending) && <div className="muted small"><Hourglass size={12} /> Access for people outside {state.org.name} ends {formatDate(guestExpiry)}. You can change this after sharing.</div>}
             </div>
           )}
@@ -446,7 +451,7 @@ export default function ShareDialog({ id, onClose }) {
                 <Switch checked={!!link.watermark || forcedWm} onChange={(v) => setLink({ watermark: v })} label="Watermark previews" disabled={!manage || forcedWm} />
               </div>
             </div>
-            <a className="link-btn preview-as" href={`/link/${item.id}?as=guest`} target="_blank" rel="noreferrer"><ExternalLink size={13} /> Preview as an outside visitor</a>
+            <a className="link-btn preview-as" href={`${linkPath(item)}?as=guest`} target="_blank" rel="noreferrer"><ExternalLink size={13} /> Preview as an outside visitor</a>
           </div>
         ) : (
           <div className="muted small">Turn on link sharing to let others open this {item.type} with a link.</div>

@@ -8,6 +8,8 @@ import { RetentionTab, SessionsTab, SearchTab } from './AdminSecurity';
 import StorageAnalytics from './StorageAnalytics';
 import DataProtectionTab from '../dlp/DataProtectionTab';
 import { useDrive, useMe } from '../store/DriveStore';
+import { isServerMode, serverApi } from '../data/storage';
+import { KeyRound } from 'lucide-react';
 import { twoFactorOn } from '../store/account';
 import { toCsv } from '../utils/csv';
 import { useUI } from '../store/UIContext';
@@ -35,25 +37,67 @@ const TABS = [
 
 const userUsage = (state, id) => itemList(state).filter((i) => i.type === 'file' && i.ownerId === id).reduce((s, i) => s + i.size, 0);
 
+/** Server mode: set a new password for someone (they are signed out everywhere). */
+function ResetPasswordDialog({ user, onClose }) {
+  const { toast } = useUI();
+  const [pw, setPw] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    if (pw.length < 8 || busy) return;
+    setBusy(true);
+    try {
+      await serverApi.resetPassword(user.id, pw);
+      toast(`Password for ${user.email} changed. Give it to them privately; they were signed out everywhere.`, { type: 'success', duration: 7000 });
+      onClose();
+    } catch (err) { setError(err.message); setBusy(false); }
+  };
+  return (
+    <Modal title={`Reset password for ${user.name}`} onClose={onClose} width={440} icon={<KeyRound size={20} />}
+      footer={<><button className="btn btn-secondary" onClick={onClose}>Cancel</button><button className="btn btn-primary" type="submit" form="reset-pw-form" disabled={pw.length < 8 || busy}>Set password</button></>}>
+      <form id="reset-pw-form" className="form" onSubmit={submit}>
+        <label className="field"><span className="field-label">New password (at least 8 characters)</span><input className="input" type="text" autoComplete="off" value={pw} onChange={(e) => { setPw(e.target.value); setError(''); }} /></label>
+        <span className="muted small">Email isn’t set up for WorkDrive, so tell {user.name.split(' ')[0]} the new password yourself. They can change it in Settings → Security.</span>
+        {error && <span className="field-error">{error}</span>}
+      </form>
+    </Modal>
+  );
+}
+
 function UserDialog({ user, onClose }) {
   const { state, api } = useDrive();
   const { toast } = useUI();
-  const [f, setF] = useState(user ? { ...user } : { name: '', email: '', role: 'Member', title: '', dept: '' });
+  const server = isServerMode();
+  const [f, setF] = useState(user ? { ...user } : { name: '', email: '', role: 'Member', title: '', dept: '', password: '' });
+  const [serverError, setServerError] = useState('');
+  const [busy, setBusy] = useState(false);
   const emailTaken = state.users.some((u) => u.email.toLowerCase() === f.email.trim().toLowerCase() && u.id !== user?.id);
   // Your own role can't be changed here (no locking yourself out), and the last active admin can't be demoted.
   const isSelf = user?.id === state.meId;
   const lastAdmin = user?.role === 'Admin' && f.role !== 'Admin' && state.users.filter((x) => x.role === 'Admin' && x.status !== 'disabled').length <= 1;
-  const err = !f.name.trim() ? 'Name is required' : lastAdmin ? 'This is the last active admin. Make someone else an admin first.' : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email) ? 'Enter a valid email' : emailTaken ? 'A user with this email already exists' : null;
-  const submit = (e) => {
+  const err = !f.name.trim() ? 'Name is required' : lastAdmin ? 'This is the last active admin. Make someone else an admin first.' : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email) ? 'Enter a valid email' : emailTaken ? 'A user with this email already exists'
+    : server && !user && (f.password || '').length < 8 ? 'Set a temporary password of at least 8 characters' : null;
+  const submit = async (e) => {
     e.preventDefault();
-    if (err) return;
+    if (err || busy) return;
+    if (server && !user) {
+      // The server creates the account with a password; there's no email server, so the admin passes it on.
+      setBusy(true);
+      try {
+        await serverApi.createUser({ name: f.name.trim(), email: f.email.trim(), role: f.role, title: f.title, dept: f.dept, password: f.password });
+        toast(`${f.name.trim()} can now sign in with ${f.email.trim()} and the password you set. Send them the details yourself (⋮ → Copy sign-in details).`, { type: 'success', duration: 8000 });
+        onClose();
+      } catch (er) { setServerError(er.message); setBusy(false); }
+      return;
+    }
     if (user) { api.updateUser(user.id, { name: f.name.trim(), email: f.email.trim(), role: isSelf ? user.role : f.role, title: f.title, dept: f.dept }); toast('User updated', { type: 'success' }); }
     else { api.addUser({ name: f.name.trim(), email: f.email.trim(), role: f.role, title: f.title, dept: f.dept }); toast(`${f.name.trim()} added. Use ⋮ → Copy invitation on their row to send them the sign-in details.`, { type: 'success', duration: 7000 }); }
     onClose();
   };
   return (
-    <Modal title={user ? 'Edit user' : 'Invite user'} onClose={onClose} width={480} icon={user ? <PenLine size={20} /> : <UserPlus size={20} />}
-      footer={<><button className="btn btn-secondary" onClick={onClose}>Cancel</button><button className="btn btn-primary" type="submit" form="user-form" disabled={!!err}>{user ? 'Save' : 'Add user'}</button></>}>
+    <Modal title={user ? 'Edit user' : server ? 'Add user' : 'Invite user'} onClose={onClose} width={480} icon={user ? <PenLine size={20} /> : <UserPlus size={20} />}
+      footer={<><button className="btn btn-secondary" onClick={onClose}>Cancel</button><button className="btn btn-primary" type="submit" form="user-form" disabled={!!err || busy}>{user ? 'Save' : 'Add user'}</button></>}>
       <form id="user-form" className="form" onSubmit={submit}>
         <label className="field"><span className="field-label">Full name</span><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
         <label className="field"><span className="field-label">Email</span><input className="input" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder={`name@${state.org.domain}`} /></label>
@@ -62,7 +106,9 @@ function UserDialog({ user, onClose }) {
           <label className="field"><span className="field-label">Department</span><input className="input" value={f.dept} onChange={(e) => setF({ ...f, dept: e.target.value })} /></label>
         </div>
         <label className="field"><span className="field-label">Job title</span><input className="input" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></label>
+        {server && !user && <label className="field"><span className="field-label">Temporary password</span><input className="input" type="text" autoComplete="off" value={f.password} onChange={(e) => { setF({ ...f, password: e.target.value }); setServerError(''); }} placeholder="At least 8 characters" /></label>}
         {err && (f.email || lastAdmin) && <span className="field-error">{err}</span>}
+        {serverError && <span className="field-error">{serverError}</span>}
       </form>
     </Modal>
   );
@@ -74,6 +120,8 @@ function UsersTab() {
   const [q, setQ] = useState('');
   const [role, setRole] = useState('all');
   const [edit, setEdit] = useState(null); // user | 'new'
+  const [resetFor, setResetFor] = useState(null);
+  const server = isServerMode();
   const list = state.users.filter((u) => (role === 'all' || u.role === role || u.status === role) && (u.name.toLowerCase().includes(q.toLowerCase()) || u.email.toLowerCase().includes(q.toLowerCase())));
   const active = state.users.filter((u) => u.status === 'active').length;
   // Granting or removing Admin changes who can run the whole organization: confirm first.
@@ -105,7 +153,8 @@ If you have any trouble, reply to this message.`;
     const selfHint = self ? 'You can’t change your own account' : undefined;
     ui.showMenu({ x: r.right - 200, y: r.bottom + 4 }, [
       { label: 'Edit user', icon: PenLine, onClick: () => setEdit(u) },
-      u.status === 'invited' && { label: 'Copy invitation', icon: Mail, onClick: () => copyInvite(u) },
+      (u.status === 'invited' || (server && u.status === 'active')) && { label: server ? 'Copy sign-in details' : 'Copy invitation', icon: Mail, onClick: () => copyInvite(u) },
+      server && { label: 'Reset password…', icon: KeyRound, onClick: () => setResetFor(u) },
       u.status === 'disabled'
         ? { label: 'Reactivate', icon: CheckCircle2, onClick: () => { api.updateUser(u.id, { status: 'active' }); ui.toast(`${u.name} reactivated`, { type: 'success' }); } }
         : { label: 'Deactivate', icon: Ban, disabled: self, hint: selfHint, onClick: () => ui.openDialog('confirm', {
@@ -130,7 +179,7 @@ If you have any trouble, reply to this message.`;
         <div className="stat"><span className="stat-label">Pending invites</span><span className="stat-value">{state.users.filter((u) => u.status === 'invited').length}</span></div>
         <div className="stat"><span className="stat-label">Admins</span><span className="stat-value">{state.users.filter((u) => u.role === 'Admin').length}</span></div>
       </div>
-      <Section title="User management" desc="Invite people, assign roles and control account status." actions={<button className="btn btn-primary btn-sm" onClick={() => setEdit('new')}><UserPlus size={15} /> Invite user</button>}>
+      <Section title="User management" desc="Invite people, assign roles and control account status." actions={<button className="btn btn-primary btn-sm" onClick={() => setEdit('new')}><UserPlus size={15} /> {server ? 'Add user' : 'Invite user'}</button>}>
         <div className="table-tools">
           <div className="input-icon"><Search size={15} /><input className="input" aria-label="Search users" placeholder="Search users" value={q} onChange={(e) => setQ(e.target.value)} /></div>
           <select className="select" value={role} onChange={(e) => setRole(e.target.value)} aria-label="Filter users">
@@ -163,6 +212,7 @@ If you have any trouble, reply to this message.`;
         </div>
       </Section>
       {edit && <UserDialog user={edit === 'new' ? null : edit} onClose={() => setEdit(null)} />}
+      {resetFor && <ResetPasswordDialog user={resetFor} onClose={() => setResetFor(null)} />}
     </>
   );
 }

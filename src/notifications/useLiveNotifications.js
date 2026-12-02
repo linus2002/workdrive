@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDrive } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
+import { isServerMode } from '../data/storage/mode';
 
 // The first teammate action comes soon after opening the app, later ones every minute or two.
 const FIRST = [15_000, 30_000];
@@ -34,7 +35,9 @@ export default function useLiveNotifications() {
   const { toast } = useUI();
   const navigate = useNavigate();
   const prefs = state.settings.notifications || {};
-  const live = !state.signedOut && prefs.live !== false;
+  // Simulated teammates are a browser-only demo feature, off unless turned on in Settings. With the server the
+  // notifications are real (shares, tasks, mentions...) and arrive through the live connection.
+  const live = !isServerMode() && !state.signedOut && prefs.live === true;
 
   // ---- Teammate activity ----
   useEffect(() => {
