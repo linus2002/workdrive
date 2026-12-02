@@ -7,6 +7,7 @@ import { formatSize, formatDate } from '../utils/format';
 import { getFileType } from '../utils/fileTypes';
 import { FileIcon, Avatar, EmptyState } from '../components/common';
 import { Section } from './SettingsView';
+import { useT } from '../i18n';
 
 const DAY = 86400000;
 const CATEGORY_LABEL = { document: 'Documents', spreadsheet: 'Spreadsheets', presentation: 'Presentations', pdf: 'PDFs', image: 'Images', video: 'Videos', archive: 'Archives', text: 'Text', other: 'Other' };
@@ -82,6 +83,7 @@ function byteAxis(maxBytes) {
 }
 
 function GrowthChart({ points }) {
+  const t = useT();
   const wrap = useRef(null);
   const [w, setW] = useState(640);
   const [hover, setHover] = useState(null);
@@ -114,19 +116,19 @@ function GrowthChart({ points }) {
   return (
     <div className="chart-card">
       <div className="chart-head">
-        <div><div className="chart-title">Storage used over time</div><div className="muted small">Total size of current files, by the month they were added</div></div>
-        <button className="btn btn-secondary btn-sm" onClick={() => setTable(!table)} aria-pressed={table}>{table ? <><LineChart size={14} /> Chart</> : <><Table2 size={14} /> Table</>}</button>
+        <div><div className="chart-title">{t('Storage used over time')}</div><div className="muted small">{t('Total size of current files, by the month they were added')}</div></div>
+        <button className="btn btn-secondary btn-sm" onClick={() => setTable(!table)} aria-pressed={table}>{table ? <><LineChart size={14} /> {t('Chart')}</> : <><Table2 size={14} /> {t('Table')}</>}</button>
       </div>
       {table ? (
-        <table className="table compact"><thead><tr><th>Month</th><th className="num">Storage used</th></tr></thead>
+        <table className="table compact"><thead><tr><th>{t('Month')}</th><th className="num">{t('Storage used')}</th></tr></thead>
           <tbody>{points.map((p) => <tr key={p.t}><td>{p.label}</td><td className="num">{formatSize(p.value)}</td></tr>)}</tbody></table>
       ) : (
         <div className="chart-wrap" ref={wrap}>
-          <svg width={w} height={H} role="img" aria-label={`Storage used grew to ${formatSize(last.value)} by ${last.label}`}>
-            {ticks.map((t) => (
-              <g key={t}>
-                <line x1={pad.l} x2={w - pad.r} y1={y(t)} y2={y(t)} className="grid" />
-                <text x={pad.l - 8} y={y(t)} className="tick" textAnchor="end" dominantBaseline="middle">{axis.label(t)}</text>
+          <svg width={w} height={H} role="img" aria-label={t('Storage used grew to {size} by {month}', { size: formatSize(last.value), month: last.label })}>
+            {ticks.map((tk) => (
+              <g key={tk}>
+                <line x1={pad.l} x2={w - pad.r} y1={y(tk)} y2={y(tk)} className="grid" />
+                <text x={pad.l - 8} y={y(tk)} className="tick" textAnchor="end" dominantBaseline="middle">{axis.label(tk)}</text>
               </g>
             ))}
             {points.map((p, i) => (i % 2 === (points.length - 1) % 2
@@ -160,6 +162,7 @@ function GrowthChart({ points }) {
 /* Meter list (team usage vs each team's quota) and ranked bars        */
 /* ------------------------------------------------------------------ */
 function MeterList({ rows }) {
+  const t = useT();
   return (
     <div className="meter-list">
       {rows.map((r) => {
@@ -168,7 +171,7 @@ function MeterList({ rows }) {
         return (
           <div key={r.id} className="meter-row">
             <span className="meter-name truncate">{r.name}</span>
-            <span className={`meter ${tone}`} title={`${r.name}: ${formatSize(r.used)} of ${formatSize(r.quota)} (${pct.toFixed(1)}%)`} role="meter" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label={`${r.name} storage`}>
+            <span className={`meter ${tone}`} title={t('{name}: {used} of {quota} ({pct}%)', { name: r.name, used: formatSize(r.used), quota: formatSize(r.quota), pct: pct.toFixed(1) })} role="meter" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label={t('{name} storage', { name: r.name })}>
               <span style={{ width: `${Math.min(100, Math.max(pct, r.used ? 1.5 : 0))}%` }} />
             </span>
             <span className="meter-fig">{formatSize(r.used)} <span className="muted">/ {formatSize(r.quota)}</span></span>
@@ -180,12 +183,13 @@ function MeterList({ rows }) {
 }
 
 function RankedBars({ rows, total }) {
+  const t = useT();
   const max = Math.max(...rows.map((r) => r.size), 1);
   return (
     <div className="ranked-bars">
       {rows.map((r) => (
-        <div key={r.id} className="rbar-row" title={`${r.label}: ${formatSize(r.size)} (${((r.size / total) * 100).toFixed(1)}% of storage used)`}>
-          <span className="rbar-name">{r.label}</span>
+        <div key={r.id} className="rbar-row" title={t('{name}: {size} ({pct}% of storage used)', { name: t(r.label), size: formatSize(r.size), pct: ((r.size / total) * 100).toFixed(1) })}>
+          <span className="rbar-name">{t(r.label)}</span>
           <span className="rbar-track">
             <span className="rbar" style={{ width: `${(r.size / max) * 100}%` }} />
             <span className="rbar-val" style={{ left: `calc(${(r.size / max) * 100}% + 8px)` }}>{formatSize(r.size)}</span>
@@ -198,16 +202,17 @@ function RankedBars({ rows, total }) {
 
 /* ------------------------------------------------------------------ */
 function FileTable({ files, state, actions, extra }) {
+  const t = useT();
   return (
     <div className="table-wrap">
       <table className="table">
-        <thead><tr><th>File</th><th className="hide-sm">Location</th><th className="hide-sm">Owner</th>{extra && <th className="hide-sm">{extra.head}</th>}<th className="num">Size</th></tr></thead>
+        <thead><tr><th>{t('File')}</th><th className="hide-sm">{t('Location')}</th><th className="hide-sm">{t('Owner')}</th>{extra && <th className="hide-sm">{extra.head}</th>}<th className="num">{t('Size')}</th></tr></thead>
         <tbody>
           {files.map((f) => {
             const owner = state.users.find((u) => u.id === f.ownerId);
             return (
               <tr key={f.id} className="clickable" onClick={() => actions.open(f, [f])}>
-                <td><span className="cell-name-inline"><FileIcon item={f} size={22} /><button type="button" className="link-btn cell-link truncate" onClick={(e) => { e.stopPropagation(); actions.open(f, [f]); }} aria-label={`Open ${f.name}`}>{f.name}</button></span></td>
+                <td><span className="cell-name-inline"><FileIcon item={f} size={22} /><button type="button" className="link-btn cell-link truncate" onClick={(e) => { e.stopPropagation(); actions.open(f, [f]); }} aria-label={t('Open {name}', { name: f.name })}>{f.name}</button></span></td>
                 <td className="hide-sm muted truncate-cell">{locationOf(state, f)}</td>
                 <td className="hide-sm"><span className="cell-owner"><Avatar user={owner} size={22} /><span className="truncate">{owner?.name}</span></span></td>
                 {extra && <td className="hide-sm muted nowrap">{extra.cell(f)}</td>}
@@ -223,6 +228,7 @@ function FileTable({ files, state, actions, extra }) {
 
 export default function StorageAnalytics() {
   const { state } = useDrive();
+  const t = useT();
   const actions = useItemActions();
   const [staleDays, setStaleDays] = useState(30);
   const s = useStorageStats(state, staleDays);
@@ -233,46 +239,46 @@ export default function StorageAnalytics() {
   return (
     <>
       <div className="stat-row">
-        <StatTile label="Storage used" value={formatSize(s.used)} sub={`${pct < 0.1 ? '<0.1' : pct.toFixed(1)}% of ${formatSize(state.org.quota)}`} />
-        <StatTile label="Files" value={s.count.toLocaleString()} sub={`${state.teams.length} team folders`} />
-        <StatTile label="In Trash" value={formatSize(s.trash)} sub={state.org.policies.trashRetentionDays ? `Cleared after ${state.org.policies.trashRetentionDays} days` : 'Kept until emptied'} />
-        <StatTile label="Older versions" value={formatSize(s.versions)} sub={`Up to ${state.org.policies.maxVersions || 25} kept per file`} />
+        <StatTile label={t('Storage used')} value={formatSize(s.used)} sub={t('{pct}% of {quota}', { pct: pct < 0.1 ? '<0.1' : pct.toFixed(1), quota: formatSize(state.org.quota) })} />
+        <StatTile label={t('Files')} value={s.count.toLocaleString()} sub={t('{n, plural, one {# team folder} other {# team folders}}', { n: state.teams.length })} />
+        <StatTile label={t('In Trash')} value={formatSize(s.trash)} sub={state.org.policies.trashRetentionDays ? t('Cleared after {n, plural, one {# day} other {# days}}', { n: state.org.policies.trashRetentionDays }) : t('Kept until emptied')} />
+        <StatTile label={t('Older versions')} value={formatSize(s.versions)} sub={t('Up to {n} kept per file', { n: state.org.policies.maxVersions || 25 })} />
       </div>
 
       <GrowthChart points={s.months} />
 
       <div className="chart-grid">
         <div className="chart-card">
-          <div className="chart-title">Team folders</div>
-          <div className="muted small chart-desc">Usage against each team's quota, fullest first</div>
-          <MeterList rows={[...s.teams, { id: 'personal', name: 'Personal spaces', used: s.personalUsed, quota: state.org.userQuota * state.users.length }]} />
+          <div className="chart-title">{t('Team folders')}</div>
+          <div className="muted small chart-desc">{t('Usage against each team\'s quota, fullest first')}</div>
+          <MeterList rows={[...s.teams, { id: 'personal', name: t('Personal spaces'), used: s.personalUsed, quota: state.org.userQuota * state.users.length }]} />
         </div>
         <div className="chart-card">
-          <div className="chart-title">By file type</div>
-          <div className="muted small chart-desc">Share of storage used, largest first</div>
+          <div className="chart-title">{t('By file type')}</div>
+          <div className="muted small chart-desc">{t('Share of storage used, largest first')}</div>
           <RankedBars rows={s.types} total={s.used || 1} />
         </div>
       </div>
 
-      <Section title="Largest files" desc="The ten biggest files across the organization.">
-        <FileTable files={s.largest} state={state} actions={actions} extra={{ head: 'Modified', cell: (f) => formatDate(f.modifiedAt) }} />
+      <Section title={t('Largest files')} desc={t('The ten biggest files across the organization.')}>
+        <FileTable files={s.largest} state={state} actions={actions} extra={{ head: t('Modified'), cell: (f) => formatDate(f.modifiedAt) }} />
       </Section>
 
-      <Section title="Stale files" desc={`Not opened or changed in ${staleDays} days · ${s.stale.length} files, ${formatSize(staleSize)}`}
-        actions={<select className="select select-sm" value={staleDays} onChange={(e) => setStaleDays(Number(e.target.value))} aria-label="Stale after">
-          {[30, 90, 180, 365].map((d) => <option key={d} value={d}>{d === 365 ? '1 year' : `${d} days`}</option>)}
+      <Section title={t('Stale files')} desc={t('Not opened or changed in {days} days · {n, plural, one {# file} other {# files}}, {size}', { days: staleDays, n: s.stale.length, size: formatSize(staleSize) })}
+        actions={<select className="select select-sm" value={staleDays} onChange={(e) => setStaleDays(Number(e.target.value))} aria-label={t('Stale after')}>
+          {[30, 90, 180, 365].map((d) => <option key={d} value={d}>{d === 365 ? t('1 year') : t('{n, plural, one {# day} other {# days}}', { n: d })}</option>)}
         </select>}>
         {s.stale.length
-          ? <FileTable files={s.stale.slice(0, 15)} state={state} actions={actions} extra={{ head: 'Last activity', cell: (f) => formatDate(Math.max(f.modifiedAt || 0, f.lastOpened || 0)) }} />
-          : <EmptyState compact icon={Clock3} title="No stale files" text={`Every file was opened or changed in the last ${staleDays} days.`} />}
+          ? <FileTable files={s.stale.slice(0, 15)} state={state} actions={actions} extra={{ head: t('Last activity'), cell: (f) => formatDate(Math.max(f.modifiedAt || 0, f.lastOpened || 0)) }} />
+          : <EmptyState compact icon={Clock3} title={t('No stale files')} text={t('Every file was opened or changed in the last {days} days.', { days: staleDays })} />}
       </Section>
 
-      <Section title="Possible duplicates" desc={s.dupes.length ? `${s.dupes.length} group${s.dupes.length === 1 ? '' : 's'} with the same name and size · ${formatSize(dupeWaste)} could be freed` : 'Files with the same name and size in different places.'}>
+      <Section title={t('Possible duplicates')} desc={s.dupes.length ? t('{n, plural, one {# group} other {# groups}} with the same name and size · {size} could be freed', { n: s.dupes.length, size: formatSize(dupeWaste) }) : t('Files with the same name and size in different places.')}>
         {s.dupes.length ? (
           <div className="dupe-list">
             {s.dupes.slice(0, 10).map((g) => (
               <div key={g[0].id} className="dupe-group">
-                <div className="dupe-head"><Copy size={14} className="muted" /> <strong className="truncate">{g[0].name.replace(/ \(\d+\)(?=\.[^.]+$|$)/, '')}</strong> <span className="muted small">· {g.length} copies · {formatSize(g[0].size)} each</span></div>
+                <div className="dupe-head"><Copy size={14} className="muted" /> <strong className="truncate">{g[0].name.replace(/ \(\d+\)(?=\.[^.]+$|$)/, '')}</strong> <span className="muted small">· {t('{n} copies · {size} each', { n: g.length, size: formatSize(g[0].size) })}</span></div>
                 {g.map((f) => (
                   <button key={f.id} className="dupe-row" onClick={() => actions.showInFolder(f)}>
                     <FileIcon item={f} size={18} /><span className="truncate grow">{locationOf(state, f)} / {f.name}</span><span className="muted small">{formatDate(f.modifiedAt)}</span>
@@ -281,9 +287,9 @@ export default function StorageAnalytics() {
               </div>
             ))}
           </div>
-        ) : <EmptyState compact icon={HardDrive} title="No duplicates found" />}
+        ) : <EmptyState compact icon={HardDrive} title={t('No duplicates found')} />}
       </Section>
-      <p className="muted small">Figures are calculated from the files currently in WorkDrive, across {state.teams.length} team folders and {state.users.length} personal spaces. Usage over time counts today's files by when they were added, so deleted files don't appear in earlier months.</p>
+      <p className="muted small">{t('Figures are calculated from the files currently in WorkDrive, across {teams} team folders and {users} personal spaces. Usage over time counts today\'s files by when they were added, so deleted files don\'t appear in earlier months.', { teams: state.teams.length, users: state.users.length })}</p>
     </>
   );
 }

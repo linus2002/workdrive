@@ -11,6 +11,7 @@ import { Avatar, Switch, ProgressBar } from '../components/common';
 import { colourName } from '../components/dialogs/OrganizeDialogs';
 import { lazyNamed } from '../utils/lazy';
 import LanguagePicker from '../i18n/LanguagePicker';
+import { useT } from '../i18n';
 import { checkPassword, passwordPatch, twoFactorOn } from '../store/account';
 import { newTotpSecret, verifyTotp, totpUri, groupSecret } from '../utils/totp';
 import { qrSvg } from '../sharing/qr';
@@ -62,32 +63,33 @@ function Profile() {
   const { api } = useDrive();
   const me = useMe();
   const { toast } = useUI();
+  const t = useT();
   const [form, setForm] = useState({ name: me.name, title: me.title || '', dept: me.dept || '', phone: me.phone || '', email: me.email });
   const dirty = ['name', 'title', 'dept', 'phone'].some((k) => form[k] !== (me[k] || ''));
-  useUnsavedGuard(dirty, 'You have unsaved profile changes. Leave without saving?');
-  const save = (e) => { e.preventDefault(); if (!form.name.trim()) return; api.updateUser(me.id, { name: form.name.trim(), title: form.title, dept: form.dept, phone: form.phone }); toast('Profile updated', { type: 'success' }); };
+  useUnsavedGuard(dirty, t('You have unsaved profile changes. Leave without saving?'));
+  const save = (e) => { e.preventDefault(); if (!form.name.trim()) return; api.updateUser(me.id, { name: form.name.trim(), title: form.title, dept: form.dept, phone: form.phone }); toast(t('Profile updated'), { type: 'success' }); };
   const colors = ['#1686D9', '#D946EF', '#0EA5A4', '#16A34A', '#EA7A1A', '#6366F1', '#E5484D'];
   return (
-    <Section title="Profile information" desc="This is how teammates see you across the workspace.">
+    <Section title={t('Profile information')} desc={t('This is how teammates see you across the workspace.')}>
       <form className="form" onSubmit={save}>
         <div className="profile-edit">
           <Avatar user={me} size={64} />
           <div>
-            <div className="field-label" id="avatar-colour-label">Avatar colour</div>
+            <div className="field-label" id="avatar-colour-label">{t('Avatar colour')}</div>
             <div className="color-row" role="group" aria-labelledby="avatar-colour-label">{colors.map((c) => <button type="button" key={c} className={`color-dot ${me.color === c ? 'on' : ''}`} style={{ background: c }} onClick={() => api.updateUser(me.id, { color: c })} aria-label={colourName(c)} aria-pressed={me.color === c} />)}</div>
           </div>
         </div>
         <div className="form-grid">
-          <label className="field"><span className="field-label">Full name</span><input className={`input ${!form.name.trim() ? 'invalid' : ''}`} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
-          <label className="field"><span className="field-label">Email</span><input className="input" value={form.email} disabled /><span className="field-hint">Managed by your organization admin.</span></label>
-          <label className="field"><span className="field-label">Job title</span><input className="input" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></label>
-          <label className="field"><span className="field-label">Department</span><input className="input" value={form.dept} onChange={(e) => setForm({ ...form, dept: e.target.value })} /></label>
-          <label className="field"><span className="field-label">Phone</span><input className="input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="+1 555 0100" /></label>
-          <label className="field"><span className="field-label">Role</span><input className="input" value={me.role} disabled /></label>
+          <label className="field"><span className="field-label">{t('Full name')}</span><input className={`input ${!form.name.trim() ? 'invalid' : ''}`} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
+          <label className="field"><span className="field-label">{t('Email')}</span><input className="input" value={form.email} disabled /><span className="field-hint">{t('Managed by your organization admin.')}</span></label>
+          <label className="field"><span className="field-label">{t('Job title')}</span><input className="input" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></label>
+          <label className="field"><span className="field-label">{t('Department')}</span><input className="input" value={form.dept} onChange={(e) => setForm({ ...form, dept: e.target.value })} /></label>
+          <label className="field"><span className="field-label">{t('Phone')}</span><input className="input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="+1 555 0100" /></label>
+          <label className="field"><span className="field-label">{t('Role')}</span><input className="input" value={t(me.role)} disabled /></label>
         </div>
         <div className="btn-row end">
-          <button type="button" className="btn btn-secondary" disabled={!dirty} onClick={() => setForm({ name: me.name, title: me.title || '', dept: me.dept || '', phone: me.phone || '', email: me.email })}>Discard</button>
-          <button className="btn btn-primary" disabled={!dirty || !form.name.trim()}>Save changes</button>
+          <button type="button" className="btn btn-secondary" disabled={!dirty} onClick={() => setForm({ name: me.name, title: me.title || '', dept: me.dept || '', phone: me.phone || '', email: me.email })}>{t('Discard')}</button>
+          <button className="btn btn-primary" disabled={!dirty || !form.name.trim()}>{t('Save changes')}</button>
         </div>
       </form>
     </Section>
@@ -96,22 +98,23 @@ function Profile() {
 
 function Preferences() {
   const { state, api } = useDrive();
+  const t = useT();
   const holds = (state.org.legalHolds || []).filter((h) => h.active).length; // reset would wipe held files
   const { toast, openDialog } = useUI();
   const s = state.settings;
   return (
-    <Section title="Account preferences" desc="Control how files and folders behave for you.">
-      <SettingRow title="Default view" desc="Layout used when opening folders.">
-        <Seg label="Default view" value={s.defaultView} options={[['list', 'List'], ['grid', 'Grid']]} onChange={(v) => api.updateSettings({ defaultView: v })} />
+    <Section title={t('Account preferences')} desc={t('Control how files and folders behave for you.')}>
+      <SettingRow title={t('Default view')} desc={t('Layout used when opening folders.')}>
+        <Seg label={t('Default view')} value={s.defaultView} options={[['list', t('List')], ['grid', t('Grid')]]} onChange={(v) => api.updateSettings({ defaultView: v })} />
       </SettingRow>
-      <SettingRow title="Show details panel" desc="Keep the information panel open on the right side.">
-        <Switch checked={s.showDetailsPanel} onChange={(v) => api.updateSettings({ showDetailsPanel: v })} label="Show details panel" />
+      <SettingRow title={t('Show details panel')} desc={t('Keep the information panel open on the right side.')}>
+        <Switch checked={s.showDetailsPanel} onChange={(v) => api.updateSettings({ showDetailsPanel: v })} label={t('Show details panel')} />
       </SettingRow>
-      <SettingRow title="Confirm before moving to Trash" desc="Ask for confirmation every time you delete items.">
-        <Switch checked={s.confirmDelete} onChange={(v) => api.updateSettings({ confirmDelete: v })} label="Confirm delete" />
+      <SettingRow title={t('Confirm before moving to Trash')} desc={t('Ask for confirmation every time you delete items.')}>
+        <Switch checked={s.confirmDelete} onChange={(v) => api.updateSettings({ confirmDelete: v })} label={t('Confirm delete')} />
       </SettingRow>
-      <SettingRow title="Collapse sidebar" desc="Show only icons in the navigation sidebar.">
-        <Switch checked={s.sidebarCollapsed} onChange={(v) => api.updateSettings({ sidebarCollapsed: v })} label="Collapse sidebar" />
+      <SettingRow title={t('Collapse sidebar')} desc={t('Show only icons in the navigation sidebar.')}>
+        <Switch checked={s.sidebarCollapsed} onChange={(v) => api.updateSettings({ sidebarCollapsed: v })} label={t('Collapse sidebar')} />
       </SettingRow>
       <SettingRow title="Reset demo data" desc={holds ? `Not available while ${holds} legal hold${holds === 1 ? ' is' : 's are'} active (Admin Console → Data retention).` : 'Restore the original sample files, teams and settings.'}>
         <button className="btn btn-danger-outline" disabled={!!holds} onClick={() => openDialog('confirm', {
@@ -127,27 +130,28 @@ function Preferences() {
 function Notifications() {
   const { state, api } = useDrive();
   const { toast } = useUI();
+  const t = useT();
   const n = state.settings.notifications;
   const set = (k) => (v) => api.updateSettings({ notifications: { ...n, [k]: v } });
   return (
     <>
-      <Section title="Delivery" desc="Choose where you receive notifications.">
-        <SettingRow title="Email notifications" desc="Get a message in your inbox."><Switch checked={n.email} onChange={set('email')} label="Email notifications" /></SettingRow>
-        <SettingRow title="Desktop notifications" desc="Show browser notifications while the app is open.">
+      <Section title={t('Delivery')} desc={t('Choose where you receive notifications.')}>
+        <SettingRow title={t('Email notifications')} desc={t('Get a message in your inbox.')}><Switch checked={n.email} onChange={set('email')} label={t('Email notifications')} /></SettingRow>
+        <SettingRow title={t('Desktop notifications')} desc={t('Show browser notifications while the app is open.')}>
           <Switch checked={n.desktop && typeof Notification !== 'undefined' && Notification.permission === 'granted'} onChange={async (v) => {
             if (v) {
               let perm = typeof Notification === 'undefined' ? 'unsupported' : Notification.permission;
               if (perm === 'default') { try { perm = await Notification.requestPermission(); } catch { /* noop */ } }
               if (perm !== 'granted') {
-                toast(perm === 'unsupported' ? 'This browser doesn’t support desktop notifications' : 'Desktop notifications are blocked. Allow them in your browser’s site settings, then try again.', { type: 'warning' });
+                toast(perm === 'unsupported' ? t('This browser doesn’t support desktop notifications') : t('Desktop notifications are blocked. Allow them in your browser’s site settings, then try again.'), { type: 'warning' });
                 return;
               }
             }
             set('desktop')(v);
-          }} label="Desktop notifications" />
+          }} label={t('Desktop notifications')} />
         </SettingRow>
-        <SettingRow title="Pop-up alerts" desc="Show a short message in the corner when something new arrives."><Switch checked={n.popups !== false} onChange={set('popups')} label="Pop-up alerts" /></SettingRow>
-        <SettingRow title="Weekly digest" desc="A summary of activity in your team folders every Monday."><Switch checked={n.weeklyDigest} onChange={set('weeklyDigest')} label="Weekly digest" /></SettingRow>
+        <SettingRow title={t('Pop-up alerts')} desc={t('Show a short message in the corner when something new arrives.')}><Switch checked={n.popups !== false} onChange={set('popups')} label={t('Pop-up alerts')} /></SettingRow>
+        <SettingRow title={t('Weekly digest')} desc={t('A summary of activity in your team folders every Monday.')}><Switch checked={n.weeklyDigest} onChange={set('weeklyDigest')} label={t('Weekly digest')} /></SettingRow>
       </Section>
       <Section title="Live activity" desc="Teammates comment, share, upload and assign tasks on your workspace every minute or two, and you're notified as it happens (demo).">
         <SettingRow title="Live teammate activity"><Switch checked={n.live !== false} onChange={set('live')} label="Live teammate activity" /></SettingRow>
@@ -155,11 +159,11 @@ function Notifications() {
           <button className="btn btn-secondary btn-sm" onClick={() => api.simulateActivity()}>Simulate activity</button>
         </SettingRow>
       </Section>
-      <Section title="Activity" desc="Pick which events notify you.">
-        <SettingRow title="Someone shares a file with me"><Switch checked={n.shares} onChange={set('shares')} label="Shares" /></SettingRow>
-        <SettingRow title="Comments and mentions"><Switch checked={n.comments} onChange={set('comments')} label="Comments" /></SettingRow>
-        <SettingRow title="Uploads to my team folders"><Switch checked={n.uploads} onChange={set('uploads')} label="Uploads" /></SettingRow>
-        <SettingRow title="Team membership changes"><Switch checked={n.teamChanges} onChange={set('teamChanges')} label="Team changes" /></SettingRow>
+      <Section title={t('Activity')} desc={t('Pick which events notify you.')}>
+        <SettingRow title={t('Someone shares a file with me')}><Switch checked={n.shares} onChange={set('shares')} label={t('Shares')} /></SettingRow>
+        <SettingRow title={t('Comments and mentions')}><Switch checked={n.comments} onChange={set('comments')} label={t('Comments')} /></SettingRow>
+        <SettingRow title={t('Uploads to my team folders')}><Switch checked={n.uploads} onChange={set('uploads')} label={t('Uploads')} /></SettingRow>
+        <SettingRow title={t('Team membership changes')}><Switch checked={n.teamChanges} onChange={set('teamChanges')} label={t('Team changes')} /></SettingRow>
       </Section>
     </>
   );
@@ -167,20 +171,21 @@ function Notifications() {
 
 function Appearance() {
   const { state, api } = useDrive();
+  const t = useT();
   const s = state.settings;
-  const themes = [{ id: 'default', label: 'Default', icon: PanelLeft }, { id: 'light', label: 'Light', icon: Sun }, { id: 'dark', label: 'Dark', icon: Moon }, { id: 'system', label: 'System', icon: Monitor }];
+  const themes = [{ id: 'default', label: t('Default'), icon: PanelLeft }, { id: 'light', label: t('Light'), icon: Sun }, { id: 'dark', label: t('Dark'), icon: Moon }, { id: 'system', label: t('System'), icon: Monitor }];
   return (
-    <Section title="Appearance" desc="Customize how the workspace looks on this device.">
+    <Section title={t('Appearance')} desc={t('Customize how the workspace looks on this device.')}>
       <div className="theme-cards">
-        {themes.map((t) => (
-          <button key={t.id} className={`theme-card ${s.theme === t.id ? 'active' : ''}`} onClick={() => api.updateSettings({ theme: t.id })} aria-pressed={s.theme === t.id}>
-            <span className={`theme-swatch ${t.id}`}><span /><span /><span /></span>
-            <span className="theme-label"><t.icon size={15} /> {t.label}</span>
+        {themes.map((th) => (
+          <button key={th.id} className={`theme-card ${s.theme === th.id ? 'active' : ''}`} onClick={() => api.updateSettings({ theme: th.id })} aria-pressed={s.theme === th.id}>
+            <span className={`theme-swatch ${th.id}`}><span /><span /><span /></span>
+            <span className="theme-label"><th.icon size={15} /> {th.label}</span>
           </button>
         ))}
       </div>
-      <SettingRow title="Density" desc="Compact mode fits more rows on screen.">
-        <Seg label="Density" value={s.density} options={[['comfortable', 'Comfortable'], ['compact', 'Compact']]} onChange={(v) => api.updateSettings({ density: v })} />
+      <SettingRow title={t('Density')} desc={t('Compact mode fits more rows on screen.')}>
+        <Seg label={t('Density')} value={s.density} options={[['comfortable', t('Comfortable')], ['compact', t('Compact')]]} onChange={(v) => api.updateSettings({ density: v })} />
       </SettingRow>
     </Section>
   );
@@ -189,19 +194,20 @@ function Appearance() {
 function Language() {
   const { state, api } = useDrive();
   const { toast } = useUI();
+  const t = useT();
   return (
-    <Section title="Language & region" desc="Display language and formatting preferences.">
-      <SettingRow title="Display language" desc="Menus, the file list, sign-in and common messages are translated. Other screens are still in English.">
+    <Section title={t('Language & region')} desc={t('Display language and formatting preferences.')}>
+      <SettingRow title={t('Display language')} desc={t('Menus, the file list, sign-in and common messages are translated. Other screens are still in English.')}>
         <LanguagePicker />
       </SettingRow>
-      <SettingRow title="Time zone" desc="Used for dates and activity timestamps.">
-        <select className="select" aria-label="Time zone" value={state.settings.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone}
-          onChange={(e) => { api.updateSettings({ timeZone: e.target.value }); toast(`Time zone set to ${e.target.value}`, { type: 'success' }); }}>
+      <SettingRow title={t('Time zone')} desc={t('Used for dates and activity timestamps.')}>
+        <select className="select" aria-label={t('Time zone')} value={state.settings.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone}
+          onChange={(e) => { api.updateSettings({ timeZone: e.target.value }); toast(t('Time zone set to {zone}', { zone: e.target.value }), { type: 'success' }); }}>
           {[state.settings.timeZone, Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC', 'America/New_York', 'Europe/London', 'Asia/Manila', 'Asia/Kolkata', 'Asia/Tokyo'].filter((v, i, a) => v && a.indexOf(v) === i).map((z) => <option key={z}>{z}</option>)}
         </select>
       </SettingRow>
-      <SettingRow title="Date format" desc="How dates appear in file lists.">
-        <Seg label="Date format" value={state.settings.dateFormat} options={[['relative', 'Relative'], ['absolute', 'Absolute']]} onChange={(v) => api.updateSettings({ dateFormat: v })} />
+      <SettingRow title={t('Date format')} desc={t('How dates appear in file lists.')}>
+        <Seg label={t('Date format')} value={state.settings.dateFormat} options={[['relative', t('Relative')], ['absolute', t('Absolute')]]} onChange={(v) => api.updateSettings({ dateFormat: v })} />
       </SettingRow>
     </Section>
   );
@@ -210,6 +216,7 @@ function Language() {
 function Security() {
   const { state, api } = useDrive();
   const { toast } = useUI();
+  const t = useT();
   const sec = state.settings.security;
   const [pw, setPw] = useState({ cur: '', next: '', confirm: '' });
   const sid = currentSessionId();
@@ -218,8 +225,8 @@ function Security() {
     .sort((a, b) => Number(b.current) - Number(a.current) || b.lastActive - a.lastActive);
   const recent = state.audit.filter((a) => a.actorId === state.meId && /^Signed (in|out)$|^Session ended$|^Signed out everywhere$/.test(a.action)).slice(0, 6);
   const strength = pw.next.length >= 12 && /[A-Z]/.test(pw.next) && /\d/.test(pw.next) ? 'strong' : pw.next.length >= 8 ? 'fair' : pw.next ? 'weak' : '';
-  const err = pw.confirm && pw.next !== pw.confirm ? 'Passwords do not match' : null;
-  const pwProblem = !pw.cur ? 'Enter your current password' : pw.next.length < 8 ? 'New password must be at least 8 characters' : pw.next !== pw.confirm ? 'Confirm the new password' : pw.next === pw.cur ? 'Choose a password different from the current one' : null;
+  const err = pw.confirm && pw.next !== pw.confirm ? t('Passwords do not match') : null;
+  const pwProblem = !pw.cur ? t('Enter your current password') : pw.next.length < 8 ? t('New password must be at least 8 characters') : pw.next !== pw.confirm ? t('Confirm the new password') : pw.next === pw.cur ? t('Choose a password different from the current one') : null;
   const [pwError, setPwError] = useState('');
   const [pwBusy, setPwBusy] = useState(false);
   const changePassword = async (e) => {
@@ -227,10 +234,10 @@ function Security() {
     if (pwProblem || pwBusy) return;
     setPwBusy(true);
     const ok = await checkPassword(state, pw.cur);
-    if (!ok) { setPwBusy(false); setPwError('Your current password is wrong'); api.logEvent('Password change failed', 'Account', 'Wrong current password'); return; }
+    if (!ok) { setPwBusy(false); setPwError(t('Your current password is wrong')); api.logEvent('Password change failed', 'Account', 'Wrong current password'); return; }
     api.updateSettings(await passwordPatch(state, pw.next));
     setPwBusy(false); setPwError('');
-    toast('Password changed. Use it the next time you sign in.', { type: 'success' });
+    toast(t('Password changed. Use it the next time you sign in.'), { type: 'success' });
     setPw({ cur: '', next: '', confirm: '' });
     api.logEvent('Password changed', 'Account');
   };
@@ -247,68 +254,68 @@ function Security() {
   const finishEnrol = async (e) => {
     e.preventDefault();
     if (!codeOk) return;
-    if (!(await verifyTotp(enrol.secret, enrol.code))) { setEnrol({ ...enrol, code: '', error: 'That code isn’t right. Make sure your phone’s clock is correct and try the newest code.' }); return; }
+    if (!(await verifyTotp(enrol.secret, enrol.code))) { setEnrol({ ...enrol, code: '', error: t('That code isn’t right. Make sure your phone’s clock is correct and try the newest code.') }); return; }
     api.updateSettings({ security: { ...sec, twoFactor: true, totpSecret: enrol.secret, twoFactorSince: Date.now() } });
     setEnrol(null);
     if (params.get('setup')) setParams({}, { replace: true });
-    toast('Two-factor authentication is on. You’ll be asked for a code each time you sign in.', { type: 'success' });
+    toast(t('Two-factor authentication is on. You’ll be asked for a code each time you sign in.'), { type: 'success' });
     api.logEvent('Two-factor authentication enabled', 'Account');
   };
   const finishDisable = async (e) => {
     e.preventDefault();
-    if (!(await verifyTotp(sec.totpSecret, disabling.code))) { setDisabling({ code: '', error: 'That code isn’t right' }); return; }
+    if (!(await verifyTotp(sec.totpSecret, disabling.code))) { setDisabling({ code: '', error: t('That code isn’t right') }); return; }
     api.updateSettings({ security: { ...sec, twoFactor: false, totpSecret: null } });
     setDisabling(null);
-    toast('Two-factor authentication turned off', { type: 'warning' });
+    toast(t('Two-factor authentication turned off'), { type: 'warning' });
     api.logEvent('Two-factor authentication disabled', 'Account');
   };
   return (
     <>
-      <Section title="Password" desc="Use at least 8 characters with a mix of letters and numbers.">
+      <Section title={t('Password')} desc={t('Use at least 8 characters with a mix of letters and numbers.')}>
         <form className="form narrow" onSubmit={changePassword}>
-          <label className="field"><span className="field-label">Current password</span><input type="password" className="input" value={pw.cur} onChange={(e) => { setPw({ ...pw, cur: e.target.value }); setPwError(''); }} autoComplete="current-password" /></label>
-          <label className="field"><span className="field-label">New password</span><input type="password" className="input" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} autoComplete="new-password" />
-            {strength && <span className={`strength ${strength}`}><span /> {strength === 'strong' ? 'Strong' : strength === 'fair' ? 'Fair' : 'Too weak'}</span>}</label>
-          <label className="field"><span className="field-label">Confirm new password</span><input type="password" className={`input ${err ? 'invalid' : ''}`} value={pw.confirm} onChange={(e) => setPw({ ...pw, confirm: e.target.value })} autoComplete="new-password" />{err && <span className="field-error">{err}</span>}</label>
+          <label className="field"><span className="field-label">{t('Current password')}</span><input type="password" className="input" value={pw.cur} onChange={(e) => { setPw({ ...pw, cur: e.target.value }); setPwError(''); }} autoComplete="current-password" /></label>
+          <label className="field"><span className="field-label">{t('New password')}</span><input type="password" className="input" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} autoComplete="new-password" />
+            {strength && <span className={`strength ${strength}`}><span /> {strength === 'strong' ? t('Strong') : strength === 'fair' ? t('Fair') : t('Too weak')}</span>}</label>
+          <label className="field"><span className="field-label">{t('Confirm new password')}</span><input type="password" className={`input ${err ? 'invalid' : ''}`} value={pw.confirm} onChange={(e) => setPw({ ...pw, confirm: e.target.value })} autoComplete="new-password" />{err && <span className="field-error">{err}</span>}</label>
           <div className="btn-row">
-            <button className="btn btn-primary" disabled={!!pwProblem || pwBusy} aria-describedby={pwProblem ? 'pw-hint' : undefined}>Change password</button>
+            <button className="btn btn-primary" disabled={!!pwProblem || pwBusy} aria-describedby={pwProblem ? 'pw-hint' : undefined}>{t('Change password')}</button>
             {pwProblem && (pw.cur || pw.next || pw.confirm) && <span className="muted small" id="pw-hint">{pwProblem}</span>}
             {pwError && <span className="field-error" role="alert">{pwError}</span>}
           </div>
         </form>
       </Section>
-      <Section title="Sign-in security">
-        <SettingRow title="Two-factor authentication" desc="Require a verification code from your authenticator app.">
+      <Section title={t('Sign-in security')}>
+        <SettingRow title={t('Two-factor authentication')} desc={t('Require a verification code from your authenticator app.')}>
           <Switch checked={twoFactorOn(state) || !!enrol} disabled={required && twoFactorOn(state)} onChange={(v) => {
             if (v) { startEnrol(); return; }
             if (enrol) { setEnrol(null); return; }
             setDisabling({ code: '', error: '' });
-          }} label="Two-factor authentication" />
+          }} label={t('Two-factor authentication')} />
         </SettingRow>
-        {required && !twoFactorOn(state) && !enrol && <div className="banner warning" role="alert">Your organization requires two-factor authentication. Turn it on to keep using WorkDrive.</div>}
-        {required && twoFactorOn(state) && <p className="muted small">Required by your organization, so it can’t be turned off.</p>}
+        {required && !twoFactorOn(state) && !enrol && <div className="banner warning" role="alert">{t('Your organization requires two-factor authentication. Turn it on to keep using WorkDrive.')}</div>}
+        {required && twoFactorOn(state) && <p className="muted small">{t('Required by your organization, so it can’t be turned off.')}</p>}
         {disabling && (
-          <form className="twofa-enrol" onSubmit={finishDisable} aria-label="Turn off two-factor authentication">
-            <label className="field"><span className="field-label">To turn it off, enter a code from your authenticator app</span>
+          <form className="twofa-enrol" onSubmit={finishDisable} aria-label={t('Turn off two-factor authentication')}>
+            <label className="field"><span className="field-label">{t('To turn it off, enter a code from your authenticator app')}</span>
               <input className="input twofa-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} autoFocus value={disabling.code}
                 onChange={(e) => setDisabling({ code: e.target.value.replace(/\D/g, '').slice(0, 6), error: '' })} placeholder="123456" />
               {disabling.error && <span className="field-error">{disabling.error}</span>}
             </label>
             <div className="btn-row">
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setDisabling(null)}>Cancel</button>
-              <button className="btn btn-danger btn-sm" disabled={disabling.code.length !== 6}>Turn off</button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setDisabling(null)}>{t('Cancel')}</button>
+              <button className="btn btn-danger btn-sm" disabled={disabling.code.length !== 6}>{t('Turn off')}</button>
             </div>
           </form>
         )}
         {enrol && (
-          <form className="twofa-enrol" onSubmit={finishEnrol} aria-label="Set up two-factor authentication">
+          <form className="twofa-enrol" onSubmit={finishEnrol} aria-label={t('Set up two-factor authentication')}>
             <ol className="twofa-steps">
-              <li>In your authenticator app (Google Authenticator, Microsoft Authenticator, …) add an account by scanning this code:
-                <img className="twofa-qr" alt="QR code for your authenticator app" src={`data:image/svg+xml;utf8,${encodeURIComponent(qrSvg(totpUri(enrol.secret, me?.email || 'account', 'WorkDrive')))}`} />
-                <span className="muted small">Can’t scan it? Enter this key instead:</span>
+              <li>{t('In your authenticator app (Google Authenticator, Microsoft Authenticator, …) add an account by scanning this code:')}
+                <img className="twofa-qr" alt={t('QR code for your authenticator app')} src={`data:image/svg+xml;utf8,${encodeURIComponent(qrSvg(totpUri(enrol.secret, me?.email || 'account', 'WorkDrive')))}`} />
+                <span className="muted small">{t('Can’t scan it? Enter this key instead:')}</span>
                 <code className="twofa-key">{groupSecret(enrol.secret)}</code></li>
               <li>
-                <label className="field"><span className="field-label">Enter the 6-digit code from the app</span>
+                <label className="field"><span className="field-label">{t('Enter the 6-digit code from the app')}</span>
                   <input className="input twofa-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} autoFocus
                     value={enrol.code} onChange={(e) => setEnrol({ ...enrol, code: e.target.value.replace(/\D/g, '').slice(0, 6), error: '' })} placeholder="123456" />
                   {enrol.error && <span className="field-error">{enrol.error}</span>}
@@ -316,35 +323,35 @@ function Security() {
               </li>
             </ol>
             <div className="btn-row">
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEnrol(null)}>Cancel</button>
-              <button className="btn btn-primary btn-sm" disabled={!codeOk}>Verify and turn on</button>
-              {!codeOk && <span className="muted small">Enter all 6 digits</span>}
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEnrol(null)}>{t('Cancel')}</button>
+              <button className="btn btn-primary btn-sm" disabled={!codeOk}>{t('Verify and turn on')}</button>
+              {!codeOk && <span className="muted small">{t('Enter all 6 digits')}</span>}
             </div>
           </form>
         )}
-        <SettingRow title="New sign-in alerts" desc="Email me when my account is accessed from a new device.">
-          <Switch checked={sec.loginAlerts} onChange={(v) => api.updateSettings({ security: { ...sec, loginAlerts: v } })} label="Sign-in alerts" />
+        <SettingRow title={t('New sign-in alerts')} desc={t('Email me when my account is accessed from a new device.')}>
+          <Switch checked={sec.loginAlerts} onChange={(v) => api.updateSettings({ security: { ...sec, loginAlerts: v } })} label={t('Sign-in alerts')} />
         </SettingRow>
       </Section>
-      <Section title="Active sessions" desc="Devices currently signed in to your account. Sign out any you don't recognise, then change your password."
-        actions={sessions.length > 1 && <button className="btn btn-secondary btn-sm" onClick={() => { const n = api.endUserSessions(state.meId, sid); toast(`Signed out of ${n} other session${n === 1 ? '' : 's'}`, { type: 'success' }); }}>Sign out all others</button>}>
+      <Section title={t('Active sessions')} desc={t("Devices currently signed in to your account. Sign out any you don't recognise, then change your password.")}
+        actions={sessions.length > 1 && <button className="btn btn-secondary btn-sm" onClick={() => { const n = api.endUserSessions(state.meId, sid); toast(t('Signed out of {n, plural, one {# other session} other {# other sessions}}', { n }), { type: 'success' }); }}>{t('Sign out all others')}</button>}>
         <div className="session-list">
           {sessions.map((s) => (
             <div key={s.id} className="access-row big">
               <span className="notif-sys"><s.icon size={16} /></span>
               <div className="grow min0">
-                <div className="strong">{s.device} {s.current && <span className="pill pill-green">This device</span>}</div>
-                <div className="muted small">{s.location} · {s.ip} · signed in {formatDate(s.startedAt)} · {s.current ? 'active now' : `last active ${formatDate(s.lastActive)}`}</div>
+                <div className="strong">{s.device} {s.current && <span className="pill pill-green">{t('This device')}</span>}</div>
+                <div className="muted small">{s.location} · {s.ip} · {t('signed in {date}', { date: formatDate(s.startedAt) })} · {s.current ? t('active now') : t('last active {date}', { date: formatDate(s.lastActive) })}</div>
               </div>
               {s.current
-                ? <button className="btn btn-secondary btn-sm" onClick={() => api.signOut()}>Sign out</button>
-                : <button className="btn btn-secondary btn-sm" onClick={() => { api.endSession(s.id, 'Signed out by the account owner'); toast(`Signed out ${s.device}`, { type: 'success' }); }}>Sign out</button>}
+                ? <button className="btn btn-secondary btn-sm" onClick={() => api.signOut()}>{t('Sign out')}</button>
+                : <button className="btn btn-secondary btn-sm" onClick={() => { api.endSession(s.id, 'Signed out by the account owner'); toast(t('Signed out {device}', { device: s.device }), { type: 'success' }); }}>{t('Sign out')}</button>}
             </div>
           ))}
         </div>
         {recent.length > 0 && (
           <div className="recent-signins">
-            <div className="setting-title">Recent sign-in activity</div>
+            <div className="setting-title">{t('Recent sign-in activity')}</div>
             {recent.map((a) => <div key={a.id} className="muted small">{formatDateTime(a.at)} · {a.action}{a.details ? ` · ${a.details}` : ''}</div>)}
           </div>
         )}
@@ -355,12 +362,13 @@ function Security() {
 
 export function StorageBreakdown({ filter, total, quota }) {
   const { state } = useDrive();
+  const t = useT();
   const byExt = usageByCategory(state, filter);
   const groups = {};
   for (const [ext, size] of Object.entries(byExt)) {
-    const t = getFileType(ext);
-    const key = t.category;
-    groups[key] = groups[key] || { size: 0, color: t.color, label: { document: 'Documents', spreadsheet: 'Spreadsheets', presentation: 'Presentations', pdf: 'PDFs', image: 'Images', video: 'Videos', archive: 'Archives', text: 'Text', other: 'Other' }[key] || key };
+    const ft = getFileType(ext);
+    const key = ft.category;
+    groups[key] = groups[key] || { size: 0, color: ft.color, label: { document: t('Documents'), spreadsheet: t('Spreadsheets'), presentation: t('Presentations'), pdf: t('PDFs'), image: t('Images'), video: t('Videos'), archive: t('Archives'), text: t('Text'), other: t('Other') }[key] || key };
     groups[key].size += size;
   }
   const list = Object.values(groups).sort((a, b) => b.size - a.size);
@@ -369,18 +377,20 @@ export function StorageBreakdown({ filter, total, quota }) {
       <div className="stack-bar">{list.map((g) => <span key={g.label} style={{ width: `${(g.size / quota) * 100}%`, background: g.color }} title={`${g.label}: ${formatSize(g.size)}`} />)}</div>
       <div className="legend">
         {list.map((g) => <div key={g.label} className="legend-item"><span className="legend-dot" style={{ background: g.color }} />{g.label}<span className="muted">{formatSize(g.size)}</span></div>)}
-        <div className="legend-item"><span className="legend-dot" style={{ background: 'var(--border)' }} />Free<span className="muted">{formatSize(Math.max(0, quota - total))}</span></div>
+        <div className="legend-item"><span className="legend-dot" style={{ background: 'var(--border)' }} />{t('Free')}<span className="muted">{formatSize(Math.max(0, quota - total))}</span></div>
       </div>
     </div>
   );
 }
 
 function Backup() {
-  return <Suspense fallback={<div className="muted small">Loading…</div>}><BackupPanel /></Suspense>;
+  const t = useT();
+  return <Suspense fallback={<div className="muted small">{t('Loading…')}</div>}><BackupPanel /></Suspense>;
 }
 
 function Storage() {
   const { state } = useDrive();
+  const t = useT();
   const navigate = useNavigate();
   const used = myUsage(state);
   const quota = state.org.userQuota;
@@ -388,17 +398,17 @@ function Storage() {
   const largest = useMemo(() => Object.values(state.items).filter((i) => i.type === 'file' && i.space === 'my' && !i.trashed).sort((a, b) => b.size - a.size).slice(0, 5), [state.items]);
   return (
     <>
-      <Section title="Storage usage" desc={`${formatSize(used)} of ${formatSize(quota)} used`}>
+      <Section title={t('Storage usage')} desc={t('{used} of {quota} used', { used: formatSize(used), quota: formatSize(quota) })}>
         <div className="big-meter"><ProgressBar value={(used / quota) * 100} tone={used / quota > 0.9 ? 'danger' : ''} /><span>{Math.round((used / quota) * 100)}%</span></div>
         <StorageBreakdown filter={(i) => i.space === 'my'} total={used} quota={quota} />
       </Section>
-      <Section title="Free up space">
-        <SettingRow title="Browser storage and backups" desc="See how much space this browser allows, keep your data from being cleared, and export a backup.">
-          <button className="btn btn-secondary btn-sm" onClick={() => navigate('/settings/backup')}>Backup & restore</button>
+      <Section title={t('Free up space')}>
+        <SettingRow title={t('Browser storage and backups')} desc={t('See how much space this browser allows, keep your data from being cleared, and export a backup.')}>
+          <button className="btn btn-secondary btn-sm" onClick={() => navigate('/settings/backup')}>{t('Backup & restore')}</button>
         </SettingRow>
-        <SettingRow title="Trash" desc={`${formatSize(trash)} in Trash still counts toward your storage.`}><button className="btn btn-secondary btn-sm" onClick={() => navigate('/trash')}>Review Trash</button></SettingRow>
+        <SettingRow title={t('Trash')} desc={t('{size} in Trash still counts toward your storage.', { size: formatSize(trash) })}><button className="btn btn-secondary btn-sm" onClick={() => navigate('/trash')}>{t('Review Trash')}</button></SettingRow>
         <div className="largest">
-          <div className="setting-title">Largest files</div>
+          <div className="setting-title">{t('Largest files')}</div>
           {largest.map((f) => <div key={f.id} className="access-row"><span className="grow truncate">{f.name}</span><span className="muted small">{formatSize(f.size)}</span></div>)}
         </div>
       </Section>
@@ -408,14 +418,15 @@ function Storage() {
 
 export default function SettingsView() {
   const { tab = 'profile' } = useParams();
-  if (!TABS.find((t) => t.id === tab)) return <Navigate to="/settings/profile" replace />;
+  const t = useT();
+  if (!TABS.find((x) => x.id === tab)) return <Navigate to="/settings/profile" replace />;
   const Panel = { profile: Profile, preferences: Preferences, notifications: Notifications, appearance: Appearance, language: Language, security: Security, storage: Storage, backup: Backup }[tab];
   return (
     <div className="page">
-      <PageHeader title="Settings" subtitle="Manage your personal account and preferences." />
+      <PageHeader title={t('Settings')} subtitle={t('Manage your personal account and preferences.')} />
       <div className="settings-layout">
-        <nav className="settings-nav" aria-label="Settings sections">
-          {TABS.map((t) => <NavLink key={t.id} to={`/settings/${t.id}`} className={({ isActive }) => `settings-link ${isActive ? 'active' : ''}`}><t.icon size={16} /> {t.label}</NavLink>)}
+        <nav className="settings-nav" aria-label={t('Settings sections')}>
+          {TABS.map((x) => <NavLink key={x.id} to={`/settings/${x.id}`} className={({ isActive }) => `settings-link ${isActive ? 'active' : ''}`}><x.icon size={16} /> {t(x.label)}</NavLink>)}
         </nav>
         <div className="settings-content"><Panel /></div>
       </div>

@@ -1,7 +1,8 @@
 // Insert-tab helpers for the document editor: shapes, icons, 3D models, SmartArt and charts drawn as SVG and turned
 // into pictures (documents only hold pictures, paragraphs and tables, so these stay intact in Word files and prints),
 // cover pages, equations, and the small dialogs those features open.
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useRef } from 'react';
+import { useDialogFocus } from '../utils/useDialogFocus';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SHAPES, ICONS } from '../sheet/objects';
 import { ChartSvg, CHART_KINDS, CHART_COLORS } from '../sheet/charts';
@@ -358,9 +359,11 @@ export const eqHtml = (src) => `<span class="doc-eq" style="font-family: 'Cambri
 
 /** Dimmed backdrop, title, body and buttons (the spreadsheet editor's dialog look). */
 export function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', okDisabled, extra }) {
+  const dlgRef = useRef(null);
+  useDialogFocus(dlgRef, onCancel);
   return (
     <div className="sx-dialog-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <form className="sx-dialog wd-dialog" style={width ? { width: `min(${width}px, 100%)` } : undefined} role="dialog" aria-modal="true" aria-label={title}
+      <form ref={dlgRef} className="sx-dialog wd-dialog" style={width ? { width: `min(${width}px, 100%)` } : undefined} role="dialog" aria-modal="true" aria-label={title}
         onSubmit={(e) => { e.preventDefault(); if (!okDisabled) onOk?.(); }}
         onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }}>
         <div className="sx-dialog-title">{title}</div>
@@ -534,7 +537,7 @@ export function FieldsDialog({ title, fields, okLabel, onOk, onCancel, note, val
             ? <><input type="checkbox" checked={!!v[f.key]} onChange={(e) => setV({ ...v, [f.key]: e.target.checked })} /> {f.label}</>
             : f.type === 'select'
               ? <>{f.label}<select className="input" value={v[f.key]} onChange={(e) => setV({ ...v, [f.key]: e.target.value })}>{f.options.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></>
-              : <>{f.label}<input className="input" type={f.type || 'text'} value={v[f.key]} autoFocus={i === 0} placeholder={f.placeholder} min={f.min} max={f.max}
+              : <>{f.label}<input className="input" type={f.type || 'text'} value={v[f.key]} autoFocus={i === 0} placeholder={f.placeholder} min={f.min} max={f.max} step={f.step}
                 onChange={(e) => setV({ ...v, [f.key]: e.target.value })} /></>}
         </label>
       ))}

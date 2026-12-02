@@ -4,11 +4,14 @@ import { useEffect, useRef, useState } from 'react';
 import { X, CheckCircle2, AlertTriangle, AlertCircle, Lightbulb, MessageSquare, Trash2, RotateCcw, Check, ChevronRight, Search, Lock } from 'lucide-react';
 import { PROTECT_OPTIONS, defaultAllow, describeChange } from './review';
 import { cellName } from './formula';
+import { useDialogFocus } from '../utils/useDialogFocus';
 
 function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', okDisabled, extra, closeLabel, role = 'dialog' }) {
+  const dlgRef = useRef(null);
+  useDialogFocus(dlgRef, onCancel);
   return (
     <div className="sx-dialog-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <form className="sx-dialog" style={width ? { width: `min(${width}px, 100%)` } : undefined} role={role} aria-label={title}
+      <form ref={dlgRef} className="sx-dialog" style={width ? { width: `min(${width}px, 100%)` } : undefined} role={role} aria-label={title}
         onSubmit={(e) => { e.preventDefault(); if (!okDisabled) onOk?.(); }}
         onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }}>
         <div className="sx-dialog-title">{title}</div>
@@ -116,13 +119,15 @@ export function PasswordDialog({ title, label = 'Password', note, onOk, onCancel
 /** Shown when a change would edit a protected sheet or the protected workbook structure. */
 export function ProtectedAlert({ kind, onClose }) {
   const btn = useRef(null);
+  const dlgRef = useRef(null);
+  useDialogFocus(dlgRef, onClose);
   useEffect(() => { btn.current?.focus(); }, []);
   const msg = kind === 'structure'
     ? 'The workbook structure is protected, so sheets can’t be added, deleted, renamed or moved. To make this change, unprotect the workbook (Review → Protect Workbook).'
     : 'The cell or chart you’re trying to change is on a protected sheet. To make a change, unprotect the sheet (Review → Unprotect Sheet). You might be requested to enter a password.';
   return (
     <div className="sx-dialog-back">
-      <div className="sx-dialog" role="alertdialog" aria-label="Protected" onKeyDown={(e) => { if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); onClose(); } }}>
+      <div ref={dlgRef} className="sx-dialog" role="alertdialog" aria-label="Protected" onKeyDown={(e) => { if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); onClose(); } }}>
         <div className="sx-dialog-title sx-alert-warning">{kind === 'structure' ? 'Workbook is protected' : 'Sheet is protected'}</div>
         <p className="sx-alert-msg">{msg}</p>
         <div className="sx-dialog-actions"><span className="grow" /><button ref={btn} type="button" className="btn btn-primary btn-sm" onClick={onClose}>OK</button></div>
@@ -204,9 +209,11 @@ export function SpellingDialog({ hit, context, suggestions, onIgnore, onIgnoreAl
   const [pick, setPick] = useState(suggestions[0] || '');
   useEffect(() => { setTo(suggestions[0] || hit.word); setPick(suggestions[0] || ''); }, [hit, suggestions]);
   const before = context.slice(0, hit.start); const after = context.slice(hit.start + hit.word.length);
+  const dlgRef = useRef(null);
+  useDialogFocus(dlgRef, onCancel);
   return (
     <div className="sx-dialog-back">
-      <div className="sx-dialog sx-spell" role="dialog" aria-label="Spelling" onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }}>
+      <div ref={dlgRef} className="sx-dialog sx-spell" role="dialog" aria-label="Spelling" onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }}>
         <div className="sx-dialog-title">Spelling: English</div>
         <div className="sx-spell-grid">
           <div className="sx-spell-main">

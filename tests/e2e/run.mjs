@@ -311,6 +311,9 @@ try {
     await page.getByRole('menuitem', { name: 'Landscape' }).click();
     await shot(page, '05-doc-editor.png');
     await page.keyboard.press('Control+s');
+    // Saving keeps the editor open (like Office): wait for the save, then leave with Cancel (nothing unsaved now).
+    await page.getByText(/Saved as version/).first().waitFor({ timeout: 8000 });
+    await page.getByRole('button', { name: 'Cancel editing' }).click();
     await page.locator('.wd-editable').waitFor({ state: 'detached', timeout: 5000 });
     expect(await page.locator('.wd-page h1', { hasText: 'E2E Heading' }).count() === 1, 'saved heading not shown after saving');
     const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('.preview-bar').getByRole('button', { name: 'Download', exact: true }).click()]);
@@ -395,6 +398,9 @@ try {
     await shot(page, '06-sheet-editor.png');
     await page.locator('.sx-sink').focus();
     await page.keyboard.press('Control+s');
+    // Saving keeps the editor open (like Office): wait for the save, then leave with Cancel (nothing unsaved now).
+    await page.getByText(/Saved as version/).first().waitFor({ timeout: 8000 });
+    await page.getByRole('button', { name: 'Cancel editing' }).click();
     await page.locator('.sx-ribbon').waitFor({ state: 'detached', timeout: 5000 });
     const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('.preview-bar').getByRole('button', { name: 'Download', exact: true }).click()]);
     const file = path.join(OUT, 'e2e-sheet.xlsx');
@@ -466,6 +472,9 @@ try {
     await page.locator('.pp-show').waitFor({ state: 'detached', timeout: 4000 });
     await page.locator('.pp-canvas').focus();
     await page.keyboard.press('Control+s');
+    // Saving keeps the editor open (like Office): wait for the save, then leave with Cancel (nothing unsaved now).
+    await page.getByText(/Saved as version/).first().waitFor({ timeout: 8000 });
+    await page.getByRole('button', { name: 'Cancel editing' }).click();
     await page.locator('.pp-ribbon').waitFor({ state: 'detached', timeout: 5000 });
     const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('.preview-bar').getByRole('button', { name: 'Download', exact: true }).click()]);
     const file = path.join(OUT, 'e2e-deck.pptx');
@@ -473,7 +482,7 @@ try {
     const back = await page.evaluate(async (b64) => {
       const m = await import('/src/slides/deck.js');
       const d = await m.pptxToDeck(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]));
-      return { n: d.slides.length, text: m.deckToSlides(d).map((s) => `${s.title} ${s.body}`).join(' | '), oval: d.slides[0].shapes.some((s) => s.geom === 'ellipse'), tr: d.slides[1].transition.type, bg: d.slides[0].bg };
+      return { n: d.slides.length, text: m.deckToSlides(d).map((s) => `${s.title} ${s.body}`).join(' | '), oval: d.slides[0].shapes.some((s) => s.geom === 'ellipse'), tr: d.slides[1].transition.type, bg: d.slides[0].bg || Object.values(d.layers || {}).map((l) => l?.bg).find(Boolean) || d.master?.bg || null }; // the theme background lives on the master/layout
     }, fs.readFileSync(file).toString('base64'));
     expect(back.n === 5, `downloaded .pptx has ${back.n} slides`);
     expect(back.text.includes('E2E Deck Title') && back.text.includes('E2E Next') && back.text.includes('One'), `downloaded .pptx lost text: ${back.text.slice(0, 200)}`);
@@ -502,7 +511,7 @@ try {
     await page.getByRole('button', { name: 'Apply to All' }).click();
     expect(await page.locator('.pp-canvas-slide [data-id="hf-num"]').innerText() === '2', 'no slide number on slide 2');
     await tab('Draw');
-    await rib.getByRole('button', { name: 'Pen', exact: true }).first().click();
+    await rib.getByRole('button', { name: /^Pen: / }).first().click();
     const box = await page.locator('.pp-canvas-slide').boundingBox();
     await page.mouse.move(box.x + 80, box.y + 80); await page.mouse.down();
     await page.mouse.move(box.x + 200, box.y + 140, { steps: 8 }); await page.mouse.up();

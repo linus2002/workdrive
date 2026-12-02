@@ -14,6 +14,7 @@ import { useSearchIndex, indexStatus } from '../search/searchIndex';
 import { FileIcon } from '../components/common';
 import { viewerFor, Watermark, useIsDark } from '../views/PublicViews';
 import { brandingOf, brandVars, DEFAULT_LOGO } from './branding';
+import { useT } from '../i18n';
 
 /** File types that render inside an embed. */
 export const EMBED_CATEGORIES = ['image', 'pdf', 'text', 'document', 'spreadsheet', 'presentation', 'video', 'audio'];
@@ -29,12 +30,13 @@ export const embedUrl = (id, { header = true, download = true, theme = 'auto' } 
 };
 
 function EmbedNote({ icon: Icon, title, text, href }) {
+  const t = useT();
   return (
     <div className="embed-note">
       <Icon size={22} />
       <strong>{title}</strong>
       {text && <span className="muted small">{text}</span>}
-      {href && <a className="btn btn-secondary btn-sm" href={href} target="_blank" rel="noreferrer"><ExternalLink size={13} /> Open in a new tab</a>}
+      {href && <a className="btn btn-secondary btn-sm" href={href} target="_blank" rel="noreferrer"><ExternalLink size={13} /> {t('Open in a new tab')}</a>}
     </div>
   );
 }
@@ -49,6 +51,7 @@ export default function EmbedView() {
   const { id } = useParams();
   const loc = useLocation();
   const { state, api } = useDrive();
+  const t = useT();
   const signedIn = useMe();
   useSearchIndex(); // re-render when the index (which the DLP check reads) has loaded
   const indexReady = indexStatus().loaded;
@@ -100,16 +103,16 @@ export default function EmbedView() {
     const fresh = api.get();
     const st = linkStatus(fresh, fresh.items[id]);
     if (!st.ok || !st.canDownload || st.link.access !== 'anyone') {
-      if (st.limitReached) { setDlErr('The download limit for this link has been reached.'); if (!isPreview) api.logLinkAccess(id, { ...visitor, event: 'blocked-limit', file: item.name }); }
+      if (st.limitReached) { setDlErr(t('The download limit for this link has been reached.')); if (!isPreview) api.logLinkAccess(id, { ...visitor, event: 'blocked-limit', file: item.name }); }
       return;
     }
     // Re-check data protection at the moment of download (the index or the policy may have changed).
-    if (!indexStatus().loaded || scanPending(fresh, fresh.items[id]) || checkShare(fresh, fresh.items[id], 'public').decision === 'block') { setDlErr('This file can’t be downloaded right now.'); return; }
+    if (!indexStatus().loaded || scanPending(fresh, fresh.items[id]) || checkShare(fresh, fresh.items[id], 'public').decision === 'block') { setDlErr(t('This file can’t be downloaded right now.')); return; }
     let blob;
     try {
       blob = (await fileBlob(item)) || new Blob([`${item.name}\n\nSample file in the prototype.`], { type: 'text/plain' });
     } catch {
-      setDlErr('This file’s contents aren’t available right now.');
+      setDlErr(t('This file’s contents aren’t available right now.'));
       return;
     }
     setDlErr('');
@@ -126,34 +129,34 @@ export default function EmbedView() {
     try { ok = await verifySecret(pwd, storedSecret(status.link)); } catch { /* treated as wrong */ }
     setChecking(false);
     if (ok) { setUnlocked(true); setPwdErr(''); return; }
-    setPwdErr('That password is not correct.');
+    setPwdErr(t('That password is not correct.'));
     if (!isPreview) api.logLinkAccess(id, { ...visitor, event: 'password-failed' });
   };
 
   let body;
-  if (!alive || status.reason === 'off') body = <EmbedNote icon={Link2Off} title="This file is no longer available" text="The owner may have deleted it or turned off sharing." />;
-  else if (status.reason === 'expired') body = <EmbedNote icon={Clock} title="This link has expired" />;
-  else if (status.reason === 'public-off') body = <EmbedNote icon={Lock} title="Public links are turned off by the organization" href={linkHref} />;
-  else if (status.reason === 'needs-password') body = <EmbedNote icon={KeyRound} title="This link isn’t ready yet" text="The owner still needs to finish setting it up." />;
-  else if (!isPublic) body = <EmbedNote icon={Lock} title="This file can’t be shown here" text="It’s only shared with signed-in people." href={linkHref} />;
-  else if (dlpPending) body = <EmbedNote icon={Loader2} title="Checking…" />;
-  else if (dlpBlocked) body = <EmbedNote icon={ShieldAlert} title="This file can’t be shown publicly" text="It contains sensitive information." />;
+  if (!alive || status.reason === 'off') body = <EmbedNote icon={Link2Off} title={t('This file is no longer available')} text={t('The owner may have deleted it or turned off sharing.')} />;
+  else if (status.reason === 'expired') body = <EmbedNote icon={Clock} title={t('This link has expired')} />;
+  else if (status.reason === 'public-off') body = <EmbedNote icon={Lock} title={t('Public links are turned off by the organization')} href={linkHref} />;
+  else if (status.reason === 'needs-password') body = <EmbedNote icon={KeyRound} title={t('This link isn’t ready yet')} text={t('The owner still needs to finish setting it up.')} />;
+  else if (!isPublic) body = <EmbedNote icon={Lock} title={t('This file can’t be shown here')} text={t('It’s only shared with signed-in people.')} href={linkHref} />;
+  else if (dlpPending) body = <EmbedNote icon={Loader2} title={t('Checking…')} />;
+  else if (dlpBlocked) body = <EmbedNote icon={ShieldAlert} title={t('This file can’t be shown publicly')} text={t('It contains sensitive information.')} />;
   else if (needsPassword) {
     body = (
       <form className="embed-note" onSubmit={checkPassword}>
         <KeyRound size={22} />
-        <strong>Password required</strong>
+        <strong>{t('Password required')}</strong>
         <div className="embed-pwd">
-          <input className="input input-sm" type="password" value={pwd} onChange={(e) => setPwd(e.target.value)} placeholder="Password" aria-label="Password" />
-          <button className="btn btn-primary btn-sm" disabled={!pwd || checking}>{checking ? 'Checking…' : 'Open'}</button>
+          <input className="input input-sm" type="password" value={pwd} onChange={(e) => setPwd(e.target.value)} placeholder={t('Password')} aria-label={t('Password')} />
+          <button className="btn btn-primary btn-sm" disabled={!pwd || checking}>{checking ? t('Checking…') : t('Open')}</button>
         </div>
         {pwdErr && !checking && <span className="field-error" role="alert">{pwdErr}</span>}
       </form>
     );
-  } else if (!embeddable(item)) body = <EmbedNote icon={ExternalLink} title={item.name} text="This type of file can’t be previewed here." href={linkHref} />;
+  } else if (!embeddable(item)) body = <EmbedNote icon={ExternalLink} title={item.name} text={t('This type of file can’t be previewed here.')} href={linkHref} />;
   else body = viewerFor(item, status.canDownload ? download : undefined);
 
-  const wm = canView && status.watermark ? `Shared link · ${visitor.ip} · ${new Date().toLocaleDateString()}` : null;
+  const wm = canView && status.watermark ? `${t('Shared link')} · ${visitor.ip} · ${new Date().toLocaleDateString()}` : null;
   const protect = canView && !status.canDownload ? { onContextMenu: (e) => e.preventDefault(), onCopy: (e) => e.preventDefault() } : {};
 
   return (
@@ -165,12 +168,12 @@ export default function EmbedView() {
             <div className="embed-title truncate">{item.name}</div>
             {canView && <div className="muted small truncate">{formatSize(item.size)} · {(b.enabled && b.displayName?.trim()) || state.org.name}</div>}
           </div>
-          {canView && showDownload && status.canDownload && <button className="icon-btn" onClick={download} aria-label="Download" data-tip="Download"><Download size={16} /></button>}
-          <a className="icon-btn" href={linkHref} target="_blank" rel="noreferrer" aria-label="Open in a new tab" data-tip="Open in a new tab"><ExternalLink size={16} /></a>
+          {canView && showDownload && status.canDownload && <button className="icon-btn" onClick={download} aria-label={t('Download')} data-tip={t('Download')}><Download size={16} /></button>}
+          <a className="icon-btn" href={linkHref} target="_blank" rel="noreferrer" aria-label={t('Open in a new tab')} data-tip={t('Open in a new tab')}><ExternalLink size={16} /></a>
           <img className="embed-logo" src={(b.enabled && b.logo) || DEFAULT_LOGO} alt="" />
         </header>
       )}
-      {dlErr && <div className="embed-msg" role="alert"><AlertTriangle size={14} /> <span className="grow">{dlErr}</span><button type="button" className="icon-btn sm" onClick={() => setDlErr('')} aria-label="Dismiss"><X size={14} /></button></div>}
+      {dlErr && <div className="embed-msg" role="alert"><AlertTriangle size={14} /> <span className="grow">{dlErr}</span><button type="button" className="icon-btn sm" onClick={() => setDlErr('')} aria-label={t('Dismiss')}><X size={14} /></button></div>}
       <div className={`embed-stage ${canView && !status.canDownload ? 'no-copy' : ''}`} {...protect}>
         {body}
         {wm && <Watermark text={wm} />}

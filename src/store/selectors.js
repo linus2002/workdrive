@@ -1,4 +1,5 @@
 // Pure helpers that derive information from store state.
+import { t } from '../i18n';
 
 export const itemList = (state) => Object.values(state.items);
 
@@ -130,10 +131,11 @@ export function spaceRoute(space) {
   return '/folders';
 }
 
+/** Display name of a space, in the active language. */
 export function spaceLabel(state, space) {
-  if (space === 'my') return 'My Folders';
-  if (space === 'user') return 'Shared with Me';
-  return state.teams.find((t) => t.id === space)?.name || 'Team Folder';
+  if (space === 'my') return t('My Folders');
+  if (space === 'user') return t('Shared with Me');
+  return state.teams.find((tm) => tm.id === space)?.name || t('Team Folder');
 }
 
 /** Human readable location path, e.g. "My Folders / Projects / Client Portal" */

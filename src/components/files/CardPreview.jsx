@@ -10,6 +10,7 @@ import { parseCsv } from '../../utils/csv';
 import { FileGlyph } from '../common';
 import { useVideoThumb } from './useVideoThumb';
 import { formatDuration } from '../../utils/videoThumb';
+import { useT } from '../../i18n';
 
 const PROSE_TEXT = new Set(['txt', 'md', 'markdown', 'rtf', 'log']);
 const MAX_ROWS = 24;
@@ -163,6 +164,7 @@ const finePointer = () => typeof window !== 'undefined' && window.matchMedia?.('
 
 /** A frame of the video; hovering plays it muted in the card (mouse only). */
 function VideoPreview({ item }) {
+  const t = useT();
   const thumb = useVideoThumb(item, hasBytes(item)); // sample videos have no frames to show
   const src = blobRegistry.get(item.id)?.url || item.dataUrl || null;
   const [playing, setPlaying] = useState(false);
@@ -174,7 +176,7 @@ function VideoPreview({ item }) {
   const duration = formatDuration(thumb?.duration);
   return (
     <div className="tp-video" onMouseEnter={enter} onMouseLeave={leave}>
-      {thumb && <img src={thumb.url} alt={`Frame from ${item.name}`} draggable={false} />}
+      {thumb && <img src={thumb.url} alt={t('Frame from {name}', { name: item.name })} draggable={false} />}
       {playing && <video src={src} muted autoPlay loop playsInline aria-hidden="true" />}
       {!playing && <span className="play-badge" aria-hidden="true"><Play size={18} fill="currentColor" /></span>}
       {duration && <span className="tp-duration">{duration}</span>}

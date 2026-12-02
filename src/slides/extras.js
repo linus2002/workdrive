@@ -9,6 +9,8 @@
 // Shape kinds added: 'ink' { stroke: { pts: [[x, y]…] in the box at vw × vh, color, w, pen } }, 'media' { media, src, title }
 // Any shape may carry link: { url } | { slide: slideId }.
 
+import { isMediaRef, mediaUrl } from './media';
+
 let seq = 0;
 export const xid = (p) => `${p}${Date.now().toString(36)}${(seq++).toString(36)}`;
 
@@ -35,7 +37,7 @@ const HEX = /^#[0-9a-f]{6}$/i;
 export function validBg(bg) {
   if (typeof bg === 'string') return HEX.test(bg) ? bg : null;
   if (bg?.type === 'gradient' && HEX.test(bg.c1) && HEX.test(bg.c2)) return { type: 'gradient', c1: bg.c1, c2: bg.c2, angle: ((Number(bg.angle) || 0) % 360 + 360) % 360 };
-  if (bg?.type === 'image' && /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(bg.src || '')) return { type: 'image', src: bg.src };
+  if (bg?.type === 'image' && (/^data:image\/(png|jpe?g|gif|webp);base64,/i.test(bg.src || '') || isMediaRef(bg.src))) return { type: 'image', src: bg.src };
   return null;
 }
 /** CSS for a slide background (theme background when none). */
@@ -44,7 +46,8 @@ export function bgCss(bg, theme) {
   if (!b) return { background: theme.bg };
   if (typeof b === 'string') return { background: b };
   if (b.type === 'gradient') return { background: `linear-gradient(${b.angle}deg, ${b.c1}, ${b.c2})` };
-  return { background: `${theme.bg} url("${b.src}") center / cover no-repeat` };
+  const url = mediaUrl(b.src);
+  return { background: url ? `${theme.bg} url("${url}") center / cover no-repeat` : theme.bg };
 }
 /** OOXML angle (0 = left to right, clockwise, 60000ths of a degree) for a CSS gradient angle (0 = to top). */
 export const ooxmlAngle = (css) => (((css - 90) % 360) + 360) % 360 * 60000;
@@ -61,7 +64,7 @@ export function validHf(hf) {
  * `today` is the date text to use when the date updates automatically.
  */
 export function hfShapes(deck, slide, index, size, today = '') {
-  const hf = validHf(deck.hf);
+  const hf = validHf(slide.hf || deck.hf); // a slide's own settings (Header & Footer → Apply) win
   if (hf.skipTitle && slide.layout === 'title') return [];
   const y = size.h - 52; const h = 34;
   const base = (id, x, w, align, html) => ({ id, kind: 'text', x, y, w, h, rot: 0, html, text: { size: 12, align, valign: 'middle', muted: true }, hf: true });

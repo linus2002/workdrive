@@ -1,5 +1,7 @@
 // Helpers for tasks, approvals and the activity feed.
+// Labels in the constants below (PRIORITY, APPROVAL_STATUS, ACTIVITY_CATEGORIES) stay English: translate with t() where shown.
 import { isTrashedDeep, accessOf } from '../store/selectors';
+import { t as tr, currentLocale } from '../i18n';
 
 const DAY = 86400000;
 const startOfDay = (t = Date.now()) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
@@ -8,11 +10,11 @@ const startOfDay = (t = Date.now()) => { const d = new Date(t); d.setHours(0, 0,
 export function dueInfo(due, now = Date.now()) {
   if (!due) return null;
   const days = Math.round((startOfDay(due) - startOfDay(now)) / DAY);
-  if (days < 0) return { tone: 'overdue', label: `Overdue · ${-days} day${days === -1 ? '' : 's'}` };
-  if (days === 0) return { tone: 'today', label: 'Due today' };
-  if (days === 1) return { tone: 'soon', label: 'Due tomorrow' };
+  if (days < 0) return { tone: 'overdue', label: tr('{n, plural, one {Overdue · # day} other {Overdue · # days}}', { n: -days }) };
+  if (days === 0) return { tone: 'today', label: tr('Due today') };
+  if (days === 1) return { tone: 'soon', label: tr('Due tomorrow') };
   const d = new Date(due);
-  return { tone: days <= 3 ? 'soon' : 'later', label: `Due ${d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}` };
+  return { tone: days <= 3 ? 'soon' : 'later', label: tr('Due {date}', { date: d.toLocaleDateString(currentLocale(), { weekday: 'short', month: 'short', day: 'numeric' }) }) };
 }
 
 /** Bucket for the task list: overdue | today | upcoming | nodate | done */
@@ -108,7 +110,7 @@ const PHRASES = {
 };
 export function activityPhrase(action) {
   const a = action.toLowerCase();
-  return PHRASES[a] || a.replace(/^(file|folder) /, '');
+  return PHRASES[a] ? tr(PHRASES[a]) : a.replace(/^(file|folder) /, '');
 }
 
 /** Events by other people since the Activity page was last opened. */

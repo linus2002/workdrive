@@ -1,6 +1,7 @@
 // "Restore a folder to a date": rebuild what each item looked like at time T from the change journal,
 // then plan the operations that bring a folder (or a whole team space) back to that state.
 import { descendantIds, lockedByOther } from '../store/selectors';
+import { t } from '../i18n';
 
 const snap = (it) => ({ name: it.name, parentId: it.parentId, space: it.space, trashed: !!it.trashed, version: it.version || 1, type: it.type, ext: it.ext, size: it.size });
 
@@ -64,17 +65,17 @@ export function planRestore(state, scope, T) {
     if (!cur) continue;
     if (!then) {
       // Added after T: take it out of the way (to Trash), never delete.
-      if (!cur.trashed) ops.push({ itemId: id, name: cur.name, kinds: ['trash'], patch: { trashed: true, trashedAt: Date.now() }, detail: 'Added after this point' });
+      if (!cur.trashed) ops.push({ itemId: id, name: cur.name, kinds: ['trash'], patch: { trashed: true, trashedAt: Date.now() }, detail: t('Added after this point') });
       continue;
     }
     const kinds = []; const patch = {}; const notes = [];
-    if (then.name !== cur.name) { kinds.push('rename'); patch.name = then.name; notes.push(`“${cur.name}” → “${then.name}”`); }
+    if (then.name !== cur.name) { kinds.push('rename'); patch.name = then.name; notes.push(t('“{from}” → “{to}”', { from: cur.name, to: then.name })); }
     if ((then.parentId || null) !== (cur.parentId || null) || then.space !== cur.space) {
       const parent = then.parentId ? state.items[then.parentId] : null;
       const parentOk = !then.parentId || (parent && (!parent.trashed || at.get(then.parentId)?.trashed === false));
       kinds.push('move');
       Object.assign(patch, parentOk ? { parentId: then.parentId || null, space: then.space } : { parentId: scope.folderId || null, space: then.space });
-      notes.push(parentOk ? `back to ${then.parentId ? `“${parent.name}”` : 'the top level'}` : 'original folder is gone: to the top of this folder');
+      notes.push(parentOk ? (then.parentId ? t('back to “{name}”', { name: parent.name }) : t('back to the top level')) : t('original folder is gone: to the top of this folder'));
     }
     if (then.trashed !== !!cur.trashed) {
       if (cur.trashed) { kinds.push('untrash'); Object.assign(patch, { trashed: false, trashedAt: null, trashedBy: null }); }
@@ -83,12 +84,12 @@ export function planRestore(state, scope, T) {
     let versionId = null;
     if (cur.type === 'file' && (cur.version || 1) !== then.version) {
       const v = (cur.versions || []).find((x) => x.no === then.version);
-      if (v) { kinds.push('revert'); versionId = v.id; notes.push(`content back to version ${then.version}`); }
-      else skipped.push({ itemId: id, name: cur.name, reason: `Version ${then.version} is no longer kept, so its content can't be reverted` });
+      if (v) { kinds.push('revert'); versionId = v.id; notes.push(t('content back to version {n}', { n: then.version })); }
+      else skipped.push({ itemId: id, name: cur.name, reason: t("Version {n} is no longer kept, so its content can't be reverted", { n: then.version }) });
     }
     if (!kinds.length) continue; // unchanged since then
     // Someone else has it checked out: leave it alone (only reported when it actually needed restoring).
-    if (lockedByOther(state, cur)) { skipped.push({ itemId: id, name: cur.name, reason: 'Locked by another user' }); continue; }
+    if (lockedByOther(state, cur)) { skipped.push({ itemId: id, name: cur.name, reason: t('Locked by another user') }); continue; }
     ops.push({ itemId: id, name: cur.name, kinds, patch, versionId, detail: notes.join(' · ') });
   }
   // Items left where they are (locked, or not needed) can make the planned moves form a loop (A inside B inside A),
@@ -102,7 +103,7 @@ export function planRestore(state, scope, T) {
       if (p === op.itemId) {
         op.patch.parentId = scope.folderId || null;
         newParent.set(op.itemId, op.patch.parentId);
-        op.detail = [op.detail, 'its old place would put it inside itself: to the top of this folder'].filter(Boolean).join(' · ');
+        op.detail = [op.detail, t('its old place would put it inside itself: to the top of this folder')].filter(Boolean).join(' · ');
         break;
       }
       p = parentAfter(p);
@@ -120,17 +121,17 @@ export function describeEntry(state, entry) {
   const next = journal.find((e) => e.itemId === entry.itemId && e.at > entry.at && e.id !== entry.id);
   const after = next ? next.before : state.items[entry.itemId] ? snap(state.items[entry.itemId]) : null;
   const b = entry.before;
-  const name = (after || b)?.name || 'an item';
-  if (entry.kind === 'create') return { text: `added “${name}”`, name };
-  if (entry.kind === 'delete') return { text: `permanently deleted “${b.name}”`, name: b.name };
-  if (!after) return { text: `changed “${b.name}”`, name: b.name };
+  const name = (after || b)?.name || t('an item');
+  if (entry.kind === 'create') return { text: t('added “{name}”', { name }), name };
+  if (entry.kind === 'delete') return { text: t('permanently deleted “{name}”', { name: b.name }), name: b.name };
+  if (!after) return { text: t('changed “{name}”', { name: b.name }), name: b.name };
   const parts = [];
-  if (b.name !== after.name) parts.push(`renamed “${b.name}” to “${after.name}”`);
-  if (!b.trashed && after.trashed) parts.push(`moved “${after.name}” to Trash`);
-  if (b.trashed && !after.trashed) parts.push(`restored “${after.name}” from Trash`);
-  if ((b.parentId || null) !== (after.parentId || null) || b.space !== after.space) parts.push(`moved “${after.name}”`);
-  if (b.version !== after.version) parts.push(`${after.version > b.version ? 'edited' : 'changed the version of'} “${after.name}”`);
-  return { text: parts.join(', ') || `changed “${after.name}”`, name: after.name };
+  if (b.name !== after.name) parts.push(t('renamed “{from}” to “{to}”', { from: b.name, to: after.name }));
+  if (!b.trashed && after.trashed) parts.push(t('moved “{name}” to Trash', { name: after.name }));
+  if (b.trashed && !after.trashed) parts.push(t('restored “{name}” from Trash', { name: after.name }));
+  if ((b.parentId || null) !== (after.parentId || null) || b.space !== after.space) parts.push(t('moved “{name}”', { name: after.name }));
+  if (b.version !== after.version) parts.push(after.version > b.version ? t('edited “{name}”', { name: after.name }) : t('changed the version of “{name}”', { name: after.name }));
+  return { text: parts.join(', ') || t('changed “{name}”', { name: after.name }), name: after.name };
 }
 
 /** Journal entries inside a scope, newest first. */

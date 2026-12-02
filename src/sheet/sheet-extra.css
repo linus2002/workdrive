@@ -1,0 +1,42 @@
+/* Spreadsheet editor additions: always-visible grid scrollbars, and scroll hints (faded edges, arrow buttons)
+   where the ribbon, its tabs or the sheet tabs are wider than the screen. */
+
+/* The grid's scrollbars stay visible (thin overlay scrollbars were easy to miss). */
+.sx-editor-root .sx-scroll { scrollbar-width: auto; scrollbar-color: color-mix(in srgb, var(--text-2, #666) 70%, var(--bg, #fff)) var(--wd-tabs, #f1f1f1); }
+
+/* Sheet tabs: the list scrolls by itself so the arrows and + stay put. */
+.sx-editor-root .sx-tabs { overflow: hidden; }
+.sx-editor-root .sx-tablist { flex: 1 1 auto; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.sx-editor-root .sx-tablist::-webkit-scrollbar { display: none; }
+.sx-tabs-scroll { display: none; flex: none; width: 24px; align-items: center; justify-content: center; color: var(--text-2); }
+.sx-tabs-scroll:hover:not(:disabled) { background: var(--wd-hover); color: var(--text); }
+.sx-tabs-scroll:disabled { opacity: 0.35; }
+.sx-tablist[data-more-l] ~ .sx-tabs-scroll, .sx-tablist[data-more-r] ~ .sx-tabs-scroll { display: flex; }
+
+/* Faded edges on whichever side has more to scroll to. */
+.sx-editor-root [data-more-l]:not([data-more-r]) { -webkit-mask-image: linear-gradient(to right, transparent 0, #000 32px); mask-image: linear-gradient(to right, transparent 0, #000 32px); }
+.sx-editor-root [data-more-r]:not([data-more-l]) { -webkit-mask-image: linear-gradient(to left, transparent 0, #000 32px); mask-image: linear-gradient(to left, transparent 0, #000 32px); }
+.sx-editor-root [data-more-l][data-more-r] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 32px, #000 calc(100% - 32px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 32px, #000 calc(100% - 32px), transparent 100%);
+}
+/* Ribbon: "more" arrows pinned to the edges that have more to scroll to (see .sx-ribbon-edge below). */
+/* Alt key tips: letters over the ribbon tabs while Alt is held. */
+.sx-keytip { position: absolute; left: 50%; bottom: -6px; transform: translateX(-50%); z-index: 30; min-width: 16px; padding: 0 4px; border-radius: 3px;
+  background: #3b3b3b; color: #fff; font: 600 11px/16px var(--font, sans-serif); text-align: center; pointer-events: none; }
+.sx-editor-root .wd-tablist .wd-tab { position: relative; }
+.sx-ribbon-edge { position: sticky; flex: none; width: 0; align-self: stretch; z-index: 7; }
+.sx-ribbon-edge.l { left: 0; }
+.sx-ribbon-edge.r { right: 0; margin-left: auto; }
+.sx-ribbon-edge .sx-ribbon-more { position: absolute; top: 50%; transform: translateY(-50%); width: 22px; height: 40px; display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 4px; background: var(--wd-ribbon, var(--bg)); color: var(--text-2); box-shadow: var(--shadow-sm); }
+.sx-ribbon-edge.l .sx-ribbon-more { left: 0; }
+.sx-ribbon-edge.r .sx-ribbon-more { right: 0; }
+.sx-ribbon-edge .sx-ribbon-more:hover { color: var(--text); }
+.sx-editor-root .sx-file { position: relative; }
+
+/* Phone previews put the previous / next file buttons in the bottom corners (40px, 16px in): keep the sheet tabs and
+   the zoom controls clear of them. */
+@media (max-width: 720px) {
+  .preview-stage:not(.editing-doc) .sx-bottom { padding: 0 60px; }
+}

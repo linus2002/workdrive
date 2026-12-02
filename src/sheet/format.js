@@ -1,5 +1,5 @@
 // Cell number formats (display), typed-input recognition, and the Excel format codes they map to.
-import { formatGeneral, isErr, serialToDate, parseDateText } from './formula';
+import { formatGeneral, isErr, serialToDate, parseDateText, dateToSerial, parsed } from './formula';
 
 export const NUMBER_FORMATS = [
   { key: 'general', label: 'General', sample: 'No specific format' },
@@ -9,12 +9,13 @@ export const NUMBER_FORMATS = [
   { key: 'shortDate', label: 'Short Date', sample: '11/28/2026' },
   { key: 'longDate', label: 'Long Date', sample: 'Saturday, November 28, 2026' },
   { key: 'time', label: 'Time', sample: '2:30:00 PM' },
+  { key: 'dateTime', label: 'Date & Time', sample: '11/28/2026 14:30' },
   { key: 'percent', label: 'Percentage', sample: '12.34%', dp: 2 },
   { key: 'fraction', label: 'Fraction', sample: '1 1/4' },
   { key: 'scientific', label: 'Scientific', sample: '1.23E+03', dp: 2 },
   { key: 'text', label: 'Text', sample: 'As typed' },
 ];
-export const DATE_FORMATS = new Set(['shortDate', 'longDate', 'time']);
+export const DATE_FORMATS = new Set(['shortDate', 'longDate', 'time', 'dateTime']);
 const MN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -55,9 +56,52 @@ export function display(v, f = {}) {
     case 'shortDate': { const d = serialToDate(v); return { text: `${d.m}/${d.d}/${d.y}`, align: 'right' }; }
     case 'longDate': { const d = serialToDate(v); return { text: `${DN[d.dow]}, ${MN[d.m - 1]} ${d.d}, ${d.y}`, align: 'right' }; }
     case 'time': { const d = serialToDate(v); const h = d.hh % 12 || 12; return { text: `${h}:${String(d.mm).padStart(2, '0')}:${String(d.ss).padStart(2, '0')} ${d.hh < 12 ? 'AM' : 'PM'}`, align: 'right' }; }
+    case 'dateTime': { const d = serialToDate(v); return { text: `${d.m}/${d.d}/${d.y} ${d.hh}:${String(d.mm).padStart(2, '0')}`, align: 'right' }; }
     case 'text': return { text: formatGeneral(v), align: 'left' };
     default: return { text: f.dp != null ? grouped(v, f.dp, false) : formatGeneral(v), align: 'right' };
   }
+}
+
+/**
+ * A General-format number as Excel shows it in a column that's too narrow: fewer decimals, then scientific
+ * notation. `fits(text)` says whether a text fits; null when nothing does (the cell then shows ####).
+ */
+export function fitGeneral(n, fits) {
+  const g = formatGeneral(n);
+  if (fits(g)) return g;
+  if (!Number.isFinite(n)) return null;
+  const a = Math.abs(n);
+  if (a < 1e11) {
+    for (let d = 10; d >= 0; d--) {
+      const x = Number(n.toFixed(d));
+      if (x === 0 && n !== 0) break; // would lose every digit: scientific keeps more
+      const t = String(x);
+      if (/e/i.test(t)) continue;
+      if (fits(t)) return t;
+    }
+  }
+  for (let d = 5; d >= 0; d--) {
+    const t = n.toExponential(d).replace(/\.?0+e/, 'e').replace(/e([+-])(\d)$/, 'e$10$2').replace('e', 'E');
+    if (fits(t)) return t;
+  }
+  return null;
+}
+
+// Functions whose result is a date (or date and time): a formula built on them gets a date format in a General cell.
+const DATE_FNS = { TODAY: 'shortDate', DATE: 'shortDate', EDATE: 'shortDate', EOMONTH: 'shortDate', WORKDAY: 'shortDate', DATEVALUE: 'shortDate', NOW: 'dateTime', TIME: 'time' };
+/** The format Excel gives a General cell when this formula is entered: { nf } for date results, else null. */
+export function autoDateFormat(raw) {
+  if (typeof raw !== 'string' || raw[0] !== '=') return null;
+  const kind = (n) => {
+    if (!n) return null;
+    if (n.t === 'fn') return DATE_FNS[n.name] || null;
+    if (n.t === 'un' && n.op === '+') return kind(n.a);
+    if (n.t === 'bin' && n.op === '+') { const a = kind(n.a); const b = kind(n.b); return a && b ? null : a || b; }
+    if (n.t === 'bin' && n.op === '-') return kind(n.b) ? null : kind(n.a);
+    return null;
+  };
+  const k = kind(parsed(raw.slice(1)));
+  return k ? { nf: k } : null;
 }
 
 /**
@@ -79,6 +123,23 @@ export function parseInput(text, cur = {}) {
     const digits = m.length === 4 ? m[2] : m[1];
     const frac = m.length === 4 ? m[3] : m[2];
     return { raw: String((neg ? -1 : 1) * Number(`${digits.replace(/,/g, '')}${frac || ''}`)), fmt: ['currency', 'accounting'].includes(cur.nf) ? null : { nf: 'currency', dp: frac ? 2 : 0 } };
+  }
+  // (500) is -500, as accountants write it.
+  m = /^\((\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\)$/.exec(t);
+  if (m) return { raw: String(-Number(`${m[1].replace(/,/g, '')}${m[2] || ''}`)), ...(m[1].includes(',') && (!cur.nf || cur.nf === 'general') ? { fmt: { nf: 'number', sep: true, dp: m[2] ? m[2].length - 1 : 0 } } : {}) };
+  // A fraction typed with its whole part: 0 1/2, 2 3/4.
+  m = /^([-+]?)(\d+) (\d+)\/(\d+)$/.exec(t);
+  if (m && Number(m[4]) > 0) {
+    const n = (Number(m[2]) + Number(m[3]) / Number(m[4])) * (m[1] === '-' ? -1 : 1);
+    return { raw: String(n), fmt: cur.nf === 'fraction' ? null : { nf: 'fraction' } };
+  }
+  // A month and day without a year (1/2): that date this year, like Excel.
+  m = /^(\d{1,2})\/(\d{1,2})$/.exec(t);
+  if (m && cur.nf === 'fraction' && Number(m[2]) > 0) return { raw: String(Number(m[1]) / Number(m[2])) }; // a Fraction cell takes 1/2 as ½
+  if (m) {
+    const mo = Number(m[1]); const d = Number(m[2]); const y = new Date().getFullYear();
+    if (mo >= 1 && mo <= 12 && d >= 1 && new Date(Date.UTC(y, mo - 1, d)).getUTCMonth() === mo - 1) return { raw: String(dateToSerial(y, mo, d)), fmt: DATE_FORMATS.has(cur.nf) ? null : { nf: 'shortDate' } };
+    return { raw: s };
   }
   m = /^([-+]?)(\d{1,3}(?:,\d{3})+)(\.\d+)?$/.exec(t);
   if (m) return { raw: String(Number(`${m[1]}${m[2].replace(/,/g, '')}${m[3] || ''}`)), fmt: cur.nf && cur.nf !== 'general' ? null : { nf: 'number', sep: true, dp: m[3] ? m[3].length - 1 : 0 } };
@@ -104,6 +165,7 @@ export function editText(raw, f = {}) {
   if (f.nf === 'percent') return `${Number((n * 100).toPrecision(12))}%`;
   if (f.nf === 'shortDate' || f.nf === 'longDate') { const d = serialToDate(n); return `${d.m}/${d.d}/${d.y}${n % 1 ? ` ${display(n, { nf: 'time' }).text}` : ''}`; }
   if (f.nf === 'time') return display(n, { nf: 'time' }).text;
+  if (f.nf === 'dateTime') { const d = serialToDate(n); return `${d.m}/${d.d}/${d.y} ${display(n, { nf: 'time' }).text}`; }
   return s;
 }
 
@@ -125,6 +187,7 @@ export function toExcelFormat(f = {}) {
     case 'shortDate': return { id: 14 };
     case 'longDate': return { code: 'dddd, mmmm d, yyyy' };
     case 'time': return { id: 19 };
+    case 'dateTime': return { id: 22 };
     case 'text': return { id: 49 };
     default: return f.dp != null ? { code: `0${zeros(f.dp)}` } : { id: 0 };
   }
@@ -137,6 +200,7 @@ export function fromExcelFormat(id, code) {
   if (!c || /^general$/i.test(c)) return null;
   if (c === '@') return { nf: 'text' };
   const dec = (/0\.(0+)/.exec(c)?.[1] || '').length;
+  if (/[dy]/i.test(c) && /h/i.test(c)) return { nf: 'dateTime' };
   if (/[dy]/i.test(c) || (/m/i.test(c) && !/[0#]/.test(c) && !/h/i.test(c))) return { nf: /dddd|mmmm/i.test(c) ? 'longDate' : 'shortDate' };
   if (/[hs]/i.test(c) && !/[0#]/.test(c.replace(/\.0+/, ''))) return { nf: 'time' };
   if (c.includes('%')) return { nf: 'percent', dp: dec };

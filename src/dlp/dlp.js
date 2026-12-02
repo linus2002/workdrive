@@ -2,6 +2,7 @@
 // Detection is pattern-based with validation (Luhn, IBAN checksum, format rules) to keep false positives down.
 import { getEntry, indexedCurrent } from '../search/searchIndex';
 import { descendantIds, effectiveShares, ancestors } from '../store/selectors';
+import { t } from '../i18n';
 
 const digits = (s) => s.replace(/\D/g, '');
 
@@ -58,6 +59,24 @@ export const DETECTORS = [
   { id: 'phones', name: 'Phone number lists', one: 'phone number', many: 'phone numbers', severity: 'low', min: 5, re: /(?:\+63[ -]?|\b0)9\d{2}[ -]?\d{3}[ -]?\d{4}\b|\+\d{1,3}[ -]?\(?\d{2,4}\)?[ -]?\d{3,4}[ -]?\d{3,4}\b/g },
 ];
 export const detectorById = Object.fromEntries(DETECTORS.map((d) => [d.id, d]));
+
+// "2 payment card numbers": one whole plural message per detector, so each language can phrase the count.
+const COUNT_KEYS = {
+  card: '{n, plural, one {# payment card number} other {# payment card numbers}}',
+  iban: '{n, plural, one {# IBAN} other {# IBANs}}',
+  bank: '{n, plural, one {# bank account number} other {# bank account numbers}}',
+  ph_tin: '{n, plural, one {# TIN} other {# TINs}}',
+  ph_sss: '{n, plural, one {# SSS number} other {# SSS numbers}}',
+  us_ssn: '{n, plural, one {# US SSN} other {# US SSNs}}',
+  secret: '{n, plural, one {# password or API key} other {# passwords or API keys}}',
+  emails: '{n, plural, one {# email address} other {# email addresses}}',
+  phones: '{n, plural, one {# phone number} other {# phone numbers}}',
+};
+/** Translated "<count> <what>" for one detector's findings. */
+export const findingLabel = (id, n) => (COUNT_KEYS[id] ? t(COUNT_KEYS[id], { n }) : `${n} ${n === 1 ? detectorById[id]?.one : detectorById[id]?.many}`);
+/** Translated detector / severity names (the constants above stay English: they're also written to the audit log). */
+export const detectorName = (id) => (detectorById[id] ? t(detectorById[id].name) : id);
+export const severityLabel = (sev) => t(SEVERITY[sev].label);
 
 /** Scan text. Returns [{ id, name, severity, count, samples: [masked] }], highest severity first. */
 export function scanText(text, enabled = null) {
@@ -171,8 +190,8 @@ export function checkShare(state, item, kind) {
 
 /** One-line summary like "2 payment card numbers, 1 IBAN". */
 export function summarize(findings, max = 3) {
-  const parts = findings.slice(0, max).map((f) => { const d = detectorById[f.id]; return `${f.count} ${f.count === 1 ? d.one : d.many}`; });
-  return parts.join(', ') + (findings.length > max ? ` +${findings.length - max} more` : '');
+  const parts = findings.slice(0, max).map((f) => findingLabel(f.id, f.count));
+  return parts.join(', ') + (findings.length > max ? ` ${t('+{n} more', { n: findings.length - max })}` : '');
 }
 
 export const DEFAULT_DLP = {

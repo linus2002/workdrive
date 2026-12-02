@@ -6,8 +6,7 @@ import { useUI } from '../store/UIContext';
 import { formatSize } from '../utils/format';
 import { Modal, Avatar } from '../components/common';
 import { offboardSummary, transferCandidates, DEFAULT_OFFBOARD } from './offboard';
-
-const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+import { useT } from '../i18n';
 
 /**
  * Offboard a departing user: review everything they own or are responsible for, pick who takes it over,
@@ -15,6 +14,7 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
  */
 export default function OffboardDialog({ userId, account = 'deactivate', onClose }) {
   const { state, api } = useDrive();
+  const t = useT();
   const ui = useUI();
   const navigate = useNavigate();
   const user = state.users.find((u) => u.id === userId);
@@ -30,41 +30,43 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
   if (result) {
     const r = result;
     const lines = [
-      (r.files || r.folders) && `${[r.files && plural(r.files, 'file'), r.folders && plural(r.folders, 'folder')].filter(Boolean).join(' and ')} now owned by ${r.toName}`,
-      r.movedToMe > 0 && `${plural(r.movedToMe, 'item')} from their own space moved to My Folders → “${r.folderName}”`,
-      r.tasks > 0 && `${plural(r.tasks, 'open task')} reassigned`,
-      r.approvals > 0 && `${r.toName} replaces them on ${plural(r.approvals, 'pending approval')}`,
-      r.requested > 0 && `${plural(r.requested, 'approval request')} handed over`,
-      r.fileRequests > 0 && `${plural(r.fileRequests, 'file request')} transferred`,
-      r.locks > 0 && `${plural(r.locks, 'lock')} released`,
-      r.shares > 0 && `Removed from ${plural(r.shares, 'shared item')}`,
-      r.teams > 0 && `Removed from ${plural(r.teams, 'team folder')}`,
-      r.promoted.length > 0 && `${r.toName} is now Admin of ${r.promoted.join(', ')}`,
-      r.sessions > 0 && `${plural(r.sessions, 'session')} signed out`,
-      r.account === 'delete' ? 'Account deleted' : r.account === 'deactivate' ? 'Account deactivated (history kept; can be reactivated)' : 'Account left active',
+      r.files && r.folders ? t('{files, plural, one {# file} other {# files}} and {folders, plural, one {# folder} other {# folders}} now owned by {name}', { files: r.files, folders: r.folders, name: r.toName })
+        : r.files ? t('{n, plural, one {# file} other {# files}} now owned by {name}', { n: r.files, name: r.toName })
+          : r.folders ? t('{n, plural, one {# folder} other {# folders}} now owned by {name}', { n: r.folders, name: r.toName }) : null,
+      r.movedToMe > 0 && t('{n, plural, one {# item} other {# items}} from their own space moved to My Folders → “{folder}”', { n: r.movedToMe, folder: r.folderName }),
+      r.tasks > 0 && t('{n, plural, one {# open task} other {# open tasks}} reassigned', { n: r.tasks }),
+      r.approvals > 0 && t('{name} replaces them on {n, plural, one {# pending approval} other {# pending approvals}}', { name: r.toName, n: r.approvals }),
+      r.requested > 0 && t('{n, plural, one {# approval request} other {# approval requests}} handed over', { n: r.requested }),
+      r.fileRequests > 0 && t('{n, plural, one {# file request} other {# file requests}} transferred', { n: r.fileRequests }),
+      r.locks > 0 && t('{n, plural, one {# lock} other {# locks}} released', { n: r.locks }),
+      r.shares > 0 && t('Removed from {n, plural, one {# shared item} other {# shared items}}', { n: r.shares }),
+      r.teams > 0 && t('Removed from {n, plural, one {# team folder} other {# team folders}}', { n: r.teams }),
+      r.promoted.length > 0 && t('{name} is now Admin of {teams}', { name: r.toName, teams: r.promoted.join(', ') }),
+      r.sessions > 0 && t('{n, plural, one {# session} other {# sessions}} signed out', { n: r.sessions }),
+      r.account === 'delete' ? t('Account deleted') : r.account === 'deactivate' ? t('Account deactivated (history kept; can be reactivated)') : t('Account left active'),
     ].filter(Boolean);
     return (
-      <Modal title={`${r.name} has been offboarded`} icon={<CheckCircle2 size={18} />} onClose={onClose} width={520}
+      <Modal title={t('{name} has been offboarded', { name: r.name })} icon={<CheckCircle2 size={18} />} onClose={onClose} width={520}
         footer={<>
-          {r.folderId && <button className="btn" onClick={() => { onClose(); navigate(`/folders/${r.folderId}`); }}><FolderOpen size={15} /> Open transferred files</button>}
-          <button className="btn btn-primary" onClick={onClose}>Done</button>
+          {r.folderId && <button className="btn" onClick={() => { onClose(); navigate(`/folders/${r.folderId}`); }}><FolderOpen size={15} /> {t('Open transferred files')}</button>}
+          <button className="btn btn-primary" onClick={onClose}>{t('Done')}</button>
         </>}>
         <ul className="offb-result">{lines.map((l) => <li key={l}><CheckCircle2 size={14} /> {l}</li>)}</ul>
-        <p className="muted small">Recorded in the audit log as “User offboarded”.</p>
+        <p className="muted small">{t('Recorded in the audit log as “User offboarded”.')}</p>
       </Modal>
     );
   }
 
   const personalCount = sum.personal.length;
   const rows = [
-    { k: 'transferFiles', n: sum.owned.length, label: 'Transfer ownership of their files and folders', detail: sum.owned.length ? `${plural(sum.ownedFiles.length, 'file')} (${formatSize(sum.ownedSize)}) in ${plural(sum.ownedTop.length, 'place')}. Sharing on them stays as it is.${to === state.meId && personalCount ? ` Items in their own space go to My Folders → “Transferred from ${user.name}”.` : ''}` : 'They don’t own any files.' },
-    { k: 'reassignTasks', n: sum.tasks.length, label: 'Reassign their open tasks', detail: sum.tasks.map((t) => t.title).join(' · ') },
-    { k: 'replaceApprover', n: sum.approving.length, label: 'Replace them as an approver', detail: `${plural(sum.approving.length, 'pending approval')} waiting on them` },
-    { k: 'handoverApprovals', n: sum.requested.length, label: 'Hand over approvals they requested', detail: `${plural(sum.requested.length, 'pending request')}` },
-    { k: 'transferRequests', n: sum.fileRequests.length, label: 'Transfer their file requests', detail: sum.fileRequests.map((f) => f.title || f.name || 'File request').join(' · ') },
-    { k: 'releaseLocks', n: sum.locks.length, label: 'Release files they have checked out', detail: sum.locks.map((i) => i.name).join(' · ') },
-    { k: 'removeShares', n: sum.sharedWithThem.length, label: 'Remove their access to files shared with them', detail: `${plural(sum.sharedWithThem.length, 'item')} shared with them` },
-    { k: 'leaveTeams', n: sum.teams.length, label: 'Remove them from team folders', detail: sum.teams.map((t) => `${t.team.name} (${t.role}${t.soleAdmin ? `, only Admin: ${toUser?.name || 'the new owner'} becomes Admin` : ''})`).join(' · ') },
+    { k: 'transferFiles', n: sum.owned.length, label: t('Transfer ownership of their files and folders'), detail: sum.owned.length ? t('{files, plural, one {# file} other {# files}} ({size}) in {places, plural, one {# place} other {# places}}. Sharing on them stays as it is.', { files: sum.ownedFiles.length, size: formatSize(sum.ownedSize), places: sum.ownedTop.length }) + (to === state.meId && personalCount ? ' ' + t('Items in their own space go to My Folders → “{folder}”.', { folder: `Transferred from ${user.name}` }) : '') : t('They don’t own any files.') },
+    { k: 'reassignTasks', n: sum.tasks.length, label: t('Reassign their open tasks'), detail: sum.tasks.map((k) => k.title).join(' · ') },
+    { k: 'replaceApprover', n: sum.approving.length, label: t('Replace them as an approver'), detail: t('{n, plural, one {# pending approval} other {# pending approvals}} waiting on them', { n: sum.approving.length }) },
+    { k: 'handoverApprovals', n: sum.requested.length, label: t('Hand over approvals they requested'), detail: t('{n, plural, one {# pending request} other {# pending requests}}', { n: sum.requested.length }) },
+    { k: 'transferRequests', n: sum.fileRequests.length, label: t('Transfer their file requests'), detail: sum.fileRequests.map((f) => f.title || f.name || t('File request')).join(' · ') },
+    { k: 'releaseLocks', n: sum.locks.length, label: t('Release files they have checked out'), detail: sum.locks.map((i) => i.name).join(' · ') },
+    { k: 'removeShares', n: sum.sharedWithThem.length, label: t('Remove their access to files shared with them'), detail: t('{n, plural, one {# item} other {# items}} shared with them', { n: sum.sharedWithThem.length }) },
+    { k: 'leaveTeams', n: sum.teams.length, label: t('Remove them from team folders'), detail: sum.teams.map((m) => (m.soleAdmin ? t('{team} ({role}, only Admin: {name} becomes Admin)', { team: m.team.name, role: t(m.role), name: toUser?.name || t('the new owner') }) : `${m.team.name} (${t(m.role)})`)).join(' · ') },
   ];
   const needsTo = rows.some((x) => x.n > 0 && opt[x.k] && x.k !== 'releaseLocks' && x.k !== 'removeShares' && x.k !== 'leaveTeams') || sum.teams.some((t) => t.soleAdmin);
   const del = opt.account === 'delete';
@@ -72,28 +74,28 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
 
   const run = () => {
     const r = api.offboardUser(userId, { ...opt, newOwnerId: to });
-    if (!r) { ui.toast('Could not offboard this user', { type: 'error' }); return; }
+    if (!r) { ui.toast(t('Could not offboard this user'), { type: 'error' }); return; }
     setResult({ ...r, name: user.name, toName: toUser?.name, account: opt.account, folderName: `Transferred from ${user.name}` });
   };
 
   return (
-    <Modal title={`Offboard ${user.name}`} subtitle={user.email} icon={<UserMinus size={18} />} onClose={onClose} width={620} className="offb-modal"
+    <Modal title={t('Offboard {name}', { name: user.name })} subtitle={user.email} icon={<UserMinus size={18} />} onClose={onClose} width={620} className="offb-modal"
       footer={<>
-        <button className="btn" onClick={onClose}>Cancel</button>
-        <button className={`btn ${del ? 'btn-danger' : 'btn-primary'}`} disabled={blocked || (needsTo && !to)} onClick={run}>{del ? 'Transfer and delete user' : opt.account === 'deactivate' ? 'Transfer and deactivate' : 'Transfer'}</button>
+        <button className="btn" onClick={onClose}>{t('Cancel')}</button>
+        <button className={`btn ${del ? 'btn-danger' : 'btn-primary'}`} disabled={blocked || (needsTo && !to)} onClick={run}>{del ? t('Transfer and delete user') : opt.account === 'deactivate' ? t('Transfer and deactivate') : t('Transfer')}</button>
       </>}>
       <div className="offb-who">
         <Avatar user={user} size={36} />
-        <div className="min0"><div className="strong">{user.name}</div><div className="muted small">{[user.title, user.dept, user.role].filter(Boolean).join(' · ')}</div></div>
+        <div className="min0"><div className="strong">{user.name}</div><div className="muted small">{[user.title, user.dept, user.role && t(user.role)].filter(Boolean).join(' · ')}</div></div>
         <span className="offb-arrow" aria-hidden>→</span>
-        <label className="field offb-to"><span className="field-label">Transfer to</span>
-          <select className="select" value={to} onChange={(e) => setTo(e.target.value)} aria-label="Transfer to">
-            {people.map((p) => <option key={p.id} value={p.id}>{p.name}{p.id === state.meId ? ' (you)' : ''}{p.status === 'invited' ? ' (invited)' : ''}</option>)}
+        <label className="field offb-to"><span className="field-label">{t('Transfer to')}</span>
+          <select className="select" value={to} onChange={(e) => setTo(e.target.value)} aria-label={t('Transfer to')}>
+            {people.map((p) => <option key={p.id} value={p.id}>{p.name}{p.id === state.meId ? ` ${t('(you)')}` : ''}{p.status === 'invited' ? ` ${t('(invited)')}` : ''}</option>)}
           </select>
         </label>
       </div>
 
-      <div className="offb-list" role="group" aria-label="What to hand over">
+      <div className="offb-list" role="group" aria-label={t('What to hand over')}>
         {rows.map((x) => (
           <label key={x.k} className={`offb-row ${x.n ? '' : 'is-empty'}`}>
             <input type="checkbox" checked={!!opt[x.k] && x.n > 0} disabled={!x.n} onChange={set(x.k)} />
@@ -104,11 +106,11 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
           </label>
         ))}
       </div>
-      {sum.sessions.length > 0 && opt.account !== 'keep' && <div className="offb-note"><Info size={14} /> {plural(sum.sessions.length, 'active session')} will be signed out.</div>}
+      {sum.sessions.length > 0 && opt.account !== 'keep' && <div className="offb-note"><Info size={14} /> {t('{n, plural, one {# active session} other {# active sessions}} will be signed out.', { n: sum.sessions.length })}</div>}
 
-      <div className="field"><span className="field-label">Their account</span>
+      <div className="field"><span className="field-label">{t('Their account')}</span>
         <div className="offb-accounts">
-          {[['deactivate', 'Deactivate', 'They can’t sign in; their name stays on history. Can be reactivated.'], ['delete', 'Delete', 'Removes the account. History keeps the actions but not the person.'], ['keep', 'Keep active', 'Only hand over the work (e.g. moving to another role).']].map(([v, l, d]) => (
+          {[['deactivate', t('Deactivate'), t('They can’t sign in; their name stays on history. Can be reactivated.')], ['delete', t('Delete'), t('Removes the account. History keeps the actions but not the person.')], ['keep', t('Keep active'), t('Only hand over the work (e.g. moving to another role).')]].map(([v, l, d]) => (
             <label key={v} className={`offb-acct ${opt.account === v ? 'is-on' : ''}`}>
               <input type="radio" name="offb-account" value={v} checked={opt.account === v} onChange={() => setOpt((o) => ({ ...o, account: v }))} />
               <span><span className="strong">{l}</span><span className="muted small">{d}</span></span>
@@ -116,7 +118,7 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
           ))}
         </div>
       </div>
-      {blocked && <div className="field-warn"><AlertTriangle size={13} /> Transfer their files first: deleting the account would leave {plural(sum.owned.length, 'item')} without an owner.</div>}
+      {blocked && <div className="field-warn"><AlertTriangle size={13} /> {t('Transfer their files first: deleting the account would leave {n, plural, one {# item} other {# items}} without an owner.', { n: sum.owned.length })}</div>}
     </Modal>
   );
 }

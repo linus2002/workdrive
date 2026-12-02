@@ -11,6 +11,7 @@ import { FIELD_KINDS, SIGNER_COLORS, isEmail } from './signing';
 import { FieldBox } from './SignUI';
 import { sharingPolicyBlock, domainOf } from '../sharing/guests';
 import { checkShare, summarize } from '../dlp/dlp';
+import { useT } from '../i18n';
 
 const STEPS = ['Recipients', 'Place fields', 'Review & send'];
 const blankSigner = () => ({ key: uid('s'), userId: null, name: '', email: '', external: true });
@@ -18,6 +19,7 @@ const blankSigner = () => ({ key: uid('s'), userId: null, name: '', email: '', e
 export default function SignRequestDialog({ itemId, onClose }) {
   const { state, api, blobsVersion } = useDrive();
   const ui = useUI();
+  const t = useT();
   const navigate = useNavigate();
   const item = state.items[itemId];
   const [step, setStep] = useState(0);
@@ -28,7 +30,7 @@ export default function SignRequestDialog({ itemId, onClose }) {
   // Nothing is armed at first, and the field type disarms after each placement, so stray taps don't drop fields.
   const [armed, setArmed] = useState(null);
   const [selected, setSelected] = useState(null);
-  const [title, setTitle] = useState(`Please sign: ${item?.name.replace(/\.pdf$/i, '') || ''}`);
+  const [title, setTitle] = useState(() => t('Please sign: {name}', { name: item?.name.replace(/\.pdf$/i, '') || '' }));
   const [message, setMessage] = useState('');
   const [due, setDue] = useState(toDateInput(Date.now() + 7 * 86400000));
   const [tried, setTried] = useState(false);
@@ -66,9 +68,9 @@ export default function SignRequestDialog({ itemId, onClose }) {
   };
   const emails = signers.map((s) => s.email.trim().toLowerCase());
   const signerError = (s, i) => {
-    if (!s.name.trim()) return 'Enter a name';
-    if (!isEmail(s.email.trim())) return 'Enter a valid email address';
-    if (emails.indexOf(emails[i]) !== i) return 'This person is already a signer';
+    if (!s.name.trim()) return t('Enter a name');
+    if (!isEmail(s.email.trim())) return t('Enter a valid email address');
+    if (emails.indexOf(emails[i]) !== i) return t('This person is already a signer');
     // Signers outside the organization get the document, so the admin's sharing policy applies to them too.
     return sharingPolicyBlock(state, s.email.trim());
   };
@@ -114,13 +116,13 @@ export default function SignRequestDialog({ itemId, onClose }) {
     const found = summarize(verdict.files[0].findings, 2);
     if (verdict.decision === 'block') {
       api.logEvent('Signature request blocked (DLP)', item.name, `External signer · ${found}`, { itemId: item.id });
-      ui.toast(`Can't send to people outside the organization: this file contains sensitive data (${found})`, { type: 'error', duration: 7000 });
+      ui.toast(t("Can't send to people outside the organization: this file contains sensitive data ({findings})", { findings: found }), { type: 'error', duration: 7000 });
       return;
     }
     ui.pushDialog('confirm', {
-      title: 'Send sensitive data outside the organization?',
-      message: `This file contains ${found}. People outside the organization will be able to open it.`,
-      confirmLabel: 'Send anyway', danger: true,
+      title: t('Send sensitive data outside the organization?'),
+      message: t('This file contains {findings}. People outside the organization will be able to open it.', { findings: found }),
+      confirmLabel: t('Send anyway'), danger: true,
       onConfirm: () => {
         api.logEvent('DLP warning overridden', item.name, `Signature request to external signer · ${found}`, { itemId: item.id });
         setTimeout(doSend, 0); // after the confirmation closes, so this dialog is the one that closes
@@ -136,11 +138,11 @@ export default function SignRequestDialog({ itemId, onClose }) {
     onClose();
     const meFirst = signers.findIndex((s) => s.userId === state.meId);
     const myTurn = meFirst >= 0 && (!sequential || meFirst === 0);
-    ui.toast(`Sent to ${signers.length} ${signers.length === 1 ? 'person' : 'people'} for signing`, {
+    ui.toast(t('{n, plural, one {Sent to # person for signing} other {Sent to # people for signing}}', { n: signers.length }), {
       type: 'success',
       action: myTurn
-        ? { label: 'Sign now', onClick: () => { const r = api.get().signRequests.find((x) => x.id === id); const me = r?.signers.find((s) => s.userId === state.meId); if (me) ui.openDialog('signDocument', { requestId: id, signerId: me.id }); } }
-        : { label: 'Track', onClick: () => navigate('/signatures?tab=sent') },
+        ? { label: t('Sign now'), onClick: () => { const r = api.get().signRequests.find((x) => x.id === id); const me = r?.signers.find((s) => s.userId === state.meId); if (me) ui.openDialog('signDocument', { requestId: id, signerId: me.id }); } }
+        : { label: t('Track'), onClick: () => navigate('/signatures?tab=sent') },
     });
   };
 
@@ -158,56 +160,56 @@ export default function SignRequestDialog({ itemId, onClose }) {
   const close = () => {
     if (!dirty) { onClose(); return; }
     ui.openDialog('confirm', {
-      title: 'Discard this signature request?',
-      message: 'The signers, fields and message you entered will be lost.',
-      confirmLabel: 'Discard', cancelLabel: 'Keep editing', danger: true, onConfirm: onClose,
+      title: t('Discard this signature request?'),
+      message: t('The signers, fields and message you entered will be lost.'),
+      confirmLabel: t('Discard'), cancelLabel: t('Keep editing'), danger: true, onConfirm: onClose,
     });
   };
 
   if (!item) return null;
 
-  const missingNames = signers.filter((_, i) => missingSig[i]).map((s) => (s.userId === state.meId ? 'you' : s.name || 'unnamed signer'));
+  const missingNames = signers.filter((_, i) => missingSig[i]).map((s) => (s.userId === state.meId ? t('you') : s.name || t('unnamed signer')));
   const stepError = tried && step === 1 && !pdf.error && !fieldsOk
-    ? `Each signer needs at least one signature field: ${missingNames.join(', ')}`
-    : tried && step === 0 && !recipientsOk ? 'Fix the highlighted signers to continue.' : '';
+    ? t('Each signer needs at least one signature field: {names}', { names: missingNames.join(', ') })
+    : tried && step === 0 && !recipientsOk ? t('Fix the highlighted signers to continue.') : '';
 
   const footer = (
     <>
-      <div className="sign-steps" aria-label="Steps">
-        {STEPS.map((s, i) => <span key={s} className={`sign-step ${i === step ? 'on' : ''} ${i < step ? 'done' : ''}`}>{i < step ? <Check size={12} /> : i + 1} {s}</span>)}
+      <div className="sign-steps" aria-label={t('Steps')}>
+        {STEPS.map((s, i) => <span key={s} className={`sign-step ${i === step ? 'on' : ''} ${i < step ? 'done' : ''}`}>{i < step ? <Check size={12} /> : i + 1} {t(s)}</span>)}
       </div>
       <span className="grow" />
       {stepError && <span className="field-error sign-step-error" role="alert"><AlertTriangle size={13} /> {stepError}</span>}
-      {step > 0 && <button className="btn btn-secondary" onClick={() => { setTried(false); setStep(step - 1); }}>Back</button>}
+      {step > 0 && <button className="btn btn-secondary" onClick={() => { setTried(false); setStep(step - 1); }}>{t('Back')}</button>}
       {step === 1 && pdf.error
-        ? <button className="btn btn-secondary" onClick={onClose}>Close</button>
-        : <button className="btn btn-primary" onClick={next}>{step < 2 ? 'Next' : <><PenTool size={15} /> Send for signing</>}</button>}
+        ? <button className="btn btn-secondary" onClick={onClose}>{t('Close')}</button>
+        : <button className="btn btn-primary" onClick={next}>{step < 2 ? t('Next') : <><PenTool size={15} /> {t('Send for signing')}</>}</button>}
     </>
   );
 
   return (
-    <Modal title="Request signatures" subtitle={item.name} onClose={close} width={step === 1 ? 1180 : 720} className={`sign-compose step-${step}`} icon={<PenTool size={18} />} footer={footer}>
+    <Modal title={t('Request signatures')} subtitle={item.name} onClose={close} width={step === 1 ? 1180 : 720} className={`sign-compose step-${step}`} icon={<PenTool size={18} />} footer={footer}>
       {step === 0 && (
         <div className="sign-recipients">
-          <p className="muted small">Add everyone who needs to sign. People outside your organization sign through a secure link — no account needed.</p>
+          <p className="muted small">{t('Add everyone who needs to sign. People outside your organization sign through a secure link — no account needed.')}</p>
           <ol className="recip-list">
             {signers.map((s, i) => {
               const err = tried ? signerError(s, i) : null;
               return (
                 <li key={s.key} className="recip-row">
                   <span className="recip-color" style={{ background: colorOf(i) }}>{sequential ? i + 1 : ''}</span>
-                  <select className="select" value={s.userId || (s.external ? '__ext' : '')} onChange={(e) => pickPerson(i, e.target.value)} aria-label={`Signer ${i + 1}`}>
-                    <option value="__ext">Someone outside the directory…</option>
-                    <optgroup label="People in your organization">
-                      {people.map((u) => <option key={u.id} value={u.id}>{u.id === state.meId ? `${u.name} (me)` : u.name}</option>)}
+                  <select className="select" value={s.userId || (s.external ? '__ext' : '')} onChange={(e) => pickPerson(i, e.target.value)} aria-label={t('Signer {n}', { n: i + 1 })}>
+                    <option value="__ext">{t('Someone outside the directory…')}</option>
+                    <optgroup label={t('People in your organization')}>
+                      {people.map((u) => <option key={u.id} value={u.id}>{u.id === state.meId ? t('{name} (me)', { name: u.name }) : u.name}</option>)}
                     </optgroup>
                   </select>
-                  <input className="input" value={s.name} onChange={(e) => setSigner(i, { name: e.target.value })} placeholder="Full name" disabled={!s.external} aria-label="Name" />
-                  <input className="input" value={s.email} onChange={(e) => setSigner(i, { email: e.target.value })} placeholder="Email address" type="email" disabled={!s.external} aria-label="Email" />
+                  <input className="input" value={s.name} onChange={(e) => setSigner(i, { name: e.target.value })} placeholder={t('Full name')} disabled={!s.external} aria-label={t('Name')} />
+                  <input className="input" value={s.email} onChange={(e) => setSigner(i, { email: e.target.value })} placeholder={t('Email address')} type="email" disabled={!s.external} aria-label={t('Email')} />
                   <span className="recip-actions">
-                    <button className="icon-btn sm" onClick={() => move(i, -1)} disabled={i === 0} aria-label="Move up"><ArrowUp size={14} /></button>
-                    <button className="icon-btn sm" onClick={() => move(i, 1)} disabled={i === signers.length - 1} aria-label="Move down"><ArrowDown size={14} /></button>
-                    <button className="icon-btn sm" onClick={() => remove(i)} disabled={signers.length === 1} aria-label="Remove signer"><Trash2 size={14} /></button>
+                    <button className="icon-btn sm" onClick={() => move(i, -1)} disabled={i === 0} aria-label={t('Move up')}><ArrowUp size={14} /></button>
+                    <button className="icon-btn sm" onClick={() => move(i, 1)} disabled={i === signers.length - 1} aria-label={t('Move down')}><ArrowDown size={14} /></button>
+                    <button className="icon-btn sm" onClick={() => remove(i)} disabled={signers.length === 1} aria-label={t('Remove signer')}><Trash2 size={14} /></button>
                   </span>
                   {err && <span className="field-error recip-err">{err}</span>}
                 </li>
@@ -215,10 +217,10 @@ export default function SignRequestDialog({ itemId, onClose }) {
             })}
           </ol>
           <div className="btn-row">
-            <button className="btn btn-secondary btn-sm" onClick={() => setSigners((l) => [...l, blankSigner()])} disabled={signers.length >= 6}><Plus size={14} /> Add signer</button>
-            <button className="btn btn-ghost btn-sm" onClick={addMe} disabled={signers.some((s) => s.userId === state.meId)}><UserPlus size={14} /> Add me</button>
+            <button className="btn btn-secondary btn-sm" onClick={() => setSigners((l) => [...l, blankSigner()])} disabled={signers.length >= 6}><Plus size={14} /> {t('Add signer')}</button>
+            <button className="btn btn-ghost btn-sm" onClick={addMe} disabled={signers.some((s) => s.userId === state.meId)}><UserPlus size={14} /> {t('Add me')}</button>
           </div>
-          <label className="check-row"><input type="checkbox" checked={sequential} onChange={(e) => setSequential(e.target.checked)} /> Signers sign in the order listed <span className="muted small">(each person is asked only after the one before them signs)</span></label>
+          <label className="check-row"><input type="checkbox" checked={sequential} onChange={(e) => setSequential(e.target.checked)} /> {t('Signers sign in the order listed')} <span className="muted small">{t('(each person is asked only after the one before them signs)')}</span></label>
         </div>
       )}
 
@@ -226,44 +228,44 @@ export default function SignRequestDialog({ itemId, onClose }) {
         <div className="sign-load-error" role="alert">
           <AlertTriangle size={22} />
           <div>
-            <strong>This PDF couldn't be opened, so signature fields can't be placed on it.</strong>
-            <p className="small">{noBytes ? 'This file’s contents aren’t available in this browser. Open the request from the browser where the file was uploaded, or upload the file again.' : pdf.error}</p>
-            <p className="muted small">Fields are positioned on the document's pages, so the pages have to load first. Go back to change the signers, or close and try again later.</p>
+            <strong>{t("This PDF couldn't be opened, so signature fields can't be placed on it.")}</strong>
+            <p className="small">{noBytes ? t('This file’s contents aren’t available in this browser. Open the request from the browser where the file was uploaded, or upload the file again.') : pdf.error}</p>
+            <p className="muted small">{t("Fields are positioned on the document's pages, so the pages have to load first. Go back to change the signers, or close and try again later.")}</p>
           </div>
         </div>
       )}
       {step === 1 && !pdf.error && (
         <div className="sign-place">
           <aside className="sign-palette">
-            <div className="palette-label">Fields for</div>
-            <div role="radiogroup" aria-label="Signer">
+            <div className="palette-label">{t('Fields for')}</div>
+            <div role="radiogroup" aria-label={t('Signer')}>
               {signers.map((s, i) => (
                 <button key={s.key} role="radio" aria-checked={active === i} className={`palette-signer ${active === i ? 'on' : ''}`} onClick={() => { setActive(i); setSelected(null); }} style={{ '--sf': colorOf(i) }}>
                   <span className="recip-color" style={{ background: colorOf(i) }} />
-                  <span className="min0 grow"><span className="truncate block">{s.userId === state.meId ? 'Me' : s.name}</span><span className="muted small">{fields.filter((f) => f.signerIndex === i).length} fields</span></span>
-                  {tried && missingSig[i] && <span className="pill pill-red">No signature</span>}
+                  <span className="min0 grow"><span className="truncate block">{s.userId === state.meId ? t('Me') : s.name}</span><span className="muted small">{t('{n} fields', { n: fields.filter((f) => f.signerIndex === i).length })}</span></span>
+                  {tried && missingSig[i] && <span className="pill pill-red">{t('No signature')}</span>}
                 </button>
               ))}
             </div>
-            <div className="palette-label">Choose a field, then click the page</div>
-            <div className="palette-fields" role="radiogroup" aria-label="Field type">
+            <div className="palette-label">{t('Choose a field, then click the page')}</div>
+            <div className="palette-fields" role="radiogroup" aria-label={t('Field type')}>
               {Object.entries(FIELD_KINDS).map(([k, v]) => (
                 <button key={k} role="radio" aria-checked={armed === k} className={`palette-field ${armed === k ? 'on' : ''}`} style={{ '--sf': colorOf(active) }} onClick={() => setArmed(armed === k ? null : k)}>
-                  <MousePointerClick size={14} /> {v.label}
+                  <MousePointerClick size={14} /> {t(v.label)}
                 </button>
               ))}
             </div>
-            <button className="btn btn-secondary btn-sm full" onClick={autoPlace} disabled={!pdf.sizes}><Wand2 size={14} /> Add signature block</button>
-            <p className="muted small">Adds signature, name and date for {signers[active]?.userId === state.meId ? 'you' : signers[active]?.name || 'this signer'} at the end of the document. Drag fields to move them; drag the corner to resize.</p>
+            <button className="btn btn-secondary btn-sm full" onClick={autoPlace} disabled={!pdf.sizes}><Wand2 size={14} /> {t('Add signature block')}</button>
+            <p className="muted small">{t('Adds signature, name and date for {name} at the end of the document. Drag fields to move them; drag the corner to resize.', { name: signers[active]?.userId === state.meId ? t('you') : signers[active]?.name || t('this signer') })}</p>
           </aside>
           <div className={`sign-canvas ${armed ? 'armed' : ''}`}>
             <div className={`sign-place-hint ${armed ? 'on' : ''}`} aria-live="polite">
-              <MousePointerClick size={14} /> {armed ? `Click the page to place a ${FIELD_KINDS[armed].label.toLowerCase()} field` : 'Choose a field type, then click the page to place it'}
+              <MousePointerClick size={14} /> {armed ? t('Click the page to place a {field} field', { field: t(FIELD_KINDS[armed].label).toLowerCase() }) : t('Choose a field type, then click the page to place it')}
             </div>
             <PdfPages pdf={pdf} maxWidth={760} onPageClick={place}
               overlay={(page, w, h) => fields.filter((f) => f.page === page).map((f) => (
                 <FieldBox key={f.key} f={f} w={w} h={h} color={colorOf(f.signerIndex)} mode="compose" selected={selected === f.key}
-                  label={`${signers[f.signerIndex]?.userId === state.meId ? 'Me' : signers[f.signerIndex]?.name.split(' ')[0] || 'Signer'} · ${FIELD_KINDS[f.kind].label}`}
+                  label={`${signers[f.signerIndex]?.userId === state.meId ? t('Me') : signers[f.signerIndex]?.name.split(' ')[0] || t('Signer')} · ${t(FIELD_KINDS[f.kind].label)}`}
                   onSelect={() => { setSelected(f.key); setActive(f.signerIndex); }}
                   onChange={(patch) => setFields((l) => l.map((x) => (x.key === f.key ? { ...x, ...patch } : x)))}
                   onDelete={() => { setFields((l) => l.filter((x) => x.key !== f.key)); setSelected(null); }} />
@@ -274,25 +276,25 @@ export default function SignRequestDialog({ itemId, onClose }) {
 
       {step === 2 && (
         <div className="sign-review">
-          <label className="field"><span className="field-label">Subject</span><input className="input" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} /></label>
-          <label className="field"><span className="field-label">Message <span className="muted">(optional)</span></span>
-            <textarea className="input textarea" rows={3} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Add a note for the signers" /></label>
-          <label className="field"><span className="field-label">Sign by <span className="muted">(optional — the request expires after this date)</span></span>
+          <label className="field"><span className="field-label">{t('Subject')}</span><input className="input" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} /></label>
+          <label className="field"><span className="field-label">{t('Message')} <span className="muted">{t('(optional)')}</span></span>
+            <textarea className="input textarea" rows={3} value={message} onChange={(e) => setMessage(e.target.value)} placeholder={t('Add a note for the signers')} /></label>
+          <label className="field"><span className="field-label">{t('Sign by')} <span className="muted">{t('(optional — the request expires after this date)')}</span></span>
             <input className="input" type="date" value={due} min={toDateInput(Date.now())} onChange={(e) => setDue(e.target.value)} style={{ maxWidth: 200 }} aria-invalid={!!pastDateError(due) || undefined} />
-            {pastDateError(due) && <span className="field-error">{pastDateError(due)}</span>}</label>
+            {pastDateError(due) && <span className="field-error">{t(pastDateError(due))}</span>}</label>
           <div className="details-section">
-            <div className="details-section-head"><span>{signers.length} signer{signers.length === 1 ? '' : 's'}{sequential ? ', in this order' : ''}</span></div>
+            <div className="details-section-head"><span>{sequential ? t('{n, plural, one {# signer, in this order} other {# signers, in this order}}', { n: signers.length }) : t('{n, plural, one {# signer} other {# signers}}', { n: signers.length })}</span></div>
             <ol className="signer-list">
               {signers.map((s, i) => (
                 <li key={s.key}>
                   <span className="sg-dot" style={{ background: colorOf(i) }}>{i + 1}</span>
-                  <span className="min0 grow"><span className="truncate block">{s.userId === state.meId ? `${s.name} (me)` : s.name}</span><span className="muted small">{s.email}</span></span>
-                  <span className="muted small">{fields.filter((f) => f.signerIndex === i).map((f) => FIELD_KINDS[f.kind].label).join(', ')}</span>
+                  <span className="min0 grow"><span className="truncate block">{s.userId === state.meId ? t('{name} (me)', { name: s.name }) : s.name}</span><span className="muted small">{s.email}</span></span>
+                  <span className="muted small">{fields.filter((f) => f.signerIndex === i).map((f) => t(FIELD_KINDS[f.kind].label)).join(', ')}</span>
                 </li>
               ))}
             </ol>
           </div>
-          <p className="muted small">Each signer gets a link to sign. You can track who has viewed and signed on the Signatures page; when everyone has signed, a signed copy with a certificate of completion is saved next to the original.</p>
+          <p className="muted small">{t('Each signer gets a link to sign. You can track who has viewed and signed on the Signatures page; when everyone has signed, a signed copy with a certificate of completion is saved next to the original.')}</p>
         </div>
       )}
     </Modal>

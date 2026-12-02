@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useDialogFocus } from '../utils/useDialogFocus';
 import {
   Bold, Italic, Underline, Strikethrough, Baseline, PaintBucket, AArrowUp, AArrowDown, AlignLeft, AlignCenter, AlignRight,
   AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, WrapText, IndentDecrease, IndentIncrease, TableCellsMerge,
@@ -27,14 +28,15 @@ import { InsertFunctionDialog, NameManagerDialog, DefineNameDialog, CreateNamesD
 import { formulaRefs, dependentsOf, errorCells, evaluationSteps } from './audit';
 import { parseDelimited, rowsFromJson, flashFill, validates, ruleAt, listItems, describeRule, advancedMatches, consolidate, goalSeek, linearForecast } from './dataTools';
 import { ImportDialog, SortDialog, AdvancedFilterDialog, TextToColumnsDialog, RemoveDuplicatesDialog, ValidationDialog, ValidationAlert, ConsolidateDialog, GoalSeekDialog, ForecastDialog, SubtotalDialog } from './dataDialogs';
-import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useRibbonFit } from '../editor/ribbon';
+import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useRibbonFit, useF6Regions } from '../editor/ribbon';
 import { Engine, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal } from './formula';
-import { display, parseInput, editText, NUMBER_FORMATS } from './format';
+import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat } from './format';
 import {
   normalizeBook, cloneBook, newSheet, getRaw, setRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis, renameSheet, freshSheetName,
   copyBlock, pasteBlock, fillRange, sortRows, currentRegion, filteredRows, textOf, cfFor, CF_STYLES, SCALES, bookToXlsx, valuesOf, toCsv,
-  printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook,
+  printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt, xlsxExportGaps,
 } from './workbook';
+import './sheet-extra.css';
 import { saveBlob } from '../utils/exporters';
 import { hashSecret, verifySecret } from '../data/storage/secrets';
 import {
@@ -49,6 +51,8 @@ import {
 import { paginate, zoomToFit, captureView, applyViewToSheet, navItems } from './views';
 import { PageLayoutView, ZoomDialog, CustomViewsDialog, NavigationPane } from './viewUI';
 
+// Alt key tips for the ribbon tabs (the letters Excel uses).
+const KEYTIPS = { file: 'F', home: 'H', insert: 'N', draw: 'J', layout: 'P', formulas: 'M', data: 'A', review: 'R', view: 'W' };
 const HEAD_W = 46;
 const HEAD_H = 22;
 const FONTS = ['Aptos Narrow', 'Aptos', 'Arial', 'Calibri', 'Cambria', 'Candara', 'Consolas', 'Courier New', 'Georgia', 'Segoe UI', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'];
@@ -153,9 +157,11 @@ function formulaSnapshot(book) {
 /* ---------------- Small dialog used for widths, heights, names and rule values ---------------- */
 function MiniDialog({ title, fields, onOk, onCancel, okLabel = 'OK', children }) {
   const [vals, setVals] = useState(() => Object.fromEntries(fields.map((f) => [f.name, f.value ?? ''])));
+  const dlgRef = useRef(null);
+  useDialogFocus(dlgRef, onCancel);
   return (
     <div className="sx-dialog-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <form className="sx-dialog" role="dialog" aria-label={title} onSubmit={(e) => { e.preventDefault(); onOk(vals); }} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }}>
+      <form ref={dlgRef} className="sx-dialog" role="dialog" aria-label={title} onSubmit={(e) => { e.preventDefault(); onOk(vals); }} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }}>
         <div className="sx-dialog-title">{title}</div>
         {fields.map((f, i) => (
           <label key={f.name} className="sx-field">{f.label}
@@ -178,7 +184,7 @@ function MiniDialog({ title, fields, onOk, onCancel, okLabel = 'OK', children })
  * Excel-style workbook editor. `book` is read once when it opens; changes are reported through onChange(book).
  * readOnly shows the same grid (selection, copy, find, sheet tabs) without editing.
  */
-export default function SheetEditor({ book: initial, onChange, name = 'Book', onSave, toast = () => {}, readOnly = false, author = 'You' }) {
+export default function SheetEditor({ book: initial, onChange, name = 'Book', onSave, toast = () => {}, readOnly = false, author = 'You', flushRef }) {
   const bookRef = useRef(null);
   if (!bookRef.current) bookRef.current = normalizeBook(cloneBook(initial));
   const book = bookRef.current;
@@ -287,6 +293,64 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   useMenuPlacement(rootRef, menu, setMenu);
   const ribbonRef = useRef(null);
   useRibbonFit(ribbonRef, `${tab}:${readOnly}`);
+  useF6Regions(rootRef, ['.wd-tablist [role="tab"][aria-selected="true"]', '.sx-sink', '.wd-status']);
+  // Scroll hints: faded edges on the ribbon tabs and sheet tabs, arrow buttons on the ribbon, when they overflow.
+  const [ribbonMore, setRibbonMore] = useState({ l: false, r: false });
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return undefined;
+    const els = [root.querySelector('.wd-tablist'), root.querySelector('.sx-tablist'), ribbonRef.current].filter(Boolean);
+    const update = () => {
+      for (const el of els) {
+        const l = el.scrollLeft > 2;
+        const r = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+        if (el === ribbonRef.current) setRibbonMore((cur) => (cur.l === l && cur.r === r ? cur : { l, r }));
+        else { el.toggleAttribute('data-more-l', l); el.toggleAttribute('data-more-r', r); }
+      }
+    };
+    update();
+    for (const el of els) el.addEventListener('scroll', update, { passive: true });
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null;
+    for (const el of els) ro?.observe(el);
+    window.addEventListener('resize', update);
+    return () => { for (const el of els) el.removeEventListener('scroll', update); ro?.disconnect(); window.removeEventListener('resize', update); };
+  }, [tab, readOnly, book.sheets.length, ver]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The active sheet's tab stays in view (on narrow screens the tab strip scrolls).
+  useEffect(() => { rootRef.current?.querySelector('.sx-tablist .sx-tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [si, book.sheets.length]);
+  // Alt key tips: tapping Alt shows a letter on each ribbon tab; pressing it opens that tab (F opens File).
+  const [keyTips, setKeyTips] = useState(false);
+  const tipsRef = useRef(false);
+  tipsRef.current = keyTips;
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || readOnly) return undefined;
+    let altAlone = false;
+    const down = (e) => {
+      if (!root.contains(document.activeElement)) { altAlone = false; return; }
+      if (e.key === 'Alt') { altAlone = !e.ctrlKey && !e.shiftKey && !e.metaKey; return; }
+      altAlone = false;
+      if (!tipsRef.current) return;
+      const letter = e.key.length === 1 ? e.key.toUpperCase() : '';
+      const k = Object.keys(KEYTIPS).find((x) => KEYTIPS[x] === letter);
+      e.preventDefault(); e.stopPropagation();
+      setKeyTips(false);
+      if (!k) return;
+      if (k === 'file') { setMenu('file'); return; }
+      setTab(k);
+      setTimeout(() => ribbonRef.current?.querySelector('button:not([disabled]), select, input')?.focus(), 0);
+    };
+    const up = (e) => {
+      if (e.key !== 'Alt') return;
+      if (altAlone && root.contains(document.activeElement)) { e.preventDefault(); setKeyTips((x) => !x); }
+      altAlone = false;
+    };
+    const off = () => setKeyTips(false);
+    window.addEventListener('keydown', down, true);
+    window.addEventListener('keyup', up, true);
+    window.addEventListener('mousedown', off, true);
+    window.addEventListener('blur', off);
+    return () => { window.removeEventListener('keydown', down, true); window.removeEventListener('keyup', up, true); window.removeEventListener('mousedown', off, true); window.removeEventListener('blur', off); };
+  }, [readOnly]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ----- Geometry ----- */
   // Data → Advanced Filter (in place): data rows that don't meet the criteria (or repeat, with Unique records only).
@@ -475,15 +539,20 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     onChangeRef.current?.(bookRef.current);
     return true;
   };
-  const restore = (entry) => {
+  /** Go back to a recorded state; `at` (the change being undone / redone) decides the sheet and selection shown. */
+  const restore = (entry, at = entry) => {
     bookRef.current = normalizeBook(JSON.parse(entry.json));
-    setSiState(Math.min(entry.si, bookRef.current.sheets.length - 1));
-    setAct(entry.act); setFoc(entry.foc);
+    const nsi = Math.min(at.si, bookRef.current.sheets.length - 1);
+    setSiState(nsi);
+    bookRef.current.active = nsi;
+    setAct(at.act); setFoc(at.foc);
+    setTimeout(() => reveal(at.foc.r, at.foc.c), 0);
     setVer((v) => v + 1);
     onChangeRef.current?.(bookRef.current);
     syncHist();
   };
-  const undo = () => { if (edit) { cancelEdit(); return; } const h = history.current; if (h.i > 0) { h.i -= 1; restore(h.stack[h.i]); } };
+  // Undo / redo show the cells the change affected (the selection when it was made), like Excel.
+  const undo = () => { if (edit) { cancelEdit(); return; } const h = history.current; if (h.i > 0) { const done = h.stack[h.i]; h.i -= 1; restore(h.stack[h.i], done); } };
   const redo = () => { const h = history.current; if (h.i < h.stack.length - 1) { h.i += 1; restore(h.stack[h.i]); } };
 
   const focusGrid = () => setTimeout(() => (sink.current || plRef.current)?.focus({ preventScroll: true }), 0);
@@ -552,18 +621,27 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   }, [editKey]);
   const cancelEdit = () => { setEdit(null); pointRef.current = null; focusGrid(); };
   const writeCell = (sh, r, c, text, { widen = false } = {}) => {
-    const { raw, fmt } = parseInput(tidyFormula(text), effFmt(sh, r, c));
+    const cur = effFmt(sh, r, c);
+    const parsedIn = parseInput(tidyFormula(text), cur);
+    const { raw } = parsedIn;
+    let { fmt } = parsedIn;
+    // A formula that returns a date (TODAY, DATE, EDATE, NOW…) in a General cell gets a date format, as in Excel.
+    if (!fmt && (!cur.nf || cur.nf === 'general') && cur.dp == null) fmt = autoDateFormat(raw);
     setRaw(sh, r, c, raw);
     if (fmt) patchFmt(sh, { r1: r, c1: c, r2: r, c2: c }, fmt);
-    // Like Excel, a column still at its default width grows to fit a formatted number or date typed into it.
-    if (widen && fmt && sh.colW[c] == null && typeof literal(raw) === 'number') {
+    // Like Excel, a column still at its default width grows to fit a formatted number or date typed (or calculated) into it.
+    const num = typeof literal(raw) === 'number' ? Number(raw) : raw[0] === '=' && fmt ? new Engine(bookRef.current).value(live.current.si, r, c) : null;
+    // (sh.autoW marks widths set this way, which can grow again; a width someone set by hand stays.)
+    if (widen && fmt && (sh.colW[c] == null || sh.autoW?.[c]) && typeof num === 'number') {
       const f = effFmt(sh, r, c);
-      const d = display(Number(raw), f);
+      const d = display(num, f);
       const need = Math.ceil(textWidth(d.prefix ? `${d.prefix} ${d.text}` : d.text, f) + 12);
-      if (need > DEFAULT_COL_W) sh.colW[c] = Math.min(400, need);
+      if (need > (sh.colW[c] ?? DEFAULT_COL_W)) { sh.colW[c] = Math.min(400, need); sh.autoW = { ...(sh.autoW || {}), [c]: true }; }
     }
   };
   /** Store the edit; `all` (Ctrl+Enter) puts it in every selected cell, adjusting formulas. */
+  // Save / Cancel / close commit the cell being typed in first (as Excel does).
+  if (flushRef) flushRef.current = () => { if (edit) commitEdit(0, 0); };
   const commitEdit = (dr = 0, dc = 0, { all = false, force = false } = {}) => {
     const e = live.current.edit;
     if (!e) return;
@@ -573,7 +651,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       const rule = ruleAt(sh0, e.r, e.c);
       if (rule && rule.showError !== false && String(e.text).trim()[0] !== '=') {
         const { raw: typed } = parseInput(e.text, effFmt(sh0, e.r, e.c));
-        if (!validates(rule, typed === '' ? '' : literal(typed), bookRef.current, live.current.si)) { setValAlert({ rule, dr, dc }); return; }
+        if (!validates(rule, typed === '' ? '' : literal(typed), bookRef.current, live.current.si)) { setValAlert({ rule, dr, dc }); return false; }
       }
     }
     mutate((sh) => {
@@ -587,7 +665,11 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     pointRef.current = null;
     if (dr || dc) move(dr, dc);
     focusGrid();
+    return true;
   };
+  // Tab, Tab, Enter: Enter goes to the next row in the column where the Tab sequence started, as in Excel.
+  const tabStart = useRef(null);
+  const enterAfterTabs = (r) => { const c0 = tabStart.current; tabStart.current = null; select({ r: r + 1, c: c0 }); };
   const shiftByCell = (raw, dr, dc) => shiftFormula(raw, dr, dc);
 
   // Formula autocomplete: function names matching the word being typed.
@@ -676,8 +758,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       if (need > DEFAULT_COL_W) sh.colW[c] = Math.min(400, Math.ceil(need));
     }
   };
-  const setNumber = (nf, dp) => mutate((sh) => {
-    patchFmt(sh, sel, { nf: nf === 'general' ? undefined : nf, dp: dp ?? undefined, sep: nf === 'number' ? af.sep : undefined });
+  const setNumber = (nf, dp, sep) => mutate((sh) => {
+    patchFmt(sh, sel, { nf: nf === 'general' ? undefined : nf, dp: dp ?? undefined, sep: nf === 'number' ? sep ?? af.sep : undefined });
     widenFor(sh, sel);
   });
   const changeDecimals = (d) => {
@@ -743,7 +825,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (mutate((_, b) => shiftAxis(b, si, axis, at, -count), { force: !!s.protect }) === false) return;
     select({ r: axis === 'row' ? sel.r1 : act.r, c: axis === 'col' ? sel.c1 : act.c });
   };
-  const switchSheet = (i) => {
+  const switchSheet = (i, { keepFocus = false } = {}) => {
     if (edit) commitEdit();
     setSiState(i);
     bookRef.current.active = i;
@@ -751,19 +833,28 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (scroller.current) { scroller.current.scrollTop = 0; scroller.current.scrollLeft = 0; }
     setFilterPop(null);
     setSelObj(null); setEditObj(null); setNoteHover(null); setInkSel([]);
-    focusGrid();
+    if (!keepFocus) focusGrid();
   };
   const addSheet = () => {
     const at = si + 1;
     if (mutate((_, b) => { b.sheets.splice(at, 0, newSheet(freshSheetName(b))); }) === false) return;
     switchSheet(at);
   };
+  /** Delete a sheet after asking (formulas that refer to it show #REF!, as in Excel). */
   const deleteSheet = (i) => {
     if (book.sheets.length < 2) { toast('A workbook must contain at least one visible worksheet', { type: 'warning' }); return; }
     const nameOf = book.sheets[i].name;
-    if (mutate((_, b) => { b.sheets.splice(i, 1); }) === false) return;
-    switchSheet(Math.max(0, Math.min(i, bookRef.current.sheets.length - 1)));
-    toast(`Deleted “${nameOf}”. Press Ctrl+Z to bring it back.`, { type: 'info' });
+    const sh0 = book.sheets[i];
+    const empty = !sh0.data.some((row) => row.some((v) => v !== '')) && !(sh0.objects || []).length;
+    const run = () => {
+      setXd(null);
+      if (mutate((_, b) => deleteSheetAt(b, i)) === false) { focusGrid(); return; }
+      switchSheet(Math.max(0, Math.min(i, bookRef.current.sheets.length - 1)));
+      toast(`Deleted “${nameOf}”. Press Ctrl+Z to bring it back.`, { type: 'info' });
+    };
+    if (empty) { run(); return; } // Excel doesn't ask about an empty sheet
+    setXd({ type: 'confirm', title: 'Delete Sheet', okLabel: 'Delete', onOk: run,
+      message: `Delete “${nameOf}” and everything on it? Formulas on other sheets that refer to it will show #REF!. You can press Ctrl+Z to undo.` });
   };
   const duplicateSheet = (i) => {
     if (mutate((_, b) => { const c = cloneBook(b.sheets[i]); c.name = uniqueCopyName(b, b.sheets[i].name); b.sheets.splice(i + 1, 0, c); }) === false) return;
@@ -774,6 +865,22 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (j < 0 || j >= book.sheets.length) return;
     if (mutate((_, b) => { const [x] = b.sheets.splice(i, 1); b.sheets.splice(j, 0, x); }) === false) return;
     switchSheet(j);
+  };
+  /** Keys on a sheet tab: ← → Home End switch sheets (focus stays on the tabs), Ctrl+PgUp / PgDn too, F2 renames. */
+  const onTabKey = (e, i) => {
+    const n = book.sheets.length;
+    const mod = e.ctrlKey || e.metaKey;
+    let j = null;
+    if (e.key === 'ArrowRight' || (mod && e.key === 'PageDown')) j = Math.min(n - 1, i + 1);
+    else if (e.key === 'ArrowLeft' || (mod && e.key === 'PageUp')) j = Math.max(0, i - 1);
+    else if (e.key === 'Home') j = 0;
+    else if (e.key === 'End') j = n - 1;
+    else if ((e.key === 'F2' || e.key === 'Enter') && !readOnly) { e.preventDefault(); if (e.key === 'F2' && !book.protect) setRenaming(i); else focusGrid(); return; }
+    else if (e.key === 'Delete' && !readOnly) { e.preventDefault(); deleteSheet(i); return; }
+    if (j == null) return;
+    e.preventDefault();
+    if (j !== si) switchSheet(j, { keepFocus: true });
+    setTimeout(() => rootRef.current?.querySelectorAll('.sx-tablist [role="tab"]')[j]?.focus(), 0);
   };
   const doRename = (i, nm) => {
     const n = nm.trim();
@@ -811,11 +918,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   /** The block a sort applies to and whether its first row is a header. */
   const sortTarget = () => {
     if (s.filter && act.c >= s.filter.c1 && act.c <= s.filter.c2) return { g: { ...s.filter, r1: s.filter.r1 + 1, r2: Math.max(s.filter.r2, used.rows - 1) }, header: false };
-    if (sel.r1 !== sel.r2 || sel.c1 !== sel.c2) return { g: clampRange(s, sel), header: false };
-    const g = currentRegion(s, act.r, act.c);
-    const first = Array.from({ length: g.c2 - g.c1 + 1 }, (_, i) => engine.value(si, g.r1, g.c1 + i));
-    const below = g.r2 > g.r1 ? Array.from({ length: g.c2 - g.c1 + 1 }, (_, i) => engine.value(si, g.r1 + 1, g.c1 + i)) : [];
-    const header = g.r2 > g.r1 && first.every((v) => typeof v === 'string' && v) && (below.some((v) => typeof v !== 'string') || !!effFmt(s, g.r1, g.c1).b);
+    const g = sel.r1 !== sel.r2 || sel.c1 !== sel.c2 ? clampRange(s, sel) : currentRegion(s, act.r, act.c);
+    const header = looksLikeHeader(engine, s, si, g);
     return { g: header ? { ...g, r1: g.r1 + 1 } : g, header };
   };
   const sort = (desc, col = act.c) => {
@@ -979,7 +1083,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       else if (text) {
         const rows = parseTsv(text);
         mutate((sh) => rows.forEach((row, i) => row.forEach((v, j) => writeCell(sh, act.r + i, act.c + j, v))));
-      }
+      } else if (!pasteInternal(mode)) toast('There’s nothing to paste. Copy some cells or text first.', { type: 'info' });
     } catch {
       if (!pasteInternal(mode)) toast('Your browser blocked access to the clipboard. Press Ctrl+V to paste.', { type: 'info' });
     }
@@ -1023,9 +1127,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       }
       if (!mod) { e.preventDefault(); return; } // typing doesn't go into a cell while an object is selected
     }
-    if (nav[k]) { e.preventDefault(); move(...nav[k], { extend: e.shiftKey, ctrl: mod }); return; }
-    if (k === 'Tab') { e.preventDefault(); move(0, e.shiftKey ? -1 : 1); return; }
-    if (k === 'Enter' && !mod) { e.preventDefault(); move(e.shiftKey ? -1 : 1, 0); return; }
+    if (nav[k]) { e.preventDefault(); tabStart.current = null; move(...nav[k], { extend: e.shiftKey, ctrl: mod }); return; }
+    if (k === 'Tab') { e.preventDefault(); if (tabStart.current == null) tabStart.current = act.c; move(0, e.shiftKey ? -1 : 1); return; }
+    if (k === 'Enter' && !mod) { e.preventDefault(); if (!e.shiftKey && tabStart.current != null) { enterAfterTabs(act.r); return; } tabStart.current = null; move(e.shiftKey ? -1 : 1, 0); return; }
     if (k === 'PageDown' || k === 'PageUp') {
       e.preventDefault();
       if (mod) { const j = si + (k === 'PageDown' ? 1 : -1); if (j >= 0 && j < book.sheets.length) switchSheet(j); return; }
@@ -1061,11 +1165,16 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         p: () => printSheet(bookRef.current, si, name),
         ' ': () => select({ r: 0, c: act.c }, { r: MAX_ROWS - 1, c: foc.c }, { scrollTo: false }),
         l: () => e.shiftKey && toggleFilter(),
-        $: () => setNumber('currency', 2), '%': () => setNumber('percent', 0), '!': () => setNumber('number', 2),
-        1: () => (e.shiftKey ? setNumber('number', 2) : openFormat()),
+        // Ctrl+Shift+$ currency, % percent, ! number (#,##0.00), # date, @ time, ^ scientific, ~ General.
+        $: () => setNumber('currency', 2), '%': () => setNumber('percent', 0), '!': () => setNumber('number', 2, true),
+        '#': () => setNumber('shortDate'), '@': () => setNumber('time'), '^': () => setNumber('scientific', 2), '~': () => setNumber('general'),
+        1: () => (e.shiftKey ? setNumber('number', 2, true) : openFormat()),
+
       };
       if (readOnly && !['a', 'f', 'g', 'p', ' ', 'c'].includes(lk)) return;
-      const fn = shortcuts[lk] || (e.shiftKey && shortcuts[k]);
+      // Keyboards that report the digit (not the symbol) with Shift: match the physical key.
+      const byCode = e.shiftKey ? { Digit1: shortcuts['!'], Digit2: shortcuts['@'], Digit3: shortcuts['#'], Digit4: shortcuts.$, Digit5: shortcuts['%'], Digit6: shortcuts['^'], Backquote: shortcuts['~'] } : {};
+      const fn = (e.shiftKey && byCode[e.code]) || shortcuts[lk] || (e.shiftKey && shortcuts[k]);
       if (fn) { e.preventDefault(); fn(); }
       return; // Ctrl+C / X / V reach the copy / cut / paste handlers; Ctrl+S reaches the preview
     }
@@ -1093,13 +1202,20 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       setTimeout(() => el.setSelectionRange(p + 1, p + 1), 0);
       return;
     }
-    if (e.key === 'Enter') { e.preventDefault(); commitEdit(mod ? 0 : e.shiftKey ? -1 : 1, 0, { all: mod }); return; }
-    if (e.key === 'Tab') { e.preventDefault(); commitEdit(0, e.shiftKey ? -1 : 1); return; }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (!mod && !e.shiftKey && tabStart.current != null) { const r = edit.r; if (commitEdit(0, 0)) enterAfterTabs(r); return; }
+      tabStart.current = null;
+      commitEdit(mod ? 0 : e.shiftKey ? -1 : 1, 0, { all: mod });
+      return;
+    }
+    if (e.key === 'Tab') { e.preventDefault(); if (tabStart.current == null) tabStart.current = edit.c; commitEdit(0, e.shiftKey ? -1 : 1); return; }
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelEdit(); return; }
     if (e.key === 'F2') { e.preventDefault(); setEdit({ ...edit, mode: edit.mode === 'enter' ? 'edit' : 'enter' }); return; }
     if (!bar && edit?.mode === 'enter' && !mod && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) && !(edit.text[0] === '=' && canPoint())) {
       e.preventDefault();
       const d = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
+      tabStart.current = null;
       commitEdit(...d);
     }
   };
@@ -1116,6 +1232,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (e.target.closest('.sx-filter-btn, .sx-editor, .sx-ac')) return;
     const h = hit(e.clientX, e.clientY);
     setCtxMenu(null);
+    tabStart.current = null;
     if (editObj) finishObjText();
     if (selObj) setSelObj(null);
     setNoteHover(null);
@@ -1193,7 +1310,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       drag.current = null;
       setFillPreview(null);
       if (!d) return;
-      if (d.type === 'colw' && d.w != null) mutate((sh) => { const cols = isFullCol(sel) && d.c >= sel.c1 && d.c <= sel.c2 ? range(sel.c1, sel.c2) : [d.c]; for (const c of cols) { if (d.w === 0) { sh.hiddenCols = [...new Set([...sh.hiddenCols, c])]; } else sh.colW[c] = d.w; } });
+      if (d.type === 'colw' && d.w != null) mutate((sh) => { const cols = isFullCol(sel) && d.c >= sel.c1 && d.c <= sel.c2 ? range(sel.c1, sel.c2) : [d.c]; for (const c of cols) { if (sh.autoW) delete sh.autoW[c]; if (d.w === 0) { sh.hiddenCols = [...new Set([...sh.hiddenCols, c])]; } else sh.colW[c] = d.w; } });
       if (d.type === 'rowh' && d.h != null) mutate((sh) => { const rows = isFullRow(sel) && d.r >= sel.r1 && d.r <= sel.r2 ? range(sel.r1, sel.r2) : [d.r]; for (const r of rows) { if (d.h === 0) sh.hiddenRows = [...new Set([...sh.hiddenRows, r])]; else sh.rowH[r] = d.h; } });
       if (d.type === 'fill' && d.target && (d.target.r1 !== d.src.r1 || d.target.r2 !== d.src.r2 || d.target.c1 !== d.src.c1 || d.target.c2 !== d.src.c2)) {
         const t = d.target;
@@ -1217,8 +1334,25 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };
+  /** Double-clicking the fill handle fills down as far as the data in the column beside the selection goes. */
+  const autoFillDown = () => {
+    const src = clampRange(s, sel);
+    const filled = (r, c) => c >= 0 && getRaw(s, r, c) !== '';
+    const side = [src.c1 - 1, src.c2 + 1].find((c) => c >= 0 && filled(src.r2 + 1, c));
+    if (side == null) return;
+    let end = src.r2;
+    while (end + 1 < MAX_ROWS && end - src.r2 < 100000 && filled(end + 1, side)) {
+      if (range(src.c1, src.c2).some((c) => filled(end + 1, c))) break; // stop at data already in the way
+      end++;
+    }
+    if (end <= src.r2) return;
+    if (mutate((sh) => fillRange(sh, src, { ...src, r2: end })) === false) return;
+    select({ r: src.r1, c: src.c1 }, { r: end, c: src.c2 }, { scrollTo: false });
+    focusGrid();
+  };
   const onDoubleClick = (e) => {
     if (readOnly || e.target.closest('.sx-editor, .sx-filter-btn')) return;
+    if (e.target.closest('.sx-fill')) { e.preventDefault(); autoFillDown(); return; }
     const h = hit(e.clientX, e.clientY);
     if (h.zone === 'col') {
       const edge = Math.abs(h.cx - colLeft[h.c + 1]) * zoom < 5 ? h.c : Math.abs(h.cx - colLeft[h.c]) * zoom < 5 && h.c > 0 ? h.c - 1 : -1;
@@ -1245,6 +1379,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
 
   /* ----- Rendering cells ----- */
   const cfMemo = useMemo(() => new Map(), [engine, si]); // eslint-disable-line react-hooks/exhaustive-deps
+  const spills = engine.hasSpills(si); // UNIQUE / FILTER / SEQUENCE results show in empty cells
   const fp = fillPreview;
   const colW = (c) => (fp?.colw?.c === c ? fp.colw.w : colLeft[c + 1] - colLeft[c]);
   const colX = (c) => colLeft[c] + (fp?.colw && c > fp.colw.c ? fp.colw.w - (colLeft[fp.colw.c + 1] - colLeft[fp.colw.c]) : 0);
@@ -1258,13 +1393,18 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (w <= 0 || h <= 0) return null;
     const raw = getRaw(s, r, c);
     const f = effFmt(s, r, c);
-    const v = raw === '' ? null : engine.value(si, r, c);
+    const v = raw === '' && !spills ? null : engine.value(si, r, c);
     const cf = s.cf.length ? cfFor(s, engine, si, r, c, cfMemo) : null;
     let d = showFormulas && raw[0] === '=' ? { text: raw, align: 'left' } : display(v, f);
     // A number that doesn't fit its cell shows #### (never a misleading cut-off number), as in Excel.
+    // General numbers are rounded (or shown in scientific notation) to fit first, as Excel does.
     if (typeof v === 'number' && !(showFormulas && raw[0] === '=') && !f.wrap && !m) {
       const full = d.prefix ? `${d.prefix} ${d.text}` : d.text;
-      if (textWidth(full, f) > w - 5) d = { text: '#'.repeat(Math.max(1, Math.floor((w - 6) / Math.max(4, textWidth('#', f))))), align: 'left' };
+      if (textWidth(full, f) > w - 5) {
+        const general = (!f.nf || f.nf === 'general') && f.dp == null;
+        const fit = general ? fitGeneral(v, (t) => textWidth(t, f) <= w - 5) : null;
+        d = fit != null ? { ...d, text: fit } : { text: '#'.repeat(Math.max(1, Math.floor((w - 6) / Math.max(4, textWidth('#', f))))), align: 'left' };
+      }
     }
     const fill = cf?.fill || f.fill;
     const editingHere = edit && edit.r === r && edit.c === c && !edit.bar;
@@ -1484,6 +1624,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const obj = { id: newId(), ...spot(), ...o };
     mutate((sh) => { sh.objects = [...(sh.objects || []), obj]; });
     setSelObj(obj.id);
+    if (o.x != null) setTimeout(() => revealObject(obj), 0);
     if (typeNow) { setEditObj(obj.id); setObjText(obj.text || ''); } else focusGrid();
     return obj;
   };
@@ -1593,7 +1734,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const data = chartData(engine, s, si, g);
     if (!data.series.some((x) => x.values.some((v) => v != null))) { toast('Select cells with numbers (and their labels), then insert a chart.', { type: 'warning' }); return; }
     const k = kind === 'recommended' ? recommendKind(data) : kind;
-    addObject({ type: 'chart', kind: k, range: g, title: data.series.length === 1 ? data.series[0].name : 'Chart Title', w: 480, h: 290 });
+    // Like Excel, the chart goes beside its data (to the right of it), not on top of it.
+    addObject({ type: 'chart', kind: k, range: g, title: data.series.length === 1 ? data.series[0].name : 'Chart Title', w: 480, h: 290, x: (colLeft[g.c2 + 1] ?? colLeft[colLeft.length - 1]) + 24, y: rowTop[g.r1] ?? 0 });
   };
   const onPicture = async (e) => {
     const file = e.target.files?.[0];
@@ -1718,7 +1860,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     setDialog({
       title: 'Header & Footer',
       fields: [{ name: 'header', label: 'Header (top of each printed page)', value: s.print?.header || '' }, { name: 'footer', label: 'Footer (bottom of each printed page)', value: s.print?.footer || '' }],
-      onOk: ({ header, footer }) => { mutate((sh) => { sh.print = { header: header.trim() || undefined, footer: footer.trim() || undefined }; }); setDialog(null); focusGrid(); toast('Shown when you print this sheet (Ctrl+P)', { type: 'info' }); },
+      onOk: ({ header, footer }) => { mutate((sh) => { sh.print = { ...(sh.print || {}), header: header.trim() || undefined, footer: footer.trim() || undefined }; }); setDialog(null); focusGrid(); toast('Shown when you print this sheet (Ctrl+P)', { type: 'info' }); },
     });
   };
   const openFormat = (tab = 'number') => { setMenu(null); setCtxMenu(null); if (!readOnly) setXd({ type: 'format', tab }); };
@@ -2024,13 +2166,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     return g && sheetIdx >= 0 ? { si: sheetIdx, ...g } : null;
   };
   const regionOrSel = () => (sel.r1 !== sel.r2 || sel.c1 !== sel.c2 ? clampRange(s, sel) : currentRegion(s, act.r, act.c));
-  /** Does the range start with a header row? (All text, and the next row has numbers, or the first row is bold.) */
-  const guessHeader = (g) => {
-    if (g.r2 <= g.r1) return false;
-    const first = span(g.c1, g.c2).map((c) => engine.value(si, g.r1, c));
-    const next = span(g.c1, g.c2).map((c) => engine.value(si, g.r1 + 1, c));
-    return first.every((v) => typeof v === 'string' && v) && (next.some((v) => typeof v !== 'string') || !!effFmt(s, g.r1, g.c1).b);
-  };
+  /** Does the range start with a header row? (Text over numbers / dates, blanks allowed, or a bold / filled first row.) */
+  const guessHeader = (g) => looksLikeHeader(engine, s, si, g);
   const headerCols = (g) => span(g.c1, g.c2).map((c) => ({ c, letter: colName(c), head: textOf(engine, s, si, g.r1, c) || `Column ${colName(c)}`, numeric: typeof engine.value(si, g.r1 + 1, c) === 'number' }));
 
   // Get & Transform: imports. Queries remember where data came from (web ones can be refreshed).
@@ -2191,7 +2328,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (g.c1 !== g.c2) { toast('Text to Columns works on one column at a time. Select cells in a single column.', { type: 'info' }); return; }
     const g2 = g.r1 === g.r2 ? currentRegion(s, act.r, act.c) : g;
     const rows = span(g2.r1, g2.r2);
-    setXd({ type: 'ttc', rows, c: g.c1, sample: rows.map((r) => textOf(engine, s, si, r, g.c1)), dest: cellName(g2.r1, g.c1) });
+    const sample = rows.map((r) => textOf(engine, s, si, r, g.c1));
+    if (!sample.some((t) => t.trim())) { toast('Select the cells with text to split (in one column), then use Text to Columns.', { type: 'info' }); return; }
+    setXd({ type: 'ttc', rows, c: g.c1, sample, dest: cellName(g2.r1, g.c1) });
   };
   const doTextToColumns = ({ split, dest }) => {
     const d = parseRef(dest);
@@ -2621,7 +2760,11 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     setMenu(null);
     const base = name.replace(/\.[^.]+$/, '') || 'Book';
     try {
-      if (kind === 'xlsx') saveBlob(bookToXlsx(bookRef.current), `${base}.xlsx`);
+      if (kind === 'xlsx') {
+        saveBlob(bookToXlsx(bookRef.current), `${base}.xlsx`);
+        const gaps = xlsxExportGaps(bookRef.current);
+        if (gaps.length) toast(`Downloaded. Not included in the .xlsx: ${gaps.join(', ')}.`, { type: 'warning', duration: 9000 });
+      }
       else saveBlob(new Blob([`\uFEFF${toCsv(valuesOf(bookRef.current, si))}`], { type: 'text/csv' }), `${base}${book.sheets.length > 1 ? ` - ${s.name}` : ''}.csv`);
     } catch (e) { toast(e?.message || 'Could not create the file', { type: 'error' }); }
   };
@@ -3369,7 +3512,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const hash = password ? await hashSecret(password) : null;
     mutate((sh) => { sh.protect = { hash, allow }; }, { force: true });
     setXd(null); setOpenRanges(new Set()); focusGrid();
-    toast(`“${s.name}” is protected. Locked cells can’t be changed until you unprotect it.`, { type: 'success' });
+    // Short, so it isn't still on screen repeating the protected-cell alert when someone then tries to type.
+    toast(`“${s.name}” is now protected`, { type: 'success', duration: 2500 });
   };
   const protectBookToggle = () => {
     setMenu(null);
@@ -3474,7 +3618,10 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const parts = [];
     for (let r = g.r1; r <= g.r2 && parts.length < 50; r++) for (let c = g.c1; c <= g.c2 && parts.length < 50; c++) { const t = textOf(engine, s, si, r, c); if (t && /[A-Za-zÀ-￿]/.test(t)) parts.push(t); }
     if (!parts.length) { toast('Select cells with text to translate.', { type: 'info' }); return; }
-    window.open(`https://www.bing.com/translator?text=${encodeURIComponent(parts.join('\n').slice(0, 1000))}`, '_blank', 'noopener,noreferrer');
+    // H28: company content must never leave silently — ask before sending cell text to an outside website.
+    setXd({ type: 'confirm', title: 'Send text to Bing Translator?', okLabel: 'Send and translate',
+      message: `The text of ${parts.length === 1 ? 'the selected cell' : `${parts.length} selected cells`} will be sent to Bing Translator, a website outside your company, in a new tab. Don't continue if the content is confidential.`,
+      onOk: () => { setXd(null); window.open(`https://www.bing.com/translator?text=${encodeURIComponent(parts.join('\n').slice(0, 1000))}`, '_blank', 'noopener,noreferrer'); } });
   };
 
   // Accessibility, Performance and Changes panes.
@@ -4143,6 +4290,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   });
 
   const tabs = readOnly ? [] : [['home', 'Home'], ['insert', 'Insert'], ['draw', 'Draw'], ['layout', 'Page Layout'], ['formulas', 'Formulas'], ['data', 'Data'], ['review', 'Review'], ['view', 'View']];
+
   const totalW = colLeft[nCols];
   const totalH = rowTop[nRows];
 
@@ -4152,7 +4300,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         <>
           <div className="wd-tabs">
             <div className="wd-drop" data-menu="file">
-              <button type="button" className={`wd-tab wd-file sx-file ${menu === 'file' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMenu(menu === 'file' ? null : 'file')} aria-haspopup="true" aria-expanded={menu === 'file'}>File</button>
+              <button type="button" className={`wd-tab wd-file sx-file ${menu === 'file' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMenu(menu === 'file' ? null : 'file')} aria-haspopup="true" aria-expanded={menu === 'file'} aria-keyshortcuts="Alt+F">File{keyTips && <span className="sx-keytip" aria-hidden="true">F</span>}</button>
               {menu === 'file' && (
                 <div className="wd-pop" role="menu">
                   {onSave && <MenuItem icon={Save} label="Save" detail="Ctrl+S" onClick={() => { setMenu(null); if (edit) commitEdit(); setTimeout(() => onSave(), 0); }} />}
@@ -4163,7 +4311,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
               )}
             </div>
             <div className="wd-tablist" role="tablist" aria-label="Ribbon">
-              {tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={`wd-tab ${tab === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{l}</button>)}
+              {tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} aria-keyshortcuts={`Alt+${KEYTIPS[k]}`} className={`wd-tab ${tab === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{l}{keyTips && <span className="sx-keytip" aria-hidden="true">{KEYTIPS[k]}</span>}</button>)}
             </div>
             <div className="wd-tabs-right">
               <Btn icon={Undo2} label="Undo" tip="Undo (Ctrl+Z)" onClick={undo} disabled={!hist.undo} />
@@ -4171,6 +4319,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
             </div>
           </div>
           <div className="wd-ribbon sx-ribbon" ref={ribbonRef} role="toolbar" aria-label={`${tab} tools`}>
+            {ribbonMore.l && <span className="sx-ribbon-edge l"><button type="button" className="sx-ribbon-more" tabIndex={-1} aria-label="Scroll the ribbon left" onMouseDown={keep} onClick={() => ribbonRef.current?.scrollBy({ left: -200, behavior: 'smooth' })}><ChevronLeft size={16} /></button></span>}
             {tab === 'home' && home}
             {tab === 'insert' && insertTab}
             {tab === 'draw' && drawTab}
@@ -4179,6 +4328,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
             {tab === 'data' && dataTab}
             {tab === 'review' && reviewTab}
             {tab === 'view' && viewTab}
+            {ribbonMore.r && <span className="sx-ribbon-edge r"><button type="button" className="sx-ribbon-more" tabIndex={-1} aria-label="Scroll the ribbon right" onMouseDown={keep} onClick={() => ribbonRef.current?.scrollBy({ left: 200, behavior: 'smooth' })}><ChevronRight size={16} /></button></span>}
           </div>
         </>
       )}
@@ -4404,12 +4554,19 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           <div className="sx-tablist" role="tablist" aria-label="Sheets">
           {book.sheets.map((sh, i) => (renaming === i ? (
             <input key={i} className="sx-tab-rename" defaultValue={sh.name} autoFocus aria-label="Sheet name" onFocus={(e) => e.target.select()}
-              onBlur={(e) => doRename(i, e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setRenaming(null); focusGrid(); } }} />
+              onBlur={(e) => doRename(i, e.target.value)} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } if (e.key === 'Escape') { e.preventDefault(); setRenaming(null); focusGrid(); } }} />
           ) : (
-            <button key={i} type="button" role="tab" aria-selected={i === si} className={`sx-tab ${i === si ? 'on' : ''}`} onClick={() => switchSheet(i)}
-              onDoubleClick={() => { if (!readOnly) setRenaming(i); }} onContextMenu={(e) => { e.preventDefault(); if (!readOnly) setTabMenu({ i, x: e.clientX, y: e.clientY }); }}>{sh.name}</button>
+            // Roving tabindex: the active sheet's tab is the one Tab stops on; arrow keys / Home / End move between
+            // sheets, F2 or Enter renames; double-click renames too.
+            <button key={i} type="button" role="tab" aria-selected={i === si} tabIndex={i === si ? 0 : -1} className={`sx-tab ${i === si ? 'on' : ''}`}
+              onClick={() => { if (i !== si) switchSheet(i); }}
+              onDoubleClick={(e) => { e.preventDefault(); if (!readOnly && !book.protect) setRenaming(i); }}
+              onKeyDown={(e) => onTabKey(e, i)}
+              onContextMenu={(e) => { e.preventDefault(); if (!readOnly) setTabMenu({ i, x: e.clientX, y: e.clientY }); }}>{sh.name}</button>
           )))}
           </div>
+          <button type="button" className="sx-tabs-scroll" tabIndex={-1} aria-label="Scroll sheet tabs left" onClick={() => rootRef.current?.querySelector('.sx-tablist')?.scrollBy({ left: -140, behavior: 'smooth' })}><ChevronLeft size={15} /></button>
+          <button type="button" className="sx-tabs-scroll" tabIndex={-1} aria-label="Scroll sheet tabs right" onClick={() => rootRef.current?.querySelector('.sx-tablist')?.scrollBy({ left: 140, behavior: 'smooth' })}><ChevronRight size={15} /></button>
           {!readOnly && <button type="button" className="sx-tab-add" onClick={addSheet} aria-label="New sheet" data-tip="New sheet"><Plus size={15} /></button>}
         </div>
         <div className="sx-status" role="status" aria-live="off">

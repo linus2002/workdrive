@@ -11,9 +11,13 @@ import FileToolbar from './FileToolbar';
 import { FileRow, FileListHeader } from './FileList';
 import { FileCard, FolderTile } from './FileGrid';
 import { COLUMNS, nameSort } from './columns';
+
+// Date columns need room for "Yesterday, 12:00 PM"; the others can shrink further before the name does.
+const DATE_COLS = new Set(['modified', 'lastOpened', 'sharedOn', 'deletedOn']);
+const NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 import FileDetailsPanel from './FileDetailsPanel';
 import { useDropTarget } from './dnd';
-import { t as tr } from '../../i18n'; // `t` is a local timer name here
+import { useT } from '../../i18n';
 
 const PAGE = 40;
 const DAY = 86400000;
@@ -123,6 +127,7 @@ export default function FileBrowser({
   dropTarget, loadingKey, defaultSort = { key: 'name', dir: 'asc' }, foldersFirst = true, showFilters = true,
   backgroundMenu, fallbackDetailsItem, teamColor, initialFilters, inFolder = false, toolbarFilters, showSnippets = false,
 }) {
+  const t = useT();
   const { state, api } = useDrive();
   const ui = useUI();
   const location = useLocation();
@@ -156,8 +161,8 @@ export default function FileBrowser({
     ui.setDetailsId(fallbackDetailsItem?.id || null);
     // On phones the details panel is a bottom sheet: don't pop it open just because the (desktop) setting is on.
     if (isPhone() && state.settings.showDetailsPanel) closeDetails();
-    const t = setTimeout(() => setLoading(false), 260);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setLoading(false), 260);
+    return () => clearTimeout(timer);
   }, [loadingKey]); // eslint-disable-line
 
   useEffect(() => { if (initialFilters) setFilters((f) => ({ ...f, ...initialFilters })); }, [initialFilters?.type]); // eslint-disable-line
@@ -175,9 +180,11 @@ export default function FileBrowser({
     list.sort((a, b) => {
       if (foldersFirst && a.type !== b.type) return a.type === 'folder' ? -1 : 1;
       const va = getter(a), vb = getter(b);
-      if (va < vb) return -1 * dir;
-      if (va > vb) return 1 * dir;
-      return a.name.localeCompare(b.name);
+      // Text sorts like Windows Explorer: numbers in names by value (2 before 10), accents and case ignored.
+      if (typeof va === 'string' && typeof vb === 'string') { const c = NAME_COLLATOR.compare(va, vb); if (c) return c * dir; }
+      else if (va < vb) return -1 * dir;
+      else if (va > vb) return 1 * dir;
+      return NAME_COLLATOR.compare(a.name, b.name);
     });
     return list;
   }, [items, filters, sort, state, foldersFirst, context]);
@@ -315,22 +322,22 @@ export default function FileBrowser({
 
   const onMore = useCallback((e, item) => {
     const r = e.currentTarget.getBoundingClientRect();
-    if (!selected.has(item.id)) { setSelected(new Set([item.id])); setAnchor(item.id); }
+    // ⋮ acts on its own row without changing the selection (on phones a tap here used to select the row too).
     ui.showMenu({ x: r.right - 200, y: r.bottom + 4 }, menuForTarget(item));
-  }, [selected, ui, menuForTarget]);
+  }, [ui, menuForTarget]);
 
   const bulkActions = useMemo(() => ({
     share: (it) => {
       const target = it.type === 'shortcut' ? shortcutTarget(state, it) : it; // a shortcut shares its original
-      if (target) ui.openDialog('share', { id: target.id }); else ui.toast('The original of this shortcut is no longer available', { type: 'error' });
+      if (target) ui.openDialog('share', { id: target.id }); else ui.toast(t('The original of this shortcut is no longer available'), { type: 'error' });
     },
     download: actions.download,
     move: (its) => {
       const locked = its.filter((i) => lockedByOther(state, i));
       const viewOnly = its.filter((i) => !locked.includes(i) && !canEdit(accessOf(state, i)));
       const free = its.filter((i) => !locked.includes(i) && !viewOnly.includes(i));
-      if (locked.length) ui.toast(`${locked.length} locked file${locked.length === 1 ? '' : 's'} can't be moved`, { type: 'error' });
-      if (viewOnly.length) ui.toast(`${viewOnly.length} view-only item${viewOnly.length === 1 ? '' : 's'} can't be moved`, { type: 'warning' });
+      if (locked.length) ui.toast(t("{n, plural, one {# locked file can't be moved} other {# locked files can't be moved}}", { n: locked.length }), { type: 'error' });
+      if (viewOnly.length) ui.toast(t("{n, plural, one {# view-only item can't be moved} other {# view-only items can't be moved}}", { n: viewOnly.length }), { type: 'warning' });
       if (free.length) ui.openDialog('moveCopy', { ids: free.map((i) => i.id), mode: 'move' });
     },
     copy: (its) => ui.openDialog('moveCopy', { ids: its.map((i) => i.id), mode: 'copy' }),
@@ -339,7 +346,7 @@ export default function FileBrowser({
     restore: actions.restore,
     deleteForever: actions.deleteForever,
     menu: (its) => actions.menuFor(its, context === 'trash' ? 'trash' : 'browse', { siblings: processed, inFolder }),
-  }), [ui, actions, context, processed, inFolder, state]);
+  }), [ui, actions, context, processed, inFolder, state, t]);
 
   // Keyboard shortcuts
   const keyHandler = useRef(null);
@@ -390,6 +397,9 @@ export default function FileBrowser({
         setFocusId(next.id);
         if (e.shiftKey) setSelected((s) => new Set([...s, next.id])); else { setSelected(new Set([next.id])); setAnchor(next.id); }
         reveal(next.id);
+        // Arrowing from a column header (or from nowhere): hand focus to the list, which tracks the current row.
+        const ae = document.activeElement;
+        if (rootRef.current && (ae === document.body || !ae || ae.closest?.('.file-head') || !document.contains(ae))) rootRef.current.focus({ preventScroll: true });
       } else if (['Home', 'End', 'PageUp', 'PageDown'].includes(e.key) && processed.length && rootRef.current?.contains(document.activeElement)) {
         if (['BUTTON', 'A', 'INPUT'].includes(document.activeElement?.tagName) && document.activeElement.type !== 'checkbox') return;
         e.preventDefault();
@@ -424,7 +434,7 @@ export default function FileBrowser({
         ui.openDialog('bulkRename', { ids: selectedItems.map((i) => i.id) });
       } else if (e.key === 'F2' && selectedItems.length === 1 && context !== 'trash') {
         e.preventDefault();
-        if (lockedByOther(state, selectedItems[0])) ui.toast(`"${selectedItems[0].name}" is locked and can't be renamed`, { type: 'error' });
+        if (lockedByOther(state, selectedItems[0])) ui.toast(t('"{name}" is locked and can\'t be renamed', { name: selectedItems[0].name }), { type: 'error' });
         else if (canEdit(accessOf(state, selectedItems[0]))) ui.openDialog('rename', { id: selectedItems[0].id });
       } else if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey && selectedItems.length === 1) {
         actions.showDetails(selectedItems[0]);
@@ -449,13 +459,13 @@ export default function FileBrowser({
     ui.showMenu({ x: e.clientX, y: e.clientY }, [
       ...backgroundMenu,
       { divider: true },
-      { label: view === 'list' ? 'Switch to grid view' : 'Switch to list view', onClick: () => setView(view === 'list' ? 'grid' : 'list') },
-      { label: 'Select all', onClick: () => setSelected(new Set(processed.map((i) => i.id))), shortcut: 'Ctrl+A' },
+      { label: view === 'list' ? t('Switch to grid view') : t('Switch to list view'), onClick: () => setView(view === 'list' ? 'grid' : 'list') },
+      { label: t('Select all'), onClick: () => setSelected(new Set(processed.map((i) => i.id))), shortcut: 'Ctrl+A' },
     ]);
   };
 
   const onSort = (key) => setSort((s) => ({ key, dir: s.key === key && s.dir === 'asc' ? 'desc' : 'asc' }));
-  const sortOptions = [{ key: 'name', label: 'Name' }, ...columns.map((k) => ({ key: k, label: COLUMNS[k].label }))];
+  const sortOptions = [{ key: 'name', label: t('Name') }, ...columns.map((k) => ({ key: k, label: COLUMNS[k].label }))];
 
   const draggable = context !== 'trash';
   const canDropInto = (item) => context !== 'trash' && canEdit(accessOf(state, item));
@@ -481,7 +491,7 @@ export default function FileBrowser({
           ref={rootRef}
           tabIndex={0}
           role="group"
-          aria-label="Files. Use arrow keys to move, Enter to open, Shift+F10 for actions."
+          aria-label={t('Files. Use arrow keys to move, Enter to open, Shift+F10 for actions.')}
           // Screen readers announce the item the arrow keys moved to (focus stays on this container).
           aria-activedescendant={focusId && processed.some((i) => i.id === focusId) ? `fi-${focusId}` : undefined}
           onFocus={(e) => { if (e.target === e.currentTarget && !focusId && processed[0]) setFocusId(processed[0].id); }}
@@ -493,12 +503,12 @@ export default function FileBrowser({
             <SkeletonRows rows={8} grid={view === 'grid'} />
           ) : processed.length === 0 ? (
             items.length > 0 ? (
-              <EmptyState icon={emptyState?.icon} title="No items match your filters" text="Try a different type, date or owner filter." action={<button className="btn btn-secondary" onClick={() => setFilters({ type: 'all', modified: 'any', owner: 'any' })}>Clear filters</button>} />
+              <EmptyState icon={emptyState?.icon} title={t('No items match your filters')} text={t('Try a different type, date or owner filter.')} action={<button className="btn btn-secondary" onClick={() => setFilters({ type: 'all', modified: 'any', owner: 'any' })}>{t('Clear filters')}</button>} />
             ) : (
               <EmptyState {...emptyState} />
             )
           ) : view === 'list' ? (
-            <div className={`file-list cols-${columns.length}`} role="grid" aria-multiselectable="true" aria-rowcount={processed.length + 1} style={{ '--cols': columns.map((k) => `minmax(90px, ${COLUMNS[k].width})`).join(' ') }}>
+            <div className={`file-list cols-${columns.length}`} role="grid" aria-multiselectable="true" aria-rowcount={processed.length + 1} style={{ '--cols': columns.map((k) => `minmax(90px, ${COLUMNS[k].width})`).join(' '), '--cols-fr': columns.map((k) => { const w = parseInt(COLUMNS[k].width, 10); return `minmax(${DATE_COLS.has(k) ? 124 : 80}px, ${w / 100}fr)`; }).join(' ') }}>
               <FileListHeader columns={columns} sort={sort} onSort={onSort}
                 allChecked={selected.size > 0 && selected.size === processed.length} someChecked={selected.size > 0}
                 onToggleAll={() => setSelected(selected.size === processed.length ? new Set() : new Set(processed.map((i) => i.id)))} />
@@ -514,16 +524,16 @@ export default function FileBrowser({
             <div className="grid-wrap">
               {folders.length > 0 && (
                 <>
-                  {foldersFirst && <div className="grid-section">{tr('Folders')}</div>}
-                  <div className="folder-grid" ref={folderWin.ref} style={folderWin.style} role="grid" aria-label={tr('Folders')} aria-multiselectable="true">
+                  {foldersFirst && <div className="grid-section">{t('Folders')}</div>}
+                  <div className="folder-grid" ref={folderWin.ref} style={folderWin.style} role="grid" aria-label={t('Folders')} aria-multiselectable="true">
                     {folders.slice(folderWin.start, folderWin.end).map((item) => <FolderTile key={item.id} item={item} selected={selected.has(item.id)} focused={focusId === item.id} onClick={onRowClick} canDropInto={canDropInto(item)} {...common} />)}
                   </div>
                 </>
               )}
               {files.length > 0 && (
                 <>
-                  {foldersFirst && folders.length > 0 && <div className="grid-section">{tr('Files')}</div>}
-                  <div className="file-grid" ref={fileWin.ref} style={fileWin.style} role="grid" aria-label={tr('Files')} aria-multiselectable="true">
+                  {foldersFirst && folders.length > 0 && <div className="grid-section">{t('Files')}</div>}
+                  <div className="file-grid" ref={fileWin.ref} style={fileWin.style} role="grid" aria-label={t('Files')} aria-multiselectable="true">
                     {files.slice(fileWin.start, fileWin.end).map((item) => <FileCard key={item.id} item={item} selected={selected.has(item.id)} focused={focusId === item.id} onClick={onRowClick} {...common} />)}
                   </div>
                 </>
@@ -531,9 +541,9 @@ export default function FileBrowser({
             </div>
           )}
           {!loading && !virtual && visible < processed.length && (
-            <div className="load-more" ref={sentinel}><Loader2 size={16} className="spin" /> Loading more… ({visible} of {processed.length})</div>
+            <div className="load-more" ref={sentinel}><Loader2 size={16} className="spin" /> {t('Loading more… ({shown} of {total})', { shown: visible, total: processed.length })}</div>
           )}
-          {drop.over && <div className="drop-hint">Drop to {dropTarget?.label ? `add to "${dropTarget.label}"` : 'upload here'}</div>}
+          {drop.over && <div className="drop-hint">{dropTarget?.label ? t('Drop to add to "{name}"', { name: dropTarget.label }) : t('Drop to upload here')}</div>}
         </div>
       </div>
       {detailsOpen && <div className="details-scrim" onClick={closeDetails} aria-hidden="true" />}

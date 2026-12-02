@@ -9,6 +9,8 @@ import { useSearchIndex, indexStatus } from '../search/searchIndex';
 import { DETECTORS, SEVERITY, findingsFor, topSeverity, exposureOf, summarize } from './dlp';
 import { Switch, EmptyState, FileIcon } from '../components/common';
 import { Section, SettingRow } from '../views/SettingsView';
+import { useT } from '../i18n';
+import { detectorName, severityLabel } from './dlp';
 
 const ACTIONS = [
   ['monitor', 'Monitor only', 'Flag files and report them; never interrupt sharing.'],
@@ -21,6 +23,7 @@ const pillTone = (sev) => (SEVERITY[sev].tone === 'red' ? 'pill-red' : SEVERITY[
 export default function DataProtectionTab() {
   const { state, api } = useDrive();
   const ui = useUI();
+  const t = useT();
   const actions = useItemActions();
   const indexVersion = useSearchIndex();
   const p = state.org.policies.dlp || {};
@@ -44,45 +47,45 @@ export default function DataProtectionTab() {
   return (
     <>
       <div className="stat-row">
-        <div className="stat-tile"><div className="stat-label">Files with sensitive data</div><div className="stat-value">{policyRows.length}</div><div className="stat-sub">{SEVERITY[p.minSeverity || 'medium'].label} severity or higher</div></div>
-        <div className="stat-tile"><div className="stat-label">High severity</div><div className="stat-value">{rows.filter((r) => r.sev === 'high').length}</div><div className="stat-sub">cards, IDs, bank details, secrets</div></div>
-        <div className="stat-tile"><div className="stat-label">Public links on them</div><div className="stat-value">{policyRows.filter((r) => r.exp.publicLink).length}</div><div className="stat-sub">anyone with the link</div></div>
-        <div className="stat-tile"><div className="stat-label">Shared externally</div><div className="stat-value">{policyRows.filter((r) => r.exp.external.length).length}</div><div className="stat-sub">people outside {state.org.domain}</div></div>
+        <div className="stat-tile"><div className="stat-label">{t('Files with sensitive data')}</div><div className="stat-value">{policyRows.length}</div><div className="stat-sub">{t('{severity} severity or higher', { severity: severityLabel(p.minSeverity || 'medium') })}</div></div>
+        <div className="stat-tile"><div className="stat-label">{t('High severity')}</div><div className="stat-value">{rows.filter((r) => r.sev === 'high').length}</div><div className="stat-sub">{t('cards, IDs, bank details, secrets')}</div></div>
+        <div className="stat-tile"><div className="stat-label">{t('Public links on them')}</div><div className="stat-value">{policyRows.filter((r) => r.exp.publicLink).length}</div><div className="stat-sub">{t('anyone with the link')}</div></div>
+        <div className="stat-tile"><div className="stat-label">{t('Shared externally')}</div><div className="stat-value">{policyRows.filter((r) => r.exp.external.length).length}</div><div className="stat-sub">{t('people outside {domain}', { domain: state.org.domain })}</div></div>
       </div>
 
-      <Section title="Data loss prevention" desc="Scans the text of every file (including text read from images by OCR) for sensitive information and controls how those files can be shared.">
-        <SettingRow title="Scan files for sensitive data" desc={indexStatus().pending ? `Scanning… ${indexStatus().pending} file(s) waiting to be read.` : 'Uses the search index, so new and changed files are checked automatically.'}>
-          <Switch checked={!!p.enabled} onChange={(v) => set({ enabled: v }, v ? 'Data loss prevention turned on' : 'Data loss prevention turned off')} label="Data loss prevention" />
+      <Section title={t('Data loss prevention')} desc={t('Scans the text of every file (including text read from images by OCR) for sensitive information and controls how those files can be shared.')}>
+        <SettingRow title={t('Scan files for sensitive data')} desc={indexStatus().pending ? t('{n, plural, one {Scanning… # file waiting to be read.} other {Scanning… # files waiting to be read.}}', { n: indexStatus().pending }) : t('Uses the search index, so new and changed files are checked automatically.')}>
+          <Switch checked={!!p.enabled} onChange={(v) => set({ enabled: v }, v ? t('Data loss prevention turned on') : t('Data loss prevention turned off'))} label={t('Data loss prevention')} />
         </SettingRow>
         {p.enabled && (
           <>
-            <div className="dlp-actions" role="radiogroup" aria-label="When sensitive files are shared">
+            <div className="dlp-actions" role="radiogroup" aria-label={t('When sensitive files are shared')}>
               {ACTIONS.map(([v, label, desc]) => (
-                <button key={v} role="radio" aria-checked={p.action === v} className={`dlp-action ${p.action === v ? 'on' : ''}`} onClick={() => set({ action: v }, `Policy set to “${label}”`)}>
-                  <strong>{label}</strong><span className="muted small">{desc}</span>
+                <button key={v} role="radio" aria-checked={p.action === v} className={`dlp-action ${p.action === v ? 'on' : ''}`} onClick={() => set({ action: v }, t('Policy set to “{name}”', { name: t(label) }))}>
+                  <strong>{t(label)}</strong><span className="muted small">{t(desc)}</span>
                 </button>
               ))}
             </div>
-            <SettingRow title="Applies to files with" desc="Lower-severity findings (like a list of email addresses) are still reported but don't trigger the policy.">
-              <select className="select" value={p.minSeverity || 'medium'} onChange={(e) => set({ minSeverity: e.target.value }, 'Severity threshold saved')} aria-label="Minimum severity">
-                <option value="high">High severity only</option><option value="medium">Medium or high</option><option value="low">Any finding</option>
+            <SettingRow title={t('Applies to files with')} desc={t("Lower-severity findings (like a list of email addresses) are still reported but don't trigger the policy.")}>
+              <select className="select" value={p.minSeverity || 'medium'} onChange={(e) => set({ minSeverity: e.target.value }, t('Severity threshold saved'))} aria-label={t('Minimum severity')}>
+                <option value="high">{t('High severity only')}</option><option value="medium">{t('Medium or high')}</option><option value="low">{t('Any finding')}</option>
               </select>
             </SettingRow>
-            <SettingRow title="Check public links" desc="“Anyone with the link” shares."><Switch checked={!!p.publicLinks} onChange={(v) => set({ publicLinks: v })} label="Check public links" /></SettingRow>
-            <SettingRow title="Check external sharing" desc={`Sharing with people whose email isn't @${state.org.domain}.`}><Switch checked={!!p.external} onChange={(v) => set({ external: v })} label="Check external sharing" /></SettingRow>
+            <SettingRow title={t('Check public links')} desc={t('“Anyone with the link” shares.')}><Switch checked={!!p.publicLinks} onChange={(v) => set({ publicLinks: v })} label={t('Check public links')} /></SettingRow>
+            <SettingRow title={t('Check external sharing')} desc={t("Sharing with people whose email isn't @{domain}.", { domain: state.org.domain })}><Switch checked={!!p.external} onChange={(v) => set({ external: v })} label={t('Check external sharing')} /></SettingRow>
           </>
         )}
       </Section>
 
       {p.enabled && (
-        <Section title="What to look for" desc="Pattern detectors. Card numbers and IBANs are checksum-validated to avoid false alarms; list detectors need at least 5 entries.">
+        <Section title={t('What to look for')} desc={t('Pattern detectors. Card numbers and IBANs are checksum-validated to avoid false alarms; list detectors need at least 5 entries.')}>
           <div className="detector-list">
             {DETECTORS.map((d) => (
               <div key={d.id} className="detector-row">
-                <span className={`pill ${pillTone(d.severity)}`}>{SEVERITY[d.severity].label}</span>
-                <span className="grow">{d.name}</span>
-                <span className="muted small">{fileCount(d.id) ? `${fileCount(d.id)} file${fileCount(d.id) === 1 ? '' : 's'}` : ''}</span>
-                <Switch checked={p.detectors?.[d.id] !== false} onChange={(v) => set({ detectors: { ...(p.detectors || {}), [d.id]: v } })} label={d.name} />
+                <span className={`pill ${pillTone(d.severity)}`}>{severityLabel(d.severity)}</span>
+                <span className="grow">{detectorName(d.id)}</span>
+                <span className="muted small">{fileCount(d.id) ? t('{n, plural, one {# file} other {# files}}', { n: fileCount(d.id) }) : ''}</span>
+                <Switch checked={p.detectors?.[d.id] !== false} onChange={(v) => set({ detectors: { ...(p.detectors || {}), [d.id]: v } })} label={detectorName(d.id)} />
               </div>
             ))}
           </div>
@@ -90,25 +93,25 @@ export default function DataProtectionTab() {
       )}
 
       {p.enabled && (
-        <Section title="Files with sensitive data" desc="Highest risk first. Fix exposure here, or open a file to review its findings."
-          actions={<label className="check-row"><input type="checkbox" className="cb" checked={exposedOnly} onChange={(e) => setExposedOnly(e.target.checked)} /> Exposed outside {state.org.name} only</label>}>
-          {!shown.length ? <EmptyState compact icon={ShieldCheck} title={exposedOnly ? 'Nothing sensitive is exposed' : 'No sensitive data found'} text={indexStatus().pending ? 'Some files are still being scanned.' : ''} /> : (
+        <Section title={t('Files with sensitive data')} desc={t('Highest risk first. Fix exposure here, or open a file to review its findings.')}
+          actions={<label className="check-row"><input type="checkbox" className="cb" checked={exposedOnly} onChange={(e) => setExposedOnly(e.target.checked)} /> {t('Exposed outside {org} only', { org: state.org.name })}</label>}>
+          {!shown.length ? <EmptyState compact icon={ShieldCheck} title={exposedOnly ? t('Nothing sensitive is exposed') : t('No sensitive data found')} text={indexStatus().pending ? t('Some files are still being scanned.') : ''} /> : (
             <div className="table-wrap">
               <table className="table">
-                <thead><tr><th>File</th><th>Found</th><th className="hide-sm">Exposure</th><th /></tr></thead>
+                <thead><tr><th>{t('File')}</th><th>{t('Found')}</th><th className="hide-sm">{t('Exposure')}</th><th /></tr></thead>
                 <tbody>
                   {shown.map(({ item, findings, sev, exp }) => (
                     <tr key={item.id}>
                       <td><button className="dlp-file" onClick={() => actions.open(item, [item])}><FileIcon item={item} size={22} /><span className="min0"><span className="truncate block">{item.name}</span><span className="muted small truncate block">{locationOf(state, item)}</span></span></button></td>
-                      <td><span className={`pill ${pillTone(sev)}`}>{SEVERITY[sev].label}</span> <span className="small">{summarize(findings, 2)}</span></td>
+                      <td><span className={`pill ${pillTone(sev)}`}>{severityLabel(sev)}</span> <span className="small">{summarize(findings, 2)}</span></td>
                       <td className="hide-sm small">
-                        {exp.publicLink && <span className="expo bad"><Globe2 size={13} /> Public link</span>}
-                        {exp.external.length > 0 && <span className="expo bad"><UserX size={13} /> {exp.external.length} external</span>}
-                        {!isExposed({ exp }) && <span className="expo"><Building2 size={13} /> Internal only</span>}
+                        {exp.publicLink && <span className="expo bad"><Globe2 size={13} /> {t('Public link')}</span>}
+                        {exp.external.length > 0 && <span className="expo bad"><UserX size={13} /> {t('{n} external', { n: exp.external.length })}</span>}
+                        {!isExposed({ exp }) && <span className="expo"><Building2 size={13} /> {t('Internal only')}</span>}
                       </td>
                       <td className="row-actions">
-                        {exp.publicLink && <button className="btn btn-secondary btn-sm" onClick={() => { api.setLink(item.id, { ...item.link, access: 'org' }); api.logEvent('Public link limited (DLP)', item.name, 'Limited to organization from Data protection', { itemId: item.id }); ui.toast(`“${item.name}” is now limited to ${state.org.name}`, { type: 'success' }); }}>Limit link</button>}
-                        {exp.external.length > 0 && <button className="btn btn-secondary btn-sm" onClick={() => ui.openDialog('share', { id: item.id })}>Review sharing</button>}
+                        {exp.publicLink && <button className="btn btn-secondary btn-sm" onClick={() => { api.setLink(item.id, { ...item.link, access: 'org' }); api.logEvent('Public link limited (DLP)', item.name, 'Limited to organization from Data protection', { itemId: item.id }); ui.toast(t('“{name}” is now limited to {org}', { name: item.name, org: state.org.name }), { type: 'success' }); }}>{t('Limit link')}</button>}
+                        {exp.external.length > 0 && <button className="btn btn-secondary btn-sm" onClick={() => ui.openDialog('share', { id: item.id })}>{t('Review sharing')}</button>}
                       </td>
                     </tr>
                   ))}
@@ -120,9 +123,9 @@ export default function DataProtectionTab() {
       )}
 
       {events.length > 0 && (
-        <Section title="Recent data protection events">
+        <Section title={t('Recent data protection events')}>
           <ul className="dlp-events">
-            {events.map((a) => <li key={a.id}><ShieldAlert size={13} /> <span className="grow"><strong>{state.users.find((u) => u.id === a.actorId)?.name || 'Someone'}</strong> · {a.action} · {a.target}{a.details ? <span className="muted"> · {a.details}</span> : null}</span><span className="muted small nowrap">{formatDateTime(a.at)}</span></li>)}
+            {events.map((a) => <li key={a.id}><ShieldAlert size={13} /> <span className="grow"><strong>{state.users.find((u) => u.id === a.actorId)?.name || t('Someone')}</strong> · {t(a.action)} · {a.target}{a.details ? <span className="muted"> · {a.details}</span> : null}</span><span className="muted small nowrap">{formatDateTime(a.at)}</span></li>)}
           </ul>
         </Section>
       )}

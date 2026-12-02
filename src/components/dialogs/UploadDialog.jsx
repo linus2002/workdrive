@@ -7,9 +7,11 @@ import { formatSize, formatDate, splitName } from '../../utils/format';
 import { readDrop } from '../../utils/dropFiles';
 import { Modal, FileGlyph, ProgressBar } from '../common';
 import { FolderSelect } from './FileDialogs';
+import { useT } from '../../i18n';
 
 export function UploadDialog({ onClose, initialFiles = [] }) {
   const ui = useUI();
+  const t = useT();
   const uploads = useUploads();
   const [files, setFiles] = useState(initialFiles);
   const [emptyDirs, setEmptyDirs] = useState(initialFiles.emptyDirs || []);
@@ -33,11 +35,11 @@ export function UploadDialog({ onClose, initialFiles = [] }) {
   };
 
   return (
-    <Modal title="Upload files" onClose={onClose} width={560} icon={<UploadCloud size={20} />}
+    <Modal title={t('Upload files')} onClose={onClose} width={560} icon={<UploadCloud size={20} />}
       footer={<>
-        <span className="muted small grow">{files.length ? `${files.length} file${files.length > 1 ? 's' : ''} · ${formatSize(total)}${emptyDirs.length ? ` · ${emptyDirs.length} empty folder${emptyDirs.length > 1 ? 's' : ''}` : ''}` : `Max ${formatSize(MAX_FILE_SIZE)} per file`}</span>
-        <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={(!files.length || tooBig === files.length) && !emptyDirs.length} onClick={start}>Upload{files.length - tooBig ? ` ${files.length - tooBig}` : ''}</button>
+        <span className="muted small grow">{files.length ? [t('{n, plural, one {# file} other {# files}}', { n: files.length }), formatSize(total), emptyDirs.length && t('{n, plural, one {# empty folder} other {# empty folders}}', { n: emptyDirs.length })].filter(Boolean).join(' · ') : t('Max {size} per file', { size: formatSize(MAX_FILE_SIZE) })}</span>
+        <button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button>
+        <button className="btn btn-primary" disabled={(!files.length || tooBig === files.length) && !emptyDirs.length} onClick={start}>{files.length - tooBig ? t('Upload {n}', { n: files.length - tooBig }) : t('Upload')}</button>
       </>}>
       <div
         className={`dropzone ${over ? 'over' : ''}`}
@@ -46,11 +48,11 @@ export function UploadDialog({ onClose, initialFiles = [] }) {
         onDrop={(e) => { e.preventDefault(); e.stopPropagation(); setOver(false); readDrop(e.dataTransfer).then(add); }}
       >
         <UploadCloud size={36} strokeWidth={1.4} className="dz-icon" />
-        <div className="dz-title">Drag and drop files here</div>
-        <div className="muted small">or</div>
+        <div className="dz-title">{t('Drag and drop files here')}</div>
+        <div className="muted small">{t('or')}</div>
         <div className="btn-row center">
-          <button className="btn btn-secondary" onClick={() => fileRef.current?.click()}><FileUp size={15} /> Browse files</button>
-          <button className="btn btn-secondary" onClick={() => folderRef.current?.click()}><FolderUp size={15} /> Browse folder</button>
+          <button className="btn btn-secondary" onClick={() => fileRef.current?.click()}><FileUp size={15} /> {t('Browse files')}</button>
+          <button className="btn btn-secondary" onClick={() => folderRef.current?.click()}><FolderUp size={15} /> {t('Browse folder')}</button>
         </div>
         <input ref={fileRef} type="file" multiple hidden onChange={(e) => { add([...e.target.files]); e.target.value = ''; }} />
         <input ref={folderRef} type="file" multiple hidden webkitdirectory="" directory="" onChange={(e) => { add([...e.target.files]); e.target.value = ''; }} />
@@ -63,17 +65,17 @@ export function UploadDialog({ onClose, initialFiles = [] }) {
               <FileGlyph ext={splitName(f.name)[1]} size={24} />
               <div className="min0 grow">
                 <div className="truncate">{pathOf(f) || f.name}</div>
-                <div className="muted small">{formatSize(f.size)}{f.size > MAX_FILE_SIZE && ' · exceeds file size limit'}</div>
+                <div className="muted small">{formatSize(f.size)}{f.size > MAX_FILE_SIZE && ` · ${t('exceeds file size limit')}`}</div>
               </div>
-              <button className="icon-btn sm" onClick={() => setFiles(files.filter((_, j) => j !== i))} aria-label={`Remove ${f.name}`}><X size={15} /></button>
+              <button className="icon-btn sm" onClick={() => setFiles(files.filter((_, j) => j !== i))} aria-label={t('Remove {name}', { name: f.name })}><X size={15} /></button>
             </li>
           ))}
         </ul>
       )}
-      {tooBig > 0 && <div className="field-warn">{tooBig} file{tooBig > 1 ? 's exceed' : ' exceeds'} the {formatSize(MAX_FILE_SIZE)} limit and will fail.</div>}
+      {tooBig > 0 && <div className="field-warn">{t('{n, plural, one {# file exceeds the {limit} limit and will fail.} other {# files exceed the {limit} limit and will fail.}}', { n: tooBig, limit: formatSize(MAX_FILE_SIZE) })}</div>}
 
       <label className="field">
-        <span className="field-label">Upload to</span>
+        <span className="field-label">{t('Upload to')}</span>
         <FolderSelect value={dest} onChange={setDest} />
       </label>
     </Modal>
@@ -84,6 +86,7 @@ export function UploadDialog({ onClose, initialFiles = [] }) {
 export function UploadConflictDialog({ files, parentId, space, conflicts, onClose }) {
   const uploads = useUploads();
   const { state } = useDrive();
+  const t = useT();
   const [choice, setChoice] = useState(() => Object.fromEntries(conflicts.map((c) => [c.index, 'keep'])));
   const setAll = (v) => setChoice(Object.fromEntries(conflicts.map((c) => [c.index, v === 'replace' && !c.canReplace ? 'keep' : v])));
   const counts = Object.values(choice).reduce((a, v) => ({ ...a, [v]: (a[v] || 0) + 1 }), {});
@@ -97,17 +100,17 @@ export function UploadConflictDialog({ files, parentId, space, conflicts, onClos
   };
   const OPTIONS = [['replace', 'Replace'], ['keep', 'Keep both'], ['skip', 'Skip']];
   return (
-    <Modal title={conflicts.length === 1 ? 'A file with this name already exists' : `${conflicts.length} files already exist`} onClose={onClose} width={620} icon={<Copy size={20} />}
+    <Modal title={conflicts.length === 1 ? t('A file with this name already exists') : t('{n} files already exist', { n: conflicts.length })} onClose={onClose} width={620} icon={<Copy size={20} />}
       footer={<>
-        <span className="muted small grow">{sending ? `${sending} of ${files.length} file${files.length === 1 ? '' : 's'} will upload` : 'Nothing will upload'}</span>
-        <button className="btn btn-secondary" onClick={onClose}>Cancel upload</button>
-        <button className="btn btn-primary" onClick={go} disabled={!sending && !(files.emptyDirs || []).length}>Continue</button>
+        <span className="muted small grow">{sending ? t('{n, plural, one {{sending} of # file will upload} other {{sending} of # files will upload}}', { n: files.length, sending }) : t('Nothing will upload')}</span>
+        <button className="btn btn-secondary" onClick={onClose}>{t('Cancel upload')}</button>
+        <button className="btn btn-primary" onClick={go} disabled={!sending && !(files.emptyDirs || []).length}>{t('Continue')}</button>
       </>}>
-      <p className="muted small conflict-help"><strong>Replace</strong> keeps the existing file (its comments, sharing and labels) and saves your upload as a new version. <strong>Keep both</strong> uploads a copy with a number added to its name.</p>
+      <p className="muted small conflict-help">{t('{replace} keeps the existing file (its comments, sharing and labels) and saves your upload as a new version. {keep} uploads a copy with a number added to its name.', { replace: '\u0001', keep: '\u0002' }).split(/([\u0001\u0002])/).map((p, i) => (p === '\u0001' ? <strong key={i}>{t('Replace')}</strong> : p === '\u0002' ? <strong key={i}>{t('Keep both')}</strong> : p))}</p>
       {conflicts.length > 1 && (
         <div className="conflict-all">
-          <span className="small strong">Apply to all:</span>
-          {OPTIONS.map(([v, l]) => <button key={v} className="btn btn-secondary btn-sm" onClick={() => setAll(v)}>{l}</button>)}
+          <span className="small strong">{t('Apply to all:')}</span>
+          {OPTIONS.map(([v, l]) => <button key={v} className="btn btn-secondary btn-sm" onClick={() => setAll(v)}>{t(l)}</button>)}
         </div>
       )}
       <ul className="conflict-list">
@@ -120,14 +123,14 @@ export function UploadConflictDialog({ files, parentId, space, conflicts, onClos
               <div className="min0 grow">
                 <div className="truncate strong" title={c.path}>{c.path}</div>
                 <div className="muted small truncate">
-                  {c.reason || `Existing: ${formatSize(existing?.size)} · modified ${formatDate(existing?.modifiedAt)} · New: ${formatSize(file.size)}`}
+                  {c.reason || t('Existing: {size} · modified {date} · New: {newSize}', { size: formatSize(existing?.size), date: formatDate(existing?.modifiedAt), newSize: formatSize(file.size) })}
                 </div>
               </div>
-              <div className="seg seg-sm" role="radiogroup" aria-label={`What to do with ${c.name}`}>
+              <div className="seg seg-sm" role="radiogroup" aria-label={t('What to do with {name}', { name: c.name })}>
                 {OPTIONS.map(([v, l]) => (
                   <button key={v} role="radio" aria-checked={choice[c.index] === v} className={choice[c.index] === v ? 'active' : ''}
                     disabled={v === 'replace' && !c.canReplace} title={v === 'replace' && !c.canReplace ? c.reason : undefined}
-                    onClick={() => setChoice((s) => ({ ...s, [c.index]: v }))}>{l}</button>
+                    onClick={() => setChoice((s) => ({ ...s, [c.index]: v }))}>{t(l)}</button>
                 ))}
               </div>
             </li>
@@ -149,25 +152,26 @@ const STATUS = {
 export function UploadPanel() {
   const u = useUploads();
   const { openPreview, openDialog } = useUI();
+  const t = useT();
   if (!u.panelOpen || !u.queue.length) return null;
   const active = u.queue.filter((x) => x.status === 'uploading' || x.status === 'queued');
   const done = u.queue.filter((x) => x.status === 'done').length;
   const failed = u.queue.filter((x) => x.status === 'error').length;
   const pct = active.length ? active.reduce((s, x) => s + x.progress, 0) / active.length : 100;
-  const title = active.length ? `Uploading ${active.length} item${active.length > 1 ? 's' : ''}` : `${done} upload${done === 1 ? '' : 's'} complete${failed ? `, ${failed} failed` : ''}`;
+  const title = active.length ? t('{n, plural, one {Uploading # item} other {Uploading # items}}', { n: active.length }) : failed ? t('{n, plural, one {# upload complete, {failed} failed} other {# uploads complete, {failed} failed}}', { n: done, failed }) : t('{n, plural, one {# upload complete} other {# uploads complete}}', { n: done });
   return (
-    <section className="upload-panel slide-up" aria-label="Upload progress">
+    <section className="upload-panel slide-up" aria-label={t('Upload progress')}>
       <header className="up-head">
         {active.length ? <Loader2 size={16} className="spin text-primary" /> : failed ? <AlertCircle size={16} className="text-danger" /> : <CheckCircle2 size={16} className="text-success" />}
         <strong className="grow">{title}</strong>
-        {active.length > 0 && <button className="link-btn" onClick={u.cancelAll}>Cancel all</button>}
-        <button className="icon-btn sm" onClick={() => u.setMinimized(!u.minimized)} aria-label={u.minimized ? 'Expand' : 'Minimize'}>{u.minimized ? <ChevronUp size={16} /> : <ChevronDown size={16} />}</button>
-        <button className="icon-btn sm" aria-label="Close upload panel" onClick={() => {
+        {active.length > 0 && <button className="link-btn" onClick={u.cancelAll}>{t('Cancel all')}</button>}
+        <button className="icon-btn sm" onClick={() => u.setMinimized(!u.minimized)} aria-label={u.minimized ? t('Expand') : t('Minimize')}>{u.minimized ? <ChevronUp size={16} /> : <ChevronDown size={16} />}</button>
+        <button className="icon-btn sm" aria-label={t('Close upload panel')} onClick={() => {
           if (!active.length) { u.closePanel(); return; }
           openDialog('confirm', {
-            title: `Cancel ${active.length} upload${active.length > 1 ? 's' : ''}?`,
-            message: 'Files that haven’t finished uploading will be cancelled. To keep them going, minimize the panel instead.',
-            confirmLabel: 'Cancel uploads', cancelLabel: 'Keep uploading', danger: true, onConfirm: () => u.closePanel({ cancel: true }),
+            title: t('{n, plural, one {Cancel # upload?} other {Cancel # uploads?}}', { n: active.length }),
+            message: t('Files that haven’t finished uploading will be cancelled. To keep them going, minimize the panel instead.'),
+            confirmLabel: t('Cancel uploads'), cancelLabel: t('Keep uploading'), danger: true, onConfirm: () => u.closePanel({ cancel: true }),
           });
         }}><X size={16} /></button>
       </header>
@@ -184,13 +188,13 @@ export function UploadPanel() {
                   {x.status === 'uploading' ? (
                     <div className="up-progress"><ProgressBar value={x.progress} /><span>{x.progress}%</span></div>
                   ) : (
-                    <div className={`up-status ${x.status}`}>{x.error || S.label} · {formatSize(x.size)}</div>
+                    <div className={`up-status ${x.status}`}>{x.error || t(S.label)} · {formatSize(x.size)}</div>
                   )}
                 </div>
                 {x.status === 'uploading' || x.status === 'queued' ? (
-                  <button className="icon-btn sm" onClick={() => u.cancel(x.id)} aria-label={`Cancel ${x.name}`} data-tip="Cancel"><X size={15} /></button>
+                  <button className="icon-btn sm" onClick={() => u.cancel(x.id)} aria-label={t('Cancel {name}', { name: x.name })} data-tip={t('Cancel')}><X size={15} /></button>
                 ) : x.status === 'cancelled' || (x.status === 'error' && x.retryable) ? (
-                  <button className="icon-btn sm" onClick={() => u.retry(x.id)} aria-label={`Retry ${x.name}`} data-tip="Retry"><RotateCw size={15} /></button>
+                  <button className="icon-btn sm" onClick={() => u.retry(x.id)} aria-label={t('Retry {name}', { name: x.name })} data-tip={t('Retry')}><RotateCw size={15} /></button>
                 ) : (
                   <S.icon size={17} className={x.status === 'done' ? 'text-success' : 'text-danger'} />
                 )}

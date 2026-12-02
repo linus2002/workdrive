@@ -7,6 +7,7 @@ import { EmptyState, Toasts } from '../components/common';
 import { displayStatus, isOpen, signWaitingForMe } from './signing';
 import { SignRequestCard } from './SignUI';
 import { SignDocument } from './SignDocument';
+import { useT } from '../i18n';
 
 const TABS = [
   ['waiting', 'Waiting for me'],
@@ -18,6 +19,7 @@ const TABS = [
 
 export default function SignaturesView() {
   const { state } = useDrive();
+  const t = useT();
   const [params, setParams] = useSearchParams();
   const [q, setQ] = useState('');
   const all = (state.signRequests || []).filter((r) => state.items[r.itemId] || r.status === 'signed');
@@ -36,20 +38,20 @@ export default function SignaturesView() {
 
   return (
     <div className="page">
-      <PageHeader title="Signatures" subtitle={waiting.length ? `${waiting.length} document${waiting.length === 1 ? '' : 's'} waiting for your signature` : 'Send PDFs for signing and track every request'}
-        actions={<div className="input-icon search-sm"><Search size={15} /><input className="input" placeholder="Search requests" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search signature requests" /></div>} />
+      <PageHeader title={t('Signatures')} subtitle={waiting.length ? t('{n, plural, one {# document waiting for your signature} other {# documents waiting for your signature}}', { n: waiting.length }) : t('Send PDFs for signing and track every request')}
+        actions={<div className="input-icon search-sm"><Search size={15} /><input className="input" placeholder={t('Search requests')} value={q} onChange={(e) => setQ(e.target.value)} aria-label={t('Search signature requests')} /></div>} />
       <div className="page-scroll">
-        <div className="tabs page-tabs" role="tablist" aria-label="Signature requests">
+        <div className="tabs page-tabs" role="tablist" aria-label={t('Signature requests')}>
           {TABS.map(([id, label]) => (
             <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'active' : ''} onClick={() => setParams({ tab: id }, { replace: true })}>
-              {label}{counts[id] ? <span className="tab-count">{counts[id]}</span> : null}
+              {t(label)}{counts[id] ? <span className="tab-count">{counts[id]}</span> : null}
             </button>
           ))}
         </div>
         {!list.length ? (
           <EmptyState icon={PenTool}
-            title={q ? 'No matching requests' : tab === 'waiting' ? 'Nothing to sign' : tab === 'sent' ? 'No open requests' : tab === 'completed' ? 'No completed documents yet' : 'Nothing here'}
-            text={tab === 'sent' || tab === 'waiting' ? 'To send a PDF for signing, open its ⋮ menu (or right-click it) and choose “Request signature”, or use “Request signature” in its details panel.' : ''} />
+            title={q ? t('No matching requests') : tab === 'waiting' ? t('Nothing to sign') : tab === 'sent' ? t('No open requests') : tab === 'completed' ? t('No completed documents yet') : t('Nothing here')}
+            text={tab === 'sent' || tab === 'waiting' ? t('To send a PDF for signing, open its ⋮ menu (or right-click it) and choose “Request signature”, or use “Request signature” in its details panel.') : ''} />
         ) : (
           <div className="approval-list">{list.map((r) => <SignRequestCard key={r.id} r={r} />)}</div>
         )}
@@ -63,11 +65,12 @@ export function PublicSignView() {
   const { requestId, signerId } = useParams();
   const { state } = useDrive();
   const me = useMe();
+  const t = useT();
   return (
     <div className="public-sign">
       <SignDocument requestId={requestId} signerId={signerId} />
       <div className="public-sign-foot muted small">
-        {state.org.name} WorkDrive e-signature{me && !state.signedOut ? ` · You're signed in as ${me.name}` : ''}
+        {t('{org} WorkDrive e-signature', { org: state.org.name })}{me && !state.signedOut ? ` · ${t("You're signed in as {name}", { name: me.name })}` : ''}
       </div>
       <Toasts />
     </div>

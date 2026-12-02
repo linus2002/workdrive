@@ -2,6 +2,7 @@
 // so file contents can never inject markup or scripts. Links only allow http(s)/mailto; images http(s)/data:image.
 import { Fragment } from 'react';
 import { CodeBlock } from './CodeView';
+import { t } from '../i18n';
 
 const SAFE_LINK = /^(https?:|mailto:|#)/i;
 const SAFE_IMG = /^(https?:|data:image\/(png|jpe?g|gif|webp);)/i;
@@ -23,7 +24,7 @@ function inline(text, key = 'i') {
   const RULES = [
     [/^\\([\\`*_{}[\]()#+\-.!~|>])/, (m) => m[1]],
     [/^(`+)(?!`)([\s\S]*?[^`])\1(?!`)/, (m) => <code className="md-code">{m[2].replace(/^ (.*\S.*) $/, '$1')}</code>],
-    [/^!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"([^"]*)")?\s*\)/, (m) => (SAFE_IMG.test(m[2]) ? <img src={m[2]} alt={m[1]} title={m[3]} className="md-img" loading="lazy" /> : `[image: ${m[1] || m[2]}]`)],
+    [/^!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"([^"]*)")?\s*\)/, (m) => (SAFE_IMG.test(m[2]) ? <img src={m[2]} alt={m[1]} title={m[3]} className="md-img" loading="lazy" /> : t('[image: {name}]', { name: m[1] || m[2] }))],
     [/^\[([^\]]+)\]\(\s*([^)\s]+)(?:\s+"([^"]*)")?\s*\)/, (m) => (SAFE_LINK.test(m[2])
       ? <a href={m[2]} title={m[3]} target={m[2].startsWith('#') ? undefined : '_blank'} rel="noreferrer noopener">{inline(m[1], `${key}l${n}`)}</a>
       : inline(m[1], `${key}l${n}`))],
@@ -191,7 +192,7 @@ function renderBlocks(blocks, key = 'b', tight = false) {
           <L key={k} start={b.ordered && b.start !== 1 ? b.start : undefined} className={b.items.some((it) => it.task != null) ? 'md-tasks' : undefined}>
             {b.items.map((it, j) => (
               <li key={j} className={it.task != null ? 'md-task' : undefined}>
-                {it.task != null && <input type="checkbox" checked={it.task} readOnly disabled aria-label={it.task ? 'Done' : 'Not done'} />}
+                {it.task != null && <input type="checkbox" checked={it.task} readOnly disabled aria-label={it.task ? t('Done') : t('Not done')} />}
                 {renderBlocks(it.children, `${k}-${j}`, it.tight)}
               </li>
             ))}

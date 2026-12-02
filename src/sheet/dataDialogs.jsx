@@ -1,12 +1,15 @@
 // Data tab dialogs: import preview, Sort, Advanced Filter, Text to Columns, Remove Duplicates, Data Validation (and
 // its alert), Consolidate, Goal Seek, Forecast Sheet and Subtotal.
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useRef } from 'react';
+import { useDialogFocus } from '../utils/useDialogFocus';
 import { parseDelimited, VALIDATION_TYPES, VALIDATION_OPS, CONSOLIDATE_FNS } from './dataTools';
 
 function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', extra, closeLabel }) {
+  const dlgRef = useRef(null);
+  useDialogFocus(dlgRef, onCancel);
   return (
     <div className="sx-dialog-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <form className="sx-dialog" style={width ? { width: `min(${width}px, 100%)` } : undefined} role="dialog" aria-label={title}
+      <form ref={dlgRef} className="sx-dialog" style={width ? { width: `min(${width}px, 100%)` } : undefined} role="dialog" aria-label={title}
         onSubmit={(e) => { e.preventDefault(); onOk?.(); }}
         onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }}>
         <div className="sx-dialog-title">{title}</div>
@@ -226,9 +229,11 @@ export function ValidationDialog({ rule: r0, onOk, onClear, onCancel }) {
 export function ValidationAlert({ rule, message, onRetry, onCancel, onAccept }) {
   const style = rule.errorStyle || 'stop';
   const title = rule.errorTitle || (style === 'stop' ? 'This value doesn’t match the data validation restrictions' : style === 'warning' ? 'Invalid entry' : 'Information');
+  const dlgRef = useRef(null);
+  useDialogFocus(dlgRef, onCancel);
   return (
     <div className="sx-dialog-back">
-      <div className="sx-dialog" role="alertdialog" aria-label={title} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }}>
+      <div ref={dlgRef} className="sx-dialog" role="alertdialog" aria-label={title} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }}>
         <div className={`sx-dialog-title sx-alert-${style}`}>{title}</div>
         <p className="sx-alert-msg">{rule.errorMsg || message}</p>
         <div className="sx-dialog-actions">

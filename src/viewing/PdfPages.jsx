@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { loadPdfjs } from '../utils/pdfThumb';
+import { t as tr, useActiveT as useT } from '../i18n';
 
 const EXACT_PAGES = 60;
 const MAX_MATCHES = 2000;
@@ -125,9 +126,9 @@ function usePdfFind(doc, wrapRef) {
 
 /** pdf.js errors in plain words ("No password given" means the PDF is password-protected). */
 export function pdfErrorText(e) {
-  if (e?.name === 'PasswordException') return 'This PDF is password-protected.';
-  if (e?.name === 'InvalidPDFException') return 'This file is damaged or isn’t really a PDF.';
-  return 'This PDF couldn’t be opened.';
+  if (e?.name === 'PasswordException') return tr('This PDF is password-protected.');
+  if (e?.name === 'InvalidPDFException') return tr('This file is damaged or isn’t really a PDF.');
+  return tr('This PDF couldn’t be opened.');
 }
 
 /** Load a pdf.js document from a Blob (or a Promise of one). Returns { doc, sizes, error }. */
@@ -140,7 +141,7 @@ export function usePdfDocument(source, key) {
     (async () => {
       try {
         const blob = await (typeof source === 'function' ? source() : source);
-        if (!blob) throw new Error('This file has no contents to show.');
+        if (!blob) throw new Error(tr('This file has no contents to show.'));
         const lib = await loadPdfjs();
         doc = await lib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false }).promise;
         // Every page gets an entry. The first pages are measured; the rest start as placeholders sized like
@@ -163,6 +164,7 @@ export function usePdfDocument(source, key) {
 }
 
 function PdfPage({ doc, no, cssW, cssH, onMeasure, children }) {
+  const t = useT();
   const canvasRef = useRef(null);
   const boxRef = useRef(null);
   // Pages are drawn when they come near the screen and released again when they're far away: a canvas holds
@@ -201,7 +203,7 @@ function PdfPage({ doc, no, cssW, cssH, onMeasure, children }) {
   }, [visible, doc, no, Math.round(cssW)]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="pdf-page" ref={boxRef} style={{ width: cssW, height: cssH }} data-page={no}>
-      <canvas ref={canvasRef} style={{ width: cssW, height: cssH }} aria-label={`Page ${no}`} />
+      <canvas ref={canvasRef} style={{ width: cssW, height: cssH }} aria-label={t('Page {n}', { n: no })} />
       {children}
       <span className="pdf-page-no">{no}</span>
     </div>
@@ -213,6 +215,7 @@ function PdfPage({ doc, no, cssW, cssH, onMeasure, children }) {
  * `overlay(pageNo, cssWidth, cssHeight)` draws markup, signature fields, etc. on top.
  */
 export function PdfPages({ pdf, zoom = 1, overlay, maxWidth = 900, className = '', onPageClick }) {
+  const t = useT();
   const { doc, sizes, error } = pdf;
   const wrapRef = useRef(null);
   const found = usePdfFind(doc, wrapRef);
@@ -236,7 +239,7 @@ export function PdfPages({ pdf, zoom = 1, overlay, maxWidth = 900, className = '
   return (
     <div className={`viewer-scroll pdf-pages ${className}`} ref={wrapRef}>
       {error && <div className="viewer-center"><div className="banner warning">{error}</div></div>}
-      {!error && !sizes && <div className="viewer-center"><span className="muted">Loading document…</span></div>}
+      {!error && !sizes && <div className="viewer-center"><span className="muted">{t('Loading document…')}</span></div>}
       {sizes && sizes.map((s0, i) => {
         const s = fixed[i + 1] || s0;
         const w = baseW * zoom;

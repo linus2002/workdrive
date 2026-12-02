@@ -5,6 +5,7 @@ import { useDrive, useMe } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { uid } from '../../utils/format';
 import { Modal, FolderGlyph } from '../common';
+import { t, useT } from '../../i18n';
 
 export const PALETTE = ['#DC2626', '#EA580C', '#D97706', '#A16207', '#16A34A', '#0D9488', '#0EA5E9', '#1686D9', '#6366F1', '#7C3AED', '#DB2777', '#64748B'];
 
@@ -14,10 +15,11 @@ const COLOUR_NAMES = {
   '#D946EF': 'Fuchsia', '#0EA5A4': 'Teal', '#EA7A1A': 'Orange', '#E5484D': 'Red',
 };
 /** Human name for a palette colour, for screen readers (falls back to the hex value). */
-export const colourName = (hex) => COLOUR_NAMES[String(hex || '').toUpperCase()] || hex;
+export const colourName = (hex) => { const n = COLOUR_NAMES[String(hex || '').toUpperCase()]; return n ? t(n) : hex; };
 
 /** Small coloured label pill. */
 export function LabelChip({ label, onClick, onRemove, small }) {
+  const t = useT();
   const cls = `label-chip ${small ? 'sm' : ''} ${onClick ? 'clickable' : ''}`;
   const click = onClick ? (e) => { e.stopPropagation(); onClick(label); } : undefined;
   if (onRemove) {
@@ -28,7 +30,7 @@ export function LabelChip({ label, onClick, onRemove, small }) {
         {onClick
           ? <button type="button" className="label-chip-main truncate" onClick={click}>{label.name}</button>
           : <span className="truncate">{label.name}</span>}
-        <button type="button" className="label-x" aria-label={`Remove label ${label.name}`} onClick={(e) => { e.stopPropagation(); onRemove(label); }}>×</button>
+        <button type="button" className="label-x" aria-label={t('Remove label {name}', { name: label.name })} onClick={(e) => { e.stopPropagation(); onRemove(label); }}>×</button>
       </span>
     );
   }
@@ -48,6 +50,7 @@ export function LabelsDialog({ ids, onClose }) {
   const { state, api } = useDrive();
   const ui = useUI();
   const navigate = useNavigate();
+  const t = useT();
   const me = useMe();
   const isAdmin = me?.role === 'Admin';
   const items = ids.map((id) => state.items[id]).filter(Boolean);
@@ -68,17 +71,17 @@ export function LabelsDialog({ ids, onClose }) {
     const id = api.createLabel({ name, color: newColor });
     api.setLabel(ids, id, true);
     setQ('');
-    ui.toast(`Label "${name}" created`, { type: 'success' });
+    ui.toast(t('Label "{name}" created', { name }), { type: 'success' });
   };
 
   return (
-    <Modal title="Labels" subtitle={items.length === 1 ? items[0].name : `${items.length} items selected`} onClose={onClose} width={440} icon={<Tag size={20} />}
+    <Modal title={t('Labels')} subtitle={items.length === 1 ? items[0].name : t('{n} items selected', { n: items.length })} onClose={onClose} width={440} icon={<Tag size={20} />}
       footer={<>
-        {isAdmin && <button className="btn btn-ghost mr-auto" onClick={() => { onClose(); navigate('/admin/organize'); }}><Settings2 size={15} /> Manage labels</button>}
-        <button className="btn btn-primary" onClick={onClose}>Done</button>
+        {isAdmin && <button className="btn btn-ghost mr-auto" onClick={() => { onClose(); navigate('/admin/organize'); }}><Settings2 size={15} /> {t('Manage labels')}</button>}
+        <button className="btn btn-primary" onClick={onClose}>{t('Done')}</button>
       </>}>
       <div className="input-icon"><Search size={15} />
-        <input className="input" placeholder={isAdmin ? 'Search or create a label' : 'Search labels'} value={q} onChange={(e) => setQ(e.target.value)}
+        <input className="input" placeholder={isAdmin ? t('Search or create a label') : t('Search labels')} value={q} onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (shown.length === 1 && !isAdmin) toggle(shown[0]); else if (isAdmin && !exact) create(); else if (shown[0]) toggle(shown[0]); } }} data-autofocus />
       </div>
       <ul className="label-pick" role="listbox" aria-multiselectable="true">
@@ -94,15 +97,15 @@ export function LabelsDialog({ ids, onClose }) {
             </li>
           );
         })}
-        {!shown.length && !q.trim() && <li className="muted small pad">No labels yet.</li>}
+        {!shown.length && !q.trim() && <li className="muted small pad">{t('No labels yet.')}</li>}
       </ul>
       {isAdmin && q.trim() && !exact && (
         <div className="label-create">
           <div className="color-row tight">{PALETTE.map((c) => <button type="button" key={c} className={`color-dot sm ${newColor === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setNewColor(c)} aria-label={colourName(c)} aria-pressed={newColor === c} />)}</div>
-          <button className="btn btn-secondary btn-block" onClick={create}><Plus size={15} /> Create label “{q.trim()}”</button>
+          <button className="btn btn-secondary btn-block" onClick={create}><Plus size={15} /> {t('Create label “{name}”', { name: q.trim() })}</button>
         </div>
       )}
-      {!isAdmin && q.trim() && !shown.length && <p className="muted small">No label named “{q.trim()}”. Ask an admin to create it.</p>}
+      {!isAdmin && q.trim() && !shown.length && <p className="muted small">{t('No label named “{name}”. Ask an admin to create it.', { name: q.trim() })}</p>}
     </Modal>
   );
 }
@@ -113,17 +116,18 @@ export function LabelsDialog({ ids, onClose }) {
 export function FolderColorDialog({ ids, onClose }) {
   const { state, api } = useDrive();
   const ui = useUI();
+  const t = useT();
   const folders = ids.map((id) => state.items[id]).filter((i) => i?.type === 'folder');
   const current = folders.length && folders.every((f) => f.color === folders[0].color) ? folders[0].color : undefined;
   const apply = (color) => {
     api.setFolderColor(folders.map((f) => f.id), color);
-    ui.toast(color ? 'Folder colour updated' : 'Folder colour reset', { type: 'success' });
+    ui.toast(color ? t('Folder colour updated') : t('Folder colour reset'), { type: 'success' });
     onClose();
   };
   return (
-    <Modal title="Folder colour" subtitle={folders.length === 1 ? folders[0].name : `${folders.length} folders`} onClose={onClose} width={400} icon={<Palette size={20} />}>
+    <Modal title={t('Folder colour')} subtitle={folders.length === 1 ? folders[0].name : t('{n} folders', { n: folders.length })} onClose={onClose} width={400} icon={<Palette size={20} />}>
       <div className="folder-colors">
-        <button className={`folder-color ${current === null ? 'on' : ''}`} onClick={() => apply(null)} aria-label="Default colour" aria-pressed={current === null}><FolderGlyph size={34} /><span>Default</span></button>
+        <button className={`folder-color ${current === null ? 'on' : ''}`} onClick={() => apply(null)} aria-label={t('Default colour')} aria-pressed={current === null}><FolderGlyph size={34} /><span>{t('Default')}</span></button>
         {PALETTE.map((c) => (
           <button key={c} className={`folder-color ${current === c ? 'on' : ''}`} onClick={() => apply(c)} aria-label={colourName(c)} aria-pressed={current === c}><FolderGlyph size={34} color={c} /></button>
         ))}
@@ -153,41 +157,42 @@ export function FieldInput({ field, value, onChange, id }) {
 export function MetadataDialog({ id, suggested, onClose }) {
   const { state, api } = useDrive();
   const ui = useUI();
+  const t = useT();
   const item = state.items[id];
   const templates = state.org.dataTemplates || [];
   // `suggested` pre-fills values found in the file's text (the user reviews them before saving).
   const [tplId, setTplId] = useState(item?.meta?.templateId || suggested?.templateId || templates[0]?.id || '');
   const [values, setValues] = useState(item?.meta?.values || suggested?.values || {});
-  const tpl = templates.find((t) => t.id === tplId);
+  const tpl = templates.find((x) => x.id === tplId);
   if (!item) return null;
   const save = (e) => {
     e?.preventDefault();
     if (!tpl) return;
     const clean = Object.fromEntries(tpl.fields.map((f) => [f.id, values[f.id] ?? '']));
     api.setMetadata(item.id, tpl.id, clean);
-    ui.toast('Custom fields saved', { type: 'success' });
+    ui.toast(t('Custom fields saved'), { type: 'success' });
     onClose();
   };
   const remove = () => {
     const prev = item.meta;
     api.setMetadata(item.id, null);
-    ui.toast('Custom fields removed', { type: 'success', action: prev ? { label: 'Undo', onClick: () => api.setMetadata(item.id, prev.templateId, prev.values || {}) } : null });
+    ui.toast(t('Custom fields removed'), { type: 'success', action: prev ? { label: t('Undo'), onClick: () => api.setMetadata(item.id, prev.templateId, prev.values || {}) } : null });
     onClose();
   };
   return (
-    <Modal title="Custom fields" subtitle={item.name} onClose={onClose} width={480} icon={<ListPlus size={20} />}
+    <Modal title={t('Custom fields')} subtitle={item.name} onClose={onClose} width={480} icon={<ListPlus size={20} />}
       footer={<>
-        {item.meta && <button className="btn btn-ghost danger mr-auto" onClick={remove}><Trash2 size={15} /> Remove</button>}
-        <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" type="submit" form="meta-form" disabled={!tpl}>Save</button>
+        {item.meta && <button className="btn btn-ghost danger mr-auto" onClick={remove}><Trash2 size={15} /> {t('Remove')}</button>}
+        <button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button>
+        <button className="btn btn-primary" type="submit" form="meta-form" disabled={!tpl}>{t('Save')}</button>
       </>}>
       {!templates.length ? (
-        <p className="muted">No data templates exist yet. An admin can create them in Admin Console → Labels & fields.</p>
+        <p className="muted">{t('No data templates exist yet. An admin can create them in Admin Console → Labels & fields.')}</p>
       ) : (
         <form id="meta-form" className="form" onSubmit={save}>
-          <label className="field"><span className="field-label">Data template</span>
+          <label className="field"><span className="field-label">{t('Data template')}</span>
             <select className="select full" value={tplId} onChange={(e) => { setTplId(e.target.value); if (e.target.value !== item.meta?.templateId) setValues({}); else setValues(item.meta.values); }}>
-              {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              {templates.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </select>
             {tpl?.description && <span className="muted small">{tpl.description}</span>}
           </label>
@@ -212,27 +217,28 @@ export function MetadataDialog({ id, suggested, onClose }) {
 export function LabelEditDialog({ labelId, onClose }) {
   const { state, api } = useDrive();
   const ui = useUI();
+  const t = useT();
   const label = labelId ? state.org.labels.find((l) => l.id === labelId) : null;
   const [name, setName] = useState(label?.name || '');
   const [color, setColor] = useState(label?.color || PALETTE[7]);
   const dup = state.org.labels.some((l) => l.id !== labelId && l.name.toLowerCase() === name.trim().toLowerCase());
-  const err = !name.trim() ? 'Enter a name' : dup ? 'A label with this name already exists' : null;
+  const err = !name.trim() ? t('Enter a name') : dup ? t('A label with this name already exists') : null;
   const submit = (e) => {
     e.preventDefault();
     if (err) return;
     if (label) api.updateLabel(label.id, { name: name.trim(), color }); else api.createLabel({ name, color });
-    ui.toast(label ? 'Label updated' : 'Label created', { type: 'success' });
+    ui.toast(label ? t('Label updated') : t('Label created'), { type: 'success' });
     onClose();
   };
   return (
-    <Modal title={label ? 'Edit label' : 'New label'} onClose={onClose} width={420} icon={<Tag size={20} />}
-      footer={<><button className="btn btn-secondary" onClick={onClose}>Cancel</button><button className="btn btn-primary" type="submit" form="label-form" disabled={!!err}>{label ? 'Save' : 'Create'}</button></>}>
+    <Modal title={label ? t('Edit label') : t('New label')} onClose={onClose} width={420} icon={<Tag size={20} />}
+      footer={<><button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button><button className="btn btn-primary" type="submit" form="label-form" disabled={!!err}>{label ? t('Save') : t('Create')}</button></>}>
       <form id="label-form" className="form" onSubmit={submit}>
-        <label className="field"><span className="field-label">Name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={32} /></label>
-        <div className="field"><span className="field-label">Colour</span>
+        <label className="field"><span className="field-label">{t('Name')}</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={32} /></label>
+        <div className="field"><span className="field-label">{t('Colour')}</span>
           <div className="color-row">{PALETTE.map((c) => <button type="button" key={c} className={`color-dot ${color === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setColor(c)} aria-label={colourName(c)} aria-pressed={color === c} />)}</div>
         </div>
-        <div className="field"><span className="field-label">Preview</span><div><LabelChip label={{ name: name.trim() || 'Label', color }} /></div></div>
+        <div className="field"><span className="field-label">{t('Preview')}</span><div><LabelChip label={{ name: name.trim() || t('Label'), color }} /></div></div>
         {err && name && <span className="field-error">{err}</span>}
       </form>
     </Modal>
@@ -247,7 +253,8 @@ const FIELD_TYPES = [['text', 'Text'], ['number', 'Number'], ['date', 'Date'], [
 export function DataTemplateDialog({ templateId, onClose }) {
   const { state, api } = useDrive();
   const ui = useUI();
-  const existing = templateId ? state.org.dataTemplates.find((t) => t.id === templateId) : null;
+  const t = useT();
+  const existing = templateId ? state.org.dataTemplates.find((x) => x.id === templateId) : null;
   const [name, setName] = useState(existing?.name || '');
   const [description, setDescription] = useState(existing?.description || '');
   const [fields, setFields] = useState(() => (existing?.fields || [{ id: uid('f'), name: '', type: 'text' }]).map((f) => ({ ...f, optionsText: (f.options || []).join(', ') })));
@@ -255,9 +262,9 @@ export function DataTemplateDialog({ templateId, onClose }) {
 
   const patch = (i, p) => setFields((fs) => fs.map((f, k) => (k === i ? { ...f, ...p } : f)));
   const named = fields.filter((f) => f.name.trim());
-  const dupName = state.org.dataTemplates.some((t) => t.id !== templateId && t.name.toLowerCase() === name.trim().toLowerCase());
+  const dupName = state.org.dataTemplates.some((x) => x.id !== templateId && x.name.toLowerCase() === name.trim().toLowerCase());
   const badSelect = named.some((f) => f.type === 'select' && !f.optionsText.split(',').map((x) => x.trim()).filter(Boolean).length);
-  const err = !name.trim() ? 'Enter a template name' : dupName ? 'A template with this name already exists' : !named.length ? 'Add at least one field' : badSelect ? 'Dropdown fields need at least one option' : null;
+  const err = !name.trim() ? t('Enter a template name') : dupName ? t('A template with this name already exists') : !named.length ? t('Add at least one field') : badSelect ? t('Dropdown fields need at least one option') : null;
 
   const submit = (e) => {
     e.preventDefault();
@@ -267,33 +274,33 @@ export function DataTemplateDialog({ templateId, onClose }) {
       fields: named.map(({ optionsText, ...f }) => ({ ...f, name: f.name.trim(), ...(f.type === 'select' ? { options: optionsText.split(',').map((x) => x.trim()).filter(Boolean) } : { options: undefined }) })),
     };
     api.saveDataTemplate(tpl);
-    ui.toast(existing ? 'Data template updated' : 'Data template created', { type: 'success' });
+    ui.toast(existing ? t('Data template updated') : t('Data template created'), { type: 'success' });
     onClose();
   };
 
   return (
-    <Modal title={existing ? 'Edit data template' : 'New data template'} subtitle={existing && inUse ? `Used on ${inUse} file${inUse === 1 ? '' : 's'}` : 'A set of custom fields people can fill in on files'} onClose={onClose} width={620} icon={<ListPlus size={20} />}
-      footer={<><button className="btn btn-secondary" onClick={onClose}>Cancel</button><button className="btn btn-primary" type="submit" form="tpl-form" disabled={!!err}>{existing ? 'Save' : 'Create'}</button></>}>
+    <Modal title={existing ? t('Edit data template') : t('New data template')} subtitle={existing && inUse ? t('{n, plural, one {Used on # file} other {Used on # files}}', { n: inUse }) : t('A set of custom fields people can fill in on files')} onClose={onClose} width={620} icon={<ListPlus size={20} />}
+      footer={<><button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button><button className="btn btn-primary" type="submit" form="tpl-form" disabled={!!err}>{existing ? t('Save') : t('Create')}</button></>}>
       <form id="tpl-form" className="form" onSubmit={submit}>
         <div className="form-grid">
-          <label className="field"><span className="field-label">Template name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Purchase order" /></label>
-          <label className="field"><span className="field-label">Description</span><input className="input" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Optional" /></label>
+          <label className="field"><span className="field-label">{t('Template name')}</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={t('e.g. Purchase order')} /></label>
+          <label className="field"><span className="field-label">{t('Description')}</span><input className="input" value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t('Optional')} /></label>
         </div>
         <div className="field">
-          <span className="field-label">Fields</span>
+          <span className="field-label">{t('Fields')}</span>
           <div className="tpl-fields">
             {fields.map((f, i) => (
               <div key={f.id} className="tpl-field">
-                <input className="input" value={f.name} onChange={(e) => patch(i, { name: e.target.value })} placeholder="Field name" aria-label={`Field ${i + 1} name`} />
-                <select className="select" value={f.type} onChange={(e) => patch(i, { type: e.target.value })} aria-label={`Field ${i + 1} type`}>
-                  {FIELD_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                <input className="input" value={f.name} onChange={(e) => patch(i, { name: e.target.value })} placeholder={t('Field name')} aria-label={t('Field {n} name', { n: i + 1 })} />
+                <select className="select" value={f.type} onChange={(e) => patch(i, { type: e.target.value })} aria-label={t('Field {n} type', { n: i + 1 })}>
+                  {FIELD_TYPES.map(([v, l]) => <option key={v} value={v}>{t(l)}</option>)}
                 </select>
-                <button type="button" className="icon-btn" onClick={() => setFields((fs) => fs.filter((_, k) => k !== i))} aria-label={`Remove field ${i + 1}`} disabled={fields.length === 1}><Trash2 size={15} /></button>
-                {f.type === 'select' && <input className="input tpl-options" value={f.optionsText} onChange={(e) => patch(i, { optionsText: e.target.value })} placeholder="Options, comma-separated (e.g. Open, Closed)" aria-label={`Field ${i + 1} options`} />}
+                <button type="button" className="icon-btn" onClick={() => setFields((fs) => fs.filter((_, k) => k !== i))} aria-label={t('Remove field {n}', { n: i + 1 })} disabled={fields.length === 1}><Trash2 size={15} /></button>
+                {f.type === 'select' && <input className="input tpl-options" value={f.optionsText} onChange={(e) => patch(i, { optionsText: e.target.value })} placeholder={t('Options, comma-separated (e.g. Open, Closed)')} aria-label={t('Field {n} options', { n: i + 1 })} />}
               </div>
             ))}
           </div>
-          <button type="button" className="btn btn-secondary btn-sm self-start" onClick={() => setFields((fs) => [...fs, { id: uid('f'), name: '', type: 'text', optionsText: '' }])}><Plus size={14} /> Add field</button>
+          <button type="button" className="btn btn-secondary btn-sm self-start" onClick={() => setFields((fs) => [...fs, { id: uid('f'), name: '', type: 'text', optionsText: '' }])}><Plus size={14} /> {t('Add field')}</button>
         </div>
         {err && (name || named.length > 0) && <span className="field-error">{err}</span>}
       </form>

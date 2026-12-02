@@ -12,8 +12,9 @@ import { formatDate, formatDateTime, formatSize, splitName } from '../../utils/f
 import { getFileType } from '../../utils/fileTypes';
 import { saveBlob } from '../../utils/exporters';
 import { Avatar, EmptyState } from '../common';
+import { t, useT } from '../../i18n';
 
-const nameOf = (state, id) => (id === state.meId ? 'You' : state.users.find((u) => u.id === id)?.name || 'Unknown user');
+const nameOf = (state, id) => (id === state.meId ? t('You') : state.users.find((u) => u.id === id)?.name || t('Unknown user'));
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /* ------------------------------------------------------------------ */
@@ -35,7 +36,8 @@ function CommentText({ text, users }) {
 /* ------------------------------------------------------------------ */
 /* Textarea with @mention suggestions                                  */
 /* ------------------------------------------------------------------ */
-function MentionInput({ item, value, onChange, onSubmit, onCancel, placeholder, autoFocus, submitLabel = 'Comment' }) {
+function MentionInput({ item, value, onChange, onSubmit, onCancel, placeholder, autoFocus, submitLabel }) {
+  const t = useT();
   const { state } = useDrive();
   const ref = useRef(null);
   const [query, setQuery] = useState(null); // text after "@" while choosing, or null
@@ -94,23 +96,23 @@ function MentionInput({ item, value, onChange, onSubmit, onCancel, placeholder, 
         onKeyDown={onKeyDown} onBlur={() => setTimeout(() => setQuery(null), 150)} aria-label={placeholder}
       />
       {suggestions.length > 0 && (
-        <ul className="mention-list" role="listbox" aria-label="Mention someone">
+        <ul className="mention-list" role="listbox" aria-label={t('Mention someone')}>
           {suggestions.map((u, i) => (
             <li key={u.id} role="option" aria-selected={i === active}>
               <button type="button" className={i === active ? 'active' : ''} onMouseDown={(e) => { e.preventDefault(); pick(u); }}>
                 <Avatar user={u} size={22} />
                 <span className="min0 grow"><span className="truncate block">{u.name}</span><span className="muted small truncate block">{u.email}</span></span>
-                {!withAccess.has(u.id) && <span className="pill pill-gray">No access</span>}
+                {!withAccess.has(u.id) && <span className="pill pill-gray">{t('No access')}</span>}
               </button>
             </li>
           ))}
         </ul>
       )}
       <div className="mention-foot">
-        <span className="muted small">Type @ to mention · Enter to send</span>
+        <span className="muted small">{t('Type @ to mention · Enter to send')}</span>
         <span className="grow" />
-        {onCancel && <button type="button" className="btn btn-sm btn-secondary" onClick={onCancel}>Cancel</button>}
-        <button type="button" className="btn btn-sm btn-primary" onClick={onSubmit} disabled={!value.trim()}><Send size={13} /> {submitLabel}</button>
+        {onCancel && <button type="button" className="btn btn-sm btn-secondary" onClick={onCancel}>{t('Cancel')}</button>}
+        <button type="button" className="btn btn-sm btn-primary" onClick={onSubmit} disabled={!value.trim()}><Send size={13} /> {submitLabel || t('Comment')}</button>
       </div>
     </div>
   );
@@ -120,6 +122,7 @@ function MentionInput({ item, value, onChange, onSubmit, onCancel, placeholder, 
 /* Comments tab                                                        */
 /* ------------------------------------------------------------------ */
 function CommentItem({ item, c, replies, canComment, users, onReply, isReply }) {
+  const t = useT();
   const { state, api } = useDrive();
   const ui = useUI();
   const [editing, setEditing] = useState(false);
@@ -129,8 +132,8 @@ function CommentItem({ item, c, replies, canComment, users, onReply, isReply }) 
   const canDelete = mine || canManage(accessOf(state, item));
 
   const remove = () => ui.openDialog('confirm', {
-    title: 'Delete comment?', message: replies?.length ? 'This comment and its replies will be deleted.' : 'This comment will be deleted.',
-    confirmLabel: 'Delete', danger: true, onConfirm: () => { api.deleteComment(item.id, c.id); ui.toast('Comment deleted', { type: 'success' }); },
+    title: t('Delete comment?'), message: replies?.length ? t('This comment and its replies will be deleted.') : t('This comment will be deleted.'),
+    confirmLabel: t('Delete'), danger: true, onConfirm: () => { api.deleteComment(item.id, c.id); ui.toast(t('Comment deleted'), { type: 'success' }); },
   });
 
   return (
@@ -139,30 +142,31 @@ function CommentItem({ item, c, replies, canComment, users, onReply, isReply }) 
       <div className="min0 grow">
         <div className="comment-head">
           <strong className="truncate">{nameOf(state, c.userId)}</strong>
-          <span className="muted small" title={formatDateTime(c.at)}>{formatDate(c.at)}{c.editedAt ? ' · edited' : ''}</span>
+          <span className="muted small" title={formatDateTime(c.at)}>{c.editedAt ? t('{date} · edited', { date: formatDate(c.at) }) : formatDate(c.at)}</span>
         </div>
         {editing ? (
-          <MentionInput item={item} value={draft} onChange={setDraft} autoFocus submitLabel="Save" placeholder="Edit comment"
+          <MentionInput item={item} value={draft} onChange={setDraft} autoFocus submitLabel={t('Save')} placeholder={t('Edit comment')}
             onCancel={() => { setEditing(false); setDraft(c.text); }}
             onSubmit={() => { api.editComment(item.id, c.id, draft); setEditing(false); }} />
         ) : <CommentText text={c.text} users={users} />}
         {!editing && !item.trashed && (
           <div className="comment-actions">
-            {!isReply && canComment && <button className="link-btn" onClick={onReply}><Reply size={13} /> Reply</button>}
+            {!isReply && canComment && <button className="link-btn" onClick={onReply}><Reply size={13} /> {t('Reply')}</button>}
             {!isReply && canComment && (c.resolved
-              ? <button className="link-btn" onClick={() => api.resolveComment(item.id, c.id, false)}><RotateCcw size={13} /> Reopen</button>
-              : <button className="link-btn" onClick={() => { api.resolveComment(item.id, c.id, true); ui.toast('Comment resolved', { type: 'success' }); }}><CheckCircle2 size={13} /> Resolve</button>)}
-            {mine && <button className="link-btn" onClick={() => setEditing(true)}><PenLine size={13} /> Edit</button>}
-            {canDelete && <button className="link-btn danger" onClick={remove}><Trash2 size={13} /> Delete</button>}
+              ? <button className="link-btn" onClick={() => api.resolveComment(item.id, c.id, false)}><RotateCcw size={13} /> {t('Reopen')}</button>
+              : <button className="link-btn" onClick={() => { api.resolveComment(item.id, c.id, true); ui.toast(t('Comment resolved'), { type: 'success' }); }}><CheckCircle2 size={13} /> {t('Resolve')}</button>)}
+            {mine && <button className="link-btn" onClick={() => setEditing(true)}><PenLine size={13} /> {t('Edit')}</button>}
+            {canDelete && <button className="link-btn danger" onClick={remove}><Trash2 size={13} /> {t('Delete')}</button>}
           </div>
         )}
-        {c.resolved && !isReply && <div className="muted small resolved-note"><CheckCircle2 size={12} /> Resolved by {nameOf(state, c.resolvedBy)} · {formatDate(c.resolvedAt)}</div>}
+        {c.resolved && !isReply && <div className="muted small resolved-note"><CheckCircle2 size={12} /> {t('Resolved by {name} · {date}', { name: nameOf(state, c.resolvedBy), date: formatDate(c.resolvedAt) })}</div>}
       </div>
     </div>
   );
 }
 
 export function CommentsTab({ item }) {
+  const t = useT();
   const { state, api } = useDrive();
   const ui = useUI();
   const [draft, setDraft] = useState('');
@@ -184,9 +188,9 @@ export function CommentsTab({ item }) {
     const noAccess = comment.mentions.filter((id) => !withAccess.has(id));
     if (noAccess.length) {
       const who = noAccess.map((id) => state.users.find((u) => u.id === id)?.name).join(', ');
-      ui.toast(`${who} can't open this file yet`, { type: 'info', action: { label: 'Share', onClick: () => ui.openDialog('share', { id: item.id }) } });
+      ui.toast(t("{names} can't open this file yet", { names: who }), { type: 'info', action: { label: t('Share'), onClick: () => ui.openDialog('share', { id: item.id }) } });
     } else {
-      ui.toast(`${names.join(', ')} ${names.length === 1 ? 'was' : 'were'} notified`, { type: 'success' });
+      ui.toast(t('{n, plural, one {{names} was notified} other {{names} were notified}}', { n: names.length, names: names.join(', ') }), { type: 'success' });
     }
   };
 
@@ -208,21 +212,21 @@ export function CommentsTab({ item }) {
   return (
     <div className="details-body comments-tab">
       {canComment ? (
-        <MentionInput item={item} value={draft} onChange={setDraft} onSubmit={submit} placeholder="Add a comment…" />
+        <MentionInput item={item} value={draft} onChange={setDraft} onSubmit={submit} placeholder={t('Add a comment…')} />
       ) : (
-        <div className="notice muted small">{item.trashed ? 'Comments are read-only for items in Trash.' : 'You have view-only access. Ask the owner for commenter access to join the discussion.'}</div>
+        <div className="notice muted small">{item.trashed ? t('Comments are read-only for items in Trash.') : t('You have view-only access. Ask the owner for commenter access to join the discussion.')}</div>
       )}
 
       {top.length > 0 && (
-        <div className="seg-filter" role="tablist" aria-label="Filter comments">
-          {[['open', `Open (${counts.open})`], ['resolved', `Resolved (${counts.resolved})`], ['all', 'All']].map(([k, label]) => (
+        <div className="seg-filter" role="tablist" aria-label={t('Filter comments')}>
+          {[['open', t('Open ({n})', { n: counts.open })], ['resolved', t('Resolved ({n})', { n: counts.resolved })], ['all', t('All')]].map(([k, label]) => (
             <button key={k} role="tab" aria-selected={filter === k} className={filter === k ? 'active' : ''} onClick={() => setFilter(k)}>{label}</button>
           ))}
         </div>
       )}
 
-      {top.length === 0 && <EmptyState compact icon={MessageSquare} title="No comments yet" text={canComment ? 'Start a discussion. Use @ to bring someone in.' : 'Comments from collaborators will show up here.'} />}
-      {top.length > 0 && shown.length === 0 && <div className="muted small center-text">No {filter} comments.</div>}
+      {top.length === 0 && <EmptyState compact icon={MessageSquare} title={t('No comments yet')} text={canComment ? t('Start a discussion. Use @ to bring someone in.') : t('Comments from collaborators will show up here.')} />}
+      {top.length > 0 && shown.length === 0 && <div className="muted small center-text">{filter === 'open' ? t('No open comments.') : filter === 'resolved' ? t('No resolved comments.') : t('No all comments.')}</div>}
 
       <div className="comment-threads">
         {shown.map((c) => {
@@ -233,7 +237,7 @@ export function CommentsTab({ item }) {
               {replies.map((r) => <CommentItem key={r.id} item={item} c={r} canComment={canComment} users={state.users} isReply />)}
               {replyTo === c.id && (
                 <div className="reply-box">
-                  <MentionInput item={item} value={replyDraft} onChange={setReplyDraft} autoFocus submitLabel="Reply" placeholder="Write a reply…"
+                  <MentionInput item={item} value={replyDraft} onChange={setReplyDraft} autoFocus submitLabel={t('Reply')} placeholder={t('Write a reply…')}
                     onCancel={() => setReplyTo(null)} onSubmit={() => submitReply(c.id)} />
                 </div>
               )}
@@ -266,6 +270,7 @@ async function versionDownload(item, v) {
 }
 
 export function VersionsTab({ item }) {
+  const t = useT();
   const { state, api } = useDrive();
   const ui = useUI();
   const inputRef = useRef(null);
@@ -284,7 +289,7 @@ export function VersionsTab({ item }) {
     e.target.value = '';
     if (!file) return;
     const [, ext] = splitName(file.name);
-    if (ext !== item.ext) { ui.toast(`Choose a .${item.ext} file to upload as a new version of "${item.name}"`, { type: 'error' }); return; }
+    if (ext !== item.ext) { ui.toast(t('Choose a .{ext} file to upload as a new version of "{name}"', { ext: item.ext, name: item.name }), { type: 'error' }); return; }
     setPending(file);
     setNote('');
   };
@@ -303,64 +308,64 @@ export function VersionsTab({ item }) {
     setBusy(false);
     if (ok) {
       setPending(null);
-      ui.toast(`Uploaded version ${current + 1}`, { type: 'success' });
+      ui.toast(t('Uploaded version {n}', { n: current + 1 }), { type: 'success' });
     } else if (overQuota) {
-      ui.toast(`${overQuota}. Free up space or ask an admin for more, then try again.`, { type: 'error' });
+      ui.toast(t('{reason}. Free up space or ask an admin for more, then try again.', { reason: overQuota }), { type: 'error' });
     } else {
       setPending(null);
-      ui.toast(lockedByOther(state, item) ? 'This file is locked by someone else' : 'Could not upload this version', { type: 'error' });
+      ui.toast(lockedByOther(state, item) ? t('This file is locked by someone else') : t('Could not upload this version'), { type: 'error' });
     }
   };
 
   const restore = (v) => ui.openDialog('confirm', {
-    title: `Restore version ${v.no}?`,
-    message: `Version ${v.no} becomes the current version (${current + 1}). The current version is kept in the history, so nothing is lost.`,
-    confirmLabel: 'Restore',
-    onConfirm: () => { const ok = api.restoreVersion(item.id, v.id); ui.toast(ok ? `Restored version ${v.no}` : 'Could not restore — the file is locked', { type: ok ? 'success' : 'error' }); },
+    title: t('Restore version {n}?', { n: v.no }),
+    message: t('Version {n} becomes the current version ({next}). The current version is kept in the history, so nothing is lost.', { n: v.no, next: current + 1 }),
+    confirmLabel: t('Restore'),
+    onConfirm: () => { const ok = api.restoreVersion(item.id, v.id); ui.toast(ok ? t('Restored version {n}', { n: v.no }) : t('Could not restore — the file is locked'), { type: ok ? 'success' : 'error' }); },
   });
 
   const remove = (v) => ui.openDialog('confirm', {
-    title: `Delete version ${v.no}?`, message: 'This version will be removed from the history permanently.', confirmLabel: 'Delete', danger: true,
+    title: t('Delete version {n}?', { n: v.no }), message: t('This version will be removed from the history permanently.'), confirmLabel: t('Delete'), danger: true,
     onConfirm: () => {
-      if (api.deleteVersion(item.id, v.id) === false) ui.toast('This file is on legal hold: its versions are preserved', { type: 'warning' });
-      else ui.toast(`Version ${v.no} deleted`, { type: 'success' });
+      if (api.deleteVersion(item.id, v.id) === false) ui.toast(t('This file is on legal hold: its versions are preserved'), { type: 'warning' });
+      else ui.toast(t('Version {n} deleted', { n: v.no }), { type: 'success' });
     },
   });
 
   const download = async (v) => {
     const real = await versionDownload(item, v);
     api.logEvent('Version downloaded', item.name, `Version ${v.no}`, { itemId: item.id });
-    ui.toast(real ? `Downloading version ${v.no}` : 'Sample version downloaded as a text placeholder', { type: real ? 'success' : 'info' });
+    ui.toast(real ? t('Downloading version {n}', { n: v.no }) : t('Sample version downloaded as a text placeholder'), { type: real ? 'success' : 'info' });
   };
 
   return (
     <div className="details-body versions-tab">
-      {lockedOther && <div className="notice warn small"><Lock size={13} /> Locked by {nameOf(state, item.lock.by)}. New versions can't be added until it's unlocked.</div>}
+      {lockedOther && <div className="notice warn small"><Lock size={13} /> {t("Locked by {name}. New versions can't be added until it's unlocked.", { name: nameOf(state, item.lock.by) })}</div>}
       {modifiable && !pending && (
         <>
           <input ref={inputRef} type="file" hidden accept={item.ext ? `.${item.ext}` : undefined} onChange={choose} />
-          <button className="btn btn-secondary btn-block" onClick={() => inputRef.current?.click()}><Upload size={15} /> Upload new version</button>
+          <button className="btn btn-secondary btn-block" onClick={() => inputRef.current?.click()}><Upload size={15} /> {t('Upload new version')}</button>
         </>
       )}
       {pending && (
         <div className="version-upload">
-          <div className="small"><strong className="truncate block">{pending.name}</strong><span className="muted">{formatSize(pending.size)} · becomes version {current + 1}</span></div>
-          <input className="input" value={note} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') upload(); }} placeholder="What changed? (optional)" autoFocus aria-label="Version note" maxLength={120} />
+          <div className="small"><strong className="truncate block">{pending.name}</strong><span className="muted">{t('{size} · becomes version {n}', { size: formatSize(pending.size), n: current + 1 })}</span></div>
+          <input className="input" value={note} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') upload(); }} placeholder={t('What changed? (optional)')} autoFocus aria-label={t('Version note')} maxLength={120} />
           <div className="row-end">
-            <button className="btn btn-sm btn-secondary" onClick={() => setPending(null)} disabled={busy}>Cancel</button>
-            <button className="btn btn-sm btn-primary" onClick={upload} disabled={busy}><Upload size={13} /> {busy ? 'Uploading…' : 'Upload'}</button>
+            <button className="btn btn-sm btn-secondary" onClick={() => setPending(null)} disabled={busy}>{t('Cancel')}</button>
+            <button className="btn btn-sm btn-primary" onClick={upload} disabled={busy}><Upload size={13} /> {busy ? t('Uploading…') : t('Upload')}</button>
           </div>
         </div>
       )}
 
       {versions.length > 0 && comparable(item) && (
-        <button className="btn btn-ghost btn-block" onClick={() => ui.openDialog('compareVersions', { itemId: item.id })}><GitCompare size={15} /> Compare versions</button>
+        <button className="btn btn-ghost btn-block" onClick={() => ui.openDialog('compareVersions', { itemId: item.id })}><GitCompare size={15} /> {t('Compare versions')}</button>
       )}
-      <ol className="version-list" aria-label="Version history">
+      <ol className="version-list" aria-label={t('Version history')}>
         <li className="version current">
           <span className="version-no">v{current}</span>
           <div className="min0 grow">
-            <div className="version-head"><strong>Current version</strong><span className="pill pill-blue">Latest</span></div>
+            <div className="version-head"><strong>{t('Current version')}</strong><span className="pill pill-blue">{t('Latest')}</span></div>
             <div className="muted small">{nameOf(state, item.modifiedBy)} · {formatDateTime(item.modifiedAt)} · {formatSize(item.size)}</div>
             {item.versionNote && <div className="version-note">{item.versionNote}</div>}
           </div>
@@ -369,20 +374,20 @@ export function VersionsTab({ item }) {
           <li key={v.id} className="version">
             <span className="version-no">v{v.no}</span>
             <div className="min0 grow">
-              <div className="version-head"><strong>Version {v.no}</strong></div>
+              <div className="version-head"><strong>{t('Version {n}', { n: v.no })}</strong></div>
               <div className="muted small">{nameOf(state, v.by)} · {formatDateTime(v.at)} · {formatSize(v.size)}</div>
               {v.note && <div className="version-note">{v.note}</div>}
               <div className="comment-actions">
-                {comparable(item) && <button className="link-btn" onClick={() => ui.openDialog('compareVersions', { itemId: item.id, left: v.id, right: 'current' })}><GitCompare size={13} /> Compare with current</button>}
-                <button className="link-btn" onClick={() => download(v)}><Download size={13} /> Download</button>
-                {modifiable && <button className="link-btn" onClick={() => restore(v)}><RotateCcw size={13} /> Restore</button>}
-                {manager && !item.trashed && <button className="link-btn danger" onClick={() => remove(v)}><Trash2 size={13} /> Delete</button>}
+                {comparable(item) && <button className="link-btn" onClick={() => ui.openDialog('compareVersions', { itemId: item.id, left: v.id, right: 'current' })}><GitCompare size={13} /> {t('Compare with current')}</button>}
+                <button className="link-btn" onClick={() => download(v)}><Download size={13} /> {t('Download')}</button>
+                {modifiable && <button className="link-btn" onClick={() => restore(v)}><RotateCcw size={13} /> {t('Restore')}</button>}
+                {manager && !item.trashed && <button className="link-btn danger" onClick={() => remove(v)}><Trash2 size={13} /> {t('Delete')}</button>}
               </div>
             </div>
           </li>
         ))}
       </ol>
-      {versions.length === 0 && <EmptyState compact icon={History} title="No earlier versions" text="Each time the file is edited or a new version is uploaded, the previous one is kept here." />}
+      {versions.length === 0 && <EmptyState compact icon={History} title={t('No earlier versions')} text={t('Each time the file is edited or a new version is uploaded, the previous one is kept here.')} />}
     </div>
   );
 }
@@ -395,21 +400,22 @@ export function useLockActions() {
   const ui = useUI();
   const lock = (item) => {
     api.lockItem(item.id);
-    ui.toast(`"${item.name}" is locked. Others can view it but can't make changes.`, { type: 'success' });
+    ui.toast(t('"{name}" is locked. Others can view it but can\'t make changes.', { name: item.name }), { type: 'success' });
   };
   const unlock = (item) => {
-    if (item.lock?.by === state.meId) { api.unlockItem(item.id); ui.toast(`"${item.name}" unlocked`, { type: 'success' }); return; }
+    if (item.lock?.by === state.meId) { api.unlockItem(item.id); ui.toast(t('"{name}" unlocked', { name: item.name }), { type: 'success' }); return; }
     ui.openDialog('confirm', {
-      title: 'Force unlock?',
-      message: `${nameOf(state, item.lock.by)} has this file checked out. Unlocking it may overwrite changes they haven't saved yet.`,
-      confirmLabel: 'Unlock', danger: true,
-      onConfirm: () => { api.unlockItem(item.id); ui.toast(`"${item.name}" unlocked`, { type: 'success' }); },
+      title: t('Force unlock?'),
+      message: t("{name} has this file checked out. Unlocking it may overwrite changes they haven't saved yet.", { name: nameOf(state, item.lock.by) }),
+      confirmLabel: t('Unlock'), danger: true,
+      onConfirm: () => { api.unlockItem(item.id); ui.toast(t('"{name}" unlocked', { name: item.name }), { type: 'success' }); },
     });
   };
   return { lock, unlock };
 }
 
 export function LockBanner({ item }) {
+  const t = useT();
   const { state } = useDrive();
   const { unlock } = useLockActions();
   if (!item.lock) return null;
@@ -418,28 +424,30 @@ export function LockBanner({ item }) {
     <div className={`lock-banner ${mine ? 'mine' : ''}`} role="status">
       <Lock size={14} />
       <span className="grow min0">
-        {mine ? 'You locked this file' : <>Locked by <strong>{nameOf(state, item.lock.by)}</strong></>}
-        <span className="muted small block">Since {formatDate(item.lock.at)}. {mine ? 'Others can view it but not change it.' : 'You can view it, but changes are blocked.'}</span>
+        {mine ? t('You locked this file') : <>{t('Locked by')} <strong>{nameOf(state, item.lock.by)}</strong></>}
+        <span className="muted small block">{mine ? t('Since {date}. Others can view it but not change it.', { date: formatDate(item.lock.at) }) : t('Since {date}. You can view it, but changes are blocked.', { date: formatDate(item.lock.at) })}</span>
       </span>
-      {canForceUnlock(state, item) && !item.trashed && <button className="btn btn-sm btn-secondary" onClick={() => unlock(item)}><Unlock size={13} /> Unlock</button>}
+      {canForceUnlock(state, item) && !item.trashed && <button className="btn btn-sm btn-secondary" onClick={() => unlock(item)}><Unlock size={13} /> {t('Unlock')}</button>}
     </div>
   );
 }
 
 /** Avatars of people who have the file open right now. */
 export function PresenceStack({ item, dark, withLabel = true }) {
+  const t = useT();
   const people = usePresence(item);
   if (!people.length) return null;
   const editing = people.filter((p) => p.mode === 'editing');
   const first = (p) => p.user.name.split(' ')[0];
+  const modeLabel = (p) => (p.mode === 'editing' ? t('editing') : p.mode === 'viewing' ? t('viewing') : p.mode);
   const label = editing.length
-    ? `${first(editing[0])} is editing${people.length > 1 ? ` · ${people.length - 1} viewing` : ''}`
-    : people.length === 1 ? `${first(people[0])} is viewing` : `${first(people[0])} and ${people.length - 1} other viewing`;
+    ? (people.length > 1 ? t('{name} is editing · {n} viewing', { name: first(editing[0]), n: people.length - 1 }) : t('{name} is editing', { name: first(editing[0]) }))
+    : people.length === 1 ? t('{name} is viewing', { name: first(people[0]) }) : t('{name} and {n} other viewing', { name: first(people[0]), n: people.length - 1 });
   return (
-    <div className={`presence ${dark ? 'on-dark' : ''}`} aria-label={`Also here: ${people.map((p) => `${p.user.name} (${p.mode})`).join(', ')}`}>
+    <div className={`presence ${dark ? 'on-dark' : ''}`} aria-label={t('Also here: {people}', { people: people.map((p) => `${p.user.name} (${modeLabel(p)})`).join(', ') })}>
       <div className="presence-stack">
         {people.map((p) => (
-          <span key={p.user.id} className={`presence-ring ${p.mode}`} data-tip={`${p.user.name} · ${p.mode}`}><Avatar user={p.user} size={24} /></span>
+          <span key={p.user.id} className={`presence-ring ${p.mode}`} data-tip={`${p.user.name} · ${modeLabel(p)}`}><Avatar user={p.user} size={24} /></span>
         ))}
       </div>
       {withLabel && <span className="presence-label hide-sm">{editing.length ? <PenLine size={12} /> : <Eye size={12} />} {label}</span>}

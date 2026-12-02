@@ -34,7 +34,8 @@ export function chartData(engine, s, si, g) {
     for (let r = r0; r <= g.r2 && values.length < 500; r++) { const v = val(r, c); values.push(typeof v === 'number' && Number.isFinite(v) ? v : null); }
     series.push({ name: headRow && r0 > g.r1 ? label(g.r1, c) : `Series${series.length + 1}`, values });
   }
-  return { categories: categories.slice(0, 500), series };
+  // r0 / c0: where values start (after the header row / category column), for exporting real chart references.
+  return { categories: categories.slice(0, 500), series, r0, c0, catCol: headCol && c0 > g.c1 ? g.c1 : null, nameRow: headRow && r0 > g.r1 ? g.r1 : null };
 }
 
 /** Excel's Recommended Charts, simplified: a pie for one short series, a line for long ones, columns otherwise. */

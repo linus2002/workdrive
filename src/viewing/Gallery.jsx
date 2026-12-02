@@ -4,17 +4,19 @@ import { X, ChevronLeft, ChevronRight, Play, Pause, Maximize, Minimize } from 'l
 import { useDrive } from '../store/DriveStore';
 import { thumbUrl } from '../components/common';
 import { genThumb } from '../utils/fileTypes';
+import { useActiveT as useT } from '../i18n';
 
 /** Thumbnails of the other images in the folder; click to jump. */
 export function Filmstrip({ ids, current, onPick }) {
   const { state } = useDrive();
+  const t = useT();
   const ref = useRef(null);
   useEffect(() => {
     ref.current?.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
   }, [current]);
   if (ids.length < 2) return null;
   return (
-    <div className="filmstrip" ref={ref} role="listbox" aria-label="Images in this folder">
+    <div className="filmstrip" ref={ref} role="listbox" aria-label={t('Images in this folder')}>
       {ids.map((id, i) => {
         const it = state.items[id];
         if (!it) return null;
@@ -33,6 +35,7 @@ const INTERVALS = [3, 5, 10];
 /** Full-screen slideshow over a set of images, with autoplay. */
 export function Slideshow({ ids, startId, onClose, onChange }) {
   const { state, api } = useDrive();
+  const t = useT();
   const [idx, setIdx] = useState(Math.max(0, ids.indexOf(startId)));
   const shownId = useRef(ids[idx]);
   const [playing, setPlaying] = useState(true);
@@ -111,23 +114,23 @@ export function Slideshow({ ids, startId, onClose, onChange }) {
 
   if (!item) return null; // (the effect above clamps the index or closes)
   return createPortal(
-    <div className={`slideshow ${chrome ? '' : 'idle'}`} ref={rootRef} onMouseMove={poke} role="dialog" aria-modal="true" aria-label="Slideshow">
+    <div className={`slideshow ${chrome ? '' : 'idle'}`} ref={rootRef} onMouseMove={poke} role="dialog" aria-modal="true" aria-label={t('Slideshow')}>
       <img key={item.id} className="slideshow-img" src={thumbUrl(item) || genThumb(1)} alt={item.name} draggable={false} />
       <div className="slideshow-top">
         <span className="truncate">{item.name}</span>
         <span className="muted">{idx + 1} / {ids.length}</span>
         <span className="grow" />
-        <button className="icon-btn on-dark" onClick={toggleFull} aria-label={full ? 'Exit full screen' : 'Full screen'} data-tip="Full screen (F)">{full ? <Minimize size={18} /> : <Maximize size={18} />}</button>
-        <button className="icon-btn on-dark" onClick={close} aria-label="Close slideshow" data-tip="Close (Esc)"><X size={20} /></button>
+        <button className="icon-btn on-dark" onClick={toggleFull} aria-label={full ? t('Exit full screen') : t('Full screen')} data-tip={t('Full screen (F)')}>{full ? <Minimize size={18} /> : <Maximize size={18} />}</button>
+        <button className="icon-btn on-dark" onClick={close} aria-label={t('Close slideshow')} data-tip={t('Close (Esc)')}><X size={20} /></button>
       </div>
-      <button className="stage-arrow left" onClick={() => go(-1)} aria-label="Previous image"><ChevronLeft size={26} /></button>
-      <button className="stage-arrow right" onClick={() => go(1)} aria-label="Next image"><ChevronRight size={26} /></button>
+      <button className="stage-arrow left" onClick={() => go(-1)} aria-label={t('Previous image')}><ChevronLeft size={26} /></button>
+      <button className="stage-arrow right" onClick={() => go(1)} aria-label={t('Next image')}><ChevronRight size={26} /></button>
       <div className="slideshow-bar">
-        <button className="icon-btn on-dark" onClick={() => setPlaying(!playing)} aria-label={playing ? 'Pause slideshow' : 'Play slideshow'} data-tip={playing ? 'Pause (Space)' : 'Play (Space)'}>
+        <button className="icon-btn on-dark" onClick={() => setPlaying(!playing)} aria-label={playing ? t('Pause slideshow') : t('Play slideshow')} data-tip={playing ? t('Pause (Space)') : t('Play (Space)')}>
           {playing ? <Pause size={18} /> : <Play size={18} />}
         </button>
-        <div className="seg-dark" role="group" aria-label="Seconds per image">
-          {INTERVALS.map((s) => <button key={s} className={secs === s ? 'active' : ''} onClick={() => setSecs(s)} aria-pressed={secs === s}>{s}s</button>)}
+        <div className="seg-dark" role="group" aria-label={t('Seconds per image')}>
+          {INTERVALS.map((s) => <button key={s} className={secs === s ? 'active' : ''} onClick={() => setSecs(s)} aria-pressed={secs === s}>{t('{n}s', { n: s })}</button>)}
         </div>
       </div>
       {playing && <div key={`${idx}-${secs}`} className="slideshow-progress" style={{ animationDuration: `${secs}s` }} />}

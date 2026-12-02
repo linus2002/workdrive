@@ -3,11 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Table2, ChartColumn, Image as ImageIcon, Shapes, Tag, Search, FileSpreadsheet } from 'lucide-react';
 import { Pane } from './reviewUI';
+import { useDialogFocus } from '../utils/useDialogFocus';
 
 function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', extra, closeLabel }) {
+  const dlgRef = useRef(null);
+  useDialogFocus(dlgRef, onCancel);
   return (
     <div className="sx-dialog-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <form className="sx-dialog" style={width ? { width: `min(${width}px, 100%)` } : undefined} role="dialog" aria-label={title}
+      <form ref={dlgRef} className="sx-dialog" style={width ? { width: `min(${width}px, 100%)` } : undefined} role="dialog" aria-label={title}
         onSubmit={(e) => { e.preventDefault(); onOk?.(); }}
         onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }}>
         <div className="sx-dialog-title">{title}</div>

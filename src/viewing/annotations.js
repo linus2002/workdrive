@@ -4,6 +4,8 @@
 //   pen / highlight: { pts: [[x,y],...] }     rect: { x, y, w, h }     note / text / stamp: { x, y }
 //   all: { id, kind, page, color, by, at }    text: { text, size }      note: { text }   stamp: { label }
 
+import { t as tr } from '../i18n';
+
 export const COLORS = ['#E5484D', '#F59E0B', '#16A34A', '#1686D9', '#7C3AED', '#111827'];
 export const HIGHLIGHT_COLORS = ['#FDE047', '#86EFAC', '#93C5FD', '#F9A8D4', '#FDBA74'];
 export const STAMPS = [
@@ -126,7 +128,7 @@ export function withNotesLegend(canvas, notes, nameOf) {
   const maxW = w - f * 4;
   const rows = [];
   notes.forEach((n, i) => {
-    const words = `${i + 1}. ${n.text || '(empty note)'} — ${nameOf(n.by)}`.split(' ');
+    const words = `${i + 1}. ${n.text || tr('(empty note)')} — ${nameOf(n.by)}`.split(' ');
     let line = '';
     for (const word of words) {
       const t = line ? `${line} ${word}` : word;
@@ -142,7 +144,7 @@ export function withNotesLegend(canvas, notes, nameOf) {
   ctx.drawImage(canvas, 0, 0);
   ctx.fillStyle = '#FEF9C3'; ctx.fillRect(0, canvas.height, w, extra);
   ctx.fillStyle = '#422006'; ctx.font = `700 ${f}px Poppins, Arial, sans-serif`; ctx.textBaseline = 'top';
-  ctx.fillText('Notes', f * 2, canvas.height + f);
+  ctx.fillText(tr('Notes'), f * 2, canvas.height + f);
   ctx.font = `${f}px Poppins, Arial, sans-serif`;
   rows.forEach((r, i) => ctx.fillText(r, f * 2, canvas.height + f * 2.4 + i * lineH));
   return out;

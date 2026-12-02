@@ -17,12 +17,13 @@ export function Spin({ label, icon: Icon, value, unit, step, min, max, onCommit,
   const clamp = (v) => Math.min(max, Math.max(min, round(v, 2)));
   const commit = (v) => { const n = clamp(v); setText(show(n)); onCommit(n); };
   const parse = () => { const n = parseFloat(String(text).replace(',', '.')); return Number.isFinite(n) ? n : value; };
+  const name = String(label).replace(/:\s*$/, ''); // the visible caption may end in a colon; the accessible name doesn't
   return (
     <label className="wd-spin">
       {Icon && <Icon size={15} aria-hidden="true" />}
       <span className="wd-spin-label">{label}</span>
       <span className="wd-spin-box" style={{ width }}>
-        <input value={text} aria-label={`${label} (${unit})`} onFocus={(e) => { setEditing(true); e.target.select(); }}
+        <input value={text} aria-label={`${name} (${unit})`} onFocus={(e) => { setEditing(true); e.target.select(); }}
           onBlur={() => { setEditing(false); if (parse() !== value) commit(parse()); }}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -32,8 +33,8 @@ export function Spin({ label, icon: Icon, value, unit, step, min, max, onCommit,
             if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setText(show(value)); e.currentTarget.blur(); }
           }} />
         <span className="wd-spin-arrows">
-          <button type="button" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => commit(value + step)} aria-label={`Increase ${label}`}><ChevronUp size={10} /></button>
-          <button type="button" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => commit(value - step)} aria-label={`Decrease ${label}`}><ChevronDown size={10} /></button>
+          <button type="button" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => commit(value + step)} aria-label={`Increase ${name}`}><ChevronUp size={10} /></button>
+          <button type="button" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => commit(value - step)} aria-label={`Decrease ${name}`}><ChevronDown size={10} /></button>
         </span>
       </span>
     </label>

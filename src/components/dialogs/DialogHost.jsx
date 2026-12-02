@@ -4,6 +4,7 @@ import { ConfirmDialog, CreateFolderDialog, RenameDialog, MoveCopyDialog, Create
 import { UploadDialog, UploadConflictDialog } from './UploadDialog';
 import { lazyNamed } from '../../utils/lazy';
 import ErrorBoundary from '../common/ErrorBoundary';
+import { useT } from '../../i18n';
 
 // Everyday dialogs above load with the app; the rest load the first time they're opened.
 const ShareDialog = lazyNamed(() => import('./ShareDialog'));
@@ -65,6 +66,7 @@ const REGISTRY = {
 
 export default function DialogHost() {
   const { dialogs, closeDialog } = useUI();
+  const t = useT();
   if (!dialogs.length) return null;
   return dialogs.map((d, i) => {
     const C = REGISTRY[d.type];
@@ -74,7 +76,7 @@ export default function DialogHost() {
       <DialogLayerCtx.Provider key={d.key} value={{ top, depth: i }}>
         {/* A dialog that crashes becomes a small "Something went wrong" modal; the page and other dialogs stay. */}
         <ErrorBoundary variant="dialog" onClose={() => closeDialog(d.key)}>
-          <Suspense fallback={top ? <div className="modal-backdrop dialog-loading" role="status"><span className="spinner" aria-hidden="true" /><span className="sr-only">Loading…</span></div> : null}>
+          <Suspense fallback={top ? <div className="modal-backdrop dialog-loading" role="status"><span className="spinner" aria-hidden="true" /><span className="sr-only">{t('Loading…')}</span></div> : null}>
             <C {...d.props} onClose={() => closeDialog(d.key)} />
           </Suspense>
         </ErrorBoundary>

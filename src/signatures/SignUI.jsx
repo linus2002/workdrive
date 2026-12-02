@@ -19,13 +19,15 @@ import {
   FIELD_KINDS, REQUEST_STATUS, SIGNER_STATUS, SIGNATURE_FONTS, displayStatus, fontCss, initialsOf, isActive, signingLink, signedCopyBlob, signRequestsFor, eventText,
   cancelReason, docGone,
 } from './signing';
+import { useT } from '../i18n';
 
 /* ------------------------------------------------------------------ */
 /* A field on a page                                                   */
 /* ------------------------------------------------------------------ */
 export function FieldValue({ f, h }) {
+  const t = useT();
   const v = f.value;
-  if (v && typeof v === 'object' && v.type === 'image') return <img className="sf-img" src={v.dataUrl} alt="Signature" draggable={false} />;
+  if (v && typeof v === 'object' && v.type === 'image') return <img className="sf-img" src={v.dataUrl} alt={t('Signature')} draggable={false} />;
   if (v && typeof v === 'object' && v.type === 'typed') return <span className="sf-typed" style={{ fontFamily: fontCss(v.font), fontSize: h * 0.68 }}>{v.text}</span>;
   return <span className="sf-text" style={{ fontSize: Math.max(9, h * 0.55) }}>{String(v)}</span>;
 }
@@ -34,6 +36,7 @@ export function FieldValue({ f, h }) {
  * mode: 'compose' (drag/resize/delete), 'sign' (the signer's own fields: click to fill), 'view' (read-only)
  */
 export function FieldBox({ f, w, h, color, label, mode, selected, onSelect, onChange, onDelete, onActivate, filled, highlight, children }) {
+  const t = useT();
   const style = { left: f.x * w, top: f.y * h, width: f.w * w, height: f.h * h, '--sf': color };
   const startDrag = (e, kind) => {
     if (mode !== 'compose') return;
@@ -59,11 +62,11 @@ export function FieldBox({ f, w, h, color, label, mode, selected, onSelect, onCh
       style={style} data-field={f.id}
       onPointerDown={(e) => startDrag(e, 'move')}
       onClick={isButton ? (e) => { e.stopPropagation(); onActivate?.(); } : mode === 'sign' ? (e) => { e.stopPropagation(); e.currentTarget.querySelector('input,textarea')?.focus(); } : undefined}
-      aria-label={isButton ? `${FIELD_KINDS[f.kind].label}${hasValue ? ' (filled)' : ''}` : undefined}>
-      {children || (hasValue ? <FieldValue f={f} h={f.h * h} /> : <span className="sf-label">{signMark && <PenTool size={12} aria-hidden="true" />}{label || FIELD_KINDS[f.kind].label}</span>)}
+      aria-label={isButton ? (hasValue ? t('{field} (filled)', { field: t(FIELD_KINDS[f.kind].label) }) : t(FIELD_KINDS[f.kind].label)) : undefined}>
+      {children || (hasValue ? <FieldValue f={f} h={f.h * h} /> : <span className="sf-label">{signMark && <PenTool size={12} aria-hidden="true" />}{label || t(FIELD_KINDS[f.kind].label)}</span>)}
       {mode === 'compose' && selected && (
         <>
-          <button type="button" className="sf-del" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onDelete(); }} aria-label="Remove field"><X size={11} /></button>
+          <button type="button" className="sf-del" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onDelete(); }} aria-label={t('Remove field')}><X size={11} /></button>
           <span className="sf-resize" onPointerDown={(e) => startDrag(e, 'resize')} aria-hidden="true" />
         </>
       )}
@@ -81,6 +84,7 @@ const PEN_COLORS = [{ id: 'blue', label: 'Blue ink', color: '#0B2A6F' }, { id: '
  * rounded, width varying with speed like a real pen), so shaky mouse or finger input comes out clean.
  */
 function DrawPad({ onChange }) {
+  const t = useT();
   const ref = useRef(null);
   const strokes = useRef([]); // finished: { raw, pts }
   const live = useRef(null); // raw points of the stroke being drawn
@@ -161,21 +165,21 @@ function DrawPad({ onChange }) {
   return (
     <div className="draw-pad-wrap">
       <div className="draw-pad">
-        <canvas ref={ref} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} aria-label="Draw your signature" />
+        <canvas ref={ref} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} aria-label={t('Draw your signature')} />
         <div className="draw-pad-line" aria-hidden="true" />
-        {!count && <span className="draw-pad-hint" aria-hidden="true">Sign here</span>}
+        {!count && <span className="draw-pad-hint" aria-hidden="true">{t('Sign here')}</span>}
       </div>
       <div className="draw-pad-bar">
-        <div className="pen-colors" role="radiogroup" aria-label="Ink colour">
+        <div className="pen-colors" role="radiogroup" aria-label={t('Ink colour')}>
           {PEN_COLORS.map((p) => (
-            <button key={p.id} type="button" role="radio" aria-checked={pen === p.id} aria-label={p.label} title={p.label}
+            <button key={p.id} type="button" role="radio" aria-checked={pen === p.id} aria-label={t(p.label)} title={t(p.label)}
               className={`pen-color ${pen === p.id ? 'on' : ''}`} style={{ '--pen': p.color }} onClick={() => setPen(p.id)} />
           ))}
         </div>
-        <span className="muted small"><Sparkles size={12} /> Lines are smoothed automatically</span>
+        <span className="muted small"><Sparkles size={12} /> {t('Lines are smoothed automatically')}</span>
         <span className="draw-pad-actions">
-          <button type="button" className="link-btn" onClick={undo} disabled={!count}><Undo2 size={13} /> Undo</button>
-          <button type="button" className="link-btn" onClick={clear} disabled={!count}>Clear</button>
+          <button type="button" className="link-btn" onClick={undo} disabled={!count}><Undo2 size={13} /> {t('Undo')}</button>
+          <button type="button" className="link-btn" onClick={clear} disabled={!count}>{t('Clear')}</button>
         </span>
       </div>
     </div>
@@ -184,6 +188,7 @@ function DrawPad({ onChange }) {
 
 /** Upload a photo, scan or PNG of a handwritten signature; the background is removed automatically. */
 function UploadPad({ onChange }) {
+  const t = useT();
   const inputRef = useRef(null);
   const [img, setImg] = useState(null);
   const [fileName, setFileName] = useState('');
@@ -199,9 +204,9 @@ function UploadPad({ onChange }) {
     setError(''); setBusy(true);
     try {
       const im = await loadImageFile(file);
-      setImg(im); setFileName(file.name || 'Image');
+      setImg(im); setFileName(file.name || t('Image'));
     } catch (e) {
-      setError(e.message); setImg(null); setPreview(null); onChange(null);
+      setError(t(e.message)); setImg(null); setPreview(null); onChange(null);
     } finally { setBusy(false); }
   };
 
@@ -210,17 +215,17 @@ function UploadPad({ onChange }) {
     let cancelled = false;
     setBusy(true);
     // Let the spinner paint before the (synchronous) pixel work.
-    const t = setTimeout(async () => {
+    const timer = setTimeout(async () => {
       try {
         const v = await cleanSignatureFile(img, { removeBg, ink });
         if (cancelled) return;
         setPreview(v); setError(''); onChange({ type: 'image', dataUrl: v.dataUrl });
       } catch (e) {
         if (cancelled) return;
-        setPreview(null); setError(e.message); onChange(null);
+        setPreview(null); setError(t(e.message)); onChange(null);
       } finally { if (!cancelled) setBusy(false); }
     }, 30);
-    return () => { cancelled = true; clearTimeout(t); };
+    return () => { cancelled = true; clearTimeout(timer); };
   }, [img, removeBg, ink]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // An opaque image without background removal can't be recoloured (it would fill the whole box).
@@ -236,30 +241,30 @@ function UploadPad({ onChange }) {
           onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
           onDrop={(e) => { e.preventDefault(); setOver(false); pick(e.dataTransfer.files?.[0]); }}>
           {busy ? <Loader2 size={22} className="spin" /> : <ImageUp size={26} />}
-          <strong>Upload an image of your signature</strong>
-          <span className="muted small">Drag a file here or click to browse. PNG, JPG, WEBP, GIF, BMP or SVG, up to 15 MB.</span>
-          <span className="muted small">Tip: sign on plain white paper and take a well-lit photo.</span>
+          <strong>{t('Upload an image of your signature')}</strong>
+          <span className="muted small">{t('Drag a file here or click to browse. PNG, JPG, WEBP, GIF, BMP or SVG, up to 15 MB.')}</span>
+          <span className="muted small">{t('Tip: sign on plain white paper and take a well-lit photo.')}</span>
         </button>
       ) : (
         <>
           <div className="sig-upload-preview checker">
-            {preview ? <img src={preview.dataUrl} alt="Your signature" /> : <span className="muted small">{busy ? 'Cleaning up…' : 'No signature found'}</span>}
+            {preview ? <img src={preview.dataUrl} alt={t('Your signature')} /> : <span className="muted small">{busy ? t('Cleaning up…') : t('No signature found')}</span>}
             {busy && preview && <span className="sig-upload-busy"><Loader2 size={16} className="spin" /></span>}
           </div>
           <div className="sig-upload-opts">
-            <label className="check-row"><input type="checkbox" checked={removeBg} onChange={(e) => setRemoveBg(e.target.checked)} /> Remove background</label>
-            <div className="seg seg-sm" role="radiogroup" aria-label="Ink colour" aria-describedby={inkLocked ? 'sig-ink-hint' : undefined}>
+            <label className="check-row"><input type="checkbox" checked={removeBg} onChange={(e) => setRemoveBg(e.target.checked)} /> {t('Remove background')}</label>
+            <div className="seg seg-sm" role="radiogroup" aria-label={t('Ink colour')} aria-describedby={inkLocked ? 'sig-ink-hint' : undefined}>
               {INK_OPTIONS.map((o) => (
-                <button key={o.id} type="button" role="radio" aria-checked={(inkLocked ? 'original' : ink) === o.id} className={(inkLocked ? 'original' : ink) === o.id ? 'active' : ''} disabled={inkLocked} onClick={() => setInk(o.id)}>{o.label}</button>
+                <button key={o.id} type="button" role="radio" aria-checked={(inkLocked ? 'original' : ink) === o.id} className={(inkLocked ? 'original' : ink) === o.id ? 'active' : ''} disabled={inkLocked} onClick={() => setInk(o.id)}>{t(o.label)}</button>
               ))}
             </div>
             <span className="sig-upload-file muted small" title={fileName}>{fileName}</span>
-            <button type="button" className="link-btn" onClick={() => inputRef.current?.click()}>Replace</button>
-            <button type="button" className="link-btn" onClick={reset}>Remove</button>
+            <button type="button" className="link-btn" onClick={() => inputRef.current?.click()}>{t('Replace')}</button>
+            <button type="button" className="link-btn" onClick={reset}>{t('Remove')}</button>
           </div>
         </>
       )}
-      {img && inkLocked && <p id="sig-ink-hint" className="muted small sig-ink-hint">Turn on “Remove background” to change the ink colour. This image has no transparent background, so recolouring would fill the whole picture.</p>}
+      {img && inkLocked && <p id="sig-ink-hint" className="muted small sig-ink-hint">{t('Turn on “Remove background” to change the ink colour. This image has no transparent background, so recolouring would fill the whole picture.')}</p>}
       {error && <p className="sig-upload-error"><AlertTriangle size={13} /> {error}</p>}
     </div>
   );
@@ -284,6 +289,7 @@ function FitText({ children, max, min, style }) {
 
 export function AdoptSignature({ kind, name, onAdopt, onClose }) {
   const isInitials = kind === 'initials';
+  const t = useT();
   const [tab, setTab] = useState('type');
   const [text, setText] = useState(isInitials ? initialsOf(name) : name);
   const [font, setFont] = useState(SIGNATURE_FONTS[0].id);
@@ -291,21 +297,21 @@ export function AdoptSignature({ kind, name, onAdopt, onClose }) {
   const [uploaded, setUploaded] = useState(null);
   const value = tab === 'type' ? (text.trim() ? { type: 'typed', text: text.trim(), font } : null) : tab === 'draw' ? drawn : uploaded;
   return (
-    <Modal title={isInitials ? 'Adopt your initials' : 'Adopt your signature'} subtitle="This is how your signature will appear on the document." onClose={onClose} width={560} icon={<PenTool size={18} />}
-      footer={<><button className="btn btn-secondary" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={!value} onClick={() => onAdopt(value)}>Adopt and sign</button></>}>
+    <Modal title={isInitials ? t('Adopt your initials') : t('Adopt your signature')} subtitle={t('This is how your signature will appear on the document.')} onClose={onClose} width={560} icon={<PenTool size={18} />}
+      footer={<><button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button><button className="btn btn-primary" disabled={!value} onClick={() => onAdopt(value)}>{t('Adopt and sign')}</button></>}>
       <div className="tabs small" role="tablist">
-        <button role="tab" aria-selected={tab === 'type'} className={tab === 'type' ? 'active' : ''} onClick={() => setTab('type')}>Type</button>
-        <button role="tab" aria-selected={tab === 'draw'} className={tab === 'draw' ? 'active' : ''} onClick={() => setTab('draw')}>Draw</button>
-        <button role="tab" aria-selected={tab === 'upload'} className={tab === 'upload' ? 'active' : ''} onClick={() => setTab('upload')}>Upload</button>
+        <button role="tab" aria-selected={tab === 'type'} className={tab === 'type' ? 'active' : ''} onClick={() => setTab('type')}>{t('Type')}</button>
+        <button role="tab" aria-selected={tab === 'draw'} className={tab === 'draw' ? 'active' : ''} onClick={() => setTab('draw')}>{t('Draw')}</button>
+        <button role="tab" aria-selected={tab === 'upload'} className={tab === 'upload' ? 'active' : ''} onClick={() => setTab('upload')}>{t('Upload')}</button>
       </div>
       <div role="tabpanel" hidden={tab !== 'type'}>
-          <label className="field"><span className="field-label">{isInitials ? 'Initials' : 'Full name'}</span>
+          <label className="field"><span className="field-label">{isInitials ? t('Initials') : t('Full name')}</span>
             <input className="input" value={text} onChange={(e) => setText(e.target.value)} maxLength={isInitials ? 5 : 60} data-autofocus /></label>
-          <div className="sig-fonts" role="radiogroup" aria-label="Style">
+          <div className="sig-fonts" role="radiogroup" aria-label={t('Style')}>
             {SIGNATURE_FONTS.map((f) => (
               <button key={f.id} type="button" role="radio" aria-checked={font === f.id} className={`sig-font ${font === f.id ? 'on' : ''}`} onClick={() => setFont(f.id)}>
-                <FitText style={{ fontFamily: f.css }} max={28} min={11}>{text || (isInitials ? 'AB' : 'Your name')}</FitText>
-                <small className="muted">{f.label}</small>
+                <FitText style={{ fontFamily: f.css }} max={28} min={11}>{text || (isInitials ? 'AB' : t('Your name'))}</FitText>
+                <small className="muted">{t(f.label)}</small>
               </button>
             ))}
           </div>
@@ -313,7 +319,9 @@ export function AdoptSignature({ kind, name, onAdopt, onClose }) {
       {/* All tabs stay mounted, so what you see on the active tab is exactly what gets adopted. */}
       <div role="tabpanel" hidden={tab !== 'draw'}><DrawPad onChange={setDrawn} /></div>
       <div role="tabpanel" hidden={tab !== 'upload'}><UploadPad onChange={setUploaded} /></div>
-      <p className="muted small">By selecting “Adopt and sign”, you agree that this mark is the electronic representation of your {isInitials ? 'initials' : 'signature'}, with the same effect as a handwritten one.</p>
+      <p className="muted small">{isInitials
+        ? t('By selecting “Adopt and sign”, you agree that this mark is the electronic representation of your initials, with the same effect as a handwritten one.')
+        : t('By selecting “Adopt and sign”, you agree that this mark is the electronic representation of your signature, with the same effect as a handwritten one.')}</p>
     </Modal>
   );
 }
@@ -329,6 +337,7 @@ const inflight = new Map(); // reqId -> { promise, download }
 export function useSignedCopy() {
   const { api } = useDrive();
   const ui = useUI();
+  const t = useT();
   const create = async (req, { download = false, silent = false } = {}) => {
     const state = api.get();
     // Right after the last signature the store snapshot may not include it yet; use whichever copy is newer.
@@ -349,11 +358,11 @@ export function useSignedCopy() {
       api.attachSignedCopy(r.id, created.id);
       if (download) saveBlob(blob, created.name);
       if (!silent || blob.flattened) {
-        ui.toast(`Signed copy saved as "${created.name}"${blob.flattened ? '. The original PDF couldn’t be edited, so its pages were saved as images.' : ''}`, { type: blob.flattened ? 'info' : 'success', duration: blob.flattened ? 8000 : undefined });
+        ui.toast(blob.flattened ? t('Signed copy saved as "{name}". The original PDF couldn’t be edited, so its pages were saved as images.', { name: created.name }) : t('Signed copy saved as "{name}"', { name: created.name }), { type: blob.flattened ? 'info' : 'success', duration: blob.flattened ? 8000 : undefined });
       }
       return created.id;
     } catch (e) {
-      ui.toast(e?.message ? `Could not create the signed copy. ${e.message}` : 'Could not create the signed copy', { type: 'error' });
+      ui.toast(e?.message ? t('Could not create the signed copy. {error}', { error: t(e.message) }) : t('Could not create the signed copy'), { type: 'error' });
       return null;
     }
   };
@@ -363,7 +372,7 @@ export function useSignedCopy() {
       const id = await pending.promise;
       if (opts.download && !pending.download && id) {
         const it = api.get().items[id];
-        if (it) { try { saveBlob(await fileBlob(it), it.name); } catch { ui.toast('Could not download the signed copy', { type: 'error' }); } }
+        if (it) { try { saveBlob(await fileBlob(it), it.name); } catch { ui.toast(t('Could not download the signed copy'), { type: 'error' }); } }
       }
       return id;
     }
@@ -378,11 +387,12 @@ export function useSignedCopy() {
 /* Request card (Signatures page, details panel)                        */
 /* ------------------------------------------------------------------ */
 const SIGNER_ICON = { waiting: Hourglass, sent: Send, viewed: Eye, signed: CheckCircle2, declined: XCircle };
-const nameOfUser = (state, id) => (id === state.meId ? 'You' : state.users.find((u) => u.id === id)?.name || 'Someone');
+const nameOfUser = (state, id, t) => (id === state.meId ? t('You') : state.users.find((u) => u.id === id)?.name || t('Someone'));
 
 export function SignRequestCard({ r, showItem = true, compact = false }) {
   const { state, api } = useDrive();
   const ui = useUI();
+  const t = useT();
   const actions = useItemActions();
   const signedCopy = useSignedCopy();
   const [history, setHistory] = useState(false);
@@ -406,31 +416,31 @@ export function SignRequestCard({ r, showItem = true, compact = false }) {
   const signerName = (id) => r.signers.find((s) => s.id === id)?.name || '';
 
   const copy = (s) => {
-    navigator.clipboard?.writeText(signingLink(r, s)).then(() => ui.toast(`Signing link for ${s.name} copied`, { type: 'success' })).catch(() => ui.toast(signingLink(r, s), { type: 'info', duration: 8000 }));
+    navigator.clipboard?.writeText(signingLink(r, s)).then(() => ui.toast(t('Signing link for {name} copied', { name: s.name }), { type: 'success' })).catch(() => ui.toast(signingLink(r, s), { type: 'info', duration: 8000 }));
   };
   const cancel = () => ui.openDialog('confirm', {
-    title: 'Cancel this signature request?', message: 'Signers will no longer be able to open or sign the document. Signatures already collected are kept in the history.',
-    confirmLabel: 'Cancel request', cancelLabel: 'Keep request', danger: true, onConfirm: () => { api.cancelSignRequest(r.id); ui.toast('Signature request cancelled', { type: 'success' }); },
+    title: t('Cancel this signature request?'), message: t('Signers will no longer be able to open or sign the document. Signatures already collected are kept in the history.'),
+    confirmLabel: t('Cancel request'), cancelLabel: t('Keep request'), danger: true, onConfirm: () => { api.cancelSignRequest(r.id); ui.toast(t('Signature request cancelled'), { type: 'success' }); },
   });
 
   return (
     <div className={`sign-card tone-${meta.tone} ${compact ? 'compact' : ''}`}>
       <div className="approval-head">
-        <span className={`pill pill-${meta.tone}`}>{meta.label}</span>
+        <span className={`pill pill-${meta.tone}`}>{t(meta.label)}</span>
         {showItem ? <ItemChip itemId={r.itemId} /> : <strong className="truncate">{r.title}</strong>}
         <span className="grow" />
         {open && r.due && <DueChip due={r.due} />}
       </div>
       {showItem && <div className="strong small">{r.title}</div>}
       <div className="small muted">
-        {mine ? 'You' : nameOfUser(state, r.createdBy)} sent this {formatDate(r.createdAt)}{r.sequential ? ' · signing in order' : ''}
-        {st === 'signed' && r.completedAt ? ` · completed ${formatDate(r.completedAt)}` : ''}
+        {mine ? t('You sent this {date}', { date: formatDate(r.createdAt) }) : t('{name} sent this {date}', { name: nameOfUser(state, r.createdBy, t), date: formatDate(r.createdAt) })}{r.sequential ? ` · ${t('signing in order')}` : ''}
+        {st === 'signed' && r.completedAt ? ` · ${t('completed {date}', { date: formatDate(r.completedAt) })}` : ''}
       </div>
       {r.message && !compact && <blockquote className="request-msg">{r.message}</blockquote>}
-      {changed && !versionGone && <div className="field-warn"><AlertTriangle size={13} /> The file changed after it was sent (now version {item.version}). Signers see version {r.version}.</div>}
-      {versionGone && <div className="field-warn"><AlertTriangle size={13} /> Version {r.version}, which was sent for signing, has been removed from the file's version history, so this request can't be signed. Cancel it and send a new request.</div>}
-      {whyCancelled && <div className="small muted sign-cancel-reason"><Ban size={13} /> Cancelled: {whyCancelled}</div>}
-      {gone && isActive(r) && <div className="field-warn"><AlertTriangle size={13} /> {gone === 'trashed' ? 'The document is in the Trash, so it can’t be signed.' : 'The document was deleted, so it can’t be signed.'}</div>}
+      {changed && !versionGone && <div className="field-warn"><AlertTriangle size={13} /> {t('The file changed after it was sent (now version {now}). Signers see version {sent}.', { now: item.version, sent: r.version })}</div>}
+      {versionGone && <div className="field-warn"><AlertTriangle size={13} /> {t("Version {n}, which was sent for signing, has been removed from the file's version history, so this request can't be signed. Cancel it and send a new request.", { n: r.version })}</div>}
+      {whyCancelled && <div className="small muted sign-cancel-reason"><Ban size={13} /> {t('Cancelled: {reason}', { reason: whyCancelled })}</div>}
+      {gone && isActive(r) && <div className="field-warn"><AlertTriangle size={13} /> {gone === 'trashed' ? t('The document is in the Trash, so it can’t be signed.') : t('The document was deleted, so it can’t be signed.')}</div>}
 
       <ol className="signer-list">
         {[...r.signers].sort((a, b) => a.order - b.order).map((s) => {
@@ -441,14 +451,14 @@ export function SignRequestCard({ r, showItem = true, compact = false }) {
             <li key={s.id} className={`sg-${s.status}`}>
               {user ? <Avatar user={user} size={24} /> : <span className="sg-dot" style={{ background: s.color }}>{initialsOf(s.name).slice(0, 2)}</span>}
               <span className="min0 grow">
-                <span className="truncate block">{r.sequential && <span className="muted">{s.order}. </span>}{s.userId === state.meId ? 'You' : s.name} <span className="muted small">· {s.email}</span></span>
-                <span className="muted small block">{SIGNER_STATUS[s.status].label}{when && s.status !== 'waiting' ? ` ${formatDate(when)}` : ''}</span>
+                <span className="truncate block">{r.sequential && <span className="muted">{s.order}. </span>}{s.userId === state.meId ? t('You') : s.name} <span className="muted small">· {s.email}</span></span>
+                <span className="muted small block">{t(SIGNER_STATUS[s.status].label)}{when && s.status !== 'waiting' ? ` ${formatDate(when)}` : ''}</span>
                 {s.reason && <span className="small block sg-reason">“{s.reason}”</span>}
               </span>
               {mine && open && (s.status === 'sent' || s.status === 'viewed') && s.userId !== state.meId && (
                 <span className="row-actions show">
-                  <button className="icon-btn sm" onClick={() => copy(s)} aria-label={`Copy signing link for ${s.name}`} data-tip="Copy signing link"><Link2 size={14} /></button>
-                  <a className="icon-btn sm" href={`/sign/${r.id}/${s.id}`} target="_blank" rel="noreferrer" aria-label={`Preview the signing page for ${s.name}`} data-tip="Preview signing page"><ExternalLink size={14} /></a>
+                  <button className="icon-btn sm" onClick={() => copy(s)} aria-label={t('Copy signing link for {name}', { name: s.name })} data-tip={t('Copy signing link')}><Link2 size={14} /></button>
+                  <a className="icon-btn sm" href={`/sign/${r.id}/${s.id}`} target="_blank" rel="noreferrer" aria-label={t('Preview the signing page for {name}', { name: s.name })} data-tip={t('Preview signing page')}><ExternalLink size={14} /></a>
                 </span>
               )}
               <Icon size={16} className="dec-icon" />
@@ -456,31 +466,31 @@ export function SignRequestCard({ r, showItem = true, compact = false }) {
           );
         })}
       </ol>
-      {r.signers.length > 1 && <div className="muted small">{signedN} of {r.signers.length} signed</div>}
+      {r.signers.length > 1 && <div className="muted small">{t('{signed} of {total} signed', { signed: signedN, total: r.signers.length })}</div>}
 
       <div className="btn-row">
-        {mySigner && <button className="btn btn-primary btn-sm" onClick={() => ui.openDialog('signDocument', { requestId: r.id, signerId: mySigner.id })}><PenTool size={14} /> Sign now</button>}
+        {mySigner && <button className="btn btn-primary btn-sm" onClick={() => ui.openDialog('signDocument', { requestId: r.id, signerId: mySigner.id })}><PenTool size={14} /> {t('Sign now')}</button>}
         {st === 'signed' && (
           <>
-            <button className="btn btn-secondary btn-sm" onClick={download} disabled={downloading} aria-busy={downloading}>{downloading ? <Loader2 size={14} className="spin" /> : <Download size={14} />} {downloading ? 'Preparing…' : 'Download signed copy'}</button>
+            <button className="btn btn-secondary btn-sm" onClick={download} disabled={downloading} aria-busy={downloading}>{downloading ? <Loader2 size={14} className="spin" /> : <Download size={14} />} {downloading ? t('Preparing…') : t('Download signed copy')}</button>
             {r.signedFileId && state.items[r.signedFileId] && !state.items[r.signedFileId].trashed && (
-              <button className="btn btn-ghost btn-sm" onClick={() => actions.open(state.items[r.signedFileId], [r.signedFileId])}><FileCheck2 size={14} /> Open</button>
+              <button className="btn btn-ghost btn-sm" onClick={() => actions.open(state.items[r.signedFileId], [r.signedFileId])}><FileCheck2 size={14} /> {t('Open')}</button>
             )}
           </>
         )}
         {mine && open && (
           <>
-            <button className="btn btn-secondary btn-sm" onClick={() => { api.remindSigners(r.id); ui.toast('Reminder sent', { type: 'success' }); }}><BellRing size={14} /> Remind</button>
-            <button className="btn btn-ghost btn-sm" onClick={cancel}><Ban size={14} /> Cancel request</button>
+            <button className="btn btn-secondary btn-sm" onClick={() => { api.remindSigners(r.id); ui.toast(t('Reminder sent'), { type: 'success' }); }}><BellRing size={14} /> {t('Remind')}</button>
+            <button className="btn btn-ghost btn-sm" onClick={cancel}><Ban size={14} /> {t('Cancel request')}</button>
           </>
         )}
         <span className="grow" />
-        <button className="link-btn" onClick={() => setHistory(!history)} aria-expanded={history}><History size={13} /> History</button>
+        <button className="link-btn" onClick={() => setHistory(!history)} aria-expanded={history}><History size={13} /> {t('History')}</button>
       </div>
       {history && (
         <ol className="sign-history">
           {(r.events || []).slice().reverse().map((e, i) => (
-            <li key={i}><span className="muted small">{formatDateTime(e.at)}</span> <span className="small">{e.signerId ? <strong>{signerName(e.signerId)}</strong> : e.by ? <strong>{nameOfUser(state, e.by)}</strong> : null} {eventText(e).toLowerCase()}{e.detail ? ` · ${e.detail}` : ''}</span></li>
+            <li key={i}><span className="muted small">{formatDateTime(e.at)}</span> <span className="small">{e.signerId ? <strong>{signerName(e.signerId)}</strong> : e.by ? <strong>{nameOfUser(state, e.by, t)}</strong> : null} {t(eventText(e)).toLowerCase()}{e.detail ? ` · ${e.detail}` : ''}</span></li>
           ))}
         </ol>
       )}
@@ -492,6 +502,7 @@ export function SignRequestCard({ r, showItem = true, compact = false }) {
 export function SignSection({ item }) {
   const { state } = useDrive();
   const ui = useUI();
+  const t = useT();
   if (item.type !== 'file' || item.ext !== 'pdf') return null;
   const list = signRequestsFor(state, item.id);
   const canSend = canEdit(accessOf(state, item)) && !item.trashed;
@@ -499,12 +510,12 @@ export function SignSection({ item }) {
   return (
     <div className="details-section">
       <div className="details-section-head">
-        <span>Signatures</span>
-        {canSend && <button className="link-btn" onClick={() => ui.openDialog('signRequest', { itemId: item.id })}><PenTool size={13} /> Request signature</button>}
+        <span>{t('Signatures')}</span>
+        {canSend && <button className="link-btn" onClick={() => ui.openDialog('signRequest', { itemId: item.id })}><PenTool size={13} /> {t('Request signature')}</button>}
       </div>
       {list.slice(0, 2).map((r) => <SignRequestCard key={r.id} r={r} showItem={false} compact />)}
-      {list.length > 2 && <Link className="link-btn" to="/signatures?tab=all">See all {list.length} requests</Link>}
-      {!list.length && <div className="muted small">Send this PDF to one or more people to sign.</div>}
+      {list.length > 2 && <Link className="link-btn" to="/signatures?tab=all">{t('See all {n} requests', { n: list.length })}</Link>}
+      {!list.length && <div className="muted small">{t('Send this PDF to one or more people to sign.')}</div>}
     </div>
   );
 }

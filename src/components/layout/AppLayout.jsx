@@ -16,11 +16,13 @@ import { useUploads } from '../../store/UploadContext';
 import { readDrop } from '../../utils/dropFiles';
 import useLiveNotifications from '../../notifications/useLiveNotifications';
 import { twoFactorMissing } from '../../store/account';
+import { useT, t as tr } from '../../i18n';
 
 /** Full-window overlay shown when OS files are dragged anywhere over the app. */
 function GlobalDropOverlay() {
   const { cwd, toast, openDialog } = useUI();
   const uploads = useUploads();
+  const t = useT();
   const [active, setActive] = useState(false);
   useEffect(() => {
     let depth = 0;
@@ -39,7 +41,7 @@ function GlobalDropOverlay() {
         // Outside a writable folder, let the Upload dialog pick (it defaults to a writable destination).
         if (!cwd.inFolder || !cwd.writable) { openDialog('upload', { initialFiles: files }); return; }
         uploads.upload(files, cwd.parentId, cwd.space);
-      }).catch(() => toast('Could not read the dropped items', { type: 'error' }));
+      }).catch(() => toast(tr('Could not read the dropped items'), { type: 'error' }));
     };
     window.addEventListener('dragenter', enter);
     window.addEventListener('dragleave', leave);
@@ -60,8 +62,8 @@ function GlobalDropOverlay() {
   return (
     <div className="global-drop" aria-hidden="true">
       <div className="global-drop-card">
-        <UploadCloud size={40} strokeWidth={1.4} /><strong>Drop files to upload</strong>
-        <span>{cwd.inFolder && cwd.writable ? `They will be added to "${cwd.label}"` : "You'll choose a destination folder next"}</span>
+        <UploadCloud size={40} strokeWidth={1.4} /><strong>{t('Drop files to upload')}</strong>
+        <span>{cwd.inFolder && cwd.writable ? t('They will be added to "{name}"', { name: cwd.label }) : t("You'll choose a destination folder next")}</span>
       </div>
     </div>
   );
@@ -88,7 +90,7 @@ function useGlobalShortcuts() {
       if (k === 'g' && !e.shiftKey) { pendingG.current = Date.now(); return; }
       if (k === 'n' && !e.shiftKey) {
         e.preventDefault();
-        if (!ui.cwd.writable) { ui.toast('You have view-only access here', { type: 'warning' }); return; }
+        if (!ui.cwd.writable) { ui.toast(tr('You have view-only access here'), { type: 'warning' }); return; }
         ui.openDialog('createFolder', { parentId: ui.cwd.parentId, space: ui.cwd.space });
       } else if (k === 'u' && !e.shiftKey) {
         e.preventDefault();
@@ -127,8 +129,8 @@ function useIdleTimeout() {
       // Warn a minute ahead; any click or key press (including the button) keeps the session alive.
       if (idle > minutes * 60000 - 60000 && !warning.current) {
         const left = Math.max(5, Math.round((minutes * 60000 - idle) / 1000));
-        warning.current = toast(`You'll be signed out in ${left} seconds because of inactivity.`, {
-          type: 'warning', duration: left * 1000 + 2000, action: { label: 'Stay signed in', onClick: () => { bump(); } },
+        warning.current = toast(tr("{n, plural, one {You'll be signed out in # second because of inactivity.} other {You'll be signed out in # seconds because of inactivity.}}", { n: left }), {
+          type: 'warning', duration: left * 1000 + 2000, action: { label: tr('Stay signed in'), onClick: () => { bump(); } },
         });
       }
     }, 5000);
@@ -201,6 +203,7 @@ export default function AppLayout() {
   const { state, persistError } = useDrive();
   const { setMobileNav, hideMenu, closeDialog, closePreview, toast, preview } = useUI();
   const location = useLocation();
+  const t = useT();
   useActiveTabInView(location);
   const pageAnnouncement = usePageTitle(location, preview ? state.items[preview.id]?.name : null);
 
@@ -226,7 +229,7 @@ export default function AppLayout() {
 
   return (
     <div className={`app ${state.settings.sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
-      <a href="#main" className="skip-link">Skip to content</a>
+      <a href="#main" className="skip-link">{t('Skip to content')}</a>
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{pageAnnouncement}</div>
       <Sidebar />
       <div className="app-main">
@@ -234,7 +237,7 @@ export default function AppLayout() {
         <main id="main" className="main" tabIndex={-1}>
           {/* A crashing screen keeps the sidebar and top bar usable; going to another page clears the error. */}
           <ErrorBoundary resetKey={location.pathname}>
-            <Suspense fallback={<div className="screen-loading" role="status" aria-live="polite"><span className="spinner" aria-hidden="true" /> <span className="sr-only">Loading…</span></div>}>
+            <Suspense fallback={<div className="screen-loading" role="status" aria-live="polite"><span className="spinner" aria-hidden="true" /> <span className="sr-only">{t('Loading…')}</span></div>}>
               <Outlet />
             </Suspense>
           </ErrorBoundary>
@@ -242,7 +245,7 @@ export default function AppLayout() {
       </div>
       {preview && (
         <ErrorBoundary variant="preview" resetKey={preview.id} onClose={closePreview}>
-          <Suspense fallback={<div className="preview-loading" role="status"><span className="spinner" aria-hidden="true" /><span className="sr-only">Opening file…</span></div>}><FilePreview /></Suspense>
+          <Suspense fallback={<div className="preview-loading" role="status"><span className="spinner" aria-hidden="true" /><span className="sr-only">{t('Opening file…')}</span></div>}><FilePreview /></Suspense>
         </ErrorBoundary>
       )}
       <DialogHost />

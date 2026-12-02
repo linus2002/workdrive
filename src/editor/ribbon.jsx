@@ -45,11 +45,11 @@ export function Group({ label, children, className = '', launcher, launcherTip }
 }
 
 /** A button with a dropdown arrow; `id` names its popover in the editor's single open-menu state. */
-export function Drop({ id, menu, setMenu, icon, label, tip, active, children, main, wide, showLabel, big, swatch, className = '' }) {
-  const open = menu === id;
+export function Drop({ id, menu, setMenu, icon, label, tip, active, children, main, wide, showLabel, big, swatch, className = '', disabled }) {
+  const open = menu === id && !disabled;
   const btn = (
     <button type="button" className={`wd-btn wd-drop-btn ${big ? 'big' : ''} ${active ? 'on' : ''} ${main ? 'arrow-only' : ''}`} onMouseDown={keep}
-      onClick={() => setMenu(open ? null : id)} aria-label={main ? `${label} options` : label} aria-haspopup="true" aria-expanded={open} data-tip={tip || label}>
+      onClick={() => setMenu(open ? null : id)} aria-label={main ? `${label} options` : label} aria-haspopup="true" aria-expanded={open} data-tip={tip || label} disabled={disabled}>
       {!main && icon && (() => { const I = icon; return <I size={big ? 24 : 16} strokeWidth={big ? 1.6 : 2} />; })()}
       {!main && (big || showLabel) && <span className="wd-btn-label">{label}</span>}
       <ChevronDown size={12} className="wd-caret" />
@@ -184,4 +184,90 @@ export function useRibbonFit(ref, dep) {
     ro.observe(el);
     return () => ro.disconnect();
   }, [ref, dep]);
+}
+
+/**
+ * Keyboard for a row of ribbon tabs (role="tablist"): Left / Right (and Home / End) move to the next tab and select it,
+ * as in Office. Put it on the tablist's onKeyDown; tabs should have tabIndex 0 when selected, -1 otherwise.
+ */
+export function tabListKeys(e) {
+  const keys = { ArrowLeft: -1, ArrowRight: 1, Home: 'first', End: 'last' };
+  if (!(e.key in keys)) return;
+  const tabs = [...e.currentTarget.querySelectorAll('[role="tab"]')].filter((t) => !t.disabled);
+  if (!tabs.length) return;
+  e.preventDefault();
+  const at = tabs.indexOf(document.activeElement);
+  const k = keys[e.key];
+  const next = k === 'first' ? tabs[0] : k === 'last' ? tabs[tabs.length - 1] : tabs[(Math.max(0, at) + k + tabs.length) % tabs.length];
+  next.focus();
+  next.click();
+}
+
+let tipCssAdded = false;
+const tipCanvas = { ctx: null };
+const tipWidth = (text) => {
+  try {
+    tipCanvas.ctx ||= document.createElement('canvas').getContext('2d');
+    tipCanvas.ctx.font = `500 12px ${getComputedStyle(document.body).fontFamily || 'sans-serif'}`;
+    return Math.ceil(tipCanvas.ctx.measureText(text).width) + 18;
+  } catch { return text.length * 7 + 18; }
+};
+/**
+ * Keeps the CSS tooltips ([data-tip]) of everything inside `rootRef` inside the window: each is placed in window
+ * coordinates when it is about to show (below the ribbon for ribbon buttons, so it doesn't cover the next row of
+ * buttons; above the control near the bottom of the window; shifted in from the left and right edges).
+ */
+export function useTipPlacement(rootRef) {
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return undefined;
+    if (!tipCssAdded && !document.getElementById('wd-tip-css')) {
+      const s = document.createElement('style');
+      s.id = 'wd-tip-css';
+      s.textContent = "@media (hover: hover) { [data-tip-fixed]:hover::after, [data-tip-fixed]:focus-visible::after { position: fixed !important; top: var(--tip-y) !important; left: var(--tip-x) !important; right: auto !important; bottom: auto !important; transform: none !important; max-width: calc(100vw - 16px); white-space: normal !important; } }";
+      document.head.appendChild(s);
+      tipCssAdded = true;
+    }
+    const place = (e) => {
+      const el = e.target.closest?.('[data-tip]');
+      if (!el || !root.contains(el)) return;
+      const text = el.getAttribute('data-tip') || '';
+      const r = el.getBoundingClientRect();
+      const vw = document.documentElement.clientWidth || window.innerWidth;
+      const w = Math.min(vw - 16, tipWidth(text));
+      const ribbon = el.closest('.wd-ribbon');
+      let y = (ribbon && !el.closest('.wd-pop') ? Math.max(r.bottom, ribbon.getBoundingClientRect().bottom) : r.bottom) + 6;
+      if (y + 30 > window.innerHeight) y = Math.max(4, r.top - 30);
+      const x = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, vw - w - 8));
+      el.style.setProperty('--tip-x', `${Math.round(x)}px`);
+      el.style.setProperty('--tip-y', `${Math.round(y)}px`);
+      el.setAttribute('data-tip-fixed', '');
+    };
+    root.addEventListener('pointerover', place, true);
+    root.addEventListener('focusin', place, true);
+    return () => { root.removeEventListener('pointerover', place, true); root.removeEventListener('focusin', place, true); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+/**
+ * F6 / Shift+F6 move focus between the editor's regions (ribbon tabs, the document or grid, the status bar), as in
+ * Office — a keyboard route out of the page, where Tab types a tab character. `regions` are CSS selectors inside root.
+ */
+export function useF6Regions(rootRef, regions) {
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return undefined;
+    const onKey = (e) => {
+      if (e.key !== 'F6') return;
+      const els = regions.map((sel) => root.querySelector(sel)).filter(Boolean);
+      if (!els.length) return;
+      e.preventDefault(); e.stopPropagation();
+      const at = els.findIndex((el) => el.contains(document.activeElement));
+      const next = els[(at + (e.shiftKey ? -1 : 1) + els.length) % els.length];
+      const target = next.matches('button, input, textarea, select, [tabindex], [contenteditable="true"]') ? next : next.querySelector('button, input, textarea, select, [tabindex]');
+      (target || next).focus({ preventScroll: true });
+    };
+    root.addEventListener('keydown', onKey, true);
+    return () => root.removeEventListener('keydown', onKey, true);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 }

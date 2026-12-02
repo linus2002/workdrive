@@ -1,5 +1,6 @@
 // Rule-based suggestions from a file's text: labels to add and custom fields to fill in.
 // No AI involved: each rule is a keyword/pattern check, and every suggestion says which words triggered it.
+import { t } from '../i18n';
 
 const LABEL_RULES = [
   { match: (l) => l.id === 'lb-confidential' || /confidential/i.test(l.name), re: /\b(confidential|non-disclosure|nda|salar(?:y|ies)|password|personal data|bank account)\b/i },
@@ -64,17 +65,17 @@ export function suggestFor(state, item, text) {
     const label = (state.org.labels || []).find(rule.match);
     if (!label || (item.labels || []).includes(label.id) || dismissed.has(`label:${label.id}`)) continue;
     const hit = sample.match(rule.re);
-    if (hit) out.labels.push({ label, why: `mentions “${hit[0]}”` });
+    if (hit) out.labels.push({ label, why: t('mentions “{word}”', { word: hit[0] }) });
   }
   if (!item.meta && item.type === 'file') {
     const templates = state.org.dataTemplates || [];
     const inv = /\b(invoice|receipt|amount due|total due|bill to|balance due)\b/i.exec(sample);
     const con = /\b(agreement|contract|hereinafter|the parties|terms and conditions)\b/i.exec(sample);
-    const pick = inv ? ['invoice', templates.find((t) => t.id === 'dt-invoice' || /invoice/i.test(t.name)), inv[0]]
-      : con ? ['contract', templates.find((t) => t.id === 'dt-contract' || /contract/i.test(t.name)), con[0]] : null;
+    const pick = inv ? ['invoice', templates.find((d) => d.id === 'dt-invoice' || /invoice/i.test(d.name)), inv[0]]
+      : con ? ['contract', templates.find((d) => d.id === 'dt-contract' || /contract/i.test(d.name)), con[0]] : null;
     if (pick?.[1] && !dismissed.has(`tpl:${pick[1].id}`)) {
       const values = fillFields(pick[1], text, pick[0]);
-      if (Object.keys(values).length) out.template = { tpl: pick[1], values, why: `looks like ${pick[0] === 'invoice' ? 'an invoice or receipt' : 'a contract'} (“${pick[2]}”)` };
+      if (Object.keys(values).length) out.template = { tpl: pick[1], values, why: pick[0] === 'invoice' ? t('looks like an invoice or receipt (“{word}”)', { word: pick[2] }) : t('looks like a contract (“{word}”)', { word: pick[2] }) };
     }
   }
   return out;

@@ -15,13 +15,16 @@ import { formatDateTime, formatSize, formatDate } from '../../utils/format';
 import { getFileType } from '../../utils/fileTypes';
 import { Avatar, EmptyState, FileIcon, thumbUrl, FolderGlyph } from '../common';
 import { usePdfThumb } from './usePdfThumb';
+import { useT } from '../../i18n';
 
-const ROLE = { viewer: 'Viewer', commenter: 'Commenter', editor: 'Editor' };
+const ROLE = { viewer: 'Viewer', commenter: 'Commenter', editor: 'Editor' }; // shown with t()
+const ACCESS_LABEL = { ...ROLE, owner: 'Owner', admin: 'Admin', organizer: 'Organizer', none: 'None' }; // shown with t()
 
 const FILE_ONLY_TABS = ['comments', 'versions'];
 
 /** Details for a shortcut: what it points to, where that lives, and where the shortcut itself is. */
 function ShortcutDetails({ item }) {
+  const t = useT();
   const { state } = useDrive();
   const actions = useItemActions();
   const navigate = useNavigate();
@@ -33,24 +36,24 @@ function ShortcutDetails({ item }) {
       <div className="details-hero">
         <div className="details-icon"><FileIcon item={item} size={52} /></div>
         <div className="details-name" title={item.name}>{item.name}</div>
-        <div className="details-type">Shortcut</div>
+        <div className="details-type">{t('Shortcut')}</div>
         {!item.trashed && target && (
           <div className="details-actions">
-            <button className="btn btn-primary btn-sm" onClick={() => actions.open(item)}><ExternalLink size={14} /> Open {target.type === 'folder' ? 'folder' : 'file'}</button>
-            <button className="btn btn-secondary btn-sm" onClick={() => actions.showInFolder(target)}><FolderOpen size={14} /> Show original</button>
+            <button className="btn btn-primary btn-sm" onClick={() => actions.open(item)}><ExternalLink size={14} /> {target.type === 'folder' ? t('Open folder') : t('Open file')}</button>
+            <button className="btn btn-secondary btn-sm" onClick={() => actions.showInFolder(target)}><FolderOpen size={14} /> {t('Show original')}</button>
           </div>
         )}
       </div>
       <div className="details-body">
-        {!target && <div className="banner warning">The original was deleted, moved to Trash, or you no longer have access. You can remove this shortcut.</div>}
+        {!target && <div className="banner warning">{t('The original was deleted, moved to Trash, or you no longer have access. You can remove this shortcut.')}</div>}
         <dl className="info-list">
-          <dt>Points to</dt><dd>{target ? <button className="link-btn wrap" onClick={() => actions.open(item)}>{target.name}</button> : <span className="muted">Unavailable</span>}</dd>
-          {target && <><dt>Original in</dt><dd><button className="link-btn wrap" onClick={() => actions.showInFolder(target)}>{locationOf(state, target)}</button></dd></>}
-          {target?.type === 'file' && <><dt>Size</dt><dd>{formatSize(target.size)}</dd><dt>Modified</dt><dd>{formatDateTime(target.modifiedAt)}</dd></>}
-          <dt>Shortcut in</dt><dd><button className="link-btn wrap" onClick={() => navigate(parent ? folderRoute(parent) : spaceRoute(item.space))}>{locationOf(state, item)}</button></dd>
-          <dt>Created</dt><dd>{formatDateTime(item.createdAt)}{owner ? ` by ${owner.id === state.meId ? 'me' : owner.name}` : ''}</dd>
+          <dt>{t('Points to')}</dt><dd>{target ? <button className="link-btn wrap" onClick={() => actions.open(item)}>{target.name}</button> : <span className="muted">{t('Unavailable')}</span>}</dd>
+          {target && <><dt>{t('Original in')}</dt><dd><button className="link-btn wrap" onClick={() => actions.showInFolder(target)}>{locationOf(state, target)}</button></dd></>}
+          {target?.type === 'file' && <><dt>{t('Size')}</dt><dd>{formatSize(target.size)}</dd><dt>{t('Modified')}</dt><dd>{formatDateTime(target.modifiedAt)}</dd></>}
+          <dt>{t('Shortcut in')}</dt><dd><button className="link-btn wrap" onClick={() => navigate(parent ? folderRoute(parent) : spaceRoute(item.space))}>{locationOf(state, item)}</button></dd>
+          <dt>{t('Created')}</dt><dd>{owner ? t('{date} by {name}', { date: formatDateTime(item.createdAt), name: owner.id === state.meId ? t('me') : owner.name }) : formatDateTime(item.createdAt)}</dd>
         </dl>
-        <p className="muted small">A shortcut doesn't copy anything. Changes to the original show up everywhere, and removing the shortcut leaves the original untouched.</p>
+        <p className="muted small">{t("A shortcut doesn't copy anything. Changes to the original show up everywhere, and removing the shortcut leaves the original untouched.")}</p>
       </div>
     </>
   );
@@ -61,6 +64,7 @@ export function DetailsContent(props) {
 }
 
 function ItemDetails({ item, compact, initialTab, onTabChange }) {
+  const t = useT();
   const { state, api } = useDrive();
   const ui = useUI();
   const actions = useItemActions();
@@ -105,25 +109,25 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
   return (
     <>
       <div className="details-hero">
-        {thumb ? <img src={thumb} alt="" className="details-thumb" /> : pdfThumb ? <img src={pdfThumb} alt={`First page of ${item.name}`} className="details-thumb pdf" /> : (
+        {thumb ? <img src={thumb} alt="" className="details-thumb" /> : pdfThumb ? <img src={pdfThumb} alt={t('First page of {name}', { name: item.name })} className="details-thumb pdf" /> : (
           <div className="details-icon">{item.type === 'folder' ? <FolderGlyph size={56} shared={item.sharedWith?.length > 0} color={item.color || team?.color || undefined} /> : <FileIcon item={item} size={52} />}</div>
         )}
         <div className="details-name" title={item.name}>{item.name}</div>
-        <div className="details-type">{item.type === 'folder' ? 'Folder' : getFileType(item.ext).name}</div>
+        <div className="details-type">{item.type === 'folder' ? t('Folder') : getFileType(item.ext).name}</div>
         {!item.trashed && (
           <div className="details-actions">
-            <button className="icon-btn bordered" onClick={() => actions.open(item, [item])} data-tip="Open" aria-label="Open"><ExternalLink size={16} /></button>
-            <button className="icon-btn bordered" onClick={() => ui.openDialog('share', { id: item.id })} data-tip="Share" aria-label="Share"><Share2 size={16} /></button>
-            <button className="icon-btn bordered" onClick={() => actions.download([item])} data-tip="Download" aria-label="Download"><Download size={16} /></button>
-            <button className="icon-btn bordered" onClick={() => actions.copyLink(item)} data-tip="Copy link" aria-label="Copy link"><Link2 size={16} /></button>
-            <button className={`icon-btn bordered ${item.favorite ? 'fav-on' : ''}`} onClick={() => actions.setFavorite([item], !item.favorite)} data-tip={item.favorite ? 'Remove favorite' : 'Add to favorites'} aria-label="Toggle favorite">
+            <button className="icon-btn bordered" onClick={() => actions.open(item, [item])} data-tip={t('Open')} aria-label={t('Open')}><ExternalLink size={16} /></button>
+            <button className="icon-btn bordered" onClick={() => ui.openDialog('share', { id: item.id })} data-tip={t('Share')} aria-label={t('Share')}><Share2 size={16} /></button>
+            <button className="icon-btn bordered" onClick={() => actions.download([item])} data-tip={t('Download')} aria-label={t('Download')}><Download size={16} /></button>
+            <button className="icon-btn bordered" onClick={() => actions.copyLink(item)} data-tip={t('Copy link')} aria-label={t('Copy link')}><Link2 size={16} /></button>
+            <button className={`icon-btn bordered ${item.favorite ? 'fav-on' : ''}`} onClick={() => actions.setFavorite([item], !item.favorite)} data-tip={item.favorite ? t('Remove favorite') : t('Add to favorites')} aria-label={t('Toggle favorite')}>
               <Star size={16} fill={item.favorite ? 'currentColor' : 'none'} />
             </button>
             {isFile && !item.lock && editable && (
-              <button className="icon-btn bordered" onClick={() => lockActions.lock(item)} data-tip="Lock file" aria-label="Lock file"><Lock size={16} /></button>
+              <button className="icon-btn bordered" onClick={() => lockActions.lock(item)} data-tip={t('Lock file')} aria-label={t('Lock file')}><Lock size={16} /></button>
             )}
             {isFile && item.lock && canForceUnlock(state, item) && (
-              <button className="icon-btn bordered lock-on" onClick={() => lockActions.unlock(item)} data-tip="Unlock file" aria-label="Unlock file"><Unlock size={16} /></button>
+              <button className="icon-btn bordered lock-on" onClick={() => lockActions.unlock(item)} data-tip={t('Unlock file')} aria-label={t('Unlock file')}><Unlock size={16} /></button>
             )}
           </div>
         )}
@@ -132,68 +136,68 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
       {isFile && item.lock && <div className="details-lock"><LockBanner item={item} /></div>}
 
       <div className="tabs small" role="tablist">
-        <button role="tab" aria-selected={tab === 'details'} className={tab === 'details' ? 'active' : ''} onClick={() => setTab('details')}><Info size={14} /> Details</button>
-        <button role="tab" aria-selected={tab === 'activity'} className={tab === 'activity' ? 'active' : ''} onClick={() => setTab('activity')}><Activity size={14} /> Activity</button>
+        <button role="tab" aria-selected={tab === 'details'} className={tab === 'details' ? 'active' : ''} onClick={() => setTab('details')}><Info size={14} /> {t('Details')}</button>
+        <button role="tab" aria-selected={tab === 'activity'} className={tab === 'activity' ? 'active' : ''} onClick={() => setTab('activity')}><Activity size={14} /> {t('Activity')}</button>
         {isFile && (
           <button role="tab" aria-selected={tab === 'comments'} className={tab === 'comments' ? 'active' : ''} onClick={() => setTab('comments')}>
-            <MessageSquare size={14} /> Comments{comments > 0 && <span className="tab-count">{comments}</span>}
+            <MessageSquare size={14} /> {t('Comments')}{comments > 0 && <span className="tab-count">{comments}</span>}
           </button>
         )}
-        {isFile && <button role="tab" aria-selected={tab === 'versions'} className={tab === 'versions' ? 'active' : ''} onClick={() => setTab('versions')}><History size={14} /> Versions</button>}
+        {isFile && <button role="tab" aria-selected={tab === 'versions'} className={tab === 'versions' ? 'active' : ''} onClick={() => setTab('versions')}><History size={14} /> {t('Versions')}</button>}
       </div>
 
       {tab === 'comments' && isFile ? <CommentsTab item={item} /> : tab === 'versions' && isFile ? <VersionsTab item={item} /> : tab === 'details' ? (
         <div className="details-body">
-          {hold && <div className="banner hold"><ShieldCheck size={16} /> <span>On legal hold: <strong>{hold.name}</strong>. It can't be permanently deleted while the hold is active.</span></div>}
+          {hold && <div className="banner hold"><ShieldCheck size={16} /> <span>{t('On legal hold:')} <strong>{hold.name}</strong>. {t("It can't be permanently deleted while the hold is active.")}</span></div>}
           <SensitivePanel item={item} />
           {!item.trashed && <WorkflowSection item={item} />}
           <SignSection item={item} />
           <dl className="info-list">
-            <dt>Type</dt><dd>{item.type === 'folder' ? 'Folder' : `${getFileType(item.ext).name} (.${item.ext})`}</dd>
-            {isFile && <><dt>Version</dt><dd><button className="link-btn" onClick={() => setTab('versions')}>v{versionNo(item)}{item.versions?.length ? ` · ${item.versions.length} earlier` : ''}</button></dd></>}
-            <dt>Size</dt><dd>{item.type === 'folder' ? `${formatSize(folderSize(state.items, item.id))} · ${itemCount(state.items, item.id)} item${itemCount(state.items, item.id) === 1 ? '' : 's'}` : formatSize(item.size)}</dd>
-            <dt>Location</dt><dd><button className="link-btn wrap" onClick={goLocation}>{locationOf(state, item)}</button></dd>
-            <dt>Owner</dt><dd className="with-avatar"><Avatar user={owner} size={20} />{owner?.id === state.meId ? 'Me' : owner?.name}</dd>
-            <dt>Modified</dt><dd>{formatDateTime(item.modifiedAt)}{modBy ? ` by ${modBy.id === state.meId ? 'me' : modBy.name}` : ''}</dd>
-            <dt>Created</dt><dd>{formatDateTime(item.createdAt)}</dd>
+            <dt>{t('Type')}</dt><dd>{item.type === 'folder' ? t('Folder') : `${getFileType(item.ext).name} (.${item.ext})`}</dd>
+            {isFile && <><dt>{t('Version')}</dt><dd><button className="link-btn" onClick={() => setTab('versions')}>v{versionNo(item)}{item.versions?.length ? ` · ${t('{n} earlier', { n: item.versions.length })}` : ''}</button></dd></>}
+            <dt>{t('Size')}</dt><dd>{item.type === 'folder' ? `${formatSize(folderSize(state.items, item.id))} · ${t('{n, plural, one {# item} other {# items}}', { n: itemCount(state.items, item.id) })}` : formatSize(item.size)}</dd>
+            <dt>{t('Location')}</dt><dd><button className="link-btn wrap" onClick={goLocation}>{locationOf(state, item)}</button></dd>
+            <dt>{t('Owner')}</dt><dd className="with-avatar"><Avatar user={owner} size={20} />{owner?.id === state.meId ? t('Me') : owner?.name}</dd>
+            <dt>{t('Modified')}</dt><dd>{modBy ? t('{date} by {name}', { date: formatDateTime(item.modifiedAt), name: modBy.id === state.meId ? t('me') : modBy.name }) : formatDateTime(item.modifiedAt)}</dd>
+            <dt>{t('Created')}</dt><dd>{formatDateTime(item.createdAt)}</dd>
             {item.uploadedBy && (
-              <><dt>Uploaded by</dt><dd>{item.uploadedBy.name}{item.uploadedBy.email ? <span className="muted block small">{item.uploadedBy.email}</span> : null}<span className="muted block small">via file request</span></dd></>
+              <><dt>{t('Uploaded by')}</dt><dd>{item.uploadedBy.name}{item.uploadedBy.email ? <span className="muted block small">{item.uploadedBy.email}</span> : null}<span className="muted block small">{t('via file request')}</span></dd></>
             )}
-            {item.lastOpened && <><dt>Opened</dt><dd>{formatDateTime(item.lastOpened)}</dd></>}
-            {item.trashed && <><dt>Deleted</dt><dd>{formatDateTime(item.trashedAt)}</dd></>}
-            <dt>Your access</dt><dd className="cap">{access}</dd>
+            {item.lastOpened && <><dt>{t('Opened')}</dt><dd>{formatDateTime(item.lastOpened)}</dd></>}
+            {item.trashed && <><dt>{t('Deleted')}</dt><dd>{formatDateTime(item.trashedAt)}</dd></>}
+            <dt>{t('Your access')}</dt><dd className="cap">{ACCESS_LABEL[access] ? t(ACCESS_LABEL[access]) : access}</dd>
           </dl>
 
           <div className="details-section">
             <div className="details-section-head">
-              <span>Who has access</span>
-              {!item.trashed && <button className="link-btn" onClick={() => ui.openDialog('share', { id: item.id })}>Manage</button>}
+              <span>{t('Who has access')}</span>
+              {!item.trashed && <button className="link-btn" onClick={() => ui.openDialog('share', { id: item.id })}>{t('Manage')}</button>}
             </div>
             {team ? (
-              <div className="access-row"><FolderGlyph size={20} color={team.color} team /><span className="grow">Team: {team.name}</span><span className="muted">{team.members.length} member{team.members.length === 1 ? '' : 's'}</span></div>
+              <div className="access-row"><FolderGlyph size={20} color={team.color} team /><span className="grow">{t('Team: {name}', { name: team.name })}</span><span className="muted">{t('{n, plural, one {# member} other {# members}}', { n: team.members.length })}</span></div>
             ) : (
-              <div className="access-row"><Avatar user={owner} size={24} /><span className="grow truncate">{owner?.name}</span><span className="muted">Owner</span></div>
+              <div className="access-row"><Avatar user={owner} size={24} /><span className="grow truncate">{owner?.name}</span><span className="muted">{t('Owner')}</span></div>
             )}
             {shares.map((s) => {
               const u = state.users.find((x) => x.id === s.userId);
               return (
                 <div key={s.userId} className="access-row">
-                  <Avatar user={u} size={24} /><span className="grow truncate">{u?.name}{s.inheritedFrom && <span className="muted"> · via {s.inheritedFrom}</span>}</span>
-                  <span className="muted">{ROLE[s.role]}</span>
+                  <Avatar user={u} size={24} /><span className="grow truncate">{u?.name}{s.inheritedFrom && <span className="muted"> · {t('via {name}', { name: s.inheritedFrom })}</span>}</span>
+                  <span className="muted">{ROLE[s.role] ? t(ROLE[s.role]) : null}</span>
                 </div>
               );
             })}
             <div className="access-row link-row">
               {item.link?.enabled ? (item.link.access === 'anyone' ? <Globe2 size={16} /> : <Building2 size={16} />) : <Lock size={16} />}
-              <span className="grow">{item.link?.enabled ? (item.link.access === 'anyone' ? 'Anyone with the link' : `Anyone at ${state.org.name}`) : 'Link sharing off'}</span>
-              {item.link?.enabled && <span className="muted">{ROLE[item.link.role]}</span>}
+              <span className="grow">{item.link?.enabled ? (item.link.access === 'anyone' ? t('Anyone with the link') : t('Anyone at {org}', { org: state.org.name })) : t('Link sharing off')}</span>
+              {item.link?.enabled && <span className="muted">{ROLE[item.link.role] ? t(ROLE[item.link.role]) : null}</span>}
             </div>
           </div>
 
           <div className="details-section">
             <div className="details-section-head">
-              <span>Labels</span>
-              {editable && !item.trashed && <button className="link-btn" onClick={() => ui.openDialog('labels', { ids: [item.id] })}>{labels.length ? 'Edit' : 'Add'}</button>}
+              <span>{t('Labels')}</span>
+              {editable && !item.trashed && <button className="link-btn" onClick={() => ui.openDialog('labels', { ids: [item.id] })}>{labels.length ? t('Edit') : t('Add')}</button>}
             </div>
             {labels.length ? (
               <div className="chip-row">
@@ -202,14 +206,14 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
                     onRemove={editable && !item.trashed ? (x) => api.setLabel([item.id], x.id, false) : undefined} />
                 ))}
               </div>
-            ) : <div className="muted small">No labels</div>}
+            ) : <div className="muted small">{t('No labels')}</div>}
           </div>
 
           {isFile && (tpl || modifiable) && (
             <div className="details-section">
               <div className="details-section-head">
-                <span>Custom fields{tpl ? <span className="muted"> · {tpl.name}</span> : ''}</span>
-                {modifiable && !item.trashed && <button className="link-btn" onClick={() => ui.openDialog('metadata', { id: item.id })}>{tpl ? 'Edit' : 'Add'}</button>}
+                <span>{t('Custom fields')}{tpl ? <span className="muted"> · {tpl.name}</span> : ''}</span>
+                {modifiable && !item.trashed && <button className="link-btn" onClick={() => ui.openDialog('metadata', { id: item.id })}>{tpl ? t('Edit') : t('Add')}</button>}
               </div>
               {tpl ? (
                 <dl className="info-list meta-list">
@@ -218,22 +222,22 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
                     return <Fragment key={f.id}><dt>{f.name}</dt><dd className={v ? '' : 'muted'}>{v || '—'}</dd></Fragment>;
                   })}
                 </dl>
-              ) : <div className="muted small">Attach a data template such as Invoice or Contract to record structured details.</div>}
+              ) : <div className="muted small">{t('Attach a data template such as Invoice or Contract to record structured details.')}</div>}
             </div>
           )}
 
           <TextPanel item={item} />
 
           <div className="details-section">
-            <label className="details-section-head" htmlFor={`desc-${item.id}`}><span>Description</span></label>
+            <label className="details-section-head" htmlFor={`desc-${item.id}`}><span>{t('Description')}</span></label>
             <textarea id={`desc-${item.id}`} className="input textarea" rows={3} value={desc} disabled={!modifiable || item.trashed}
-              placeholder={modifiable ?'Add a description…' : 'No description'} onChange={(e) => setDesc(e.target.value)}
-              onBlur={() => { if (desc !== (item.description || '')) { api.updateItem(item.id, { description: desc }, { touch: false }); ui.toast('Description saved', { type: 'success' }); } }} />
+              placeholder={modifiable ? t('Add a description…') : t('No description')} onChange={(e) => setDesc(e.target.value)}
+              onBlur={() => { if (desc !== (item.description || '')) { api.updateItem(item.id, { description: desc }, { touch: false }); ui.toast(t('Description saved'), { type: 'success' }); } }} />
           </div>
         </div>
       ) : (
         <div className="details-body">
-          {activity.length === 0 && <EmptyState compact icon={Activity} title="No recent activity" text="Edits, shares and downloads will show up here." />}
+          {activity.length === 0 && <EmptyState compact icon={Activity} title={t('No recent activity')} text={t('Edits, shares and downloads will show up here.')} />}
           <ul className="activity-list">
             {activity.map((a) => {
               const u = state.users.find((x) => x.id === a.actorId);
@@ -241,7 +245,7 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
                 <li key={a.id}>
                   <Avatar user={u} size={26} />
                   <div className="min0">
-                    <div><strong>{u?.id === state.meId ? 'You' : u?.name}</strong> · {a.action.toLowerCase()}</div>
+                    <div><strong>{u?.id === state.meId ? t('You') : u?.name}</strong> · {a.action.toLowerCase()}</div>
                     {a.details && <div className="muted small truncate">{a.details}</div>}
                     <div className="muted small">{formatDate(a.at)}</div>
                   </div>
@@ -250,7 +254,7 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
             })}
             <li>
               <Avatar user={owner} size={26} />
-              <div><div><strong>{owner?.id === state.meId ? 'You' : owner?.name}</strong> · created this {item.type}</div><div className="muted small">{formatDate(item.createdAt)}</div></div>
+              <div><div><strong>{owner?.id === state.meId ? t('You') : owner?.name}</strong> · {item.type === 'folder' ? t('created this folder') : t('created this file')}</div><div className="muted small">{formatDate(item.createdAt)}</div></div>
             </li>
           </ul>
         </div>
@@ -260,19 +264,20 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
 }
 
 export default function FileDetailsPanel({ item, onClose, selectionCount }) {
+  const t = useT();
   return (
-    <aside className="details-panel slide-in" aria-label="Details">
+    <aside className="details-panel slide-in" aria-label={t('Details')}>
       <div className="details-head">
-        <strong>Details</strong>
-        <button className="icon-btn" onClick={onClose} aria-label="Close details"><X size={18} /></button>
+        <strong>{t('Details')}</strong>
+        <button className="icon-btn" onClick={onClose} aria-label={t('Close details')}><X size={18} /></button>
       </div>
       <div className="details-scroll">
         {selectionCount > 1 ? (
-          <EmptyState compact icon={Info} title={`${selectionCount} items selected`} text="Select a single item to view its details." />
+          <EmptyState compact icon={Info} title={t('{n} items selected', { n: selectionCount })} text={t('Select a single item to view its details.')} />
         ) : item ? (
           <DetailsContent key={item.id} item={item} />
         ) : (
-          <EmptyState compact icon={Info} title="No item selected" text="Select a file or folder to see its details and activity." />
+          <EmptyState compact icon={Info} title={t('No item selected')} text={t('Select a file or folder to see its details and activity.')} />
         )}
       </div>
     </aside>

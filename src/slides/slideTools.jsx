@@ -1,16 +1,18 @@
 // Dialogs and panes for the slide editor's Insert, Design, Slide Show, Review and View tabs.
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X, MessageSquarePlus, Trash2, Check, Image as ImageIcon } from 'lucide-react';
 import { Shell } from '../editor/insertTools';
 import { validHf, validUrl, clock } from './extras';
 
 /* ---------------- Insert → Header & Footer ---------------- */
 
-export function HeaderFooterDialog({ hf: initial, today, onApply, onCancel }) {
+export function HeaderFooterDialog({ hf: initial, today, onApply, onCancel, canApplyOne = true }) {
   const [hf, setHf] = useState(() => validHf(initial));
   const set = (patch) => setHf((h) => ({ ...h, ...patch }));
+  // Apply: this slide only; Apply to All: every slide (as in PowerPoint)
   return (
-    <Shell title="Header and Footer" width={460} onCancel={onCancel} onOk={() => onApply(hf)} okLabel="Apply to All">
+    <Shell title="Header and Footer" width={460} onCancel={onCancel} onOk={() => onApply(hf, true)} okLabel="Apply to All"
+      extra={canApplyOne && <button type="button" className="btn btn-secondary btn-sm" onClick={() => onApply(hf, false)}>Apply</button>}>
       <div className="pp-dlg-col">
         <div className="sx-fc-label">Include on slide</div>
         <label className="wd-dlg-check"><input type="checkbox" checked={hf.date} onChange={(e) => set({ date: e.target.checked })} /> Date and time</label>
@@ -125,7 +127,7 @@ export function CustomShowsDialog({ shows: initial, slides, onSave, onShow, onCa
   const [pick, setPick] = useState(initial[0]?.id || null);
   if (edit) {
     return (
-      <Shell title="Define Custom Show" width={460} onCancel={() => setEdit(null)} okDisabled={!edit.name.trim() || !edit.slides.length}
+      <Shell key="define" title="Define Custom Show" width={460} onCancel={() => setEdit(null)} okDisabled={!edit.name.trim() || !edit.slides.length}
         onOk={() => { const c = { id: edit.id || `cs${Date.now().toString(36)}`, name: edit.name.trim(), slides: slides.map((s) => s.id).filter((id) => edit.slides.includes(id)) }; const next = edit.id ? shows.map((x) => (x.id === c.id ? c : x)) : [...shows, c]; setShows(next); setPick(c.id); setEdit(null); }}>
         <label className="wd-dlg-field">Slide show name <input className="input" autoFocus value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></label>
         <div className="sx-fc-label">Slides in this show</div>
@@ -138,7 +140,7 @@ export function CustomShowsDialog({ shows: initial, slides, onSave, onShow, onCa
     );
   }
   return (
-    <Shell title="Custom Shows" width={440} onCancel={onCancel} onOk={() => onSave(shows)} okLabel="Close"
+    <Shell key="list" title="Custom Shows" width={440} onCancel={onCancel} onOk={() => onSave(shows)} okLabel="Close"
       extra={<button type="button" className="btn btn-secondary btn-sm" disabled={!pick} onClick={() => { onSave(shows); onShow(pick); }}>Show</button>}>
       <div className="pp-cs">
         <div className="wd-dlg-list" role="listbox" aria-label="Custom shows">
@@ -160,6 +162,9 @@ export function CustomShowsDialog({ shows: initial, slides, onSave, onShow, onCa
 const when = (at) => (at ? new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '');
 export function CommentsPane({ comments, slideNo, draft, setDraft, onAdd, onReply, onResolve, onDelete, onGo, onClose, shapeName }) {
   const [reply, setReply] = useState({});
+  const box = useRef(null);
+  // the comment box takes focus when the pane opens (after the ribbon button that opened it lets go)
+  useEffect(() => { const t = setTimeout(() => box.current?.focus({ preventScroll: true }), 30); return () => clearTimeout(t); }, []);
   return (
     <aside className="wd-comments pp-side-pane" aria-label="Comments">
       <div className="wd-comments-head">
@@ -167,7 +172,7 @@ export function CommentsPane({ comments, slideNo, draft, setDraft, onAdd, onRepl
         <button type="button" className="icon-btn sm" onClick={onClose} aria-label="Close comments"><X size={16} /></button>
       </div>
       <form className="pp-comment-new" onSubmit={(e) => { e.preventDefault(); if (draft.trim()) onAdd(draft.trim()); }}>
-        <textarea className="input" rows={2} value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={`Comment on slide ${slideNo}…`} aria-label="New comment"
+        <textarea ref={box} className="input" rows={4} value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={`Comment on slide ${slideNo}…`} aria-label="New comment"
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (draft.trim()) onAdd(draft.trim()); } }} />
         <button type="submit" className="btn btn-primary btn-sm" disabled={!draft.trim()}><MessageSquarePlus size={14} /> Post</button>
       </form>

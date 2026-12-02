@@ -39,7 +39,9 @@ export function AddressListDialog({ fields: f0, rows: r0, onOk, onCancel }) {
               {fields.map((f, c) => (
                 <th key={c}>
                   <span className="wd-grid-head">
-                    <input value={f} onChange={(e) => rename(c, e.target.value)} aria-label={`Column ${c + 1} name`} className={!names[c] || names.indexOf(names[c]) !== c ? 'bad' : ''} />
+                    {/* As wide as its name, so long column names ("Country or Region") aren't cut off. */}
+                    <input value={f} onChange={(e) => rename(c, e.target.value)} aria-label={`Column ${c + 1} name`} title={f} className={!names[c] || names.indexOf(names[c]) !== c ? 'bad' : ''}
+                      style={{ width: `${Math.max(110, Math.min(280, f.length * 8 + 18))}px`, minWidth: `${Math.max(110, Math.min(280, f.length * 8 + 18))}px` }} />
                     <button type="button" onClick={() => moveCol(c, -1)} aria-label={`Move ${f} left`} disabled={!c}><ArrowUp size={11} style={{ transform: 'rotate(-90deg)' }} /></button>
                     <button type="button" onClick={() => moveCol(c, 1)} aria-label={`Move ${f} right`} disabled={c === fields.length - 1}><ArrowDown size={11} style={{ transform: 'rotate(-90deg)' }} /></button>
                     <button type="button" onClick={() => delCol(c)} aria-label={`Delete column ${f}`} disabled={fields.length < 2}><Trash2 size={11} /></button>

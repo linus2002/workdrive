@@ -120,11 +120,74 @@ export function transitionChildXml(t) {
     default: return '<p:fade/>';
   }
 }
+const P14 = 'http://schemas.microsoft.com/office/powerpoint/2010/main';
+const P159 = 'http://schemas.microsoft.com/office/powerpoint/2015/09/main';
+const MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+/** The PowerPoint 2010+ element for transitions the classic schema doesn't have. */
+function modernChild(t) {
+  const d = t.dir || dirsOf(t.type)?.[0];
+  const lr = d === 'left' ? 'l' : 'r';
+  if (t.type === 'morph') return '<p159:morph option="byObject"/>';
+  if (t.type === 'flip') return `<p14:flip dir="${lr}"/>`;
+  if (t.type === 'gallery') return `<p14:gallery dir="${lr}"/>`;
+  if (t.type === 'cube') return `<p14:prism dir="${lr}"/>`;
+  return null;
+}
+/**
+ * The whole transition markup for a slide: an mc:AlternateContent whose Choice (PowerPoint 2010+) keeps the
+ * exact duration (p14:dur) and the 2010+ effects (Morph, Flip, Gallery, Cube), with a classic Fallback.
+ * `adv` holds the advance attributes; `sound` is { rid, name } of an embedded sound, or null.
+ */
+export function transitionXml(t, { adv = '', sound = null } = {}) {
+  const type = t?.type && t.type !== 'none' ? t.type : null;
+  const snd = sound ? `<p:sndAc><p:stSnd><p:snd r:embed="${sound.rid}" name="${sound.name}"/></p:stSnd></p:sndAc>` : '';
+  if (!type) return adv || snd ? `<p:transition${adv}>${snd}</p:transition>` : '';
+  const dur = Math.max(0.01, Number(t.dur) || 0.6);
+  const spd = dur < 0.5 ? 'fast' : dur > 1 ? 'slow' : 'med';
+  const modern = modernChild(t);
+  const classic = transitionChildXml(t);
+  const req = t.type === 'morph' ? 'p159' : 'p14';
+  return `<mc:AlternateContent xmlns:mc="${MC}"><mc:Choice xmlns:p14="${P14}"${req === 'p159' ? ` xmlns:p159="${P159}"` : ''} Requires="${req}"><p:transition spd="${spd}" p14:dur="${Math.round(dur * 1000)}"${adv}>${modern || classic}${snd}</p:transition></mc:Choice><mc:Fallback><p:transition spd="${spd}"${adv}>${classic}${snd}</p:transition></mc:Fallback></mc:AlternateContent>`;
+}
+/**
+ * Read a slide's transition from its document element: the mc:Choice one when there is one (exact duration, 2010+
+ * effects), else the plain p:transition. Returns { type, dir?, dur, sound?, after?, click? } or null.
+ */
+export function readSlideTransition(sld, soundNameOf = () => null) {
+  const all = [...sld.childNodes].filter((n) => n.nodeType === 1);
+  let tr = all.find((n) => n.localName === 'transition');
+  const ac = all.find((n) => n.localName === 'AlternateContent' && n.namespaceURI === MC);
+  if (ac) {
+    const choice = [...ac.childNodes].find((n) => n.localName === 'Choice' && /\bp1(4|59)\b/.test(n.getAttribute('Requires') || ''));
+    tr = (choice && [...choice.childNodes].find((n) => n.localName === 'transition')) || [...([...ac.childNodes].find((n) => n.localName === 'Fallback')?.childNodes || [])].find((n) => n.localName === 'transition') || tr;
+  }
+  if (!tr) return null;
+  const kids = [...tr.childNodes].filter((n) => n.nodeType === 1);
+  const fx = kids.find((n) => !['sndAc', 'extLst'].includes(n.localName));
+  const base = fx ? readTransition(fx) : { type: 'none' };
+  const ms = Number(tr.getAttributeNS(P14, 'dur') || tr.getAttribute('p14:dur')) || 0;
+  const spd = tr.getAttribute('spd');
+  const out = { ...base, dur: ms ? Math.round(ms / 10) / 100 : spd === 'fast' ? 0.3 : spd === 'slow' ? 1 : 0.6 };
+  const snd = kids.find((n) => n.localName === 'sndAc');
+  const st = snd && [...snd.getElementsByTagName('*')].find((n) => n.localName === 'snd');
+  if (st) { const s = soundNameOf(st.getAttribute('name') || ''); if (s) out.sound = s; }
+  if (tr.getAttribute('advTm')) out.after = Number(tr.getAttribute('advTm')) / 1000;
+  if (tr.getAttribute('advClick') === '0') out.click = false;
+  return out;
+}
+/** Sound file name → one of SOUNDS ("chime.wav", "Chime" → 'chime'). */
+export const soundKeyOf = (name) => Object.keys(SOUNDS).find((k) => k !== 'none' && String(name).toLowerCase().replace(/\.\w+$/, '').replace(/\s+/g, '') === k) || null;
+
 /** A .pptx transition element (its first child) → { type, dir }. */
 export function readTransition(el) {
   if (!el) return { type: 'none' };
   const n = el.localName; const a = (k) => el.getAttribute(k);
   const back = (map, v) => Object.entries(map).find(([, x]) => x === v)?.[0];
+  const lr = () => (a('dir') === 'l' ? 'left' : 'right');
+  if (n === 'morph') return { type: 'morph' };
+  if (n === 'flip') return { type: 'flip', dir: lr() };
+  if (n === 'gallery') return { type: 'gallery', dir: lr() };
+  if (n === 'prism') return { type: 'cube', dir: lr() };
   if (n === 'fade') return { type: a('thruBlk') === '1' ? 'reveal' : 'fade' };
   if (n === 'push') return { type: 'push', dir: back(PDIR, a('dir') || 'u') };
   if (n === 'wipe') return { type: 'wipe', dir: back(WDIR, a('dir') || 'r') };

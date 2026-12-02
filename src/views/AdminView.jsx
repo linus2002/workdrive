@@ -16,6 +16,7 @@ import { formatSize, formatDate, formatDateTime } from '../utils/format';
 import PageHeader from '../components/layout/PageHeader';
 import { Avatar, AvatarStack, Modal, Switch, ProgressBar, EmptyState, FolderGlyph } from '../components/common';
 import { Section, SettingRow } from './SettingsView';
+import { useT } from '../i18n';
 
 const TABS = [
   { id: 'users', label: 'Users', icon: Users },
@@ -170,28 +171,29 @@ If you have any trouble, reply to this message.`;
 function TeamsTab() {
   const { state, api } = useDrive();
   const ui = useUI();
+  const t = useT();
   const navigate = useNavigate();
   return (
-    <Section title="Team management" desc="All team folders in the organization." actions={<button className="btn btn-primary btn-sm" onClick={() => ui.openDialog('teamCreate')}>Create team folder</button>}>
-      <div className="table-wrap" tabIndex={0} role="region" aria-label="Table">
+    <Section title={t('Team management')} desc={t('All team folders in the organization.')} actions={<button className="btn btn-primary btn-sm" onClick={() => ui.openDialog('teamCreate')}>{t('Create team folder')}</button>}>
+      <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Table')}>
         <table className="table">
-          <thead><tr><th>Team folder</th><th>Members</th><th className="hide-sm">Admins</th><th>Storage</th><th className="hide-sm">Quota</th><th /></tr></thead>
+          <thead><tr><th>{t('Team folder')}</th><th>{t('Members')}</th><th className="hide-sm">{t('Admins')}</th><th>{t('Storage')}</th><th className="hide-sm">{t('Quota')}</th><th /></tr></thead>
           <tbody>
-            {state.teams.map((t) => {
-              const used = teamUsage(state, t.id);
-              const users = t.members.map((m) => state.users.find((u) => u.id === m.userId)).filter(Boolean);
+            {state.teams.map((tm) => {
+              const used = teamUsage(state, tm.id);
+              const users = tm.members.map((m) => state.users.find((u) => u.id === m.userId)).filter(Boolean);
               return (
-                <tr key={t.id}>
-                  <td><div className="cell-name-inline"><FolderGlyph size={24} color={t.color} team /><div className="min0"><button className="link-btn strong" onClick={() => navigate(`/team-folders/${t.id}`)}>{t.name}</button><div className="muted small truncate">{t.description}</div></div></div></td>
-                  <td><button className="members-btn" onClick={() => ui.openDialog('teamMembers', { teamId: t.id })}><AvatarStack users={users} max={3} size={22} /> <span className="muted small">{users.length}</span></button></td>
-                  <td className="hide-sm muted">{t.members.filter((m) => m.role === 'Admin').map((m) => state.users.find((u) => u.id === m.userId)?.name).join(', ')}</td>
-                  <td style={{ minWidth: 140 }}><div className="team-usage inline"><ProgressBar value={(used / t.quota) * 100} /><span>{formatSize(used)}</span></div></td>
+                <tr key={tm.id}>
+                  <td><div className="cell-name-inline"><FolderGlyph size={24} color={tm.color} team /><div className="min0"><button className="link-btn strong" onClick={() => navigate(`/team-folders/${tm.id}`)}>{tm.name}</button><div className="muted small truncate">{tm.description}</div></div></div></td>
+                  <td><button className="members-btn" onClick={() => ui.openDialog('teamMembers', { teamId: tm.id })}><AvatarStack users={users} max={3} size={22} /> <span className="muted small">{users.length}</span></button></td>
+                  <td className="hide-sm muted">{tm.members.filter((m) => m.role === 'Admin').map((m) => state.users.find((u) => u.id === m.userId)?.name).join(', ')}</td>
+                  <td style={{ minWidth: 140 }}><div className="team-usage inline"><ProgressBar value={(used / tm.quota) * 100} /><span>{formatSize(used)}</span></div></td>
                   <td className="hide-sm">
-                    <select className="select select-sm" value={t.quota} onChange={(e) => { api.updateTeam(t.id, { quota: Number(e.target.value) }); ui.toast('Quota updated', { type: 'success' }); }} aria-label={`Quota for ${t.name}`}>
+                    <select className="select select-sm" value={tm.quota} onChange={(e) => { api.updateTeam(tm.id, { quota: Number(e.target.value) }); ui.toast(t('Quota updated'), { type: 'success' }); }} aria-label={t('Quota for {name}', { name: tm.name })}>
                       {[10, 25, 50, 75, 100, 250].map((g) => <option key={g} value={g * 1024 ** 3}>{g} GB</option>)}
                     </select>
                   </td>
-                  <td className="t-right"><button className="btn btn-secondary btn-sm" onClick={() => ui.openDialog('teamActivity', { teamId: t.id })}>Activity</button></td>
+                  <td className="t-right"><button className="btn btn-secondary btn-sm" onClick={() => ui.openDialog('teamActivity', { teamId: tm.id })}>{t('Activity')}</button></td>
                 </tr>
               );
             })}
@@ -205,19 +207,20 @@ function TeamsTab() {
 function StorageTab() {
   const { state, api } = useDrive();
   const { toast } = useUI();
+  const t = useT();
   const total = itemList(state).filter((i) => i.type === 'file').reduce((s, i) => s + i.size, 0);
   const users = [...state.users].map((u) => ({ u, used: userUsage(state, u.id) })).sort((a, b) => b.used - a.used);
   return (
     <>
       <StorageAnalytics />
-      <Section title="Quotas" desc={`${formatSize(total)} of ${formatSize(state.org.quota)} used across the organization`}>
-        <SettingRow title="Per-user storage quota" desc="Applies to each user's My Folders space.">
-          <select className="select" aria-label="Per-user storage quota" value={state.org.userQuota} onChange={(e) => { api.updateOrg({ userQuota: Number(e.target.value) }); toast('User quota updated', { type: 'success' }); }}>
+      <Section title={t('Quotas')} desc={t('{used} of {quota} used across the organization', { used: formatSize(total), quota: formatSize(state.org.quota) })}>
+        <SettingRow title={t('Per-user storage quota')} desc={t("Applies to each user's My Folders space.")}>
+          <select className="select" aria-label={t('Per-user storage quota')} value={state.org.userQuota} onChange={(e) => { api.updateOrg({ userQuota: Number(e.target.value) }); toast(t('User quota updated'), { type: 'success' }); }}>
             {[0.5, 1, 5, 15, 100].map((g) => <option key={g} value={g * 1024 ** 3}>{g >= 1 ? `${g} GB` : `${g * 1024} MB`}</option>)}
           </select>
         </SettingRow>
       </Section>
-      <Section title="Usage by user">
+      <Section title={t('Usage by user')}>
         <div className="usage-list">
           {users.map(({ u, used }) => (
             <div key={u.id} className="usage-row">
@@ -240,47 +243,48 @@ const isUrl = (v) => { try { return ['http:', 'https:'].includes(new URL(v).prot
 function OrgTab() {
   const { state, api } = useDrive();
   const { toast, openDialog } = useUI();
+  const t = useT();
   const o = state.org;
   const initial = { name: o.name, domain: o.domain, dataCenter: o.dataCenter || 'us', supportEmail: o.supportEmail || '', termsUrl: o.termsUrl || '', privacyUrl: o.privacyUrl || '' };
   const [f, setF] = useState(initial);
   const field = (k) => ({ value: f[k], onChange: (e) => setF({ ...f, [k]: e.target.value }) });
   const errors = {
-    name: !f.name.trim() && 'Enter the organization name',
-    domain: !DOMAIN_RE.test(f.domain.trim()) && 'Enter a domain like company.com',
-    supportEmail: f.supportEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.supportEmail.trim()) && 'Enter a valid email address',
-    termsUrl: f.termsUrl.trim() && !isUrl(f.termsUrl.trim()) && 'Enter a full link starting with https://',
-    privacyUrl: f.privacyUrl.trim() && !isUrl(f.privacyUrl.trim()) && 'Enter a full link starting with https://',
+    name: !f.name.trim() && t('Enter the organization name'),
+    domain: !DOMAIN_RE.test(f.domain.trim()) && t('Enter a domain like company.com'),
+    supportEmail: f.supportEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.supportEmail.trim()) && t('Enter a valid email address'),
+    termsUrl: f.termsUrl.trim() && !isUrl(f.termsUrl.trim()) && t('Enter a full link starting with https://'),
+    privacyUrl: f.privacyUrl.trim() && !isUrl(f.privacyUrl.trim()) && t('Enter a full link starting with https://'),
   };
   const invalid = Object.values(errors).some(Boolean);
   const dirty = Object.keys(initial).some((k) => f[k] !== initial[k]);
   const save = () => {
     api.updateOrg({ name: f.name.trim(), domain: f.domain.trim().toLowerCase(), dataCenter: f.dataCenter, supportEmail: f.supportEmail.trim(), termsUrl: f.termsUrl.trim(), privacyUrl: f.privacyUrl.trim() });
-    toast('Organization updated', { type: 'success' });
+    toast(t('Organization updated'), { type: 'success' });
   };
   const submit = (e) => {
     e.preventDefault();
     if (invalid || !dirty) return;
     // Changing the domain changes who counts as a colleague and who's a guest, so confirm it.
     if (f.domain.trim().toLowerCase() !== String(o.domain).toLowerCase()) {
-      openDialog('confirm', { title: 'Change the primary domain?', message: `People whose email isn’t @${f.domain.trim().toLowerCase()} will count as outside the organization (guests): sharing policies and data protection will treat them that way.`, confirmLabel: 'Change domain', danger: true, onConfirm: save });
+      openDialog('confirm', { title: t('Change the primary domain?'), message: t('People whose email isn’t @{domain} will count as outside the organization (guests): sharing policies and data protection will treat them that way.', { domain: f.domain.trim().toLowerCase() }), confirmLabel: t('Change domain'), danger: true, onConfirm: save });
       return;
     }
     save();
   };
   const err = (k) => errors[k] && <span className="field-error">{errors[k]}</span>;
   return (
-    <Section title="Organization settings" desc="Basic information about your organization.">
+    <Section title={t('Organization settings')} desc={t('Basic information about your organization.')}>
       <form className="form" onSubmit={submit} noValidate>
         <div className="form-grid">
-          <label className="field"><span className="field-label">Organization name</span><input className="input" {...field('name')} />{err('name')}</label>
-          <label className="field"><span className="field-label">Primary domain</span><input className="input" {...field('domain')} placeholder="company.com" />{err('domain')}</label>
-          <label className="field"><span className="field-label">Data center</span><select className="select full" {...field('dataCenter')}>{DATA_CENTERS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
-          <label className="field"><span className="field-label">Support email</span><input className="input" type="email" {...field('supportEmail')} placeholder={`it@${o.domain}`} />{err('supportEmail') || <span className="muted small">Where Help → Contact support sends requests.</span>}</label>
-          <label className="field"><span className="field-label">User Agreement link</span><input className="input" type="url" {...field('termsUrl')} placeholder="https://" />{err('termsUrl')}</label>
-          <label className="field"><span className="field-label">Privacy Policy link</span><input className="input" type="url" {...field('privacyUrl')} placeholder="https://" />{err('privacyUrl')}</label>
+          <label className="field"><span className="field-label">{t('Organization name')}</span><input className="input" {...field('name')} />{err('name')}</label>
+          <label className="field"><span className="field-label">{t('Primary domain')}</span><input className="input" {...field('domain')} placeholder="company.com" />{err('domain')}</label>
+          <label className="field"><span className="field-label">{t('Data center')}</span><select className="select full" {...field('dataCenter')}>{DATA_CENTERS.map(([v, l]) => <option key={v} value={v}>{t(l)}</option>)}</select></label>
+          <label className="field"><span className="field-label">{t('Support email')}</span><input className="input" type="email" {...field('supportEmail')} placeholder={`it@${o.domain}`} />{err('supportEmail') || <span className="muted small">{t('Where Help → Contact support sends requests.')}</span>}</label>
+          <label className="field"><span className="field-label">{t('User Agreement link')}</span><input className="input" type="url" {...field('termsUrl')} placeholder="https://" />{err('termsUrl')}</label>
+          <label className="field"><span className="field-label">{t('Privacy Policy link')}</span><input className="input" type="url" {...field('privacyUrl')} placeholder="https://" />{err('privacyUrl')}</label>
         </div>
-        <p className="muted small">With both links filled in, the sign-in page shows “By signing in you agree to the User Agreement and Privacy Policy”.</p>
-        <div className="btn-row end"><button className="btn btn-primary" disabled={!dirty || invalid}>Save changes</button></div>
+        <p className="muted small">{t('With both links filled in, the sign-in page shows “By signing in you agree to the User Agreement and Privacy Policy”.')}</p>
+        <div className="btn-row end"><button className="btn btn-primary" disabled={!dirty || invalid}>{t('Save changes')}</button></div>
       </form>
     </Section>
   );
@@ -291,6 +295,7 @@ const FIELD_TYPE_LABEL = { text: 'Text', number: 'Number', date: 'Date', select:
 function OrganizeTab() {
   const { state, api } = useDrive();
   const ui = useUI();
+  const t = useT();
   const navigate = useNavigate();
   const labels = state.org.labels || [];
   const templates = state.org.dataTemplates || [];
@@ -301,65 +306,65 @@ function OrganizeTab() {
   const removeLabel = (l) => {
     const n = labelUse(l.id);
     ui.openDialog('confirm', {
-      title: `Delete label “${l.name}”?`, message: n ? `It will be removed from ${n} item${n === 1 ? '' : 's'}. Files themselves are not affected.` : 'This label is not used on any items.',
-      confirmLabel: 'Delete label', danger: true, onConfirm: () => { api.deleteLabel(l.id); ui.toast('Label deleted', { type: 'success' }); },
+      title: t('Delete label “{name}”?', { name: l.name }), message: n ? t('It will be removed from {n, plural, one {# item} other {# items}}. Files themselves are not affected.', { n }) : t('This label is not used on any items.'),
+      confirmLabel: t('Delete label'), danger: true, onConfirm: () => { api.deleteLabel(l.id); ui.toast(t('Label deleted'), { type: 'success' }); },
     });
   };
-  const removeTpl = (t) => {
-    const n = tplUse(t.id);
+  const removeTpl = (tpl) => {
+    const n = tplUse(tpl.id);
     ui.openDialog('confirm', {
-      title: `Delete “${t.name}” template?`, message: n ? `Custom field values on ${n} file${n === 1 ? '' : 's'} will be removed. Files themselves are not affected.` : 'This template is not used on any files.',
-      confirmLabel: 'Delete template', danger: true, onConfirm: () => { api.deleteDataTemplate(t.id); ui.toast('Template deleted', { type: 'success' }); },
+      title: t('Delete “{name}” template?', { name: tpl.name }), message: n ? t('Custom field values on {n, plural, one {# file} other {# files}} will be removed. Files themselves are not affected.', { n }) : t('This template is not used on any files.'),
+      confirmLabel: t('Delete template'), danger: true, onConfirm: () => { api.deleteDataTemplate(tpl.id); ui.toast(t('Template deleted'), { type: 'success' }); },
     });
   };
 
   return (
     <>
-      <Section title="Labels" desc="Coloured tags everyone in the organization can apply to files and folders."
-        actions={<button className="btn btn-primary btn-sm" onClick={() => ui.openDialog('labelEdit', {})}><Plus size={15} /> New label</button>}>
-        <div className="table-wrap" tabIndex={0} role="region" aria-label="Table">
+      <Section title={t('Labels')} desc={t('Coloured tags everyone in the organization can apply to files and folders.')}
+        actions={<button className="btn btn-primary btn-sm" onClick={() => ui.openDialog('labelEdit', {})}><Plus size={15} /> {t('New label')}</button>}>
+        <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Table')}>
           <table className="table">
-            <thead><tr><th>Label</th><th>Used on</th><th /></tr></thead>
+            <thead><tr><th>{t('Label')}</th><th>{t('Used on')}</th><th /></tr></thead>
             <tbody>
               {labels.map((l) => {
                 const n = labelUse(l.id);
                 return (
                   <tr key={l.id}>
                     <td><LabelChip label={l} /></td>
-                    <td>{n ? <button className="link-btn" onClick={() => navigate(`/search?label=${l.id}`)}>{n} item{n === 1 ? '' : 's'}</button> : <span className="muted">Not used</span>}</td>
+                    <td>{n ? <button className="link-btn" onClick={() => navigate(`/search?label=${l.id}`)}>{t('{n, plural, one {# item} other {# items}}', { n })}</button> : <span className="muted">{t('Not used')}</span>}</td>
                     <td className="row-actions">
-                      <button className="icon-btn" onClick={() => ui.openDialog('labelEdit', { labelId: l.id })} aria-label={`Edit ${l.name}`} data-tip="Edit"><PenLine size={15} /></button>
-                      <button className="icon-btn" onClick={() => removeLabel(l)} aria-label={`Delete ${l.name}`} data-tip="Delete"><Trash2 size={15} /></button>
+                      <button className="icon-btn" onClick={() => ui.openDialog('labelEdit', { labelId: l.id })} aria-label={t('Edit {name}', { name: l.name })} data-tip={t('Edit')}><PenLine size={15} /></button>
+                      <button className="icon-btn" onClick={() => removeLabel(l)} aria-label={t('Delete {name}', { name: l.name })} data-tip={t('Delete')}><Trash2 size={15} /></button>
                     </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
-          {!labels.length && <EmptyState compact icon={Tag} title="No labels yet" text="Create labels such as Confidential or Approved." />}
+          {!labels.length && <EmptyState compact icon={Tag} title={t('No labels yet')} text={t('Create labels such as Confidential or Approved.')} />}
         </div>
       </Section>
 
-      <Section title="Data templates" desc="Sets of custom fields (e.g. invoice number, due date) that people fill in on files and can search by."
-        actions={<button className="btn btn-primary btn-sm" onClick={() => ui.openDialog('dataTemplate', {})}><Plus size={15} /> New template</button>}>
+      <Section title={t('Data templates')} desc={t('Sets of custom fields (e.g. invoice number, due date) that people fill in on files and can search by.')}
+        actions={<button className="btn btn-primary btn-sm" onClick={() => ui.openDialog('dataTemplate', {})}><Plus size={15} /> {t('New template')}</button>}>
         <div className="tpl-cards">
-          {templates.map((t) => {
-            const n = tplUse(t.id);
+          {templates.map((tpl) => {
+            const n = tplUse(tpl.id);
             return (
-              <div key={t.id} className="tpl-card">
+              <div key={tpl.id} className="tpl-card">
                 <div className="tpl-card-head">
                   <ListPlus size={18} className="muted" />
-                  <div className="grow min0"><strong className="truncate block">{t.name}</strong>{t.description && <span className="muted small truncate block">{t.description}</span>}</div>
-                  <button className="icon-btn" onClick={() => ui.openDialog('dataTemplate', { templateId: t.id })} aria-label={`Edit ${t.name}`} data-tip="Edit"><PenLine size={15} /></button>
-                  <button className="icon-btn" onClick={() => removeTpl(t)} aria-label={`Delete ${t.name}`} data-tip="Delete"><Trash2 size={15} /></button>
+                  <div className="grow min0"><strong className="truncate block">{tpl.name}</strong>{tpl.description && <span className="muted small truncate block">{tpl.description}</span>}</div>
+                  <button className="icon-btn" onClick={() => ui.openDialog('dataTemplate', { templateId: tpl.id })} aria-label={t('Edit {name}', { name: tpl.name })} data-tip={t('Edit')}><PenLine size={15} /></button>
+                  <button className="icon-btn" onClick={() => removeTpl(tpl)} aria-label={t('Delete {name}', { name: tpl.name })} data-tip={t('Delete')}><Trash2 size={15} /></button>
                 </div>
-                <div className="chip-row">{t.fields.map((fd) => <span key={fd.id} className="field-pill">{fd.name} · {FIELD_TYPE_LABEL[fd.type]}</span>)}</div>
-                <div className="small">{n ? <button className="link-btn" onClick={() => navigate(`/search?tpl=${t.id}`)}>Used on {n} file{n === 1 ? '' : 's'}</button> : <span className="muted">Not used yet</span>}</div>
+                <div className="chip-row">{tpl.fields.map((fd) => <span key={fd.id} className="field-pill">{fd.name} · {FIELD_TYPE_LABEL[fd.type] && t(FIELD_TYPE_LABEL[fd.type])}</span>)}</div>
+                <div className="small">{n ? <button className="link-btn" onClick={() => navigate(`/search?tpl=${tpl.id}`)}>{t('Used on {n, plural, one {# file} other {# files}}', { n })}</button> : <span className="muted">{t('Not used yet')}</span>}</div>
               </div>
             );
           })}
         </div>
-        {!templates.length && <EmptyState compact icon={ListPlus} title="No data templates" text="Create a template to capture structured details on files." />}
+        {!templates.length && <EmptyState compact icon={ListPlus} title={t('No data templates')} text={t('Create a template to capture structured details on files.')} />}
       </Section>
     </>
   );
@@ -369,35 +374,36 @@ function PoliciesTab() {
   const { state, api } = useDrive();
   const { toast } = useUI();
   const { openDialog } = useUI();
+  const t = useT();
   const p = state.org.policies;
-  const set = (k, v) => { api.updateOrg({ policies: { [k]: v } }); toast('Policy updated', { type: 'success' }); };
+  const set = (k, v) => { api.updateOrg({ policies: { [k]: v } }); toast(t('Policy updated'), { type: 'success' }); };
   const [domains, setDomains] = useState(p.allowedDomains);
   return (
     <>
-      <Section title="Sharing policies" desc="Control how members can share files inside and outside the organization.">
-        <SettingRow title="Allow external sharing" desc="Members can share with people outside your domain."><Switch checked={p.externalSharing} onChange={(v) => set('externalSharing', v)} label="External sharing" /></SettingRow>
-        <SettingRow title="Allow public links" desc="“Anyone with the link” access for shared links."><Switch checked={p.publicLinks} onChange={(v) => set('publicLinks', v)} label="Public links" /></SettingRow>
-        <SettingRow title="Require password for public links"><Switch checked={p.linkPasswordRequired} onChange={(v) => set('linkPasswordRequired', v)} label="Require link password" /></SettingRow>
-        <SettingRow title="Default link expiry" desc="New public links expire after this many days.">
-          <select className="select" aria-label="Default link expiry" value={p.linkExpiryDays} onChange={(e) => set('linkExpiryDays', Number(e.target.value))}>{[0, 7, 14, 30, 90].map((d) => <option key={d} value={d}>{d ? `${d} days` : 'Never'}</option>)}</select>
+      <Section title={t('Sharing policies')} desc={t('Control how members can share files inside and outside the organization.')}>
+        <SettingRow title={t('Allow external sharing')} desc={t('Members can share with people outside your domain.')}><Switch checked={p.externalSharing} onChange={(v) => set('externalSharing', v)} label={t('External sharing')} /></SettingRow>
+        <SettingRow title={t('Allow public links')} desc={t('“Anyone with the link” access for shared links.')}><Switch checked={p.publicLinks} onChange={(v) => set('publicLinks', v)} label={t('Public links')} /></SettingRow>
+        <SettingRow title={t('Require password for public links')}><Switch checked={p.linkPasswordRequired} onChange={(v) => set('linkPasswordRequired', v)} label={t('Require link password')} /></SettingRow>
+        <SettingRow title={t('Default link expiry')} desc={t('New public links expire after this many days.')}>
+          <select className="select" aria-label={t('Default link expiry')} value={p.linkExpiryDays} onChange={(e) => set('linkExpiryDays', Number(e.target.value))}>{[0, 7, 14, 30, 90].map((d) => <option key={d} value={d}>{d ? t('{n, plural, one {# day} other {# days}}', { n: d }) : t('Never')}</option>)}</select>
         </SettingRow>
-        <SettingRow title="Restrict downloads for viewers" desc="Viewers can preview files but not download them."><Switch checked={p.downloadRestriction} onChange={(v) => set('downloadRestriction', v)} label="Restrict downloads" /></SettingRow>
-        <SettingRow title="Watermark public links" desc="Always overlay a watermark on files opened through “Anyone with the link” shares."><Switch checked={!!p.watermarkPublicLinks} onChange={(v) => set('watermarkPublicLinks', v)} label="Watermark public links" /></SettingRow>
-        <SettingRow title="Allow file requests" desc="Members can create upload-only links that let anyone send files into a folder."><Switch checked={p.fileRequests !== false} onChange={(v) => set('fileRequests', v)} label="Allow file requests" /></SettingRow>
-        <SettingRow title="Allowed external domains" desc="Comma-separated. Leave empty to allow any domain.">
-          <div className="inline-form"><input className="input" aria-label="Allowed external domains" value={domains} onChange={(e) => setDomains(e.target.value)} /><button className="btn btn-secondary btn-sm" disabled={domains === p.allowedDomains} onClick={() => set('allowedDomains', domains)}>Save</button></div>
+        <SettingRow title={t('Restrict downloads for viewers')} desc={t('Viewers can preview files but not download them.')}><Switch checked={p.downloadRestriction} onChange={(v) => set('downloadRestriction', v)} label={t('Restrict downloads')} /></SettingRow>
+        <SettingRow title={t('Watermark public links')} desc={t('Always overlay a watermark on files opened through “Anyone with the link” shares.')}><Switch checked={!!p.watermarkPublicLinks} onChange={(v) => set('watermarkPublicLinks', v)} label={t('Watermark public links')} /></SettingRow>
+        <SettingRow title={t('Allow file requests')} desc={t('Members can create upload-only links that let anyone send files into a folder.')}><Switch checked={p.fileRequests !== false} onChange={(v) => set('fileRequests', v)} label={t('Allow file requests')} /></SettingRow>
+        <SettingRow title={t('Allowed external domains')} desc={t('Comma-separated. Leave empty to allow any domain.')}>
+          <div className="inline-form"><input className="input" aria-label={t('Allowed external domains')} value={domains} onChange={(e) => setDomains(e.target.value)} /><button className="btn btn-secondary btn-sm" disabled={domains === p.allowedDomains} onClick={() => set('allowedDomains', domains)}>{t('Save')}</button></div>
         </SettingRow>
       </Section>
-      <Section title="Security policies">
-        <SettingRow title="Enforce two-factor authentication" desc="All members must set up 2FA at next sign-in."><Switch checked={p.twoFactor} onChange={(v) => {
+      <Section title={t('Security policies')}>
+        <SettingRow title={t('Enforce two-factor authentication')} desc={t('All members must set up 2FA at next sign-in.')}><Switch checked={p.twoFactor} onChange={(v) => {
           if (v && !twoFactorOn(state)) {
-            openDialog('confirm', { title: 'Require two-factor authentication?', message: 'Everyone will have to set up an authenticator app before they can keep using WorkDrive, starting with you: you’ll be taken to the setup now.', confirmLabel: 'Require 2FA', onConfirm: () => set('twoFactor', true) });
+            openDialog('confirm', { title: t('Require two-factor authentication?'), message: t('Everyone will have to set up an authenticator app before they can keep using WorkDrive, starting with you: you’ll be taken to the setup now.'), confirmLabel: t('Require 2FA'), onConfirm: () => set('twoFactor', true) });
             return;
           }
           set('twoFactor', v);
-        }} label="Enforce 2FA" /></SettingRow>
-        <SettingRow title="Session timeout">
-          <select className="select" aria-label="Session timeout" value={p.sessionTimeout} onChange={(e) => set('sessionTimeout', Number(e.target.value))}>{[15, 30, 60, 240, 720].map((m) => <option key={m} value={m}>{m < 60 ? `${m} minutes` : `${m / 60} hour${m > 60 ? 's' : ''}`}</option>)}</select>
+        }} label={t('Enforce 2FA')} /></SettingRow>
+        <SettingRow title={t('Session timeout')}>
+          <select className="select" aria-label={t('Session timeout')} value={p.sessionTimeout} onChange={(e) => set('sessionTimeout', Number(e.target.value))}>{[15, 30, 60, 240, 720].map((m) => <option key={m} value={m}>{m < 60 ? t('{n} minutes', { n: m }) : t('{n, plural, one {# hour} other {# hours}}', { n: m / 60 })}</option>)}</select>
         </SettingRow>
       </Section>
     </>
@@ -406,6 +412,7 @@ function PoliciesTab() {
 
 function AuditTab() {
   const { state } = useDrive();
+  const t = useT();
   const [q, setQ] = useState('');
   const [actor, setActor] = useState('all');
   const [action, setAction] = useState('all');
@@ -419,22 +426,22 @@ function AuditTab() {
     const el = document.createElement('a'); el.href = url; el.download = 'audit-log.csv'; el.click(); setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
   return (
-    <Section title="Audit logs" desc="A record of activity across your organization." actions={<button className="btn btn-secondary btn-sm" onClick={exportCsv}><Download size={14} /> Export CSV</button>}>
+    <Section title={t('Audit logs')} desc={t('A record of activity across your organization.')} actions={<button className="btn btn-secondary btn-sm" onClick={exportCsv}><Download size={14} /> {t('Export CSV')}</button>}>
       <div className="table-tools">
-        <div className="input-icon"><Search size={15} /><input className="input" aria-label="Search the audit log" placeholder="Search target or details" value={q} onChange={(e) => setQ(e.target.value)} /></div>
-        <select className="select" value={actor} onChange={(e) => setActor(e.target.value)} aria-label="Filter by user"><option value="all">All users</option>{state.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
-        <select className="select" value={action} onChange={(e) => setAction(e.target.value)} aria-label="Filter by action"><option value="all">All actions</option>{actions.map((a) => <option key={a}>{a}</option>)}</select>
+        <div className="input-icon"><Search size={15} /><input className="input" aria-label={t('Search the audit log')} placeholder={t('Search target or details')} value={q} onChange={(e) => setQ(e.target.value)} /></div>
+        <select className="select" value={actor} onChange={(e) => setActor(e.target.value)} aria-label={t('Filter by user')}><option value="all">{t('All users')}</option>{state.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
+        <select className="select" value={action} onChange={(e) => setAction(e.target.value)} aria-label={t('Filter by action')}><option value="all">{t('All actions')}</option>{actions.map((a) => <option key={a}>{a}</option>)}</select>
       </div>
-      <div className="table-wrap" tabIndex={0} role="region" aria-label="Table">
+      <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Table')}>
         <table className="table">
-          <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Target</th><th className="hide-sm">Details</th><th className="hide-sm">IP address</th></tr></thead>
+          <thead><tr><th>{t('Time')}</th><th>{t('User')}</th><th>{t('Action')}</th><th>{t('Target')}</th><th className="hide-sm">{t('Details')}</th><th className="hide-sm">{t('IP address')}</th></tr></thead>
           <tbody>
             {list.slice(0, 200).map((a) => {
               const u = state.users.find((x) => x.id === a.actorId);
               return (
                 <tr key={a.id}>
                   <td className="nowrap muted">{formatDateTime(a.at)}</td>
-                  <td><span className="cell-owner"><Avatar user={u} size={28} /><span className="truncate">{u?.name || 'Removed user'}</span></span></td>
+                  <td><span className="cell-owner"><Avatar user={u} size={28} /><span className="truncate">{u?.name || t('Removed user')}</span></span></td>
                   <td><span className="pill pill-gray">{a.action}</span></td>
                   <td className="truncate-cell">{a.target}</td>
                   <td className="hide-sm muted truncate-cell">{a.details}</td>
@@ -444,7 +451,7 @@ function AuditTab() {
             })}
           </tbody>
         </table>
-        {!list.length && <EmptyState compact icon={ScrollText} title="No matching events" />}
+        {!list.length && <EmptyState compact icon={ScrollText} title={t('No matching events')} />}
       </div>
     </Section>
   );
@@ -453,15 +460,16 @@ function AuditTab() {
 export default function AdminView() {
   const { tab = 'users' } = useParams();
   const me = useMe();
-  if (me?.role !== 'Admin') return <div className="page"><EmptyState icon={ShieldCheck} title="Admins only" text="You need administrator access to manage the organization." /></div>;
-  if (!TABS.find((t) => t.id === tab)) return <Navigate to="/admin/users" replace />;
+  const t = useT();
+  if (me?.role !== 'Admin') return <div className="page"><EmptyState icon={ShieldCheck} title={t('Admins only')} text={t('You need administrator access to manage the organization.')} /></div>;
+  if (!TABS.find((x) => x.id === tab)) return <Navigate to="/admin/users" replace />;
   const Panel = { users: UsersTab, teams: TeamsTab, storage: StorageTab, organization: OrgTab, organize: OrganizeTab, policies: PoliciesTab, retention: RetentionTab, sessions: SessionsTab, search: SearchTab, dlp: DataProtectionTab, guests: GuestsTab, branding: BrandingTab, audit: AuditTab }[tab];
   return (
     <div className="page admin-console">
-      <PageHeader title="Admin Console" subtitle="Manage users, teams, storage and security for your organization." />
+      <PageHeader title={t('Admin Console')} subtitle={t('Manage users, teams, storage and security for your organization.')} />
       <div className="settings-layout">
-        <nav className="settings-nav" aria-label="Admin sections">
-          {TABS.map((t) => <NavLink key={t.id} to={`/admin/${t.id}`} className={({ isActive }) => `settings-link ${isActive ? 'active' : ''}`}><t.icon size={16} /> {t.label}</NavLink>)}
+        <nav className="settings-nav" aria-label={t('Admin sections')}>
+          {TABS.map((x) => <NavLink key={x.id} to={`/admin/${x.id}`} className={({ isActive }) => `settings-link ${isActive ? 'active' : ''}`}><x.icon size={16} /> {t(x.label)}</NavLink>)}
         </nav>
         <div className="settings-content wide"><Panel /></div>
       </div>

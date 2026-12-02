@@ -11,12 +11,13 @@ import { findingsFor, topSeverity, summarize } from '../../dlp/dlp';
 /** Up to two label chips next to a name (+N for the rest). Clicking a chip searches by that label. */
 /** Labels in a table row: compact colour dots (names on hover) so rows stay uncluttered. Full chips are in details. */
 export function RowLabels({ item, state, max = 3 }) {
+  const t = useT();
   const navigate = useNavigate();
   const labels = labelsOf(state, item);
   if (!labels.length || item.trashed) return null;
   const names = labels.map((l) => l.name).join(', ');
   return (
-    <span className="row-dots" title={`Labels: ${names}`} aria-label={`Labels: ${names}`} role="img">
+    <span className="row-dots" title={t('Labels: {names}', { names })} aria-label={t('Labels: {names}', { names })} role="img">
       {labels.slice(0, max).map((l) => (
         // Mouse shortcut only (the dots aren't interactive for assistive tech; labels are searchable from details).
         <span key={l.id} className="row-dot" style={{ '--lc': l.color }} aria-hidden="true"
@@ -29,27 +30,28 @@ export function RowLabels({ item, state, max = 3 }) {
 
 /** Lock + open-comment indicators shown next to a file name. */
 export function CollabBadges({ item, state }) {
+  const t = useT();
   useSearchIndex(); // sensitive-data badges appear once the file's text is indexed
   if (item.type !== 'file' || item.trashed) return null;
   const dlp = findingsFor(state, item);
   const dlpSev = topSeverity(dlp);
   const comments = openCommentCount(item);
-  const holder = item.lock ? (item.lock.by === state.meId ? 'you' : state.users.find((u) => u.id === item.lock.by)?.name || 'another user') : null;
+  const holder = item.lock ? (item.lock.by === state.meId ? t('you') : state.users.find((u) => u.id === item.lock.by)?.name || t('another user')) : null;
   const approval = approvalFor(state, item.id);
   const ap = approval && approval.status !== 'approved' ? approval : null; // approved files already carry the label
   if (!holder && !comments && !ap && !dlpSev) return null;
   const ApIcon = ap?.status === 'pending' ? Clock : XCircle;
   return (
     <span className="collab-badges">
-      {dlpSev && <span className={`collab-badge dlp-${dlpSev}`} title={`Sensitive data: ${summarize(dlp)}`} aria-label={`Contains sensitive data: ${summarize(dlp)}`}><ShieldAlert size={12} /></span>}
-      {ap && <span className={`collab-badge appr-${ap.status}`} title={APPROVAL_STATUS[ap.status].label} aria-label={APPROVAL_STATUS[ap.status].label}><ApIcon size={12} /></span>}
-      {holder && <span className={`collab-badge lock ${item.lock.by === state.meId ? 'mine' : ''}`} title={`Locked by ${holder}`} aria-label={`Locked by ${holder}`}><Lock size={12} /></span>}
-      {comments > 0 && <span className="collab-badge" title={`${comments} open comment${comments === 1 ? '' : 's'}`} aria-label={`${comments} open comment${comments === 1 ? '' : 's'}`}><MessageSquare size={12} />{comments}</span>}
+      {dlpSev && <span className={`collab-badge dlp-${dlpSev}`} title={t('Sensitive data: {summary}', { summary: summarize(dlp) })} aria-label={t('Contains sensitive data: {summary}', { summary: summarize(dlp) })}><ShieldAlert size={12} /></span>}
+      {ap && <span className={`collab-badge appr-${ap.status}`} title={t(APPROVAL_STATUS[ap.status].label)} aria-label={t(APPROVAL_STATUS[ap.status].label)}><ApIcon size={12} /></span>}
+      {holder && <span className={`collab-badge lock ${item.lock.by === state.meId ? 'mine' : ''}`} title={t('Locked by {name}', { name: holder })} aria-label={t('Locked by {name}', { name: holder })}><Lock size={12} /></span>}
+      {comments > 0 && <span className="collab-badge" title={t('{n, plural, one {# open comment} other {# open comments}}', { n: comments })} aria-label={t('{n, plural, one {# open comment} other {# open comments}}', { n: comments })}><MessageSquare size={12} />{comments}</span>}
     </span>
   );
 }
 import { COLUMNS } from './columns';
-import { t } from '../../i18n';
+import { useT } from '../../i18n';
 import { formatDate, formatSize } from '../../utils/format';
 import { getFileType } from '../../utils/fileTypes';
 import { useDropTarget, dragSourceProps } from './dnd';
@@ -67,6 +69,7 @@ export const FileRow = memo(function FileRow({
   item, state, columns, selected, focused, onRowClick, onOpen, onContext, onMore, onQuickShare, onQuickDownload, onQuickRestore, toggleSelect,
   query, selectedIds, draggable, canDropInto, context, teamColor, showSnippets, rowIndex,
 }) {
+  const t = useT();
   const drop = useDropTarget(item.id, item.space, item.type === 'folder' && canDropInto);
   const sub = item.type === 'folder' ? t('Folder') : item.type === 'shortcut' ? t('Shortcut') : `${getFileType(item.ext).label} · ${formatSize(item.size)}`;
   return (
@@ -83,39 +86,45 @@ export const FileRow = memo(function FileRow({
       {...dragSourceProps(item, selectedIds, draggable)}
       {...drop.props}
     >
-      <div className="cell cell-check" role="gridcell"><Checkbox checked={selected} onChange={() => toggleSelect(item)} label={`Select ${item.name}`} /></div>
+      <div className="cell cell-check" role="gridcell"><Checkbox checked={selected} onChange={() => toggleSelect(item)} label={t('Select {name}', { name: item.name })} /></div>
       <div className="cell cell-name" role="gridcell">
         <FileIcon item={item} size={24} thumbs teamColor={teamColor} />
         <div className="name-wrap min0">
-          <button className="name-text truncate" onClick={(e) => { e.stopPropagation(); onOpen(item); }} title={item.name} tabIndex={-1}>
-            <Highlight text={item.name} query={query} />
+          <button className="name-text" onClick={(e) => { e.stopPropagation(); onOpen(item); }} title={item.name} tabIndex={-1}>
+            {(() => {
+              // Long names keep their extension visible: "Quarterly financial rep….xlsx", like Explorer.
+              const dot = item.type === 'file' ? item.name.lastIndexOf('.') : -1;
+              if (dot <= 0 || item.name.length - dot > 8) return <Highlight text={item.name} query={query} />;
+              return <><span className="name-base"><Highlight text={item.name.slice(0, dot)} query={query} /></span><span className="name-ext">{item.name.slice(dot)}</span></>;
+            })()}
           </button>
           <span className="name-sub">{context === 'trash' ? t('Deleted {date}', { date: formatDate(item.trashedAt) }) : `${sub} · ${formatDate(item.modifiedAt)}`}</span>
           {showSnippets && query && <Snippet id={item.id} q={query} name={item.name} radius={0} />}
         </div>
         <RowLabels item={item} state={state} />
         <CollabBadges item={item} state={state} />
-        {item.favorite && <span className="fav-star-wrap" role="img" aria-label="Favorite" title="Favorite"><Star size={13} className="fav-star" fill="currentColor" aria-hidden="true" /></span>}
+        {item.favorite && <span className="fav-star-wrap" role="img" aria-label={t('Favorite')} title={t('Favorite')}><Star size={13} className="fav-star" fill="currentColor" aria-hidden="true" /></span>}
       </div>
       {columns.map((key) => (
         <div key={key} className={`cell cell-${key}`} role="gridcell">{COLUMNS[key].render(item, state)}</div>
       ))}
       <div className="cell cell-actions" role="gridcell">
         {context === 'trash' ? (
-          <button className="icon-btn sm row-quick" onClick={(e) => { e.stopPropagation(); onQuickRestore(item); }} data-tip="Restore" aria-label={`Restore ${item.name}`}><RotateCcw size={16} /></button>
+          <button className="icon-btn sm row-quick" onClick={(e) => { e.stopPropagation(); onQuickRestore(item); }} data-tip={t('Restore')} aria-label={t('Restore {name}', { name: item.name })}><RotateCcw size={16} /></button>
         ) : (
           <>
-            <button className="icon-btn sm row-quick" onClick={(e) => { e.stopPropagation(); onQuickShare(item); }} data-tip="Share" aria-label={`Share ${item.name}`}><Share2 size={16} /></button>
-            <button className="icon-btn sm row-quick" onClick={(e) => { e.stopPropagation(); onQuickDownload(item); }} data-tip="Download" aria-label={`Download ${item.name}`}><Download size={16} /></button>
+            <button className="icon-btn sm row-quick" onClick={(e) => { e.stopPropagation(); onQuickShare(item); }} data-tip={t('Share')} aria-label={t('Share {name}', { name: item.name })}><Share2 size={16} /></button>
+            <button className="icon-btn sm row-quick" onClick={(e) => { e.stopPropagation(); onQuickDownload(item); }} data-tip={t('Download')} aria-label={t('Download {name}', { name: item.name })}><Download size={16} /></button>
           </>
         )}
-        <button className="icon-btn sm" onClick={(e) => { e.stopPropagation(); onMore(e, item); }} aria-label={`More actions for ${item.name}`} data-tip="More actions"><MoreVertical size={16} /></button>
+        <button className="icon-btn sm" onClick={(e) => { e.stopPropagation(); onMore(e, item); }} aria-label={t('More actions for {name}', { name: item.name })} data-tip={t('More actions')}><MoreVertical size={16} /></button>
       </div>
     </div>
   );
 });
 
 export function FileListHeader({ columns, sort, onSort, allChecked, someChecked, onToggleAll }) {
+  const t = useT();
   const ariaSort = (k) => (sort.key === k ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
   const Head = ({ k, label, className }) => (
     <button className={`th ${className || ''} ${sort.key === k ? 'sorted' : ''}`} onClick={() => onSort(k)}>

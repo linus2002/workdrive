@@ -25,7 +25,7 @@ const QUICK = [
  * can you see it?) run only on matches, in ranked order, and stop once `limit` results are found.
  */
 export function searchItems(state, q, limit = Infinity) {
-  const query = q.trim().toLowerCase();
+  const query = q.trim().replace(/\s+/g, ' ').toLowerCase(); // "budget  2026" (double space) still matches
   if (!query) return [];
   const users = Object.fromEntries(state.users.map((u) => [u.id, u]));
   const ext = query.replace('.', '');
@@ -139,7 +139,7 @@ export default function SearchBar() {
       <input
         ref={inputRef}
         type="search"
-        placeholder={t('Search files, folders, owners…')}
+        placeholder={typeof window !== 'undefined' && window.matchMedia?.('(max-width: 560px)').matches ? t('Search') : t('Search files, folders, owners…')}
         value={q}
         onChange={(e) => { setQ(e.target.value); setHi(-1); pop.setOpen(true); }}
         onFocus={() => pop.setOpen(true)}

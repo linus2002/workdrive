@@ -6,6 +6,9 @@ import { initials, escapeRegExp, toDateInput, fromDateInput } from '../../utils/
 import { blobRegistry, useDrive } from '../../store/DriveStore';
 import { shortcutTarget } from '../../store/selectors';
 import { useUI, useDialogLayer } from '../../store/UIContext';
+// Shared building blocks may render outside the workspace store (sign-in, public pages), so they follow the
+// active language without reading settings.
+import { useActiveT } from '../../i18n';
 
 /* ---------------- Avatar ---------------- */
 // White initials need a background dark enough for 4.5:1 contrast; light user colours are darkened.
@@ -45,6 +48,7 @@ export function AvatarStack({ users, max = 4, size = 24 }) {
 
 /* ---------------- File / folder icons ---------------- */
 export function FolderGlyph({ size = 32, color = '#F5B840', shared = false, team = false }) {
+  const t = useActiveT();
   return (
     <span className="folder-glyph" style={{ width: size, height: size }}>
       <svg viewBox="0 0 40 32" width={size} height={size * 0.8} aria-hidden="true">
@@ -52,7 +56,7 @@ export function FolderGlyph({ size = 32, color = '#F5B840', shared = false, team
         <path d="M2 10a3 3 0 0 1 3-3h30a3 3 0 0 1 3 3v17a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z" fill={color} style={{ filter: 'brightness(1.12)' }} />
       </svg>
       {(shared || team) && (
-        <span className="folder-badge" role="img" aria-label={team ? 'Team folder' : 'Shared folder'} title={team ? 'Team folder' : 'Shared folder'}><Users size={Math.max(8, size * 0.28)} strokeWidth={2.5} aria-hidden="true" /></span>
+        <span className="folder-badge" role="img" aria-label={team ? t('Team folder') : t('Shared folder')} title={team ? t('Team folder') : t('Shared folder')}><Users size={Math.max(8, size * 0.28)} strokeWidth={2.5} aria-hidden="true" /></span>
       )}
     </span>
   );
@@ -129,6 +133,7 @@ const textValue = (el) => (el.type === 'checkbox' || el.type === 'radio' ? Strin
  * or when a text field was changed since the dialog opened, so typed input isn't lost by a stray click.
  */
 export function Modal({ title, subtitle, onClose, children, footer, width = 480, className = '', icon, dismissible = true }) {
+  const t = useActiveT();
   const titleId = useId();
   const ref = useRef(null);
   const backdropRef = useRef(null);
@@ -193,7 +198,7 @@ export function Modal({ title, subtitle, onClose, children, footer, width = 480,
       else if (!e.shiftKey && (!inside || active === last)) { e.preventDefault(); first.focus(); }
     };
     window.addEventListener('keydown', onKey, true);
-    const t = setTimeout(() => {
+    const timer = setTimeout(() => {
       takeSnapshot();
       if (!isTop() || !ref.current) return;
       if (ref.current.contains(document.activeElement)) return; // something inside already took focus
@@ -202,7 +207,7 @@ export function Modal({ title, subtitle, onClose, children, footer, width = 480,
     }, 30);
     return () => {
       window.removeEventListener('keydown', onKey, true);
-      clearTimeout(t);
+      clearTimeout(timer);
       const i = openModals.indexOf(me);
       if (i >= 0) openModals.splice(i, 1);
       // Return focus to whatever opened the dialog (if it's still on the page).
@@ -228,7 +233,7 @@ export function Modal({ title, subtitle, onClose, children, footer, width = 480,
             <h2 id={titleId}>{title}</h2>
             {subtitle && <p>{subtitle}</p>}
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label="Close"><X size={18} /></button>
+          <button className="icon-btn" onClick={onClose} aria-label={t('Close')}><X size={18} /></button>
         </div>
         <div className="modal-body">{children}</div>
         {footer && <div className="modal-footer">{footer}</div>}
@@ -363,20 +368,21 @@ export function ContextMenuHost() {
 const TOAST_ICON = { success: CheckCircle2, error: AlertCircle, info: Info, warning: AlertTriangle };
 export function Toasts() {
   const { toasts, dismissToast, pauseToast, resumeToast } = useUI();
+  const t = useActiveT();
   return (
     <div className="toasts" aria-live="polite" aria-relevant="additions">
-      {toasts.map((t) => {
-        const Icon = TOAST_ICON[t.type] || Info;
-        const urgent = t.type === 'error';
+      {toasts.map((toast) => {
+        const Icon = TOAST_ICON[toast.type] || Info;
+        const urgent = toast.type === 'error';
         return (
           // Hover or keyboard focus keeps a toast on screen (so its Undo can be reached); leaving resumes the timer.
-          <div key={t.id} className={`toast toast-${t.type}`} role={urgent ? 'alert' : 'status'} aria-live={urgent ? 'assertive' : 'polite'} aria-atomic="true"
-            onMouseEnter={() => pauseToast(t.id)} onMouseLeave={() => resumeToast(t.id)}
-            onFocus={() => pauseToast(t.id)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) resumeToast(t.id); }}>
+          <div key={toast.id} className={`toast toast-${toast.type}`} role={urgent ? 'alert' : 'status'} aria-live={urgent ? 'assertive' : 'polite'} aria-atomic="true"
+            onMouseEnter={() => pauseToast(toast.id)} onMouseLeave={() => resumeToast(toast.id)}
+            onFocus={() => pauseToast(toast.id)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) resumeToast(toast.id); }}>
             <Icon size={18} className="toast-icon" aria-hidden="true" />
-            <span className="toast-msg">{t.message}</span>
-            {t.action && <button type="button" className="toast-action" onClick={() => { t.action.onClick(); dismissToast(t.id); }}>{t.action.label}</button>}
-            <button type="button" className="toast-close" onClick={() => dismissToast(t.id)} aria-label="Dismiss notification"><X size={14} /></button>
+            <span className="toast-msg">{toast.message}</span>
+            {toast.action && <button type="button" className="toast-action" onClick={() => { toast.action.onClick(); dismissToast(toast.id); }}>{toast.action.label}</button>}
+            <button type="button" className="toast-close" onClick={() => dismissToast(toast.id)} aria-label={t('Dismiss notification')}><X size={14} /></button>
           </div>
         );
       })}
@@ -404,13 +410,14 @@ export function EmptyState({ icon: Icon, title, text, action, compact }) {
 export function CommitDateInput({ value, onCommit, className = 'input input-date', ...rest }) {
   const [text, setText] = useState(toDateInput(value));
   const [error, setError] = useState('');
+  const t = useActiveT();
   useEffect(() => { setText(toDateInput(value)); }, [value]);
   const valid = (str) => { const ts = fromDateInput(str); return ts && ts >= Date.now() ? ts : null; };
   return (
     <span className="date-commit">
       <input type="date" className={className} value={text} min={toDateInput(Date.now())} aria-invalid={!!error || undefined}
         onChange={(e) => { setText(e.target.value); setError(''); const ts = valid(e.target.value); if (ts && ts !== value) onCommit(ts); }}
-        onBlur={() => { if (text && !valid(text)) { setError('Choose today or a later date'); setText(toDateInput(value)); } }} {...rest} />
+        onBlur={() => { if (text && !valid(text)) { setError(t('Choose today or a later date')); setText(toDateInput(value)); } }} {...rest} />
       {error && <span className="field-error" role="alert">{error}</span>}
     </span>
   );
@@ -447,19 +454,21 @@ export function SkeletonRows({ rows = 8, grid = false }) {
   );
 }
 
-export function ProgressBar({ value, tone, label = 'Progress' }) {
+export function ProgressBar({ value, tone, label }) {
+  const t = useActiveT();
   return (
-    <div className={`progress ${tone || ''}`} role="progressbar" aria-label={label} aria-valuenow={Math.round(value)} aria-valuemin={0} aria-valuemax={100}>
+    <div className={`progress ${tone || ''}`} role="progressbar" aria-label={label ?? t('Progress')} aria-valuenow={Math.round(value)} aria-valuemin={0} aria-valuemax={100}>
       <div className="progress-fill" style={{ width: `${Math.min(100, Math.max(0, value))}%` }} />
     </div>
   );
 }
 
-export function RoleSelect({ value, onChange, roles = ['viewer', 'commenter', 'editor'], small, disabled, label = 'Access level' }) {
-  const labels = { viewer: 'Viewer', commenter: 'Commenter', editor: 'Editor', Admin: 'Admin', Organizer: 'Organizer', Editor: 'Editor', Viewer: 'Viewer', Member: 'Member' };
+export function RoleSelect({ value, onChange, roles = ['viewer', 'commenter', 'editor'], small, disabled, label }) {
+  const t = useActiveT();
+  const labels = { viewer: 'Viewer', commenter: 'Commenter', editor: 'Editor', Admin: 'Admin', Organizer: 'Organizer', Editor: 'Editor', Viewer: 'Viewer', Member: 'Member' }; // shown with t()
   return (
-    <select className={`select ${small ? 'select-sm' : ''}`} value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled} aria-label={label}>
-      {roles.map((r) => <option key={r} value={r}>{labels[r] || r}</option>)}
+    <select className={`select ${small ? 'select-sm' : ''}`} value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled} aria-label={label ?? t('Access level')}>
+      {roles.map((r) => <option key={r} value={r}>{labels[r] ? t(labels[r]) : r}</option>)}
     </select>
   );
 }

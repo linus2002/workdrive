@@ -8,11 +8,15 @@
 //           notes: { "r,c": text }, links: { "r,c": url }, sparks: { "r,c": { kind, range } }, print: { header, footer } }
 // Fmt = { b, i, u, s, font, size, color, fill, ha, va, wrap, indent, rot, nf, dp, sep, bd: { t, r, b, l } }
 
-import { Engine, adjustFormula, renameSheetInFormula, shiftFormula, colName, cellName, isErr, literal, MAX_ROWS, MAX_COLS } from './formula';
+import { Engine, adjustFormula, renameSheetInFormula, deleteSheetInFormula, shiftFormula, colName, cellName, isErr, literal, MAX_ROWS, MAX_COLS } from './formula';
 import { display, toExcelFormat, fromExcelFormat } from './format';
 import { makeZip } from '../utils/exporters';
 import { readZip } from '../utils/zip';
 import { pageSetup, themeOf } from './layout';
+import {
+  NS, hyperlinksXml, commentsParts, makePeople, conditionalXml, validationXml, printXml, sparklinesExt, drawingXml, definedNamesXml, exportGaps,
+  readHyperlinks, readComments, readConditional, readValidation, readPrint, readSparklines, readDrawing, readDefinedNames,
+} from './xlsxParts';
 
 export const DEFAULT_COL_W = 72;
 export const DEFAULT_ROW_H = 21;
@@ -46,7 +50,12 @@ export function normalizeBook(b) {
 /** Workbook for an item: its own, or one made from its grid of values. */
 export function bookOf(item, fallbackRows = []) {
   if (item?.book) return normalizeBook(structuredCloneSafe(item.book));
-  return normalizeBook({ sheets: [newSheet('Sheet1', (item?.sheet || fallbackRows).map((r) => [...r]))] });
+  return normalizeBook({ sheets: [newSheet(sheetNameFor(item), (item?.sheet || fallbackRows).map((r) => [...r]))] });
+}
+/** The sheet name for a file without its own workbook: its name without the extension (as the preview shows it). */
+export function sheetNameFor(item) {
+  const n = String(item?.name || '').replace(/\.[^.]+$/, '').replace(/[\\/?*[\]:]/g, ' ').trim().slice(0, 31);
+  return n || 'Sheet1';
 }
 const structuredCloneSafe = (o) => (typeof structuredClone === 'function' ? structuredClone(o) : JSON.parse(JSON.stringify(o)));
 export const cloneBook = structuredCloneSafe;
@@ -206,6 +215,15 @@ export function renameSheet(book, si, name) {
   for (const [k, d] of Object.entries(book.names || {})) book.names[k] = { ...d, ref: renameSheetInFormula(`=${String(d.ref).replace(/^=/, '')}`, old, name).slice(1) };
 }
 
+/** Delete sheet i: formulas (and defined names) that referred to it show #REF!, as in Excel. */
+export function deleteSheetAt(book, i) {
+  const name = book.sheets[i].name;
+  book.sheets.splice(i, 1);
+  for (const sh of book.sheets) for (const row of sh.data) for (let c = 0; c < row.length; c++) if (row[c][0] === '=') row[c] = deleteSheetInFormula(row[c], name);
+  for (const [k, d] of Object.entries(book.names || {})) book.names[k] = { ...d, ref: deleteSheetInFormula(`=${String(d.ref).replace(/^=/, '')}`, name).slice(1) };
+  book.active = Math.max(0, Math.min(book.active || 0, book.sheets.length - 1));
+}
+
 /** A sheet name that isn't taken yet: "Sheet2", "Sheet3", … */
 export function freshSheetName(book, base = 'Sheet') {
   const taken = new Set(book.sheets.map((s) => s.name.toUpperCase()));
@@ -320,6 +338,25 @@ export function sortRows(s, engine, si, g, col, desc) {
       if (cell.fmt) s.fmt[key(target, g.c1 + j)] = cell.fmt; else delete s.fmt[key(target, g.c1 + j)];
     });
   });
+}
+
+/**
+ * Does range g start with a header row? Like Excel: the first row holds text (blank cells are fine) and no
+ * numbers, and some column has text on top of numbers / dates below it — or the first row is formatted
+ * differently (bold or filled) from the row under it.
+ */
+export function looksLikeHeader(engine, s, si, g) {
+  if (g.r2 <= g.r1) return false;
+  const blank = (v) => v == null || v === '';
+  const cols = range(g.c1, Math.min(g.c2, g.c1 + 300));
+  const first = cols.map((c) => engine.value(si, g.r1, c));
+  if (!first.some((v) => typeof v === 'string' && v.trim())) return false;
+  if (first.some((v) => !blank(v) && typeof v !== 'string')) return false;
+  const below = (c) => { for (let r = g.r1 + 1; r <= Math.min(g.r2, g.r1 + 5); r++) { const v = engine.value(si, r, c); if (!blank(v)) return v; } return null; };
+  if (cols.some((c, i) => typeof first[i] === 'string' && first[i] && !blank(below(c)) && typeof below(c) !== 'string')) return true;
+  const i0 = first.findIndex((v) => typeof v === 'string' && v);
+  const f1 = effFmt(s, g.r1, cols[i0]); const f2 = effFmt(s, g.r1 + 1, cols[i0]);
+  return (!!f1.b && !f2.b) || (!!f1.fill && f1.fill !== f2.fill);
 }
 
 /** The block of non-empty cells around (r, c) (Excel's "current region"). */
@@ -484,6 +521,9 @@ export function toCsv(rows) {
 
 /* ---------------- .xlsx export ---------------- */
 
+/** What an .xlsx download can't include (shown to the user when they download). */
+export const xlsxExportGaps = (book) => exportGaps(normalizeBook(book));
+
 const xmlEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
 const argb = (hex) => `FF${String(hex).replace('#', '').toUpperCase().padStart(6, '0')}`;
 const BORDER_XLSX = { thin: 'thin', medium: 'medium', thick: 'thick', double: 'double', dashed: 'dashed', dotted: 'dotted' };
@@ -499,6 +539,13 @@ export function bookToXlsx(bookIn) {
   const xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'];
   const idx = (list, xml) => { let i = list.indexOf(xml); if (i < 0) { list.push(xml); i = list.length - 1; } return i; };
   const xfCache = new Map();
+  const dxfs = [];
+  const dxf = (xml) => idx(dxfs, xml);
+  const people = makePeople();
+  const extra = []; // more package parts: { path, data }
+  const overrides = []; // [partName, contentType]
+  let chartN = 0; let imageN = 0;
+  const colors = themeOf(book).colors;
   const styleId = (f) => {
     if (!f || !Object.keys(f).length) return 0;
     const k = JSON.stringify(f);
@@ -565,13 +612,51 @@ export function bookToXlsx(bookIn) {
     const view = `<sheetViews><sheetView workbookViewId="0"${si === book.active ? ' tabSelected="1"' : ''}${s.grid === false ? ' showGridLines="0"' : ''}>${pane}</sheetView></sheetViews>`;
     const merges = s.merges.length ? `<mergeCells count="${s.merges.length}">${s.merges.map((g) => `<mergeCell ref="${cellName(g.r1, g.c1)}:${cellName(g.r2, g.c2)}"/>`).join('')}</mergeCells>` : '';
     const filter = s.filter ? `<autoFilter ref="${cellName(s.filter.r1, s.filter.c1)}:${cellName(s.filter.r2, s.filter.c2)}"/>` : '';
-    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${view}<sheetFormatPr defaultRowHeight="15"/>${cols}<sheetData>${rows.join('')}</sheetData>${filter}${merges}</worksheet>`;
+    // Relationships of this sheet (links, comments, drawings), and the parts they point at.
+    const n = si + 1;
+    const rels = [];
+    const relSet = { add: (type, target, external = false) => { const id = `rId${rels.length + 1}`; rels.push(`<Relationship Id="${id}" Type="${type}" Target="${xmlEsc(target)}"${external ? ' TargetMode="External"' : ''}/>`); return id; } };
+    const cf = conditionalXml(s, dxf);
+    const dv = validationXml(s);
+    const links = hyperlinksXml(s, relSet);
+    const pr = printXml(s);
+    let drawing = '';
+    const drel = [];
+    const dxml = drawingXml(book, si, engine, {
+      colW: DEFAULT_COL_W, rowH: DEFAULT_ROW_H, colors,
+      addChart: (xml) => { chartN += 1; extra.push({ path: `xl/charts/chart${chartN}.xml`, data: xml }); overrides.push([`/xl/charts/chart${chartN}.xml`, 'application/vnd.openxmlformats-officedocument.drawingml.chart+xml']); drel.push(`<Relationship Id="rId${drel.length + 1}" Type="${NS.rel('chart')}" Target="../charts/chart${chartN}.xml"/>`); return `rId${drel.length}`; },
+      addImage: (bytes, ext) => { imageN += 1; extra.push({ path: `xl/media/image${imageN}.${ext}`, data: bytes }); drel.push(`<Relationship Id="rId${drel.length + 1}" Type="${NS.rel('image')}" Target="../media/image${imageN}.${ext}"/>`); return `rId${drel.length}`; },
+    });
+    if (dxml) {
+      extra.push({ path: `xl/drawings/drawing${n}.xml`, data: dxml });
+      overrides.push([`/xl/drawings/drawing${n}.xml`, 'application/vnd.openxmlformats-officedocument.drawing+xml']);
+      if (drel.length) extra.push({ path: `xl/drawings/_rels/drawing${n}.xml.rels`, data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${drel.join('')}</Relationships>` });
+      drawing = `<drawing r:id="${relSet.add(NS.rel('drawing'), `../drawings/drawing${n}.xml`)}"/>`;
+    }
+    let legacy = '';
+    const cm = commentsParts(s, n, people);
+    if (cm) {
+      extra.push({ path: `xl/comments${n}.xml`, data: cm.comments }, { path: `xl/drawings/vmlDrawing${n}.vml`, data: cm.vml });
+      overrides.push([`/xl/comments${n}.xml`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml']);
+      relSet.add(NS.rel('comments'), `../comments${n}.xml`);
+      if (cm.threaded) {
+        extra.push({ path: `xl/threadedComments/threadedComment${n}.xml`, data: cm.threaded });
+        overrides.push([`/xl/threadedComments/threadedComment${n}.xml`, 'application/vnd.ms-excel.threadedcomments+xml']);
+        relSet.add(NS.threaded, `../threadedComments/threadedComment${n}.xml`);
+      }
+      legacy = `<legacyDrawing r:id="${relSet.add(NS.rel('vmlDrawing'), `../drawings/vmlDrawing${n}.vml`)}"/>`;
+    }
+    const sparks = sparklinesExt(s);
+    if (rels.length) extra.push({ path: `xl/worksheets/_rels/sheet${n}.xml.rels`, data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join('')}</Relationships>` });
+    // Child elements in the order the schema requires.
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${pr.sheetPr}${view}<sheetFormatPr defaultRowHeight="15"/>${cols}<sheetData>${rows.join('')}</sheetData>${filter}${merges}${cf}${dv}${links}${pr.after}${drawing}${legacy}${sparks ? `<extLst>${sparks}</extLst>` : ''}</worksheet>`;
   });
 
-  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${numFmts.length ? `<numFmts count="${numFmts.length}">${numFmts.map((n) => `<numFmt numFmtId="${n.id}" formatCode="${xmlEsc(n.code)}"/>`).join('')}</numFmts>` : ''}<fonts count="${fonts.length}">${fonts.join('')}</fonts><fills count="${fills.length}">${fills.join('')}</fills><borders count="${borders.length}">${borders.join('')}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
-  const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="${book.active}"/></bookViews><sheets>${book.sheets.map((s, i) => `<sheet name="${xmlEsc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${book.sheets.some((s) => s.filter) ? `<definedNames>${book.sheets.map((s, i) => (s.filter ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${xmlEsc(s.name.replace(/'/g, "''"))}'!$${colName(s.filter.c1)}$${s.filter.r1 + 1}:$${colName(s.filter.c2)}$${s.filter.r2 + 1}</definedName>` : '')).join('')}</definedNames>` : ''}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`;
-  const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${book.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${book.sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
-  const types = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${book.sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`;
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${numFmts.length ? `<numFmts count="${numFmts.length}">${numFmts.map((n) => `<numFmt numFmtId="${n.id}" formatCode="${xmlEsc(n.code)}"/>`).join('')}</numFmts>` : ''}<fonts count="${fonts.length}">${fonts.join('')}</fonts><fills count="${fills.length}">${fills.join('')}</fills><borders count="${borders.length}">${borders.join('')}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>${dxfs.length ? `<dxfs count="${dxfs.length}">${dxfs.join('')}</dxfs>` : ''}</styleSheet>`;
+  const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="${book.active}"/></bookViews><sheets>${book.sheets.map((s, i) => `<sheet name="${xmlEsc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${definedNamesXml(book)}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`;
+  const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${book.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${book.sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>${people.list.length ? `<Relationship Id="rId${book.sheets.length + 2}" Type="${NS.person}" Target="persons/person.xml"/>` : ''}</Relationships>`;
+  if (people.list.length) { extra.push({ path: 'xl/persons/person.xml', data: people.xml() }); overrides.push(['/xl/persons/person.xml', 'application/vnd.ms-excel.person+xml']); }
+  const types = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="gif" ContentType="image/gif"/><Default Extension="bmp" ContentType="image/bmp"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${book.sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${overrides.map(([pn, ct]) => `<Override PartName="${pn}" ContentType="${ct}"/>`).join('')}</Types>`;
   const zip = makeZip([
     { path: '[Content_Types].xml', data: types },
     { path: '_rels/.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
@@ -579,6 +664,7 @@ export function bookToXlsx(bookIn) {
     { path: 'xl/_rels/workbook.xml.rels', data: wbRels },
     { path: 'xl/styles.xml', data: styles },
     ...sheetXml.map((x, i) => ({ path: `xl/worksheets/sheet${i + 1}.xml`, data: x })),
+    ...extra,
   ]);
   return new Blob([zip], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 }
@@ -604,7 +690,7 @@ function tint(hex, t) {
 export async function xlsxToBook(blob) {
   const entries = await readZip(blob, {
     maxEntries: 5000,
-    only: (p) => /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|styles\.xml|theme\/theme1\.xml|worksheets\/[^/]+\.xml)$/.test(p),
+    only: (p) => /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|styles\.xml|theme\/theme1\.xml|worksheets\/[^/]+\.xml|worksheets\/_rels\/[^/]+\.rels|comments[^/]*\.xml|threadedComments\/[^/]+\.xml|persons\/[^/]+\.xml|drawings\/[^/]+\.xml|drawings\/_rels\/[^/]+\.rels|charts\/[^/]+\.xml|media\/[^/]+)$/.test(p),
   });
   const get = (p) => entries.find((e) => e.path === p);
   const xml = (e) => (e ? new DOMParser().parseFromString(new TextDecoder().decode(e.data), 'application/xml') : null);
@@ -633,6 +719,40 @@ export async function xlsxToBook(blob) {
     return null;
   };
 
+  // Parts point at each other with paths relative to their own folder.
+  const resolve = (base, target) => {
+    if (target.startsWith('/')) return target.slice(1);
+    const parts = base.split('/').slice(0, -1);
+    for (const seg of target.split('/')) { if (seg === '..') parts.pop(); else if (seg !== '.') parts.push(seg); }
+    return parts.join('/');
+  };
+  const relsOf = (path) => {
+    const i = path.lastIndexOf('/');
+    const doc = xml(get(`${path.slice(0, i)}/_rels/${path.slice(i + 1)}.rels`));
+    const out = {};
+    for (const r of doc ? [...doc.getElementsByTagName('Relationship')] : []) {
+      const external = r.getAttribute('TargetMode') === 'External';
+      out[r.getAttribute('Id')] = { type: r.getAttribute('Type') || '', target: external ? r.getAttribute('Target') : resolve(path, r.getAttribute('Target') || '') };
+    }
+    return out;
+  };
+  const MIME = { png: 'image/png', jpeg: 'image/jpeg', jpg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp' };
+  const dataUrl = (path) => {
+    const e = get(path);
+    const mime = MIME[(path.split('.').pop() || '').toLowerCase()];
+    if (!e || !mime || e.data.length > 8 * 1024 * 1024) return null;
+    let bin = '';
+    for (let i = 0; i < e.data.length; i += 0x8000) bin += String.fromCharCode.apply(null, e.data.subarray(i, i + 0x8000));
+    return `data:${mime};base64,${btoa(bin)}`;
+  };
+  // People who wrote threaded comments.
+  const people = {};
+  for (const [, r] of Object.entries(relsOf('xl/workbook.xml'))) {
+    if (!/\/person$/.test(r.type)) continue;
+    const pd = xml(get(r.target));
+    for (const p of pd ? [...pd.getElementsByTagName('*')].filter((x) => x.localName === 'person') : []) people[p.getAttribute('id')] = p.getAttribute('displayName') || 'Author';
+  }
+
   const strings = [];
   const ss = xml(get('xl/sharedStrings.xml'));
   if (ss) for (const si of ss.getElementsByTagNameNS(S, 'si')) strings.push([...si.getElementsByTagNameNS(S, 't')].filter((t) => t.parentNode.localName !== 'rPh').map((t) => t.textContent).join(''));
@@ -640,6 +760,7 @@ export async function xlsxToBook(blob) {
   // Styles → our formats, by cellXfs index.
   const st = xml(get('xl/styles.xml'));
   const xfFmt = [];
+  const dxfs = [];
   if (st) {
     const codes = {};
     for (const n of st.getElementsByTagNameNS(S, 'numFmt')) codes[n.getAttribute('numFmtId')] = n.getAttribute('formatCode');
@@ -682,6 +803,13 @@ export async function xlsxToBook(blob) {
       }
       xfFmt.push(Object.keys(f).length ? f : null);
     }
+    // Conditional formatting styles.
+    for (const d of kids(kid(st.documentElement, 'dxfs'), 'dxf')) {
+      const font = kid(d, 'font'); const pf = kid(kid(d, 'fill'), 'patternFill');
+      const fill = pf ? colorOf(kid(pf, 'bgColor')) || colorOf(kid(pf, 'fgColor')) : null;
+      const color = colorOf(kid(font, 'color'));
+      dxfs.push({ ...(fill ? { fill: fill.toUpperCase() } : {}), ...(color ? { color: color.toUpperCase() } : {}) });
+    }
   }
 
   const sheets = [];
@@ -689,7 +817,8 @@ export async function xlsxToBook(blob) {
   for (const sh of wb.getElementsByTagNameNS(S, 'sheet')) {
     const name = sh.getAttribute('name') || `Sheet${sheets.length + 1}`;
     const target = rels[sh.getAttributeNS(RNS, 'id') || sh.getAttribute('r:id')] || '';
-    const doc = xml(get(`xl/${target.replace(/^\/?xl\//, '').replace(/^\//, '')}`));
+    const sheetPath = `xl/${target.replace(/^\/?xl\//, '').replace(/^\//, '')}`;
+    const doc = xml(get(sheetPath));
     const s = newSheet(name);
     if (sh.getAttribute('state') === 'hidden' || sh.getAttribute('state') === 'veryHidden') s.hiddenSheet = true;
     if (!doc) { sheets.push(s); continue; }
@@ -758,10 +887,30 @@ export async function xlsxToBook(blob) {
       const p = /^([A-Z]+)(\d+)$/.exec(a || ''); const q = /^([A-Z]+)(\d+)$/.exec(b || a || '');
       if (p && q) s.filter = { r1: Number(p[2]) - 1, c1: ci(p[1]), r2: Number(q[2]) - 1, c2: ci(q[1]), hide: {} };
     }
+    // Links, notes / comments, conditional formatting, validation, page setup, sparklines and drawings.
+    try {
+      const srels = relsOf(sheetPath);
+      const byType = (t) => Object.values(srels).find((r) => r.type.endsWith(t));
+      readHyperlinks(doc, s, (id) => srels[id]?.target || null);
+      const cmRel = byType('/comments'); const tcRel = byType('/threadedComment');
+      if (cmRel || tcRel) readComments(cmRel ? xml(get(cmRel.target)) : null, tcRel ? xml(get(tcRel.target)) : null, people, s);
+      readConditional(doc, s, dxfs);
+      readValidation(doc, s);
+      readPrint(doc, s);
+      readSparklines(doc, s);
+      const drRel = byType('/drawing');
+      const ddoc = drRel ? xml(get(drRel.target)) : null;
+      if (ddoc) {
+        const drels = relsOf(drRel.target);
+        s.objects = readDrawing(ddoc, s, { rel: (id) => drels[id]?.target || '', part: (pp) => xml(get(pp)), media: dataUrl, colW: DEFAULT_COL_W, rowH: DEFAULT_ROW_H });
+      }
+    } catch { /* a part we can't read: keep the cells */ }
     sheets.push(s);
   }
   const activeTab = Number(wb.getElementsByTagNameNS(S, 'workbookView')[0]?.getAttribute('activeTab') || 0);
-  const book = normalizeBook({ sheets: sheets.filter((s) => !s.hiddenSheet).length ? sheets.filter((s) => !s.hiddenSheet) : sheets, active: activeTab });
+  const names = {};
+  try { readDefinedNames(wb, sheets, names); } catch { /* names are optional */ }
+  const book = normalizeBook({ sheets: sheets.filter((s) => !s.hiddenSheet).length ? sheets.filter((s) => !s.hiddenSheet) : sheets, active: activeTab, names });
   if (truncated) book.truncated = true;
   return book;
 }

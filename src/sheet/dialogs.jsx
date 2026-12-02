@@ -1,5 +1,6 @@
 // Dialogs for the spreadsheet editor: Format Cells, PivotTable, comments, Paste Special and Symbol.
-import { useState } from 'react';
+import { useState, useRef } from 'react';
+import { useDialogFocus } from '../utils/useDialogFocus';
 import { NUMBER_FORMATS, display } from './format';
 import { PIVOT_AGGS, DEFAULT_FONT, DEFAULT_SIZE } from './workbook';
 import { SYMBOLS } from './objects';
@@ -9,9 +10,11 @@ const FONTS = ['Aptos Narrow', 'Aptos', 'Arial', 'Calibri', 'Cambria', 'Candara'
 
 /** Shared frame: dimmed backdrop, title, body, Cancel / OK. Escape cancels. */
 function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', extra }) {
+  const dlgRef = useRef(null);
+  useDialogFocus(dlgRef, onCancel);
   return (
     <div className="sx-dialog-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <form className="sx-dialog" style={width ? { width: `min(${width}px, 100%)` } : undefined} role="dialog" aria-label={title}
+      <form ref={dlgRef} className="sx-dialog" style={width ? { width: `min(${width}px, 100%)` } : undefined} role="dialog" aria-label={title}
         onSubmit={(e) => { e.preventDefault(); onOk?.(); }}
         onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }}>
         <div className="sx-dialog-title">{title}</div>

@@ -13,7 +13,12 @@ import {
   BookOpen, NotebookText, ListTree, Contrast, ListChecks, Users, Captions, PanelBottom, ALargeSmall, Play as PlayIcon,
   Group as GroupIcon, Ungroup, Combine, Crop, SunMedium, Droplet, Grid2x2, TableCellsMerge, TableCellsSplit, Columns3, ArrowLeftToLine, ArrowRightToLine, ListPlus, ArrowRightLeft, MousePointerClick, Sigma, Monitor, Disc, Mic, Film, BadgeCheck, Captions as CaptionsIcon, Box as BoxIcon, ZoomIn as ZoomIcon, Lasso, History, GitCompare, Languages, Globe, ArrowDownUp, Columns2,
 } from 'lucide-react';
-import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useRibbonFit } from '../editor/ribbon';
+import { keep, Btn, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useF6Regions } from '../editor/ribbon';
+import { Group, useRibbonFold, ConfirmDialog, useScrollHints, useEditorCss } from './editorUi';
+import { useMediaSrc, mediaUrl, putMedia, persistDeckMedia } from './media';
+import { createHistory } from './history';
+import { smartArtShapes, scaleForSize, resizeGroup, dragBox, cropRotated, lineEnds, moveLineEnd } from './convert';
+import { checkPackage } from './pptxCheck';
 import { imageToDataUrl } from '../editor/images';
 import { sanitizeHtml } from '../editor/richText';
 import { saveBlob } from '../utils/exporters';
@@ -22,7 +27,7 @@ import {
   normalizeDeck, cloneDeck, deckToPptx, shapeText, linesToHtml, deckToSlides, pptxToDeck,
 } from './deck';
 import {
-  variantsOf, bgCss, validBg, validHf, hfShapes, sectionRanges, inkPath, thinPoints, inkShape, inkHit, embedUrl, validUrl, MAX_MEDIA, validShow,
+  variantsOf, bgCss, validBg, validHf, hfShapes, sectionRanges, inkPath, thinPoints, inkShape, inkHit, embedUrl, validUrl, validShow,
   showOrder, clock, accessibilityIssues, outlineOf,
 } from './extras';
 import { HeaderFooterDialog, LinkDialog, BackgroundPane, SetUpShowDialog, CustomShowsDialog, CommentsPane, RehearseBar, CustomColorsDialog, CustomFontsDialog, FONT_PAIRS } from './slideTools';
@@ -33,7 +38,7 @@ import { recognizeShape, pointInPoly } from '../sheet/ink';
 import { ACTIONS, actionTarget, TEXT_DIRS, textDirCss, columnsCss, fontsUsed, replaceFont, compareDecks, designIdeas } from './more';
 import { EquationDialog, eqHtml, MODELS, Shell } from '../editor/insertTools';
 import {
-  effectFilter, effectCss, innerShadow, textEffectCss, pictureFilter, cropImgStyle, cropTo, cropToRatio, fullBox, validFill, scalePath, inches, fromInches,
+  effectFilter, effectCss, innerShadow, textEffectCss, pictureFilter, cropImgStyle, cropToRatio, fullBox, validFill, scalePath, inches, fromInches,
   SHADOWS, GLOW_SIZES, SOFT_SIZES, RECOLORS, PICTURE_STYLES, MERGE_OPS, groupMembers, expandGroups, groupShapes, ungroupShapes,
 } from './format';
 import { FormatPane, SelectionPane, SizeBox } from './formatUI';
@@ -72,6 +77,13 @@ const A11Y_WHY = {
   'Slide without speaker notes': 'Notes help you present, and help people who read the slides afterwards.',
 };
 const SHAPE_GALLERY = [['line', 'Line'], ['arrow', 'Line Arrow'], ['textbox', 'Text Box'], ...Object.entries(GEOMS)];
+/** Video and audio files are kept as separate media files; this is the largest one accepted. */
+const MAX_MEDIA_FILE = 500 * 1024 * 1024;
+const COLOR_NAMES = { '#000000': 'Black', '#7F7F7F': 'Gray', '#FFFFFF': 'White', '#E00000': 'Red', '#FF8C00': 'Orange', '#FFF100': 'Yellow', '#0F8A3C': 'Green', '#00B0F0': 'Light Blue', '#1F4E99': 'Blue', '#7030A0': 'Purple', '#404040': 'Dark Gray', '#00FF00': 'Bright Green', '#00FFFF': 'Turquoise', '#FF00FF': 'Pink', '#7FBA00': 'Lime' };
+/** Commands this version doesn't have: they say so instead of doing nothing. */
+const NOT_AVAILABLE = {
+  inkText: 'Ink to Text', inkMath: 'Ink to Math', stock: 'Stock Images', online: 'Present Online', camera: 'Cameo (camera recording)', password: 'Encrypt with Password', notesMaster: 'Notes Master', handoutMaster: 'Handout Master',
+};
 
 /* ---------------- Rendering ---------------- */
 
@@ -140,29 +152,48 @@ function maskClip(s) {
 /** The presentation a slide belongs to (Slide Zoom shapes draw another slide of it). */
 const DeckCtx = createContext(null);
 
+/** What a screen reader hears for an object on the slide: its kind and its text or alt text. */
+export function shapeAria(s) {
+  const kind = s.kind === 'image' ? 'Picture' : s.kind === 'media' ? (s.media === 'audio' ? 'Audio' : 'Video') : s.kind === 'chart' ? 'Chart' : s.kind === 'smartart' ? 'SmartArt'
+    : s.kind === 'line' ? 'Line' : s.kind === 'ink' ? 'Ink drawing' : s.kind === 'zoom' ? 'Slide Zoom' : s.kind === 'ext' ? (s.label || 'Object') : s.ph === 'title' ? 'Title' : s.ph ? 'Placeholder' : s.kind === 'text' ? 'Text box' : (GEOMS[s.geom] || 'Shape');
+  const words = (s.kind === 'text' || s.kind === 'shape' ? shapeText(s).replace(/\s+/g, ' ').trim() : '') || s.alt || s.title || (s.kind === 'chart' ? s.chart?.title : '') || '';
+  return words ? `${kind}: ${words.slice(0, 160)}` : kind;
+}
+
 function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live }) {
   const deckOf = useContext(DeckCtx);
+  const mediaSrc = useMediaSrc(s.kind === 'image' || s.kind === 'media' ? s.src : s.kind === 'ext' ? s.preview : null);
   const d = textDefaults(s, theme);
   const flip = s.flipH || s.flipV ? `scale(${s.flipH ? -1 : 1},${s.flipV ? -1 : 1})` : undefined;
   const style = { left: s.x, top: s.y, width: Math.max(1, s.w), height: Math.max(1, s.h), transform: s.rot ? `rotate(${s.rot}deg)` : undefined, filter: effectFilter(s) || undefined, ...effectCss(s) };
+  const aria = { role: 'img', 'aria-label': shapeAria(s) };
+  if (s.kind === 'ext') {
+    // An object kept from the original .pptx: its chart, its preview picture, or a labelled placeholder.
+    return (
+      <div className="pp-shape" style={style} data-id={s.id} {...aria}>
+        {s.chart && s.data ? <ChartView s={s} theme={theme} />
+          : <div className="pp-ext">{mediaSrc && <img src={mediaSrc} alt="" draggable={false} />}{!mediaSrc && <><span>{s.label || 'Object'}</span><small>Kept from the original file</small></>}</div>}
+      </div>
+    );
+  }
   if (s.kind === 'zoom') {
     const t = deckOf?.deck.slides.find((x) => x.id === s.slideId);
     const { w: W0, h: H0 } = SIZES[deckOf?.deck.size] || SIZES['16:9'];
     const l = s.line && s.line !== 'none' ? s.line : null;
     return (
-      <div className="pp-shape pp-zoom" style={{ ...style, overflow: 'hidden', outline: l ? `${l.w}px solid ${l.color}` : undefined }} data-id={s.id}>
+      <div className="pp-shape pp-zoom" style={{ ...style, overflow: 'hidden', outline: l ? `${l.w}px solid ${l.color}` : undefined }} data-id={s.id} {...aria}>
         {t && deckOf.depth < 1 ? <div style={{ transform: `scale(${s.w / W0})`, transformOrigin: '0 0', width: W0, height: H0, pointerEvents: 'none' }}><DeckCtx.Provider value={{ ...deckOf, depth: deckOf.depth + 1 }}><SlideView deck={deckOf.deck} slide={t} /></DeckCtx.Provider></div>
           : <div className="pp-media"><span>{t ? 'Slide Zoom' : 'Missing slide'}</span></div>}
       </div>
     );
   }
   if (s.kind === 'chart' || s.kind === 'smartart') {
-    return <div className="pp-shape" style={style} data-id={s.id}>{s.kind === 'chart' ? <ChartView s={s} theme={theme} /> : <SmartArtView s={s} />}</div>;
+    return <div className="pp-shape" style={style} data-id={s.id} {...aria}>{s.kind === 'chart' ? <ChartView s={s} theme={theme} /> : <SmartArtView s={s} />}</div>;
   }
   if (s.kind === 'ink') {
     const st = s.stroke || { pts: [] };
     return (
-      <div className="pp-shape" style={style} data-id={s.id}>
+      <div className="pp-shape" style={style} data-id={s.id} {...aria}>
         <svg width="100%" height="100%" viewBox={`0 0 ${s.vw || s.w} ${s.vh || s.h}`} preserveAspectRatio="none" style={{ position: 'absolute', inset: 0, overflow: 'visible', transform: flip }} aria-hidden="true">
           <path d={inkPath(st.pts)} pathLength="1" fill="none" stroke={st.color} strokeWidth={st.w} strokeOpacity={st.pen === 'highlighter' ? 0.5 : 1} strokeLinecap={st.pen === 'highlighter' ? 'square' : 'round'} strokeLinejoin="round" />
         </svg>
@@ -172,11 +203,11 @@ function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live }) 
   if (s.kind === 'media') {
     const label = s.media === 'audio' ? 'Audio' : 'Video';
     return (
-      <div className="pp-shape" style={style} data-id={s.id}>
+      <div className="pp-shape" style={style} data-id={s.id} {...(live ? {} : aria)}>
         <div className={`pp-media ${s.media === 'audio' ? 'audio' : ''}`}>
           {live && s.media === 'online' ? <iframe src={s.src} title={s.alt || s.title || 'Online video'} allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen sandbox="allow-scripts allow-same-origin allow-presentation allow-popups" referrerPolicy="strict-origin-when-cross-origin" />
-            : live && s.media === 'video' ? <video src={s.src} controls aria-label={s.alt || s.title} />
-              : live && s.media === 'audio' ? <audio src={s.src} controls aria-label={s.alt || s.title} />
+            : live && s.media === 'video' ? <video src={mediaSrc || undefined} controls aria-label={s.alt || s.title} />
+              : live && s.media === 'audio' ? <audio src={mediaSrc || undefined} controls aria-label={s.alt || s.title} />
                 : <><PlayIcon size={Math.min(56, s.h / 3)} aria-hidden="true" />{s.media !== 'audio' && <span>{s.media === 'online' ? 'Online video' : label}</span>}{s.media !== 'audio' && <small>{s.title}</small>}</>}
         </div>
       </div>
@@ -185,9 +216,9 @@ function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live }) 
   if (s.kind === 'image') {
     const l = s.line && s.line !== 'none' ? s.line : null;
     return (
-      <div className="pp-shape" style={style} data-id={s.id}>
+      <div className="pp-shape" style={style} data-id={s.id} {...aria}>
         <div className="pp-pic" style={{ position: 'absolute', inset: 0, overflow: 'hidden', clipPath: maskClip(s), border: l ? `${l.w}px ${l.dash === 'dot' ? 'dotted' : l.dash === 'dash' ? 'dashed' : 'solid'} ${l.color}` : undefined, boxSizing: 'border-box', borderRadius: s.mask === 'ellipse' ? '50%' : undefined }}>
-          <img src={s.src} alt={s.alt || ''} draggable={false} style={{ display: 'block', transform: flip, filter: pictureFilter(s.adj) || undefined, ...cropImgStyle(s.crop) }} />
+          {mediaSrc ? <img src={mediaSrc} alt={s.alt || ''} draggable={false} style={{ display: 'block', transform: flip, filter: pictureFilter(s.adj) || undefined, ...cropImgStyle(s.crop) }} /> : <div style={{ position: 'absolute', inset: 0, background: '#eee' }} />}
         </div>
       </div>
     );
@@ -198,7 +229,7 @@ function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live }) 
     const mid = `ah-${s.id}`;
     const arrow = s.arrow || (s.geom === 'arrow' ? 'end' : null);
     return (
-      <div className="pp-shape" style={{ ...style, width: Math.max(1, s.w), height: Math.max(1, s.h), overflow: 'visible' }} data-id={s.id}>
+      <div className="pp-shape" style={{ ...style, width: Math.max(1, s.w), height: Math.max(1, s.h), overflow: 'visible' }} data-id={s.id} {...aria}>
         <svg width={Math.max(1, s.w)} height={Math.max(1, s.h)} style={{ overflow: 'visible', position: 'absolute', left: 0, top: 0 }}>
           {arrow && <defs><marker id={mid} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill={l.color} /></marker></defs>}
           <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={l.color} strokeWidth={l.w || 2} strokeDasharray={dashOf(l)} markerEnd={arrow === 'end' || arrow === 'both' ? `url(#${mid})` : undefined} markerStart={arrow === 'start' || arrow === 'both' ? `url(#${mid})` : undefined} strokeLinecap="round" />
@@ -211,7 +242,7 @@ function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live }) 
   const grad = vf?.type === 'gradient' ? vf : null;
   const fill = grad ? `url(#gf-${s.id})` : isText ? (vf && vf !== 'none' ? vf : 'transparent') : vf === 'none' ? 'transparent' : vf || theme.accent;
   const line = isText ? (s.line && s.line !== 'none' ? s.line : null) : s.line === 'none' ? null : s.line || { color: darker(theme.accent), w: 1 };
-  const path = !isText && geomPath(s.geom);
+  const path = !isText && (s.path || geomPath(s.geom));
   const empty = !s.html || s.html === '<p><br></p>';
   const prompt = prompts && s.ph && empty && !editing;
   const textStyle = {
@@ -226,7 +257,7 @@ function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live }) 
     ...columnsCss(s.text?.cols),
   };
   return (
-    <div className="pp-shape" style={style} data-id={s.id}>
+    <div className="pp-shape" style={style} data-id={s.id} {...(editing ? {} : aria)}>
       {path ? (
         <svg className="pp-geom" viewBox="0 0 100 100" preserveAspectRatio="none" style={{ transform: flip, overflow: 'visible' }}>
           {grad && <defs><linearGradient id={`gf-${s.id}`} gradientTransform={`rotate(${grad.angle - 90} 0.5 0.5)`}><stop offset="0" stopColor={grad.c1} /><stop offset="1" stopColor={grad.c2} /></linearGradient></defs>}
@@ -252,9 +283,14 @@ export function SlideView({ deck, slide, prompts = false, editingId = null, text
   const { w, h } = SIZES[deck.size] || SIZES['16:9'];
   const hf = hfShapes(deck, slide, deck.slides.indexOf(slide), { w, h }, new Date().toLocaleDateString(undefined, { dateStyle: 'long' }));
   const outer = useContext(DeckCtx);
+  // Objects on the original file's master and layout (an opened .pptx), shown behind the slide's own.
+  const layer = slide !== deck.master && slide.srcLayout && slide.srcPkg && slide.srcPkg === deck.pkg?.ref ? deck.layers?.[slide.srcLayout] : null;
+  const bg = slide.bg || (slide !== deck.master ? deck.master?.bg || layer?.bg || null : null);
+  useMediaSrc(bg?.type === 'image' ? bg.src : null); // re-render when a background picture has loaded
   return (
     <DeckCtx.Provider value={outer && outer.deck === deck ? outer : { deck, depth: 0 }}>
-    <div className="pp-slide-view" style={{ width: w, height: h, ...bgCss(slide.bg || (slide !== deck.master ? deck.master?.bg : null), theme), '--pp-accent': theme.accent, '--pp-accent2': theme.accent2 }}>
+    <div className="pp-slide-view" style={{ width: w, height: h, ...bgCss(bg, theme), '--pp-accent': theme.accent, '--pp-accent2': theme.accent2 }}>
+      {layer && !slide.hideGraphics && [...(layer.hideMaster ? [] : layer.master || []), ...(layer.layout || [])].filter((s) => !s.hidden).map((s) => <ShapeView key={s.id} shape={s} theme={theme} />)}
       {!slide.hideGraphics && themeDecor(theme, deck).map((s, i) => <ShapeView key={`deco${i}`} shape={{ ...s, id: `deco${i}` }} theme={theme} />)}
       {!slide.hideGraphics && slide !== deck.master && (deck.master?.shapes || []).filter((s) => !s.hidden).map((s) => <ShapeView key={`m-${s.id}`} shape={{ ...s, id: `m-${s.id}` }} theme={theme} live={live} />)}
       {hf.map((s) => <ShapeView key={s.id} shape={s} theme={theme} />)}
@@ -304,9 +340,12 @@ const caseOf = (mode, text) => {
  * The slide show. mode: 'show' (full screen), 'reading' (in the window), 'presenter' (current and next slide, notes,
  * timer) or 'rehearse' (records how long each slide is shown; onTimings gets { slideId: seconds }).
  */
-function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimings, onNarration, onInk }) {
+/** The Presenter View's audience window (kept across a remount). */
+const audience = { win: null, closing: 0 };
+
+function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimings, onNarration, onInk, subs = false }) {
   useSlideCss();
-  const settings = validShow(deck.show);
+  const settings = { ...validShow(deck.show), subs: validShow(deck.show).subs && subs };
   const order = useMemo(() => showOrder(deck, { custom, start }), [deck, start, custom]);
   const seqs = useMemo(() => deck.slides.map((s) => buildSequence(s)), [deck]);
   const trigs = useMemo(() => deck.slides.map((s) => triggerMap(s)), [deck]);
@@ -345,6 +384,38 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
   const si = order[pos];
   const cur = deck.slides[si];
 
+  // Presenter View: the audience sees the slides in a separate window (same page, so it stays in step); the notes
+  // stay here. When the browser blocks the window, the presenter view shows everything in one window as before.
+  const [aud, setAud] = useState(null); // { win, root, w, h }
+  const onKeyRef = useRef(null);
+  useEffect(() => {
+    if (mode !== 'presenter') return undefined;
+    clearTimeout(audience.closing);
+    let win = audience.win && !audience.win.closed ? audience.win : null;
+    try { win = win || window.open('', 'wd-audience', 'popup=yes,width=1100,height=660'); } catch { win = null; }
+    if (!win || !win.document) return undefined;
+    audience.win = win;
+    const d = win.document;
+    d.title = 'Slide Show';
+    d.head.replaceChildren(...[...document.querySelectorAll('style, link[rel="stylesheet"]')].map((n) => n.cloneNode(true)));
+    d.documentElement.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || 'light');
+    d.body.style.cssText = 'margin:0;background:#000;overflow:hidden;';
+    d.body.replaceChildren();
+    const root = d.createElement('div');
+    d.body.appendChild(root);
+    const size = () => setAud((a) => ({ ...(a || {}), win, root, w: win.innerWidth, h: win.innerHeight }));
+    const key = (e) => onKeyRef.current?.(e);
+    win.addEventListener('resize', size);
+    win.addEventListener('keydown', key);
+    const gone = () => setAud(null);
+    win.addEventListener('pagehide', gone);
+    size();
+    return () => {
+      win.removeEventListener('pagehide', gone); win.removeEventListener('resize', size); win.removeEventListener('keydown', key);
+      // closed a moment later, so a remount (development) keeps the same window
+      audience.closing = setTimeout(() => { try { audience.win?.close(); } catch { /* closed */ } audience.win = null; }, 80);
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const recordTime = () => { if ((mode === 'rehearse' || mode === 'record') && cur) times.current[cur.id] = Math.round(rh.slide); };
   const stopClip = () => new Promise((res) => {
     const r = rec.current;
@@ -396,9 +467,9 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
       rec.current.stream?.getTracks().forEach((t) => t.stop());
       onNarration?.({ ...rec.current.clips }, { ...times.current });
     }
-    // Pen and highlighter ink: offer to keep it on the slides (as PowerPoint asks).
+    // Pen and highlighter ink: the editor asks whether to keep it on the slides (as PowerPoint asks).
     const drawn = Object.entries(ink).filter(([, list]) => list.length);
-    if (drawn.length && onInk && mode !== 'export' && window.confirm('Do you want to keep your ink annotations?')) onInk(Object.fromEntries(drawn.map(([i, list]) => [deck.slides[i].id, list])));
+    if (drawn.length && onInk && mode !== 'export') onInk(Object.fromEntries(drawn.map(([i, list]) => [deck.slides[i].id, list])));
     onClose();
   };
   // Record: ask for the microphone and start the first clip.
@@ -468,6 +539,7 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
 
   const onKey = (e) => {
     e.stopPropagation();
+    if (e.key === 'F5') e.preventDefault();
     if (grid) { if (e.key === 'Escape' || e.key === '-') { e.preventDefault(); setGrid(false); } return; }
     if (/^\d$/.test(e.key)) { setTyped((t) => (t + e.key).slice(-4)); return; }
     if (e.key === 'Enter' && typed) { e.preventDefault(); const n = Number(typed) - 1; setTyped(''); const p = order.indexOf(n); if (p >= 0) toSlide(p, p < pos); return; }
@@ -507,7 +579,15 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     if (screen) { setScreen(null); return; }
     if (tool === 'pen' || tool === 'highlighter' || tool === 'eraser') return;
     const a = e.target.closest('a[href]');
-    if (a) { e.preventDefault(); const u = validUrl(a.getAttribute('href')); if (u) window.open(u, '_blank', 'noopener'); return; }
+    if (a) {
+      e.preventDefault();
+      const href = a.getAttribute('href') || '';
+      const jump = /^#slide-(.+)$/.exec(href);
+      if (jump) { const n = deck.slides.findIndex((x) => x.id === jump[1]); const p2 = order.indexOf(n); if (p2 >= 0) toSlide(p2, p2 < pos); return; }
+      const u = href.startsWith('#') ? null : validUrl(href);
+      if (u) window.open(u, '_blank', 'noopener');
+      return;
+    }
     const sid = e.target.closest('.pp-anim-on [data-id]')?.dataset.id;
     const sh = sid && cur?.shapes.find((s) => s.id === sid);
     // A trigger: clicking this object plays the animations set to start on its click.
@@ -517,7 +597,7 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
       setAt((a) => ({ ...a, still: true, offset: 0, n: a.n + 1 }));
       return;
     }
-    if (sh?.link?.url) { window.open(sh.link.url, '_blank', 'noopener'); return; }
+    if (sh?.link?.url) { const u = validUrl(sh.link.url); if (u) window.open(u, '_blank', 'noopener'); return; }
     if (sh?.link?.action) { const tgt = actionTarget(sh.link.action, pos, order.length); if (tgt === 'end') finish(); else if (tgt != null) toSlide(tgt, tgt < pos); return; }
     if (sh?.kind === 'zoom') { const n = deck.slides.findIndex((x) => x.id === sh.slideId); const p2 = order.indexOf(n); if (p2 >= 0) toSlide(p2, p2 < pos); return; }
     if (sh?.link?.slide) { const n = deck.slides.findIndex((s) => s.id === sh.link.slide); const p = order.indexOf(n); if (p >= 0) toSlide(p, p < pos); return; }
@@ -537,29 +617,32 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
   // Morph: shapes on both slides glide from their old place to the new one; the rest fade.
   const morph = tr.type === 'morph' && prev && prev.i != null ? morphPairs(deck.slides[prev.i], cur) : null;
   const trCls = `d-${tr.dir || dirsOf(tr.type)?.[0] || 'x'}`;
-  const layer = (s2, cls, key, anim, scope, slideOverride) => (
+  const layer = (s2, cls, key, anim, scope, slideOverride, kk = k) => (
     <div key={key} className={`pp-show-slide ${cls} ${trCls}${/\bout\b/.test(cls) && (tr.type === 'uncover' || /in$/.test(tr.dir || '')) ? ' ontop' : ''}`}
-      style={{ width: w * k, height: h * k, animationDuration: `${tr.dur || 0.6}s`, ...transitionVars(tr), '--tback': prev?.dir < 0 ? -1 : 1 }}>
+      style={{ width: w * kk, height: h * kk, animationDuration: `${tr.dur || 0.6}s`, ...transitionVars(tr), '--tback': prev?.dir < 0 ? -1 : 1 }}>
       {anim && <style>{anim.css}</style>}
       {morph && /\bin\b/.test(cls) && <style>{morphCss(morph, tr.dur || 0.6, `.${scope}`)}</style>}
-      <div key={`a${at.n}`} className={scope} style={{ transform: `scale(${k})`, transformOrigin: '0 0', width: w, height: h }}><SlideView deck={deck} slide={slideOverride || deck.slides[s2]} animParas={anim?.paras} live /></div>
+      <div key={`a${at.n}`} className={scope} style={{ transform: `scale(${kk})`, transformOrigin: '0 0', width: w, height: h }}><SlideView deck={deck} slide={slideOverride || deck.slides[s2]} animParas={anim?.paras} live /></div>
     </div>
   );
   const strokes = [...(ink[si] || []), ...(live ? [live] : [])];
-  const stage = ended ? <div className="pp-show-end">End of slide show, click to exit.</div> : (
-    <div className={`pp-show-stage tool-${tool}`} ref={stageEl} style={{ width: w * k, height: h * k }} onPointerDown={onDown}
-      onPointerMove={(e) => { if (tool === 'laser') { const [x, y] = toStage(e); setLaser({ x, y }); } }} onPointerLeave={() => setLaser(null)}>
-      {prev && prev.i != null && tr.type !== 'none' && layer(prev.i, `out t-${tr.type}`, `p${prev.key}`, animOf(prev.i, seqs[prev.i]?.length || 0, true, 0, 'pp-anim-prev'), 'pp-anim-prev', morph ? { ...deck.slides[prev.i], shapes: morph.removed } : null)}
-      {layer(si, prev && tr.type !== 'none' ? `in t-${tr.type} ${prev.dir < 0 ? 'back' : ''}` : '', `c${si}`, animOf(si, at.step, at.still, at.offset, 'pp-anim-on'), 'pp-anim-on')}
+  /** The slide as the audience sees it, at scale kk (the presenter's own stage gets the pointer tools). */
+  const renderStage = (kk, main) => (ended ? <div className="pp-show-end">End of slide show, click to exit.</div> : (
+    <div className={`pp-show-stage tool-${tool}`} ref={main ? stageEl : undefined} style={{ width: w * kk, height: h * kk }} onPointerDown={main ? onDown : undefined}
+      onPointerMove={main ? (e) => { if (tool === 'laser') { const [x, y] = toStage(e); setLaser({ x, y }); } } : undefined} onPointerLeave={main ? () => setLaser(null) : undefined}>
+      {prev && prev.i != null && tr.type !== 'none' && layer(prev.i, `out t-${tr.type}`, `p${prev.key}`, animOf(prev.i, seqs[prev.i]?.length || 0, true, 0, 'pp-anim-prev'), 'pp-anim-prev', morph ? { ...deck.slides[prev.i], shapes: morph.removed } : null, kk)}
+      {layer(si, prev && tr.type !== 'none' ? `in t-${tr.type} ${prev.dir < 0 ? 'back' : ''}` : '', `c${si}`, animOf(si, at.step, at.still, at.offset, 'pp-anim-on'), 'pp-anim-on', null, kk)}
       {strokes.length > 0 && (
-        <svg className="pp-show-ink" viewBox={`0 0 ${w} ${h}`} width={w * k} height={h * k} aria-hidden="true">
+        <svg className="pp-show-ink" viewBox={`0 0 ${w} ${h}`} width={w * kk} height={h * kk} aria-hidden="true">
           {strokes.map((st, i) => <path key={i} d={inkPath(st.pts)} stroke={st.color} strokeWidth={st.w} strokeOpacity={st.hl ? 0.45 : 1} fill="none" strokeLinecap={st.hl ? 'square' : 'round'} strokeLinejoin="round" />)}
         </svg>
       )}
-      {tool === 'laser' && laser && <span className="pp-laser" style={{ left: laser.x * k, top: laser.y * k }} aria-hidden="true" />}
+      {tool === 'laser' && laser && <span className="pp-laser" style={{ left: laser.x * kk, top: laser.y * kk }} aria-hidden="true" />}
       {screen && <div className={`pp-show-screen ${screen}`} aria-label={screen === 'black' ? 'Black screen' : 'White screen'} />}
     </div>
-  );
+  ));
+  const stage = renderStage(k, true);
+  onKeyRef.current = onKey;
   const toolBtn = (t, label, I) => <button type="button" className={tool === t ? 'on' : ''} onClick={() => { setTool(t); setToolMenu(false); }} aria-pressed={tool === t}><I size={15} /> {label}</button>;
   const bar = (
     <div className="pp-show-bar" role="toolbar" aria-label="Slide show controls" onClick={(e) => e.stopPropagation()}>
@@ -589,7 +672,7 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
       <div className="pp-show-grid-head"><strong>All slides</strong><button type="button" onClick={() => setGrid(false)} aria-label="Close"><X size={18} /></button></div>
       <div className="pp-show-grid-list">
         {order.map((s2, p) => (
-          <button key={deck.slides[s2].id} type="button" className={p === pos ? 'on' : ''} onClick={() => { setGrid(false); toSlide(p, p < pos); }} aria-label={`Slide ${s2 + 1}`}>
+          <button key={deck.slides[s2].id} type="button" className={p === pos ? 'on' : ''} autoFocus={p === Math.min(pos, order.length - 1)} onClick={() => { setGrid(false); toSlide(p, p < pos); }} aria-label={`Slide ${s2 + 1}`}>
             <Thumb deck={deck} slide={deck.slides[s2]} width={220} /><span>{s2 + 1}</span>
           </button>
         ))}
@@ -598,13 +681,20 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
   );
   if (presenter) {
     const nxt = deck.slides[order[pos + 1]];
+    const ak = aud?.w ? Math.max(0.05, Math.min(aud.w / w, aud.h / h)) : 1;
     return createPortal(
       <div className={`pp-show pp-presenter tool-${tool}`} ref={root} tabIndex={-1} onKeyDown={onKey} role="dialog" aria-label="Presenter view" onClick={onClickShow}>
+        {aud?.root && createPortal(
+          <div className={`pp-show tool-${tool}`} style={{ position: 'fixed', inset: 0, background: '#000', display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={onClickShow} role="presentation">
+            {renderStage(ak, false)}
+            {!aud.win.document.fullscreenElement && <button type="button" className="pp-aud-fs" style={{ position: 'fixed', right: 12, bottom: 12, opacity: 0.7, background: '#222', color: '#fff', border: '1px solid #555', borderRadius: 4, padding: '6px 10px' }} onClick={(e) => { e.stopPropagation(); aud.win.document.documentElement.requestFullscreen?.().catch(() => {}); }}>Full screen</button>}
+          </div>, aud.root)}
         <div className="pp-pv-top" onClick={(e) => e.stopPropagation()}>
           <span className="pp-pv-timer" aria-label="Time presenting">{clock(rh.total)}</span>
           <button type="button" onClick={() => setRh((r) => ({ ...r, paused: !r.paused }))}>{rh.paused ? 'Resume' : 'Pause'}</button>
           <button type="button" onClick={() => setRh({ slide: 0, total: 0, paused: false })}>Reset</button>
           <span className="grow" />
+          <span className="pp-pv-where" role="status">{aud?.root ? 'The audience sees the slides in the other window (move it to the projector).' : 'Pop-ups are blocked: the audience view is not open, so this window shows the slides.'}</span>
           <span>{new Date(clockNow).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</span>
           <button type="button" onClick={finish}>End Slide Show</button>
         </div>
@@ -681,10 +771,19 @@ function printHtml(title, css, body) {
  * PowerPoint-style presentation editor. `deck` is read when it opens; changes go to onChange(deck).
  * readOnly shows the slides (rail, slide, notes, slide show) without editing.
  */
-export default function SlideEditor({ deck: initial, onChange, name = 'Presentation', onSave, toast = () => {}, readOnly = false, author = 'You' }) {
+/** Outside services used this session (Smart Lookup / Translate send text to Bing; subtitles send audio to the browser's speech service). */
+const consent = { web: false, speech: false };
+
+export default function SlideEditor({ deck: initial, onChange, name = 'Presentation', onSave, toast = () => {}, readOnly = false, author = 'You', flushRef }) {
   useSlideCss();
+  useEditorCss();
   const deckRef = useRef(null);
-  if (!deckRef.current) deckRef.current = normalizeDeck(cloneDeck(initial));
+  const importNotesRef = useRef(null);
+  if (!deckRef.current) {
+    deckRef.current = normalizeDeck(cloneDeck(initial));
+    // what an opened .pptx shows differently (pptxToDeck): a one-time notice, never saved with the deck
+    importNotesRef.current = Array.isArray(initial?.importNotes) ? initial.importNotes : null;
+  }
   const deck = deckRef.current;
   const [, setVer] = useState(0);
   const [cur, setCur] = useState(0);
@@ -713,12 +812,14 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const [selAnim, setSelAnim] = useState(null);
   const [animPlay, setAnimPlay] = useState(null); // { css, paras, key } while previewing
   const [autoPreview, setAutoPreview] = useState(true);
-  const [animPane, setAnimPane] = useState(false);
+  // (the Animation Pane is one of the task panes: only one pane is open at a time, as in PowerPoint)
   const [animPainter, setAnimPainter] = useState(null);
   const previewTimer = useRef(0);
   // Insert, Design, Review and View tabs
   const [dlg, setDlg] = useState(null);
-  const [pane, setPane] = useState(null); // 'spell' | 'thes' | 'a11y' | 'comments' | 'bg'
+  const [pane, setPane] = useState(null); // 'spell' | 'thes' | 'a11y' | 'comments' | 'bg' | 'anim' | … (one at a time)
+  const animPane = pane === 'anim';
+  const setAnimPane = (on) => setPane(on ? 'anim' : null);
   const [proof, setProof] = useState({ issue: null, checked: 0 });
   const [thes, setThes] = useState({ word: '', list: [] });
   const [a11y, setA11y] = useState([]);
@@ -748,7 +849,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   live.current = { cur, sel, editing, master: masterView };
   useMenuDismiss(menu, setMenu);
   useMenuPlacement(rootRef, menu, setMenu);
-  useRibbonFit(ribbonRef, `${tab}:${readOnly}`);
+  useRibbonFold(ribbonRef, `${tab}:${readOnly}:${sel.length ? 's' : ''}`);
+  useF6Regions(rootRef, ['.wd-tablist [role="tab"][aria-selected="true"]', '.pp-canvas', '.pp-rail-list', '.wd-status']);
 
   if (!deck.master) deck.master = { shapes: [] };
   const slide = masterView ? deck.master : deck.slides[Math.min(cur, deck.slides.length - 1)];
@@ -756,12 +858,16 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const target = (d) => (live.current.master ? (d.master || (d.master = { shapes: [] })) : d.slides[live.current.cur]);
   const theme = themeOf(deck);
   const { w: SW, h: SH } = SIZES[deck.size];
-  const fit = Math.max(0.1, Math.min((stage.w - 48) / SW, (stage.h - 40) / SH));
+  // the slide fills the width on a phone (small margins), with room around it elsewhere
+  const narrow = typeof window !== 'undefined' && window.innerWidth <= 760;
+  const fit = Math.max(0.1, Math.min((stage.w - (narrow ? 14 : 48)) / SW, (stage.h - (narrow ? 14 : 40)) / SH));
   const scale = zoom === 'fit' ? fit : zoom;
   const selShapes = slide.shapes.filter((s) => sel.includes(s.id));
   const one = selShapes.length === 1 ? selShapes[0] : null;
+  // exactly one whole group is selected
+  const groupSel = selShapes.length > 1 && selShapes[0].group && selShapes.every((s) => s.group === selShapes[0].group) && slide.shapes.filter((s) => s.group === selShapes[0].group).length === selShapes.length;
 
-  if (!history.current) history.current = { stack: [{ json: readOnly ? '' : JSON.stringify(deck), cur: 0, sel: [] }], i: 0 };
+  if (!history.current) { history.current = createHistory(); if (!readOnly) history.current.reset(deck, { cur: 0, sel: [] }); }
 
   useLayoutEffect(() => {
     const el = stageRef.current;
@@ -773,38 +879,38 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   }, [sorter]);
 
   /* ----- Changes & history ----- */
-  const syncHist = () => { const h = history.current; setHist({ undo: h.i > 0, redo: h.i < h.stack.length - 1 }); };
-  const record = () => {
-    const h = history.current;
-    const json = JSON.stringify(deckRef.current);
-    if (h.stack[h.i]?.json === json) return;
-    h.stack = h.stack.slice(0, h.i + 1);
-    h.stack.push({ json, cur: live.current.cur, sel: live.current.sel });
-    if (h.stack.length > 80) h.stack.shift();
-    h.i = h.stack.length - 1;
-    syncHist();
-  };
+  // Undo history: compact snapshots (unchanged slides shared, large strings kept once), capped by size (history.js).
+  const syncHist = () => { const h = history.current; setHist({ undo: h.canUndo(), redo: h.canRedo() }); };
+  const record = () => { if (history.current.record(deckRef.current, { cur: live.current.cur, sel: live.current.sel })) syncHist(); };
   const changed = () => { record(); setVer((v) => v + 1); onChangeRef.current?.(deckRef.current); };
+  const [finalNudge, setFinalNudge] = useState(0);
+  /** Marked as Final: nothing changes until Edit Anyway (the banner says so, and is pointed out again). */
+  const blockedByFinal = () => { if (!deckRef.current.final) return false; setFinalNudge((n) => n + 1); return true; };
   /** Change the deck (fn gets the deck and the current slide), then record it for undo and report it. */
   const mutate = (fn) => {
     if (readOnly) return;
-    if (deckRef.current.final) { toast('This presentation is marked as final. Choose Edit Anyway to change it.', { type: 'info' }); return; }
+    if (blockedByFinal()) return;
     fn(deckRef.current, target(deckRef.current));
     changed();
   };
   const restore = (e) => {
-    deckRef.current = normalizeDeck(JSON.parse(e.json));
-    setCur(Math.min(e.cur, deckRef.current.slides.length - 1));
-    setSel(e.sel || []);
+    if (!e) return;
+    const keep = deckRef.current;
+    deckRef.current = normalizeDeck(e.deck);
+    if (keep.pkg && !deckRef.current.pkg) deckRef.current.pkg = keep.pkg;
+    if (keep.layers && !deckRef.current.layers) deckRef.current.layers = keep.layers;
+    setCur(Math.min(e.meta.cur || 0, deckRef.current.slides.length - 1));
+    setSel(e.meta.sel || []);
     setEditing(null);
     setVer((v) => v + 1);
     onChangeRef.current?.(deckRef.current);
     syncHist();
   };
-  const undo = () => { commitText(); const h = history.current; if (h.i > 0) { h.i -= 1; restore(h.stack[h.i]); } };
-  const redo = () => { const h = history.current; if (h.i < h.stack.length - 1) { h.i += 1; restore(h.stack[h.i]); } };
+  const undo = () => { commitText(); if (blockedByFinal()) return; restore(history.current.undo()); };
+  const redo = () => { if (blockedByFinal()) return; restore(history.current.redo()); };
   const updShapes = (ids, fn) => mutate((_, sl) => { sl.shapes = sl.shapes.map((s) => (ids.includes(s.id) ? fn({ ...s, text: { ...(s.text || {}) } }) || s : s)); });
-  const focusCanvas = () => setTimeout(() => canvasRef.current?.focus({ preventScroll: true }), 0);
+  // (not while typing in a text box: a quick double-click starts editing before this runs)
+  const focusCanvas = () => setTimeout(() => { if (!live.current.editing) canvasRef.current?.focus({ preventScroll: true }); }, 0);
 
   /* ----- Text editing ----- */
   const commitText = () => {
@@ -819,8 +925,50 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     const clean = html === '<p><br></p>' || html === '<ul><li><br></li></ul>' || !el?.textContent.trim() && !/<img|<table/.test(html) ? '' : html;
     if (clean !== (sh.html || '')) updShapes([id], (s) => ({ ...s, html: clean }));
   };
+  // Save / Cancel / close commit the text box and speaker notes being typed in first.
+  const notesRef = useRef(null);
+  if (flushRef) flushRef.current = () => {
+    commitText();
+    const n = notesRef.current;
+    const sl = deckRef.current.slides[live.current.cur];
+    if (n && sl && n.value !== (sl.notes || '')) mutate((_, x) => { x.notes = n.value; });
+  };
+  // Media (pictures, video, audio, the original .pptx) live in the media store, not in the deck: store what an
+  // opened file brought in, and move media still embedded in older decks out of it.
+  const [importNote, setImportNote] = useState(() => (!readOnly && importNotesRef.current?.length ? importNotesRef.current : null));
+  useEffect(() => {
+    if (readOnly) return undefined;
+    let alive = true;
+    (async () => {
+      const failed = await persistDeckMedia(deckRef.current);
+      if (failed && alive) toast(`${failed} media file${failed === 1 ? '' : 's'} of this presentation couldn’t be stored in this browser (its storage may be full). Saving keeps the slides, but those files may be missing later.`, { type: 'error', duration: 9000 });
+      // older decks: media embedded as data: URLs move to the media store (keeps saves small)
+      const big = [];
+      const visit = (s) => { if ((s.kind === 'media' || s.kind === 'image') && /^data:/.test(s.src || '') && s.src.length > 200000) big.push(s); };
+      deckRef.current.slides.forEach((sl) => sl.shapes.forEach(visit));
+      let moved = 0;
+      for (const s of big) {
+        try { const blob = await (await fetch(s.src)).blob(); const ref = await putMedia(blob); if (!alive) return; const old = s.src; deckRef.current.slides.forEach((sl) => sl.shapes.forEach((x) => { if (x.src === old) x.src = ref; })); moved += 1; } catch { /* stays embedded */ }
+      }
+      for (const sl of deckRef.current.slides) {
+        if (/^data:audio/.test(sl.narration || '')) { try { sl.narration = await putMedia(await (await fetch(sl.narration)).blob()); moved += 1; } catch { /* stays */ } }
+      }
+      if (moved && alive) { history.current.reset(deckRef.current, { cur: live.current.cur, sel: [] }); syncHist(); onChangeRef.current?.(deckRef.current); setVer((v) => v + 1); }
+    })();
+    return () => { alive = false; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  /** Keep a file's bytes in the media store; resolves to its reference (or rejects with a message to show). */
+  const storeMedia = async (blob) => {
+    try { return await putMedia(blob); } catch (err) { throw new Error(`This file couldn’t be stored in this browser (${err?.message || 'storage is full or blocked'}). It was not added.`); }
+  };
+  /** A data: URL (pictures made here) moved to the media store; kept as is when it can't be stored. */
+  const storeDataUrl = async (src) => {
+    if (!/^data:/.test(src || '') || src.length < 60000) return src;
+    try { return await putMedia(await (await fetch(src)).blob()); } catch { return src; }
+  };
   const startEditing = (id, at) => {
     if (readOnly) return;
+    if (blockedByFinal()) { setSel([id]); return; }
     commitText();
     setSel([id]);
     setEditing(id);
@@ -1027,12 +1175,17 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     sl.shapes = sl.shapes.map((s) => { if (!s.ph) return s; const f = fresh[i++]; return f ? { ...s, x: f.x, y: f.y, w: f.w, h: f.h, rot: 0, text: { ...f.text } } : s; });
   });
   const setTheme = (k) => mutate((d) => { d.theme = k; });
+  /** Design → Slide Size: when the shape of the slide changes, ask Maximize or Ensure Fit (as PowerPoint does). */
   const setSize = (sz) => {
     if (sz === deck.size) return;
-    const k = SIZES[sz].w / SIZES[deck.size].w;
-    const ky = SIZES[sz].h / SIZES[deck.size].h;
-    const fit = (sh) => { sh.x = Math.round(sh.x * k); sh.w = Math.round(sh.w * k); if (ky !== 1) { sh.y = Math.round(sh.y * ky); sh.h = Math.round(sh.h * ky); } };
-    mutate((d) => { d.size = sz; d.slides.forEach((s) => s.shapes.forEach(fit)); (d.master?.shapes || []).forEach(fit); });
+    const a = SIZES[deck.size]; const b = SIZES[sz];
+    if (Math.abs(a.w / a.h - b.w / b.h) < 0.001) { applySize(sz, 'fit'); return; }
+    commitText();
+    setDlg({ kind: 'size', to: sz });
+  };
+  const applySize = (sz, mode) => {
+    const f = scaleForSize(SIZES[deckRef.current.size], SIZES[sz], mode);
+    mutate((d) => { d.size = sz; d.slides.forEach((s) => { s.shapes = s.shapes.map(f); }); if (d.master) d.master.shapes = (d.master.shapes || []).map(f); });
   };
 
   /* ----- Shapes ----- */
@@ -1047,7 +1200,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     if (kind === 'line' || kind === 'arrow') return { id: uid('sh'), kind: 'line', geom: kind, x, y, w, h, rot: 0, line: { color: theme.accent, w: 2 }, ...extra };
     return { id: uid('sh'), kind: 'shape', geom: kind, x, y, w, h, rot: 0, html: '', text: {}, ...extra };
   };
-  const pickShape = (kind) => { setMenu(null); setInsertMode(kind); toast(kind === 'textbox' ? 'Click or drag on the slide to add a text box' : 'Drag on the slide to draw the shape (or click for the default size)', { type: 'info' }); focusCanvas(); };
+  const pickShape = (kind) => { setMenu(null); if (blockedByFinal()) return; setInsertMode(kind); focusCanvas(); };
   const deleteShapes = () => { if (!sel.length) return; mutate((_, sl) => { sl.shapes = sl.shapes.filter((s) => !sel.includes(s.id)); sl.anims = (sl.anims || []).filter((a) => !sel.includes(a.shapeId)); }); setSel([]); };
   const duplicateShapes = () => {
     if (!sel.length) return;
@@ -1116,7 +1269,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const insertPicture = async (file, at) => {
     if (!file || !/^image\//.test(file.type)) { toast('Choose a picture file (PNG, JPG or GIF)', { type: 'warning' }); return; }
     try {
-      const { src, natW, natH } = await imageToDataUrl(file, 1600);
+      const { src: data, natW, natH } = await imageToDataUrl(file, 1600);
+      const src = await storeDataUrl(data);
       const k = Math.min(1, (SW * 0.6) / natW, (SH * 0.6) / natH);
       const w = Math.round(natW * k); const h = Math.round(natH * k);
       addShapes([{ id: uid('sh'), kind: 'image', x: Math.round(at ? at.x - w / 2 : (SW - w) / 2), y: Math.round(at ? at.y - h / 2 : (SH - h) / 2), w, h, rot: 0, src, alt: file.name.replace(/\.[^.]+$/, '') }]);
@@ -1185,7 +1339,9 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     const hitEl = e.target.closest('.pp-canvas-slide .pp-shape[data-id]');
     const hitId = hitEl?.dataset.id;
     const hitShape = hitId && slide.shapes.find((s) => s.id === hitId);
-    if (!readOnly && handle && one) { e.preventDefault(); commitText(); startHandleDrag(e, handle, { ...one }); return; } // a snapshot: the live shape changes while dragging
+    if (!readOnly && handle?.startsWith('g-') && groupSel) { e.preventDefault(); if (blockedByFinal()) return; startGroupDrag(e, handle.slice(2)); return; }
+    if (!readOnly && /^end[01]$/.test(handle || '') && one?.kind === 'line') { e.preventDefault(); if (blockedByFinal()) return; startLineDrag(e, Number(handle.slice(3)), { ...one }); return; }
+    if (!readOnly && handle && one) { e.preventDefault(); if (blockedByFinal()) return; commitText(); startHandleDrag(e, handle, { ...one }); return; } // a snapshot: the live shape changes while dragging
     if (!hitShape) {
       commitText();
       if (!e.shiftKey) setSel([]);
@@ -1222,7 +1378,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     if (e.shiftKey || e.ctrlKey) { ids = sel.includes(hitId) ? sel.filter((x) => !members.includes(x)) : [...new Set([...sel, ...members])]; setSel(ids); return; }
     if (!sel.includes(hitId)) { ids = members; setSel(ids); }
     // Empty placeholders go straight into typing, like PowerPoint.
-    if (hitShape.ph && !hitShape.html && !editing) { startEditing(hitId); return; }
+    if (hitShape.ph && !hitShape.html && editing !== hitId) { startEditing(hitId); return; }
     const startPos = Object.fromEntries(slide.shapes.filter((s) => ids.includes(s.id)).map((s) => [s.id, { x: s.x, y: s.y }]));
     const others = slide.shapes.filter((s) => !ids.includes(s.id));
     let moved = false;
@@ -1259,6 +1415,32 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
   };
 
+  /** Resize a selected group as one box: members move and scale with it (Shift keeps the proportions). */
+  const startGroupDrag = (e, h) => {
+    const start = toSlide(e);
+    const members = selShapes.map((s) => ({ ...s }));
+    const box = bounds(members);
+    const onMove = (ev) => {
+      const q = toSlide(ev);
+      const nb = dragBox(box, h, q.x - start.x, q.y - start.y, ev.shiftKey || members.some((m) => m.kind === 'image'));
+      const next = new Map(resizeGroup(members, box, nb).map((m) => [m.id, m]));
+      liveEdit((sl) => sl.shapes.forEach((s) => { const m = next.get(s.id); if (m) Object.assign(s, { x: m.x, y: m.y, w: m.w, h: m.h }); }));
+    };
+    const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); endLive(); focusCanvas(); };
+    window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
+  };
+  /** Drag one end of a line (Shift snaps to 45°). */
+  const startLineDrag = (e, end, s0) => {
+    const other = lineEnds(s0)[1 - end];
+    const onMove = (ev) => {
+      let q = toSlide(ev);
+      if (ev.shiftKey) { const a = Math.round(Math.atan2(q.y - other.y, q.x - other.x) / (Math.PI / 4)) * (Math.PI / 4); const r = Math.hypot(q.x - other.x, q.y - other.y); q = { x: other.x + r * Math.cos(a), y: other.y + r * Math.sin(a) }; }
+      const n = moveLineEnd(s0, end, q.x, q.y);
+      liveEdit((sl) => { const s = sl.shapes.find((x) => x.id === s0.id); if (s) { Object.assign(s, { x: n.x, y: n.y, w: n.w, h: n.h }); if (n.flipH) s.flipH = true; else delete s.flipH; if (n.flipV) s.flipV = true; else delete s.flipV; } });
+    };
+    const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); endLive(); focusCanvas(); };
+    window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
+  };
   const startHandleDrag = (e, handle, s0) => {
     const c = { x: s0.x + s0.w / 2, y: s0.y + s0.h / 2 };
     const th = ((s0.rot || 0) * Math.PI) / 180;
@@ -1315,7 +1497,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         return;
       }
       if (k === 'Tab' && !mod) {
-        const li = window.getSelection()?.anchorNode?.parentElement?.closest('li');
+        const an = window.getSelection()?.anchorNode;
+        const li = (an?.nodeType === 1 ? an : an?.parentElement)?.closest('li');
         e.preventDefault();
         if (li) fmtText('indent', e.shiftKey ? -1 : 1); else document.execCommand('insertText', false, '\t');
       }
@@ -1324,7 +1507,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       return; // other keys type into the text (Ctrl+S reaches the preview)
     }
     const handled = () => { e.preventDefault(); e.stopPropagation(); };
-    if (k === 'F5') { handled(); setShow(e.altKey ? { start: cur, mode: 'presenter' } : { start: e.shiftKey ? cur : 0 }); return; }
+    if (k === 'F5') { handled(); startShow(e.altKey ? { mode: 'presenter' } : { start: e.shiftKey ? cur : 0 }); return; }
     if (k === 'Escape' && drawTool != null) { handled(); setDrawTool(null); return; }
     if ((k === 'Escape' || k === 'Enter') && cropId) { handled(); setCropId(null); return; }
     if (mod) {
@@ -1369,12 +1552,48 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     // Typing on a selected shape replaces its text, as in PowerPoint.
     if (k.length === 1 && !e.altKey && one && (one.kind === 'text' || one.kind === 'shape')) {
       handled();
-      updShapes([one.id], (s) => ({ ...s, html: `<p>${k.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>` }));
+      if (blockedByFinal()) return;
+      const t = k.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+      // a content placeholder keeps its bullets
+      updShapes([one.id], (s) => ({ ...s, html: s.ph === 'body' ? `<ul><li>${t}</li></ul>` : `<p>${t}</p>` }));
       startEditing(one.id); // at once, so the next keys land in the text
     }
   };
+  const slideClip = useRef(null);
+  /** Copy slides (with fresh ids when pasted). */
+  const copySlides = (cut) => {
+    commitText();
+    slideClip.current = cloneDeck(deckRef.current.slides[cur]);
+    toast(cut ? 'Slide cut' : 'Slide copied', { type: 'info', duration: 1500 });
+    if (cut) deleteSlide(cur);
+  };
+  const pasteSlides = () => {
+    const c = slideClip.current;
+    if (!c) { toast('Copy or cut a slide first', { type: 'info' }); return; }
+    const copy = cloneDeck(c);
+    copy.id = uid('sl');
+    const map = {};
+    copy.shapes.forEach((x) => { map[x.id] = uid('sh'); x.id = map[x.id]; });
+    copy.anims = (copy.anims || []).filter((a) => map[a.shapeId]).map((a) => ({ ...a, id: animId(), shapeId: map[a.shapeId], ...(a.trigger ? { trigger: map[a.trigger] } : {}) }));
+    copy.comments = [];
+    mutate((d) => { d.slides.splice(cur + 1, 0, copy); });
+    setCur(cur + 1); setSel([]);
+  };
   const onRailKey = (e) => {
     const mod = e.ctrlKey || e.metaKey;
+    // Ctrl+Up / Ctrl+Down move the slide; with Shift, to the start / end
+    if (mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !readOnly) {
+      e.preventDefault(); e.stopPropagation();
+      const n = deckRef.current.slides.length;
+      const to = e.shiftKey ? (e.key === 'ArrowUp' ? 0 : n) : e.key === 'ArrowUp' ? cur - 1 : cur + 2;
+      if (to >= 0 && to <= n && to !== cur && to !== cur + 1) moveSlide(cur, to);
+      return;
+    }
+    if (mod && !readOnly && ['c', 'x', 'v'].includes(e.key.toLowerCase())) {
+      e.preventDefault(); e.stopPropagation();
+      if (e.key.toLowerCase() === 'v') pasteSlides(); else copySlides(e.key.toLowerCase() === 'x');
+      return;
+    }
     if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp'].includes(e.key)) { e.preventDefault(); e.stopPropagation(); goSlide(cur + (e.key === 'ArrowDown' || e.key === 'PageDown' ? 1 : -1)); return; }
     if (e.key === 'Home') { e.preventDefault(); goSlide(0); return; }
     if (e.key === 'End') { e.preventDefault(); goSlide(deck.slides.length - 1); return; }
@@ -1433,10 +1652,19 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   };
   const openFind = (replace) => { setFind((f) => ({ ...f, open: true, replace: replace && !readOnly, idx: 0 })); setTimeout(() => { findInput.current?.focus(); findInput.current?.select(); }, 0); };
 
-  const download = () => {
+  /** Options for writing .pptx here: pictures of slides (Slide Zoom) and of SmartArt drawn by the editor. */
+  const pptxOpts = () => ({
+    slideImage: async (sl) => (await import('./render.jsx')).slideImage(deckRef.current, sl, 960),
+    graphicImage: async (x) => { const g = graphicElement(x, themeOf(deckRef.current)); return svgToPng(g.el, g.w, g.h); },
+  });
+  const download = async () => {
     setMenu(null);
     commitText();
-    try { saveBlob(deckToPptx(deckRef.current), `${name.replace(/\.[^.]+$/, '') || 'Presentation'}.pptx`); } catch (err) { toast(err?.message || 'Could not create the PowerPoint file', { type: 'error' }); }
+    try {
+      const blob = await deckToPptx(deckRef.current, pptxOpts());
+      if (import.meta.env?.DEV) { const { readZip } = await import('../utils/zip'); const problems = checkPackage(await readZip(blob)); if (problems.length) console.warn('pptx structure problems', problems); } // eslint-disable-line no-console
+      saveBlob(blob, `${name.replace(/\.[^.]+$/, '') || 'Presentation'}.pptx`);
+    } catch (err) { toast(err?.message || 'Could not create the PowerPoint file', { type: 'error' }); }
   };
 
   /* ----- Ribbon ----- */
@@ -1500,8 +1728,10 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   };
   const insertMedia = async (file, media) => {
     if (!file) return;
-    if (file.size > MAX_MEDIA) { toast(`That file is too big to keep in the presentation (the limit is ${MAX_MEDIA / 1024 / 1024} MB). Use Online Video for longer clips.`, { type: 'warning' }); return; }
-    const src = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('Could not read the file')); r.readAsDataURL(file); });
+    if (file.size > MAX_MEDIA_FILE) { toast(`That file is too big (the limit is ${MAX_MEDIA_FILE / 1024 / 1024} MB). Use Online Video for longer clips.`, { type: 'warning' }); return; }
+    if (blockedByFinal()) return;
+    // The file is kept as a separate media file (not inside the presentation's data), so saving stays small and fast.
+    const src = await storeMedia(file);
     const [w, h] = media === 'audio' ? [96, 96] : [640, 360];
     addShapes([{ id: uid('sh'), kind: 'media', media, src, title: file.name, alt: file.name.replace(/\.[^.]+$/, ''), x: Math.round((SW - w) / 2), y: Math.round((SH - h) / 2), w, h, rot: 0 }]);
   };
@@ -1535,23 +1765,22 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     }
     updShapes(sel, (s) => ({ ...s, link }));
   };
-  const setHf = (hf) => { setDlg(null); mutate((d) => { d.hf = validHf(hf); }); };
+  const setHf = (hf, all = true) => { setDlg(null); mutate((d, sl) => { if (all) { d.hf = validHf(hf); d.slides.forEach((x) => { delete x.hf; }); } else sl.hf = validHf(hf); }); };
 
   /* ----- Home → Sections ----- */
   const sections = sectionRanges(deck);
   const sectionAt = (i) => sections.find((s) => i >= s.start && i <= s.end) || null;
-  const addSection = () => {
-    setMenu(null);
-    const name = window.prompt('Section name', 'Untitled Section');
-    if (name == null) return;
-    mutate((d) => { d.sections = [...(d.sections || []).filter((s) => s.first !== d.slides[cur].id), { id: uid('sec'), name: name.trim() || 'Untitled Section', first: d.slides[cur].id }]; });
-  };
+  const addSection = () => { setMenu(null); setDlg({ kind: 'section', name: 'Untitled Section' }); };
   const renameSection = (sec = sectionAt(cur)) => {
     setMenu(null);
     if (!sec || sec.id === '_default') { if (sec) addSection(); return; }
-    const name = window.prompt('Section name', sec.name);
-    if (name == null) return;
-    mutate((d) => { d.sections = d.sections.map((s) => (s.id === sec.id ? { ...s, name: name.trim() || s.name } : s)); });
+    setDlg({ kind: 'section', id: sec.id, name: sec.name });
+  };
+  const saveSection = (d0, name) => {
+    setDlg(null);
+    const nm = name.trim() || 'Untitled Section';
+    if (d0.id) mutate((d) => { d.sections = d.sections.map((s) => (s.id === d0.id ? { ...s, name: nm } : s)); });
+    else mutate((d) => { d.sections = [...(d.sections || []).filter((s) => s.first !== d.slides[cur].id), { id: uid('sec'), name: nm, first: d.slides[cur].id }]; });
   };
   const removeSection = (sec = sectionAt(cur), withSlides = false) => {
     setMenu(null);
@@ -1613,7 +1842,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const bgInput = useRef(null);
   const onBgFile = async (file) => {
     if (!file || !/^image\//.test(file.type)) return;
-    try { const { src } = await imageToDataUrl(file, 1920); setBg({ type: 'image', src }); } catch (err) { toast(err?.message || 'Could not use that picture', { type: 'error' }); }
+    try { const { src } = await imageToDataUrl(file, 1920); setBg({ type: 'image', src: await storeDataUrl(src) }); } catch (err) { toast(err?.message || 'Could not use that picture', { type: 'error' }); }
   };
 
   /* ----- Review: spelling, thesaurus, accessibility, comments ----- */
@@ -1734,9 +1963,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   });
   const keepTimings = (times, total) => {
     if (!Object.keys(times).length) return;
-    if (!window.confirm(`The total time for the slide show was ${clock(total)}. Do you want to keep the new slide timings?`)) return;
-    mutate((d) => d.slides.forEach((s) => { if (times[s.id] != null) s.transition = { ...(s.transition || { type: 'none', dur: 0.6 }), after: times[s.id] }; }));
-    toast('Slide timings saved', { type: 'success' });
+    setDlg({ kind: 'confirm', title: 'Rehearse Timings', message: `The total time for the slide show was ${clock(total)}. Do you want to keep the new slide timings?`, okLabel: 'Keep Timings', cancelLabel: 'Don’t Keep',
+      onOk: () => { mutate((d) => d.slides.forEach((s) => { if (times[s.id] != null) s.transition = { ...(s.transition || { type: 'none', dur: 0.6 }), after: times[s.id] }; })); toast('Slide timings saved', { type: 'success' }); } });
   };
 
   /* ----- Shape Format / Picture Format ----- */
@@ -1796,7 +2024,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   };
   const startCropDrag = (e, h, s0) => {
     e.preventDefault(); e.stopPropagation();
-    const onMove = (ev) => { const q = toSlide(ev); const patch = cropTo(s0, h, q.x, q.y); liveEdit((sl) => { const s = sl.shapes.find((x) => x.id === s0.id); if (s) { Object.assign(s, patch); if (!patch.crop) delete s.crop; } }); };
+    // in the picture's own frame, so a rotated picture crops along its own edges
+    const onMove = (ev) => { const q = toSlide(ev); const patch = cropRotated(s0, h, q.x, q.y); liveEdit((sl) => { const s = sl.shapes.find((x) => x.id === s0.id); if (s) { Object.assign(s, patch); if (!patch.crop) delete s.crop; } }); };
     const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); endLive(); };
     window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
   };
@@ -1810,7 +2039,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const changePicture = async (file) => {
     if (!file || !one || one.kind !== 'image') return;
     try {
-      const { src, natW, natH } = await imageToDataUrl(file, 1600);
+      const { src: data, natW, natH } = await imageToDataUrl(file, 1600);
+      const src = await storeDataUrl(data);
       updShapes([one.id], (s) => { const n = { ...s, src, h: Math.round((s.w * natH) / natW), alt: file.name.replace(/\.[^.]+$/, '') }; delete n.crop; return n; });
     } catch (err) { toast(err?.message || 'Could not use that picture', { type: 'error' }); }
   };
@@ -1892,7 +2122,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       await new Promise((r) => setTimeout(r, 300));
       const cv = document.createElement('canvas'); cv.width = v.videoWidth; cv.height = v.videoHeight;
       cv.getContext('2d').drawImage(v, 0, 0);
-      const src = cv.toDataURL('image/jpeg', 0.85);
+      const src = await storeDataUrl(cv.toDataURL('image/jpeg', 0.85));
       const k = Math.min(1, (SW * 0.8) / cv.width, (SH * 0.8) / cv.height);
       const w = Math.round(cv.width * k); const h = Math.round(cv.height * k);
       addShapes([{ id: uid('sh'), kind: 'image', x: Math.round((SW - w) / 2), y: Math.round((SH - h) / 2), w, h, rot: 0, src, alt: 'Screenshot' }]);
@@ -1963,6 +2193,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       d.slides.splice(cur + 1, 0, ...copies);
     });
     toast(`${picked.length} slide${picked.length === 1 ? '' : 's'} added`, { type: 'success' });
+    persistDeckMedia(deckRef.current).then((n) => { if (n) toast('Some pictures or objects of the inserted slides couldn’t be stored in this browser', { type: 'warning' }); });
   };
   const applyIdea = (idea) => mutate((_, sl) => {
     sl.shapes = idea.shapes.map((x) => (String(x.id).startsWith('dz-') ? { ...x, id: uid('sh') } : x)).map((x) => { const n = { ...x }; if (n.crop === undefined) delete n.crop; return n; });
@@ -1980,8 +2211,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
       setLasso(null);
       const inside = slide.shapes.filter((x) => !x.hidden && pointInPoly([x.x + x.w / 2, x.y + x.h / 2], pts)).map((x) => x.id);
-      setSel(expandGroups(slide.shapes, inside));
-      setDrawTool(null);
+      setSel(expandGroups(slide.shapes, inside)); // Lasso Select stays on until Esc or Select
     };
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
   };
@@ -1995,7 +2225,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const onCompareFile = async (file) => {
     if (!file) return;
     try {
-      const other = await pptxToDeck(file);
+      const other = await pptxToDeck(file, { keepPackage: false });
       setDlg({ kind: 'compare', name: file.name, diffs: compareDecks(deckToSlides(deckRef.current), deckToSlides(other)), other });
     } catch (err) { toast(err?.message || 'Could not read that presentation', { type: 'error' }); }
   };
@@ -2004,23 +2234,35 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     return s2 || (one ? shapeText(one).trim().slice(0, 200) : '');
   };
   const openWeb = (url) => { setMenu(null); window.open(url, '_blank', 'noopener'); };
+  const notAvailable = (k) => { setMenu(null); toast(`${NOT_AVAILABLE[k]} is not available in this version of the presentation editor.`, { type: 'info', duration: 5000 }); };
+  /** Smart Lookup and Translate send the selected text to Microsoft Bing: ask once per session first. */
+  const webLookup = (what) => {
+    const q = lookupText();
+    if (!q) { toast('Select some text first', { type: 'info' }); return; }
+    const url = what === 'translate' ? `https://www.bing.com/translator?text=${encodeURIComponent(q)}` : `https://www.bing.com/search?q=${encodeURIComponent(q)}`;
+    if (consent.web) { openWeb(url); return; }
+    setMenu(null);
+    setDlg({ kind: 'confirm', title: what === 'translate' ? 'Translate' : 'Smart Lookup', okLabel: 'Send and Open', cancelLabel: 'Cancel',
+      message: `${what === 'translate' ? 'Translate' : 'Smart Lookup'} sends the selected text to Microsoft Bing, an outside service, and opens the result in a new tab:\n\n“${q.slice(0, 160)}${q.length > 160 ? '…' : ''}”\n\nDon’t use it for confidential text. You won’t be asked again in this session.`,
+      onOk: () => { consent.web = true; openWeb(url); } });
+  };
 
   /* ----- Record tab, Export to Video, ink kept after a show, Mark as Final ----- */
-  const toDataUrl = (blob) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('Could not read the recording')); r.readAsDataURL(blob); });
   const keepNarration = async (clips, times) => {
     const urls = {};
     let big = 0;
-    for (const [id, blob] of Object.entries(clips)) { if (blob.size > MAX_MEDIA) { big += 1; continue; } urls[id] = await toDataUrl(blob); }
+    for (const [id, blob] of Object.entries(clips)) { try { urls[id] = await storeMedia(blob); } catch { big += 1; } }
     mutate((d) => d.slides.forEach((sl) => {
       if (urls[sl.id]) sl.narration = urls[sl.id];
       if (times[sl.id] != null) sl.transition = { ...(sl.transition || { type: 'none', dur: 0.6 }), after: times[sl.id] };
     }));
     const n = Object.keys(urls).length;
-    toast(n ? `Narration recorded on ${n} slide${n === 1 ? '' : 's'}${big ? ` (${big} too long to keep)` : ''}` : 'Slide timings recorded', { type: 'success' });
+    toast(n ? `Narration recorded on ${n} slide${n === 1 ? '' : 's'}${big ? ` (${big} couldn’t be stored)` : ''}` : 'Slide timings recorded', { type: big ? 'warning' : 'success' });
   };
-  const keepInk = (map) => mutate((d) => d.slides.forEach((sl) => {
-    (map[sl.id] || []).forEach((st) => { if (st.pts.length) sl.shapes.push(inkShape(uid('sh'), st.pts, { kind: st.hl ? 'highlighter' : 'pen', color: st.color, w: st.w })); });
-  }));
+  const keepInk = (map) => setDlg({ kind: 'confirm', title: 'Ink Annotations', message: 'Do you want to keep your ink annotations? Kept ink is added to the slides as drawings.', okLabel: 'Keep', cancelLabel: 'Discard',
+    onOk: () => mutate((d) => d.slides.forEach((sl) => {
+      (map[sl.id] || []).forEach((st) => { if (st.pts.length) sl.shapes.push(inkShape(uid('sh'), st.pts, { kind: st.hl ? 'highlighter' : 'pen', color: st.color, w: st.w })); });
+    })) });
   const clearRecording = (what, all) => {
     setMenu(null);
     mutate((d) => (all ? d.slides : [d.slides[cur]]).forEach((sl) => {
@@ -2029,20 +2271,22 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     }));
   };
   const exportRec = useRef(null);
+  const [videoJob, setVideoJob] = useState(null); // { done, total, ext, abort } while Export to Video runs
+  /** Record → Export to Video: the slides are drawn by the editor's own renderer onto a canvas and recorded (no screen sharing). */
   const exportVideo = async () => {
     setMenu(null); commitText();
-    if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaRecorder === 'undefined') { toast('This browser can’t record video', { type: 'warning' }); return; }
-    toast('Choose “This tab” when the browser asks what to share. The show then plays and is saved as a video.', { type: 'info' });
+    if (videoJob) return;
+    const r = await import('./render.jsx');
+    const fmt = r.videoFormat();
+    if (!fmt) { toast('This browser can’t record video', { type: 'warning' }); return; }
+    const abort = new AbortController();
+    setVideoJob({ done: 0, total: 0, ext: fmt.ext, abort });
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true, preferCurrentTab: true, selfBrowserSurface: 'include' });
-      const recd = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm', videoBitsPerSecond: 4_000_000 });
-      const chunks = [];
-      recd.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-      recd.onstop = () => { stream.getTracks().forEach((t) => t.stop()); saveBlob(new Blob(chunks, { type: 'video/webm' }), `${name.replace(/\.[^.]+$/, '') || 'Presentation'}.webm`); toast('Video saved', { type: 'success' }); };
-      exportRec.current = recd;
-      recd.start(1000);
-      setShow({ start: 0, mode: 'export' });
-    } catch (err) { if (err?.name !== 'NotAllowedError') toast(err?.message || 'Could not record the video', { type: 'error' }); }
+      const out = await r.recordVideo(deckRef.current, { signal: abort.signal, onProgress: (done, total) => setVideoJob((j) => (j ? { ...j, done, total } : j)) });
+      saveBlob(out.blob, `${name.replace(/\.[^.]+$/, '') || 'Presentation'}.${out.ext}`);
+      toast(out.ext === 'mp4' ? 'Video saved (MP4)' : 'Video saved as WebM — this browser can’t record MP4. WebM plays in Chrome, Edge, Firefox and VLC; convert it to MP4 for PowerPoint or older players.', { type: 'success', duration: out.ext === 'mp4' ? 4000 : 9000 });
+    } catch (err) { if (err?.name !== 'AbortError') toast(err?.message || 'Could not export the video', { type: 'error' }); }
+    finally { setVideoJob(null); }
   };
   const setFinal = (on) => { setMenu(null); deckRef.current.final = on || undefined; if (!on) delete deckRef.current.final; changed(); if (on) toast('Marked as final: editing is turned off until someone chooses Edit Anyway', { type: 'info' }); };
 
@@ -2627,17 +2871,17 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       <Group label="Convert">
         <div className="wd-col wide">
           <Btn icon={Type} label="Convert to Text" showLabel onClick={() => mutate((_, sl) => { const i = sl.shapes.findIndex((x) => x.id === one.id); if (i >= 0) sl.shapes[i] = { id: one.id, kind: 'text', x: one.x, y: one.y, w: one.w, h: one.h, rot: 0, html: linesToHtml((one.items || []).join('\n'), true), text: { size: 24 } }; })} />
-          <Btn icon={ImageIcon} label="Convert to Shapes" showLabel tip="Convert to a picture" onClick={() => { if (!one.png) return; mutate((_, sl) => { const i = sl.shapes.findIndex((x) => x.id === one.id); if (i >= 0) sl.shapes[i] = { id: one.id, kind: 'image', x: one.x, y: one.y, w: one.w, h: one.h, rot: 0, src: one.png, alt: one.alt || 'SmartArt' }; }); }} />
+          <Btn icon={Shapes} label="Convert to Shapes" showLabel tip="Convert to Shapes: a group of shapes you can edit one by one" onClick={() => { const made = smartArtShapes(one, uid, theme.accent); mutate((_, sl) => { const i = sl.shapes.findIndex((x) => x.id === one.id); if (i >= 0) { sl.shapes.splice(i, 1, ...made); sl.anims = (sl.anims || []).filter((a) => a.shapeId !== one.id); } }); setSel(made.map((x) => x.id)); }} />
         </div>
       </Group>
     </>
   );
-  // Charts and SmartArt keep a picture of themselves for .pptx files (refreshed shortly after they change).
+  // SmartArt keeps a picture of itself for .pptx files (refreshed shortly after it changes); charts are written as charts.
   const graphicSig = (x) => JSON.stringify([x.kind, x.chart, x.data, x.palette, x.layout, x.items, Math.round(x.w), Math.round(x.h), theme.accent, theme.accent2]);
   const pngTimer = useRef(0);
   useEffect(() => {
     if (readOnly) return undefined;
-    const stale = deckRef.current.slides.flatMap((sl) => sl.shapes).filter((x) => (x.kind === 'chart' || x.kind === 'smartart') && x.pngSig !== graphicSig(x));
+    const stale = deckRef.current.slides.flatMap((sl) => sl.shapes).filter((x) => x.kind === 'smartart' && x.pngSig !== graphicSig(x));
     if (!stale.length) return undefined;
     clearTimeout(pngTimer.current);
     pngTimer.current = setTimeout(async () => {
@@ -2719,12 +2963,13 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         </Drop>
       </Group>
       <Group label="Export">
-        <Btn big icon={Film} label="Export to Video" tip="Plays the show and saves it as a video (.webm)" onClick={exportVideo} />
+        <Btn big icon={Film} label="Export to Video" tip="Saves the slide show as a video (MP4 when this browser can record it, else WebM)" onClick={exportVideo} disabled={!!videoJob} />
       </Group>
       <Group label="Content">
         <Btn big icon={Monitor} label="Screenshot" onClick={screenshot} />
         <Btn big icon={Disc} label={recording ? 'Stop Recording' : 'Screen Recording'} active={!!recording} onClick={screenRecording} />
         <Btn big icon={Music} label="Audio" onClick={() => { mediaInput.current.dataset.kind = 'audio'; mediaInput.current.accept = 'audio/mpeg,audio/mp4,audio/wav,audio/ogg,audio/webm'; mediaInput.current.click(); }} />
+        <Btn big icon={Video} label="Cameo" tip="Cameo: record yourself with the camera" onClick={() => notAvailable('camera')} />
       </Group>
     </>
   );
@@ -2745,6 +2990,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       </Group>
       <Group label="Images">
         <Btn big icon={ImageIcon} label="Pictures" tip="Insert a picture from this device" onClick={() => fileInput.current?.click()} />
+        <Btn big icon={ImageIcon} label="Stock Images" onClick={() => notAvailable('stock')} />
       </Group>
       <Group label="Illustrations">
         {shapesGallery('shapes2', true)}
@@ -2814,7 +3060,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       <Group label="Drawing Tools">
         <Btn big icon={MousePointer2} label="Select" active={drawTool == null} onClick={() => setDrawTool(null)} />
         {pens.map((p, i) => (
-          <Drop key={i} id={`pen${i}`} {...P} big icon={p.kind === 'highlighter' ? Highlighter : p.kind === 'pencil' ? Pencil : PenLine} label={`${p.kind === 'highlighter' ? 'Highlighter' : p.kind === 'pencil' ? 'Pencil' : 'Pen'}`}
+          <Drop key={i} id={`pen${i}`} {...P} big icon={p.kind === 'highlighter' ? Highlighter : p.kind === 'pencil' ? Pencil : PenLine} label={`${p.kind === 'highlighter' ? 'Highlighter' : p.kind === 'pencil' ? 'Pencil' : 'Pen'}: ${COLOR_NAMES[p.color] || p.color}${pens.filter((x) => x.kind === p.kind && x.color === p.color).length > 1 ? ` ${i + 1}` : ''}`}
             active={drawTool === i} main={() => setDrawTool(drawTool === i ? null : i)} swatch={p.color}>
             <div className="wd-pal-title">Thickness</div>
             <div className="pp-pen-sizes">{(p.kind === 'highlighter' ? [8, 12, 16, 22, 30] : [1, 1.5, 2.5, 4, 6]).map((w) => <button key={w} type="button" className={`pp-pen-size ${p.w === w ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setPens(pens.map((x, j) => (j === i ? { ...x, w } : x))); setDrawTool(i); setMenu(null); }} aria-label={`${w} point`}><i style={{ height: Math.min(14, Math.max(1, w / (p.kind === 'highlighter' ? 2 : 1))), background: p.color }} /></button>)}</div>
@@ -2830,6 +3076,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       </Group>
       <Group label="Convert">
         <Btn big icon={Shapes} label="Ink to Shape" tip="Ink to Shape: drawings become neat shapes" active={inkToShape} onClick={() => setInkToShape(!inkToShape)} />
+        <Btn big icon={Type} label="Ink to Text" onClick={() => notAvailable('inkText')} />
+        <Btn big icon={Sigma} label="Ink to Math" onClick={() => notAvailable('inkMath')} />
       </Group>
     </>
   );
@@ -2883,7 +3131,33 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     </Group>
   );
 
-  const startShow = (opts) => { commitText(); setMenu(null); setShow({ start: cur, ...opts }); };
+  /** Start the show; live subtitles (browser speech recognition, which sends audio to the browser maker) are asked for first. */
+  const startShow = (opts) => {
+    commitText(); setMenu(null);
+    const o = { start: live.current.cur, ...opts };
+    if (validShow(deckRef.current.show).subs && !consent.speech && o.mode !== 'export') {
+      setDlg({ kind: 'confirm', title: 'Live Subtitles', okLabel: 'Use Subtitles', cancelLabel: 'Show Without Subtitles',
+        message: 'Live subtitles use your browser’s speech recognition. In most browsers (Chrome, Edge) this sends what the microphone hears to the browser maker’s online speech service while the show runs.\n\nUse subtitles for this session?',
+        onOk: () => { consent.speech = true; setShow({ ...o, subs: true }); }, onCancel: () => setShow({ ...o, subs: false }) });
+      return;
+    }
+    setShow({ ...o, subs: consent.speech });
+  };
+  // F5 / Shift+F5 / Alt+F5 start the show from anywhere in the editor (the browser would reload the page otherwise).
+  const startShowRef = useRef(startShow);
+  startShowRef.current = startShow;
+  useEffect(() => {
+    if (readOnly) return undefined;
+    const onKey = (e) => {
+      if (e.key !== 'F5' || e.ctrlKey || e.metaKey) return;
+      e.preventDefault();
+      if (document.querySelector('.pp-show') || document.querySelector('.sx-dialog-back')) return;
+      e.stopPropagation();
+      startShowRef.current(e.altKey ? { mode: 'presenter' } : { start: e.shiftKey ? live.current.cur : 0 });
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [readOnly]);
   const showTab = (
     <>
       <Group label="Start Slide Show">
@@ -2905,10 +3179,11 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         </div>
       </Group>
       <Group label="Captions & Subtitles">
-        <label className="wd-check" data-tip="Live subtitles use the browser’s speech recognition (which may send audio to the browser maker’s service)"><input type="checkbox" checked={validShow(deck.show).subs} onChange={(e) => mutate((d) => { d.show = { ...validShow(d.show), subs: e.target.checked }; })} /> <CaptionsIcon size={15} /> Always Use Subtitles</label>
+        <label className="wd-check" data-tip="Live subtitles use the browser’s speech recognition, which sends microphone audio to the browser maker’s service — you are asked before the show starts"><input type="checkbox" checked={validShow(deck.show).subs} onChange={(e) => mutate((d) => { d.show = { ...validShow(d.show), subs: e.target.checked }; })} /> <CaptionsIcon size={15} /> Always Use Subtitles</label>
       </Group>
       <Group label="Monitors">
-        <Btn big icon={Users} label="Presenter View" tip="Presenter View: your notes, the next slide and a timer (Alt+F5)" onClick={() => startShow({ mode: 'presenter' })} />
+        <Btn big icon={Users} label="Presenter View" tip="Presenter View: the audience sees the slides in a separate window; your notes, the next slide and a timer stay here (Alt+F5)" onClick={() => startShow({ mode: 'presenter' })} />
+        <Btn big icon={Globe} label="Present Online" onClick={() => notAvailable('online')} />
       </Group>
     </>
   );
@@ -2924,17 +3199,17 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         <Btn big icon={Captions} label="Alt Text" tip="Alt Text: describe the selected picture or video" disabled={!one || !['image', 'media', 'shape'].includes(one.kind)} onClick={() => setDlg({ kind: 'alt' })} />
       </Group>
       <Group label="Insights">
-        <Btn big icon={Search} label="Smart Lookup" tip="Smart Lookup: search the web for the selected text (opens a new tab)" onClick={() => { const q = lookupText(); if (!q) { toast('Select some text first', { type: 'info' }); return; } openWeb(`https://www.bing.com/search?q=${encodeURIComponent(q)}`); }} />
+        <Btn big icon={Search} label="Smart Lookup" tip="Smart Lookup: search the web (Bing) for the selected text — asks before sending it" onClick={() => webLookup('search')} />
       </Group>
       <Group label="Language">
-        <Btn big icon={Globe} label="Translate" tip="Translate the selected text (opens Microsoft Translator in a new tab)" onClick={() => { const q = lookupText(); if (!q) { toast('Select some text first', { type: 'info' }); return; } openWeb(`https://www.bing.com/translator?text=${encodeURIComponent(q)}`); }} />
+        <Btn big icon={Globe} label="Translate" tip="Translate the selected text with Microsoft Translator (Bing) — asks before sending it" onClick={() => webLookup('translate')} />
         <Btn big icon={Languages} label="Language" onClick={() => setDlg({ kind: 'language' })} />
       </Group>
       <Group label="Comments">
         <Btn big icon={MessageSquarePlus} label="New Comment" onClick={() => { commitText(); setPane('comments'); }} />
         <Drop id="delcomm" {...P} big icon={Trash2} label="Delete">
           <MenuItem label="Delete All Comments on This Slide" onClick={() => { setMenu(null); mutate((_, sl) => { sl.comments = []; }); }} />
-          <MenuItem label="Delete All Comments in This Presentation" onClick={() => { setMenu(null); if (window.confirm('Delete all comments in this presentation?')) mutate((d) => d.slides.forEach((s) => { s.comments = []; })); }} />
+          <MenuItem label="Delete All Comments in This Presentation" onClick={() => { setMenu(null); setDlg({ kind: 'confirm', title: 'Delete All Comments', message: 'Delete all comments in this presentation? You can undo this.', okLabel: 'Delete All', danger: true, onOk: () => mutate((d) => d.slides.forEach((s) => { s.comments = []; })) }); }} />
         </Drop>
         <div className="wd-col wide">
           <Btn icon={ChevronLeft} label="Previous" showLabel onClick={() => stepComment(-1)} />
@@ -2959,6 +3234,10 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       </Group>
       <Group label="Master Views">
         <Btn big icon={LayoutTemplate} label="Slide Master" onClick={openMaster} />
+        <div className="wd-col wide">
+          <Btn icon={NotebookText} label="Notes Master" showLabel onClick={() => notAvailable('notesMaster')} />
+          <Btn icon={Printer} label="Handout Master" showLabel onClick={() => notAvailable('handoutMaster')} />
+        </div>
       </Group>
       <Group label="Show">
         <div className="wd-col wd-checks">
@@ -3235,14 +3514,39 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const F = fullBox(one);
       const hs = 12 / scale;
       const pos = { nw: [0, 0], n: [0.5, 0], ne: [1, 0], e: [1, 0.5], se: [1, 1], s: [0.5, 1], sw: [0, 1], w: [0, 0.5] };
+      const cx = one.x + one.w / 2; const cy = one.y + one.h / 2;
       return (
-        <>
-          <img className="pp-crop-ghost" src={one.src} alt="" style={{ left: F.x, top: F.y, width: F.w, height: F.h }} />
+        <div style={{ position: 'absolute', left: 0, top: 0, width: 0, height: 0, transform: one.rot ? `rotate(${one.rot}deg)` : undefined, transformOrigin: `${cx}px ${cy}px` }}>
+          <img className="pp-crop-ghost" src={mediaUrl(one.src)} alt="" style={{ left: F.x, top: F.y, width: F.w, height: F.h }} />
           <div className="pp-crop-box" style={{ left: one.x, top: one.y, width: one.w, height: one.h, borderWidth: 1.5 / scale }}>
             {Object.entries(pos).map(([k, [fx, fy]]) => (
               <span key={k} data-crop={k} className={`pp-crop-h h-${k}`} style={{ left: `calc(${fx * 100}% - ${hs / 2}px)`, top: `calc(${fy * 100}% - ${hs / 2}px)`, width: hs, height: hs, borderWidth: 3 / scale }} />
             ))}
           </div>
+        </div>
+      );
+    }
+    // A whole group selected: one box with handles around it (the group resizes as one).
+    if (groupSel && !editing) {
+      const b = bounds(selShapes);
+      const hs = 9 / scale;
+      const pos = { nw: [0, 0], n: [0.5, 0], ne: [1, 0], e: [1, 0.5], se: [1, 1], s: [0.5, 1], sw: [0, 1], w: [0, 0.5] };
+      return (
+        <>
+          {selShapes.map((s) => <div key={s.id} className="pp-sel" style={{ left: s.x, top: s.y, width: Math.max(1, s.w), height: Math.max(1, s.h), transform: s.rot ? `rotate(${s.rot}deg)` : undefined, borderWidth: 1 / scale, opacity: 0.45 }} />)}
+          <div className="pp-sel pp-group-sel" style={{ left: b.x, top: b.y, width: Math.max(1, b.w), height: Math.max(1, b.h), borderWidth: 1.5 / scale }} role="group" aria-label="Group">
+            {Object.entries(pos).map(([k, [fx, fy]]) => <span key={k} data-handle={`g-${k}`} className={`pp-h h-${k}`} style={{ left: `calc(${fx * 100}% - ${hs / 2}px)`, top: `calc(${fy * 100}% - ${hs / 2}px)`, width: hs, height: hs, borderWidth: 1 / scale }} />)}
+          </div>
+        </>
+      );
+    }
+    // A line: a handle at each end.
+    if (one && one.kind === 'line' && !one.rot && !editing) {
+      const hs = 10 / scale;
+      return (
+        <>
+          <div className="pp-sel" style={{ left: one.x, top: one.y, width: Math.max(1, one.w), height: Math.max(1, one.h), borderWidth: 1 / scale, borderStyle: 'dashed', opacity: 0.5 }} />
+          {lineEnds(one).map((p, i) => <span key={i} data-handle={`end${i}`} className="pp-h pp-line-end" role="presentation" style={{ position: 'absolute', left: p.x - hs / 2, top: p.y - hs / 2, width: hs, height: hs, borderWidth: 1 / scale, borderRadius: '50%', cursor: 'crosshair' }} />)}
         </>
       );
     }
@@ -3271,6 +3575,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   ];
   const tabNow = (['shapefmt', 'picfmt', 'tbldesign', 'tbllayout', 'chartdesign', 'smartdesign'].includes(tab) && !fmtTabs.some(([k]) => k === tab)) || (tab === 'master' && !masterView) ? 'home' : tab;
   const phone = typeof window !== 'undefined' && window.innerWidth <= 760;
+  const tabListRef = useRef(null);
+  const tabHint = useScrollHints(tabListRef, `${fmtTabs.length}:${masterView}`);
   // Thumbnails fill the rail's real inner width (what's left after its scrollbar), so they never slide under it.
   const railListRef = useRef(null);
   const [railInner, setRailInner] = useState(0);
@@ -3283,10 +3589,11 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     return () => ro.disconnect();
   }, [sorter]);
   // Number column (22px + 4px gap, hidden on phones) and room for the 2.5px selection ring.
-  const thumbW = railInner ? Math.max(48, Math.floor(railInner - (phone ? 0 : 26) - 3)) : (phone ? 84 : 176);
+  const thumbW = phone ? 112 : railInner ? Math.max(48, Math.floor(railInner - 26 - 3)) : 176; // a phone shows a strip of small thumbnails
 
   return (
-    <div className={`pp-root wd-editor ${readOnly ? 'readonly' : ''}`} ref={rootRef} onPaste={onPaste} onCopy={(e) => copyShapes(e, false)} onCut={(e) => { if (!readOnly) copyShapes(e, true); }}>
+    <div className={`pp-root wd-editor ${readOnly ? 'readonly' : ''}`} ref={rootRef}
+      onKeyDown={(e) => { if (e.key === 'Escape' && e.target.closest?.('.pp-main > aside')) { e.preventDefault(); e.stopPropagation(); if (e.target.closest('.pp-anim-pane')) setAnimPane(false); else setPane(null); focusCanvas(); } }} onPaste={onPaste} onCopy={(e) => copyShapes(e, false)} onCut={(e) => { if (!readOnly) copyShapes(e, true); }}>
       {!readOnly && (
         <>
           <div className="wd-tabs">
@@ -3299,20 +3606,25 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
                   <MenuItem icon={Printer} label="Print / Save as PDF" detail="Ctrl+P" onClick={() => { setMenu(null); commitText(); printDeck(deckRef.current, name); }} />
                   <MenuItem icon={Printer} label="Print Handouts…" onClick={() => { setMenu(null); commitText(); setDlg({ kind: 'handouts', per: 3 }); }} />
                   <MenuItem icon={Film} label="Export to Video" onClick={exportVideo} />
-                  <MenuItem icon={Play} label="Slide Show" detail="F5" onClick={() => { setMenu(null); commitText(); setShow({ start: 0 }); }} />
+                  <MenuItem icon={Play} label="Slide Show" detail="F5" onClick={() => startShow({ start: 0 })} />
                   <div className="wd-sep" />
                   <MenuItem icon={BadgeCheck} label={deck.final ? 'Unmark as Final' : 'Mark as Final'} onClick={() => setFinal(!deck.final)} />
+                  <MenuItem icon={BadgeCheck} label="Encrypt with Password…" onClick={() => { setMenu(null); notAvailable('password'); }} />
                 </div>
               )}
             </div>
-            <div className="wd-tablist" role="tablist" aria-label="Ribbon">
-              {tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tabNow === k} className={`wd-tab ${tabNow === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{l}</button>)}
-              {fmtTabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tabNow === k} className={`wd-tab ctx ${tabNow === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{l}</button>)}
+            <div className="pp-tabs-wrap">
+              {tabHint.left && <button type="button" className="pp-tab-arrow left" tabIndex={-1} aria-hidden="true" onClick={() => tabListRef.current?.scrollBy({ left: -160, behavior: 'smooth' })}><ChevronLeft size={16} /></button>}
+              <div className="wd-tablist" role="tablist" aria-label="Ribbon" ref={tabListRef}>
+                {tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tabNow === k} className={`wd-tab ${tabNow === k ? 'on' : ''}`} onMouseDown={keep} onClick={(ev) => { setTab(k); ev.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); }}>{l}</button>)}
+                {fmtTabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tabNow === k} className={`wd-tab ctx ${tabNow === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{l}</button>)}
+              </div>
+              {tabHint.right && <button type="button" className="pp-tab-arrow right" tabIndex={-1} aria-hidden="true" onClick={() => tabListRef.current?.scrollBy({ left: 160, behavior: 'smooth' })}><ChevronRight size={16} /></button>}
             </div>
             <div className="wd-tabs-right">
               <Btn icon={Undo2} label="Undo" tip="Undo (Ctrl+Z)" onClick={undo} disabled={!hist.undo} />
               <Btn icon={Redo2} label="Redo" tip="Redo (Ctrl+Y)" onClick={redo} disabled={!hist.redo} />
-              <Btn icon={Play} label="Start Slide Show" tip="Slide Show (F5)" onClick={() => { commitText(); setShow({ start: cur }); }} />
+              <Btn icon={Play} label="Start Slide Show" tip="Slide Show from the current slide (Shift+F5)" onClick={() => startShow({})} />
             </div>
           </div>
           <div className="wd-ribbon pp-ribbon" ref={ribbonRef} role="toolbar" aria-label={`${tab} tools`}>
@@ -3337,7 +3649,20 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         </>
       )}
       <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) insertPicture(f); }} />
-      {deck.final && !readOnly && <div className="pp-final-bar" role="status"><BadgeCheck size={16} /> <strong>Marked as Final.</strong> An author has marked this presentation as final to discourage editing. <button type="button" className="btn btn-secondary btn-sm" onClick={() => setFinal(false)}>Edit Anyway</button></div>}
+      {deck.final && !readOnly && <div key={finalNudge} className={`pp-final-bar pp-final-strong ${finalNudge ? 'nudge' : ''}`} role="alert"><BadgeCheck size={16} /> <strong>Marked as Final.</strong> An author has marked this presentation as final to discourage editing: it is read-only until you choose Edit Anyway.{finalNudge > 0 && <em> (Your change wasn’t made.)</em>} <button type="button" className="btn btn-primary btn-sm" onClick={() => setFinal(false)}>Edit Anyway</button></div>}
+      {importNote && (
+        <div className="pp-import-bar" role="status">
+          <BadgeCheck size={16} aria-hidden="true" />
+          <div className="grow"><strong>Opened from PowerPoint.</strong> Slide masters, layouts and the theme are kept as they are in the file.<ul>{importNote.map((t) => <li key={t}>{t}</li>)}</ul></div>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setImportNote(null)}>OK</button>
+        </div>
+      )}
+      {videoJob && (
+        <div className="pp-video-bar" role="status" aria-live="polite">
+          <Film size={15} aria-hidden="true" /> Exporting video ({videoJob.ext.toUpperCase()})… <progress max={videoJob.total || 1} value={videoJob.done} aria-label="Export progress" /> {videoJob.done} of {videoJob.total || '…'}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => videoJob.abort.abort()}>Cancel</button>
+        </div>
+      )}
       <input ref={reuseInput} type="file" accept=".pptx" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; onReuseFile(f); }} />
       <input ref={compareInput} type="file" accept=".pptx" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; onCompareFile(f); }} />
       {recording && <button type="button" className="pp-rec-bar" onClick={() => recording.stop()}><Disc size={14} /> Stop Recording</button>}
@@ -3379,7 +3704,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
                 ))}
               </div>
             ) : (
-            <div className="pp-rail-list" ref={railListRef} role="listbox" aria-label="Slides" tabIndex={0} onKeyDown={onRailKey}>
+            <div className="pp-rail-list" ref={railListRef} role="listbox" aria-label="Slides (Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D copy, cut, paste and duplicate; Ctrl+Up and Ctrl+Down move)" tabIndex={0} onKeyDown={onRailKey}>
             {deck.slides.map((sl, i) => {
               const sec = sections.find((x) => x.start === i);
               const folded = sections.find((x) => i >= x.start && i <= x.end)?.collapsed;
@@ -3429,6 +3754,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
                 <div className="wd-find-opts"><label><input type="checkbox" checked={find.matchCase} onChange={(e) => setFind((f) => ({ ...f, matchCase: e.target.checked, idx: 0 }))} /> Match case</label>{!find.replace && !readOnly && <button type="button" className="link-btn" onClick={() => setFind((f) => ({ ...f, replace: true }))}>Replace…</button>}</div>
               </div>
             )}
+            {insertMode && <div className="pp-hint" role="status">{insertMode === 'textbox' ? 'Click or drag on the slide to add a text box (Esc to cancel)' : 'Drag on the slide to draw the shape, or click for the default size (Esc to cancel)'}</div>}
+            {tab === 'draw' && drawTool === 'lasso' && <div className="pp-hint" role="status">Lasso Select: draw around objects to select them. Esc or Select to stop.</div>}
             <div className="pp-stage" ref={stageRef}>
               <div className={`pp-canvas ${insertMode || drawTool != null ? 'drawing' : ''} cm-${colorMode}`} ref={canvasRef} tabIndex={0} role="group" aria-label={`Slide ${cur + 1} of ${deck.slides.length}`}
                 onKeyDown={onCanvasKey} onPointerDown={onSlideDown}
@@ -3483,13 +3810,13 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
               <div className="pp-notes-page" role="region" aria-label="Notes page">
                 <div className="pp-np-sheet">
                   <Thumb deck={deck} slide={slide} width={Math.min(560, Math.max(240, stage.w - 160))} />
-                  <textarea key={`np${slide.id}`} className="pp-np-notes" placeholder={readOnly ? '' : 'Click to add text'} aria-label="Speaker notes" readOnly={readOnly} defaultValue={slide.notes}
+                  <textarea key={`np${slide.id}`} className="pp-np-notes" placeholder={readOnly || deck.final ? '' : 'Click to add text'} aria-label="Speaker notes" readOnly={readOnly || !!deck.final} defaultValue={slide.notes}
                     onBlur={(e) => { if (e.target.value !== (slide.notes || '')) mutate((_, sl) => { sl.notes = e.target.value; }); }} />
                 </div>
               </div>
             )}
             {notesOpen && viewMode !== 'notes' && !masterView && (
-              <textarea className="pp-notes" placeholder={readOnly ? '' : 'Click to add notes'} aria-label="Speaker notes" readOnly={readOnly}
+              <textarea ref={notesRef} className="pp-notes" placeholder={readOnly || deck.final ? '' : 'Click to add notes'} aria-label="Speaker notes" readOnly={readOnly || !!deck.final}
                 key={slide.id} defaultValue={slide.notes} onFocus={commitText}
                 onBlur={(e) => { if (e.target.value !== (slide.notes || '')) mutate((_, sl) => { sl.notes = e.target.value; }); }}
                 onKeyDown={(e) => { if (e.key === 'Escape') { e.target.blur(); focusCanvas(); } }} />
@@ -3501,7 +3828,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
             onInsert={(w) => { if (editing) { restoreRange(); document.execCommand('insertText', false, w); } else toast('Click into some text to insert the word', { type: 'info' }); }} />}
           {pane === 'a11y' && <AccessibilityPane issues={a11y} running={false} onRunning={() => {}} onClose={() => setPane(null)}
             onGo={(x) => { goSlide(x.slide); if (x.shapeId) setSel([x.shapeId]); }} onFix={(x) => { goSlide(x.slide); if (x.shapeId) { setSel([x.shapeId]); setDlg({ kind: 'alt', id: x.shapeId }); } }} />}
-          {pane === 'comments' && <CommentsPane comments={comments} slideNo={cur + 1} draft={commentDraft} setDraft={setCommentDraft} onAdd={addComment} onClose={() => setPane(null)}
+          {pane === 'comments' && <CommentsPane key={`cm${cur}`} comments={comments} slideNo={cur + 1} draft={commentDraft} setDraft={setCommentDraft} onAdd={addComment} onClose={() => setPane(null)}
             onReply={(id, text) => editComment(id, (c) => ({ ...c, replies: [...c.replies, { author: myName, at: Date.now(), text }] }))}
             onResolve={(id, on) => editComment(id, (c) => { const n = { ...c }; if (on) n.resolved = true; else delete n.resolved; return n; })}
             onDelete={(id) => mutate((_, sl) => { sl.comments = (sl.comments || []).filter((c) => c.id !== id); })}
@@ -3541,7 +3868,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         <button type="button" className={`wd-status-btn ${notesOpen ? 'on' : ''}`} onClick={() => setNotesOpen(!notesOpen)} aria-pressed={notesOpen} aria-label="Notes"><StickyNote size={14} /> <span className="hide-narrow">Notes</span></button>
         <button type="button" className={`wd-status-btn ${!sorter ? 'on' : ''}`} onClick={() => setSorter(false)} aria-label="Normal view" data-tip="Normal"><Square size={14} /></button>
         <button type="button" className={`wd-status-btn ${sorter ? 'on' : ''}`} onClick={() => { commitText(); setSorter(true); }} aria-label="Slide Sorter view" data-tip="Slide Sorter"><LayoutGrid size={14} /></button>
-        <button type="button" className="wd-status-btn" onClick={() => { commitText(); setShow({ start: cur }); }} aria-label="Slide Show" data-tip="Slide Show"><Play size={14} /></button>
+        <button type="button" className="wd-status-btn" onClick={() => startShow({})} aria-label="Slide Show" data-tip="Slide Show"><Play size={14} /></button>
         <button type="button" className="wd-status-btn" onClick={() => setZoom(Math.max(0.1, Math.round(((zoom === 'fit' ? fit : zoom) - 0.1) * 10) / 10))} aria-label="Zoom out"><Minus size={14} /></button>
         <input type="range" className="wd-zoom" min="10" max="400" step="5" value={Math.round(scale * 100)} onChange={(e) => setZoom(Number(e.target.value) / 100)} aria-label="Zoom" />
         <button type="button" className="wd-status-btn" onClick={() => setZoom(Math.min(4, Math.round(((zoom === 'fit' ? fit : zoom) + 0.1) * 10) / 10))} aria-label="Zoom in"><Plus size={14} /></button>
@@ -3555,7 +3882,12 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
             {ctx.kind === 'slide' ? (
               <>
                 <MenuItem icon={Plus} label="New Slide" onClick={() => { setCtx(null); addSlide(); }} />
-                <MenuItem icon={CopyPlus} label="Duplicate Slide" onClick={() => { setCtx(null); duplicateSlide(ctx.i); }} />
+                <MenuItem icon={Copy} label="Copy Slide" detail="Ctrl+C" onClick={() => { setCtx(null); copySlides(false); }} />
+                <MenuItem icon={Scissors} label="Cut Slide" detail="Ctrl+X" onClick={() => { setCtx(null); copySlides(true); }} />
+                <MenuItem icon={ClipboardPaste} label="Paste Slide" detail="Ctrl+V" onClick={() => { setCtx(null); pasteSlides(); }} />
+                <MenuItem icon={CopyPlus} label="Duplicate Slide" detail="Ctrl+D" onClick={() => { setCtx(null); duplicateSlide(ctx.i); }} />
+                <MenuItem icon={ArrowUp} label="Move Slide Up" detail="Ctrl+Up" onClick={() => { setCtx(null); if (ctx.i > 0) moveSlide(ctx.i, ctx.i - 1); }} />
+                <MenuItem icon={ArrowDown} label="Move Slide Down" detail="Ctrl+Down" onClick={() => { setCtx(null); if (ctx.i < deck.slides.length - 1) moveSlide(ctx.i, ctx.i + 2); }} />
                 <MenuItem icon={Trash2} label="Delete Slide" onClick={() => { setCtx(null); deleteSlide(ctx.i); }} />
                 <MenuItem icon={deck.slides[ctx.i]?.hidden ? Eye : EyeOff} label={deck.slides[ctx.i]?.hidden ? 'Unhide Slide' : 'Hide Slide'} onClick={() => { setCtx(null); mutate((d) => { d.slides[ctx.i].hidden = !d.slides[ctx.i].hidden; }); }} />
               </>
@@ -3581,7 +3913,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           </div>
         </>
       )}
-      {show && <SlideShow deck={deck} start={show.start} mode={show.mode} custom={show.custom} onTimings={keepTimings} onNarration={keepNarration} onInk={keepInk}
+      {show && <SlideShow deck={deck} start={show.start} mode={show.mode} custom={show.custom} subs={!!show.subs} onTimings={keepTimings} onNarration={keepNarration} onInk={keepInk}
         onClose={() => { if (show.mode === 'export' && exportRec.current?.state === 'recording') exportRec.current.stop(); exportRec.current = null; setShow(null); focusCanvas(); }} />}
       {dlg?.kind === 'handouts' && (
         <Shell title="Print Handouts" width={380} onCancel={() => setDlg(null)} okLabel="Print" onOk={() => { const per = dlg.per; setDlg(null); printDeck(deckRef.current, name, per); }}>
@@ -3639,7 +3971,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           <label className="wd-dlg-check"><input type="checkbox" disabled={!one} checked={!!dlg.noProof} onChange={(e) => setDlg({ ...dlg, noProof: e.target.checked })} /> Do not check spelling or grammar {one ? 'in the selected text box' : '(select a text box first)'}</label>
         </Shell>
       )}
-      {dlg?.kind === 'hf' && <HeaderFooterDialog hf={deck.hf} today={today} onApply={setHf} onCancel={() => setDlg(null)} />}
+      {dlg?.kind === 'hf' && <HeaderFooterDialog hf={slide.hf || deck.hf} today={today} onApply={setHf} onCancel={() => setDlg(null)} canApplyOne={!masterView} />}
       {dlg?.kind === 'link' && <LinkDialog link={dlg.link} slides={deckToSlides(deck).map((x, i) => ({ id: deck.slides[i].id, title: x.title }))} onOk={applyLink} onCancel={() => setDlg(null)}
         onRemove={() => { setDlg(null); updShapes(sel, (x) => { const n = { ...x }; delete n.link; return n; }); }} />}
       {dlg?.kind === 'smartart' && <SmartArtDialog onCancel={() => setDlg(null)} onOk={(layout, items) => { setDlg(null); const a2 = smartArt(layout, items); const k2 = Math.min(1, (SW * 0.75) / a2.w, (SH * 0.6) / a2.h); const w2 = Math.round(a2.w * k2); const h2 = Math.round(a2.h * k2); addShapes([{ id: uid('sh'), kind: 'smartart', layout, items, x: Math.round((SW - w2) / 2), y: Math.round((SH - h2) / 2), w: w2, h: h2, rot: 0, alt: `SmartArt: ${items.join(', ')}` }]); }} />}
@@ -3656,6 +3988,15 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       {dlg?.kind === 'setup' && <SetUpShowDialog show={validShow(deck.show)} onCancel={() => setDlg(null)} onOk={(v) => { setDlg(null); mutate((d) => { d.show = validShow(v); }); }} />}
       {dlg?.kind === 'custom' && <CustomShowsDialog shows={deck.customShows || []} slides={deckToSlides(deck).map((x, i) => ({ id: deck.slides[i].id, title: x.title }))} onCancel={() => setDlg(null)}
         onSave={(list) => { setDlg(null); mutate((d) => { d.customShows = list; }); }} onShow={(id) => { setTimeout(() => startShow({ start: 0, custom: id }), 0); }} />}
+      {dlg?.kind === 'section' && <FieldsDialog title={dlg.id ? 'Rename Section' : 'Add Section'} okLabel={dlg.id ? 'Rename' : 'Add'} onCancel={() => setDlg(null)}
+        fields={[{ key: 'name', label: 'Section name', value: dlg.name }]} valid={(v) => !!v.name.trim()} onOk={(v) => saveSection(dlg, v.name)} />}
+      {dlg?.kind === 'confirm' && <ConfirmDialog title={dlg.title} message={dlg.message} okLabel={dlg.okLabel} cancelLabel={dlg.cancelLabel} danger={dlg.danger}
+        onOk={() => { const f = dlg.onOk; setDlg(null); f?.(); }} onCancel={() => setDlg(null)} onSecondary={() => { const f = dlg.onCancel; setDlg(null); f?.(); }} />}
+      {dlg?.kind === 'size' && (
+        <ConfirmDialog title="Slide Size" okLabel="Ensure Fit" cancelLabel="Maximize" onCancel={() => setDlg(null)}
+          message={`You are changing to ${SIZES[dlg.to].label}. Do you want to maximize the size of your content, or scale it down to make sure it fits on the new slides? Text is resized with it.`}
+          onOk={() => { setDlg(null); applySize(dlg.to, 'fit'); }} onSecondary={() => { setDlg(null); applySize(dlg.to, 'max'); }} />
+      )}
     </div>
   );
 }

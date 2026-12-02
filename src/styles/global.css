@@ -646,6 +646,8 @@ a.crumb:hover { background: var(--bg-hover); color: var(--text); }
   height: var(--row-h); padding: 0 16px 0 12px; border-bottom: 1px solid var(--border); cursor: default; user-select: none; position: relative;
   transition: background 0.08s;
 }
+/* On laptop widths the other columns share the space with the name instead of taking their full width first (M35). */
+@media (max-width: 1400px) { .file-row { grid-template-columns: 44px minmax(200px, 5fr) var(--cols-fr, var(--cols)) 96px; } }
 .file-row:not(.file-head):hover { background: var(--bg-sub); }
 .file-row.selected { background: var(--primary-soft) !important; }
 .file-row.selected::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--primary); }
@@ -661,6 +663,10 @@ a.crumb:hover { background: var(--bg-hover); color: var(--text); }
 .name-wrap { display: flex; flex-direction: column; min-width: 0; }
 .name-text { font-size: 13px; font-weight: 500; color: var(--text); text-align: left; max-width: 100%; display: block; cursor: pointer; }
 .name-text:hover { color: var(--primary); text-decoration: underline; }
+/* Long names keep their extension: the base is an inline-block that ellipsizes, the extension follows inline
+   (inline, not flex, so the name stays one line of text for copy, screen readers and innerText). */
+.name-text { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.name-text > .name-base { display: inline-block; max-width: calc(100% - 5.5ch); overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 .name-sub { display: none; font-size: 12px; color: var(--text-2); }
 .fav-star { color: #f59e0b; flex: none; }
 .cell-actions { justify-content: flex-end; gap: 2px; padding-right: 0; }
@@ -2004,3 +2010,20 @@ main .tabs, main .settings-nav {
 
 /* Folder tile: star + menu button grouped in one grid cell, laid out as before. */
 .folder-tile .tile-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+
+/* Touch screens have no keyboard: hide shortcut hints in menus (L42). */
+@media (hover: none) and (pointer: coarse) { .menu-shortcut { display: none; } }
+
+/* Contrast fixes (WCAG AA 4.5:1) — L50–L53. */
+:root:not([data-theme='dark']) .avatar-more { color: #4b5563 !important; }
+:root:not([data-theme='dark']) .prio-red { color: #b91c1c; }
+:root:not([data-theme='dark']) .feed-item.new .muted { color: #4b5563; }
+/* Signer dots use each signer's colour: darken it behind the white number so any colour stays readable. */
+.sg-dot { text-shadow: 0 0 2px rgba(0, 0, 0, 0.55); background-image: linear-gradient(rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.28)); }
+.item-total { white-space: nowrap; } /* L40: "7 items" never wraps */
+/* L41: longer (Spanish/Filipino) labels in the selection bar don't wrap: the count and links stay on one line. */
+.file-toolbar.selection-mode { flex-wrap: nowrap; }
+.file-toolbar.selection-mode .sel-count, .file-toolbar.selection-mode .link-btn { white-space: nowrap; }
+/* Labels drop to icon-only (with tooltips) when a translated bar would otherwise wrap. */
+.file-toolbar.selection-mode .sel-actions { min-width: 0; overflow: hidden; }
+@media (max-width: 1366px) { :root[lang='es'] .file-toolbar.selection-mode .tool-label, :root[lang='tl'] .file-toolbar.selection-mode .tool-label, :root[lang='fil'] .file-toolbar.selection-mode .tool-label { display: none; } }

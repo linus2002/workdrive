@@ -4,6 +4,7 @@ import { TEMPLATES } from '../data/mockData';
 import { useUI } from '../store/UIContext';
 import PageHeader from '../components/layout/PageHeader';
 import { FileGlyph } from '../components/common';
+import { useT } from '../i18n';
 
 const CATS = ['All', 'Documents', 'Spreadsheets', 'Presentations'];
 
@@ -26,28 +27,29 @@ export function TemplatePreview({ t }) {
 }
 
 export default function TemplatesView() {
+  const t = useT();
   const { openDialog } = useUI();
   const [cat, setCat] = useState('All');
-  const list = TEMPLATES.filter((t) => cat === 'All' || t.category === cat);
+  const list = TEMPLATES.filter((tpl) => cat === 'All' || tpl.category === cat);
   return (
     <div className="page">
-      <PageHeader title="Templates" subtitle="Start new documents, spreadsheets and presentations from a ready-made layout.">
+      <PageHeader title={t('Templates')} subtitle={t('Start new documents, spreadsheets and presentations from a ready-made layout.')}>
         <div className="tabs" role="tablist">
-          {CATS.map((c) => <button key={c} role="tab" aria-selected={cat === c} className={cat === c ? 'active' : ''} onClick={() => setCat(c)}>{c}</button>)}
+          {CATS.map((c) => <button key={c} role="tab" aria-selected={cat === c} className={cat === c ? 'active' : ''} onClick={() => setCat(c)}>{t(c)}</button>)}
         </div>
       </PageHeader>
       <div className="page-scroll">
         <div className="tpl-grid">
           <button className="tpl-card blank" onClick={() => openDialog('createDoc', { kind: 'docx' })}>
             <div className="tpl-preview blank"><LayoutTemplate size={32} strokeWidth={1.4} /></div>
-            <div className="tpl-info"><div className="tpl-name">Blank document</div><div className="tpl-desc">Start from scratch</div></div>
+            <div className="tpl-info"><div className="tpl-name">{t('Blank document')}</div><div className="tpl-desc">{t('Start from scratch')}</div></div>
           </button>
-          {list.map((t) => (
-            <button key={t.id} className="tpl-card" onClick={() => openDialog('createDoc', { kind: t.ext, template: t })}>
-              <TemplatePreview t={t} />
+          {list.map((tpl) => (
+            <button key={tpl.id} className="tpl-card" onClick={() => openDialog('createDoc', { kind: tpl.ext, template: tpl })}>
+              <TemplatePreview t={tpl} />
               <div className="tpl-info">
-                <FileGlyph ext={t.ext} size={22} />
-                <div className="min0"><div className="tpl-name">{t.name}</div><div className="tpl-desc">{t.description}</div></div>
+                <FileGlyph ext={tpl.ext} size={22} />
+                <div className="min0"><div className="tpl-name">{t(tpl.name)}</div><div className="tpl-desc">{t(tpl.description)}</div></div>
               </div>
             </button>
           ))}

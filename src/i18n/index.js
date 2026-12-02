@@ -12,6 +12,7 @@
 // translates with whatever language is active right now (fine for event handlers / toasts).
 import { useEffect, useSyncExternalStore } from 'react';
 import { useDrive } from '../store/DriveStore';
+import { setDateLocale } from '../utils/format';
 
 export const LANGUAGES = [
   { code: 'en', label: 'English', locale: 'en-US' },
@@ -55,8 +56,9 @@ const subscribe = (l) => { listeners.add(l); return () => listeners.delete(l); }
 const getActive = () => active;
 
 function applyDocument(code) {
-  if (typeof document === 'undefined') return;
   const meta = LANGUAGES.find((l) => l.code === code);
+  setDateLocale(meta?.locale);
+  if (typeof document === 'undefined') return;
   document.documentElement.lang = meta ? meta.locale.split('-')[0] : 'en';
   document.documentElement.dir = 'ltr'; // all supported languages are left-to-right
 }

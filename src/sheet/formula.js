@@ -11,6 +11,7 @@ export class FErr {
 export const ERR = {
   div0: new FErr('#DIV/0!'), name: new FErr('#NAME?'), ref: new FErr('#REF!'), value: new FErr('#VALUE!'),
   na: new FErr('#N/A'), num: new FErr('#NUM!'), circ: new FErr('#CIRC!'), null: new FErr('#NULL!'),
+  spill: new FErr('#SPILL!'), calc: new FErr('#CALC!'),
 };
 const ERR_BY_CODE = Object.fromEntries(Object.values(ERR).map((e) => [e.code, e]));
 export const isErr = (v) => v instanceof FErr;
@@ -57,7 +58,7 @@ const CELL_RE = String.raw`\$?[A-Za-z]{1,3}\$?\d{1,7}`;
 const TOKEN_RE = new RegExp([
   String.raw`(?<ws>\s+)`,
   String.raw`(?<str>"(?:[^"]|"")*")`,
-  String.raw`(?<err>#(?:DIV\/0!|NAME\?|REF!|VALUE!|N\/A|NUM!|NULL!|CIRC!))`,
+  String.raw`(?<err>#(?:DIV\/0!|NAME\?|REF!|VALUE!|N\/A|NUM!|NULL!|CIRC!|SPILL!|CALC!))`,
   String.raw`(?<fn>[A-Za-z_][\w.]*)(?=\s*\()`,
   `(?<range>(?:${SHEET_RE})?${CELL_RE}(?::${CELL_RE})?(?![\\w(]))`,
   `(?<colrange>(?:${SHEET_RE})?\\$?[A-Za-z]{1,3}:\\$?[A-Za-z]{1,3}(?![\\w(]))`,
@@ -201,7 +202,8 @@ export function literal(raw) {
   return s;
 }
 
-function toNum(v) {
+function toNum(v0) {
+  const v = v0 && typeof v0 === 'object' && v0.rows ? v0.rows[0]?.[0] ?? null : v0; // an array used as a single value: its first item
   if (isErr(v)) throw v;
   if (v == null || v === '') return 0;
   if (typeof v === 'number') return v;
@@ -212,14 +214,16 @@ function toNum(v) {
   if (d != null) return d;
   throw ERR.value;
 }
-function toStr(v) {
+function toStr(v0) {
+  const v = v0 && typeof v0 === 'object' && v0.rows ? v0.rows[0]?.[0] ?? null : v0; // an array used as a single value: its first item
   if (isErr(v)) throw v;
   if (v == null) return '';
   if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
   if (typeof v === 'number') return formatGeneral(v);
   return String(v);
 }
-function toBool(v) {
+function toBool(v0) {
+  const v = v0 && typeof v0 === 'object' && v0.rows ? v0.rows[0]?.[0] ?? null : v0; // an array used as a single value: its first item
   if (isErr(v)) throw v;
   if (typeof v === 'boolean') return v;
   if (v == null || v === '') return false;
@@ -291,16 +295,56 @@ export class Engine {
     this.sheetIdx = new Map(book.sheets.map((s, i) => [s.name.toUpperCase(), i]));
   }
   raw(si, r, c) { return this.book.sheets[si]?.data[r]?.[c] ?? ''; }
+  /** Cells whose formula can spill (UNIQUE, FILTER, SEQUENCE) on sheet si: [{ r, c }]. */
+  anchors(si) {
+    this.anchorCache ||= new Map();
+    let list = this.anchorCache.get(si);
+    if (!list) {
+      list = [];
+      (this.book.sheets[si]?.data || []).forEach((row, r) => (row || []).forEach((raw, c) => {
+        if (typeof raw === 'string' && raw[0] === '=' && SPILL_FN_RE.test(raw)) list.push({ r, c });
+      }));
+      this.anchorCache.set(si, list);
+    }
+    return list;
+  }
+  hasSpills(si) { return this.anchors(si).length > 0; }
+  /** The array a spilling formula at (r, c) returned ({ rows }) — null if it doesn't spill (or is blocked). */
+  spillOf(si, r, c) {
+    this.value(si, r, c);
+    return this.spills?.get(`${si}:${r}:${c}`) || null;
+  }
+  /** The spilled value shown in empty cell (r, c), or undefined if no spill covers it. */
+  spillAt(si, r, c) {
+    for (const a of this.anchors(si)) {
+      if (a.r > r || a.c > c || (a.r === r && a.c === c)) continue;
+      const sp = this.spillOf(si, a.r, a.c);
+      const v = sp?.rows[r - a.r]?.[c - a.c];
+      if (v !== undefined) return v;
+    }
+    return undefined;
+  }
   used(si) {
     this.usedCache ||= new Map();
     let u = this.usedCache.get(si);
-    if (!u) {
-      const d = this.book.sheets[si]?.data || [];
-      let cols = 0;
-      for (const row of d) if (row && row.length > cols) cols = row.length;
-      u = { rows: d.length, cols };
-      this.usedCache.set(si, u);
+    if (u) return u;
+    const d = this.book.sheets[si]?.data || [];
+    let cols = 0;
+    for (const row of d) if (row && row.length > cols) cols = row.length;
+    u = { rows: d.length, cols };
+    const anchors = this.anchors(si);
+    if (anchors.length) {
+      if (this.sizing) return u; // asked while sizing spills: the data's own extent, not cached
+      // Spilled results count as used cells, so ranges that cover them see their values.
+      this.sizing = true;
+      try {
+        for (const a of anchors) {
+          const sp = this.spillOf(si, a.r, a.c);
+          if (sp) { u.rows = Math.max(u.rows, a.r + sp.rows.length); u.cols = Math.max(u.cols, a.c + (sp.rows[0]?.length || 0)); }
+        }
+      } finally { this.sizing = false; }
     }
+    this.usedCache.set(si, u);
     return u;
   }
   /** The value of a cell (number, string, boolean, null or FErr). */
@@ -317,7 +361,22 @@ export class Engine {
       const ast = parsed(raw.slice(1));
       try {
         v = ast ? this.eval(ast, si) : ERR.name;
-        if (v && typeof v === 'object' && v.rows) v = v.rows[0]?.[0] ?? null; // a range used as a value: its first cell
+        if (v && typeof v === 'object' && v.rows) {
+          // Dynamic-array functions spill their result into the empty cells below / right (#SPILL! if any is filled);
+          // other formulas that produce an array show its first value.
+          if (SPILL_FN_RE.test(raw) && (v.rows.length > 1 || (v.rows[0]?.length || 0) > 1)) {
+            let blocked = false;
+            for (let i = 0; i < v.rows.length && !blocked; i++) {
+              for (let j = 0; j < v.rows[i].length; j++) if ((i || j) && this.raw(si, r + i, c + j) !== '') { blocked = true; break; }
+            }
+            if (blocked) v = ERR.spill;
+            else {
+              const rows = v.rows.map((row) => row.map((x) => (x == null ? 0 : x)));
+              (this.spills ||= new Map()).set(key, { rows });
+              v = rows[0][0];
+            }
+          } else v = v.rows[0]?.[0] ?? null; // a range used as a value: its first cell
+        }
         if (typeof v === 'number' && !Number.isFinite(v)) v = ERR.num;
         if (v == null) v = 0; // =A1 where A1 is empty shows 0, like Excel
       } catch (e) { v = isErr(e) ? e : ERR.value; }
@@ -326,6 +385,7 @@ export class Engine {
     } else {
       const f = this.book.sheets[si]?.fmt?.[`${r},${c}`];
       v = f?.nf === 'text' ? (raw === '' ? null : raw) : literal(raw);
+      if (raw === '' && this.anchors(si).length) { const sv = this.spillAt(si, r, c); if (sv !== undefined) v = sv; }
     }
     this.cache.set(key, v);
     return v;
@@ -369,23 +429,10 @@ export class Engine {
         this.busy.add(k);
         try { return this.eval(ast, si); } finally { this.busy.delete(k); }
       }
-      case 'un': { const v = toNum(scalar(this.eval(n.a, si))); return n.op === '-' ? -v : v; }
-      case 'pct': return toNum(scalar(this.eval(n.a, si))) / 100;
-      case 'bin': {
-        const a = scalar(this.eval(n.a, si));
-        const b = scalar(this.eval(n.b, si));
-        if (isErr(a)) return a;
-        if (isErr(b)) return b;
-        switch (n.op) {
-          case '+': return toNum(a) + toNum(b);
-          case '-': return toNum(a) - toNum(b);
-          case '*': return toNum(a) * toNum(b);
-          case '/': { const d = toNum(b); if (d === 0) return ERR.div0; return toNum(a) / d; }
-          case '^': return toNum(a) ** toNum(b);
-          case '&': return toStr(a) + toStr(b);
-          default: return compare(a, b, n.op);
-        }
-      }
+      // Operators work element by element on ranges and arrays (=SUM(A1:A3*2), =SUMPRODUCT((A1:A3>1)*B1:B3)).
+      case 'un': return lift1(this.eval(n.a, si), (v) => { const x = toNum(v); return n.op === '-' ? -x : x; });
+      case 'pct': return lift1(this.eval(n.a, si), (v) => toNum(v) / 100);
+      case 'bin': return lift2(this.eval(n.a, si), this.eval(n.b, si), (a, b) => binop(n.op, a, b));
       case 'fn': {
         const f = FUNCS[n.name];
         if (!f) return ERR.name;
@@ -399,6 +446,47 @@ export class Engine {
 }
 
 const scalar = (v) => (v && typeof v === 'object' && v.rows ? v.rows[0]?.[0] ?? null : v);
+const isArr = (v) => !!(v && typeof v === 'object' && v.rows);
+/** Formulas using these functions spill their array result over the cells below / right. */
+const SPILL_FN_RE = /\b(UNIQUE|FILTER|SEQUENCE)\s*\(/i;
+
+function binop(op, a, b) {
+  if (isErr(a)) return a;
+  if (isErr(b)) return b;
+  switch (op) {
+    case '+': return toNum(a) + toNum(b);
+    case '-': return toNum(a) - toNum(b);
+    case '*': return toNum(a) * toNum(b);
+    case '/': { const d = toNum(b); if (d === 0) return ERR.div0; return toNum(a) / d; }
+    case '^': return toNum(a) ** toNum(b);
+    case '&': return toStr(a) + toStr(b);
+    default: return compare(a, b, op);
+  }
+}
+const safe = (f) => { try { return f(); } catch (e) { if (isErr(e)) return e; return ERR.value; } };
+function lift1(a, f) {
+  if (!isArr(a)) return f(a);
+  return { rows: a.rows.map((row) => row.map((x) => safe(() => (isErr(x) ? x : f(x))))) };
+}
+/** Element-wise a op b; a single row / column (or value) is repeated to match the other, as Excel broadcasts. */
+function lift2(a, b, f) {
+  if (!isArr(a) && !isArr(b)) return f(a, b);
+  const ga = isArr(a) ? a.rows : [[a]];
+  const gb = isArr(b) ? b.rows : [[b]];
+  const R = Math.max(ga.length, gb.length);
+  const C = Math.max(ga[0]?.length || 0, gb[0]?.length || 0);
+  const pick = (g, i, j) => g[g.length === 1 ? 0 : i]?.[g[0].length === 1 ? 0 : j];
+  const rows = [];
+  for (let i = 0; i < R; i++) {
+    const row = [];
+    for (let j = 0; j < C; j++) {
+      const x = pick(ga, i, j); const y = pick(gb, i, j);
+      row.push(x === undefined || y === undefined ? ERR.na : safe(() => f(x, y)));
+    }
+    rows.push(row);
+  }
+  return { rows };
+}
 
 function compare(a, b, op) {
   const norm = (v) => (v == null ? '' : v);
@@ -506,6 +594,20 @@ function newton(g, x) {
   return Math.abs(g(r)) < 1e-6 ? r : ERR.num;
 }
 
+const daysIn = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate(); // m may run past 12 / below 1
+const transpose = (g) => (g[0] || []).map((_, j) => g.map((row) => row[j]));
+/** Holiday serials from a range / list argument (WORKDAY, NETWORKDAYS). */
+const holidays = (h) => new Set(h == null ? [] : flat([h]).map(({ v }) => v).filter((v) => v !== null && v !== '').map((v) => Math.floor(toNum(v))));
+const isWorkday = (d, off) => { const w = serialToDate(d).dow; return w !== 0 && w !== 6 && !off.has(d); };
+/** Numbers of `target` whose criteria ranges all match (AVERAGEIFS / MAXIFS / MINIFS). */
+function ifsNums(target, a) {
+  const s = grid(target);
+  const pairs = []; for (let i = 0; i < a.length; i += 2) pairs.push([grid(a[i]), matcher(a[i + 1])]);
+  const out = [];
+  s.forEach((row, i) => row.forEach((x, j) => { if (typeof x === 'number' && pairs.every(([g, t]) => t(g[i]?.[j] ?? null))) out.push(x); }));
+  return out;
+}
+
 const fns = {
   SUM: (...a) => nums(a).reduce((s, x) => s + x, 0),
   PRODUCT: (...a) => nums(a).reduce((s, x) => s * x, 1),
@@ -609,10 +711,34 @@ const fns = {
   HOUR: (v) => serialToDate(toNum(scalar(v))).hh,
   MINUTE: (v) => serialToDate(toNum(scalar(v))).mm,
   WEEKDAY: (v) => serialToDate(toNum(scalar(v))).dow + 1,
-  EDATE: (v, k) => { const d = serialToDate(toNum(v)); return dateToSerial(d.y, d.m + toNum(k), d.d); },
-  EOMONTH: (v, k) => { const d = serialToDate(toNum(v)); return dateToSerial(d.y, d.m + toNum(k) + 1, 0); },
+  // Months are added without running past month end: EDATE(Jan 31, 1) is Feb 28 (or 29), as in Excel.
+  EDATE: (v, k) => { const d = serialToDate(Math.floor(toNum(v))); const m = d.m + Math.trunc(toNum(k)); return dateToSerial(d.y, m, Math.min(d.d, daysIn(d.y, m))); },
+  EOMONTH: (v, k) => { const d = serialToDate(Math.floor(toNum(v))); return dateToSerial(d.y, d.m + Math.trunc(toNum(k)) + 1, 0); },
   DAYS: (a, b) => Math.floor(toNum(a)) - Math.floor(toNum(b)),
-  NETWORKDAYS: (a, b) => { let s = Math.floor(toNum(a)); const e = Math.floor(toNum(b)); let n = 0; const step = s <= e ? 1 : -1; for (; step > 0 ? s <= e : s >= e; s += step) { const w = serialToDate(s).dow; if (w !== 0 && w !== 6) n += step; } return n; },
+  NETWORKDAYS: (a, b, hol) => { const off = holidays(hol); let s = Math.floor(toNum(a)); const e = Math.floor(toNum(b)); let n = 0; const step = s <= e ? 1 : -1; for (; step > 0 ? s <= e : s >= e; s += step) { if (isWorkday(s, off)) n += step; } return n; },
+  WORKDAY: (start, days, hol) => {
+    const off = holidays(hol);
+    let d = Math.floor(toNum(start)); let k = Math.trunc(toNum(days));
+    const step = k < 0 ? -1 : 1;
+    for (let guard = 0; k !== 0 && guard < 1e6; guard++) { d += step; if (isWorkday(d, off)) k -= step; }
+    return d;
+  },
+  DATEDIF: (a, b, unit) => {
+    const s0 = Math.floor(toNum(a)); const e0 = Math.floor(toNum(b));
+    if (s0 > e0) return ERR.num;
+    const s = serialToDate(s0); const e = serialToDate(e0);
+    let months = (e.y - s.y) * 12 + (e.m - s.m);
+    if (e.d < s.d) months -= 1;
+    switch (toStr(unit).toUpperCase()) {
+      case 'Y': return Math.floor(months / 12);
+      case 'M': return months;
+      case 'D': return e0 - s0;
+      case 'YM': return months % 12;
+      case 'MD': return e.d >= s.d ? e.d - s.d : e0 - dateToSerial(e.y, e.m - 1, s.d);
+      case 'YD': { let st = dateToSerial(e.y, s.m, Math.min(s.d, daysIn(e.y, s.m))); if (st > e0) st = dateToSerial(e.y - 1, s.m, Math.min(s.d, daysIn(e.y - 1, s.m))); return e0 - st; }
+      default: return ERR.num;
+    }
+  },
   VLOOKUP: (needle, table, col, approx) => {
     const g = grid(table); const k = toNum(col) - 1;
     if (k < 0 || k >= (g[0]?.length || 0)) return ERR.ref;
@@ -646,6 +772,54 @@ const fns = {
     return vertical ? rg[i]?.[0] ?? ERR.ref : rg[0]?.[i] ?? ERR.ref;
   },
   CHOOSE: (k, ...a) => a[toNum(k) - 1] ?? ERR.value,
+  // LOOKUP(value, lookup_vector, [result_vector]): approximate match in sorted data (array form without result_vector).
+  LOOKUP: (needle, look, ret) => {
+    const g = grid(look);
+    let list; let out;
+    if (ret === undefined) {
+      const wide = (g[0]?.length || 0) > g.length;
+      list = wide ? g[0] : g.map((r) => r[0]);
+      out = wide ? g[g.length - 1] : g.map((r) => r[r.length - 1]);
+    } else {
+      list = g.length === 1 ? g[0] : g.map((r) => r[0]);
+      const rg = grid(ret);
+      out = rg.length === 1 ? rg[0] : rg.map((r) => r[0]);
+    }
+    const i = lookupIndex(scalar(needle), list, 1);
+    return i < 0 ? ERR.na : out[i] ?? ERR.na;
+  },
+  AVERAGEIFS: (target, ...a) => { const v = ifsNums(target, a); return v.length ? v.reduce((p, x) => p + x, 0) / v.length : ERR.div0; },
+  MAXIFS: (target, ...a) => { const v = ifsNums(target, a); return v.length ? Math.max(...v) : 0; },
+  MINIFS: (target, ...a) => { const v = ifsNums(target, a); return v.length ? Math.min(...v) : 0; },
+  // Dynamic arrays: these return { rows } and spill into the cells below / right of the formula.
+  UNIQUE: (arr, byCol, once) => {
+    const cols = byCol != null && toBool(byCol);
+    const g = cols ? transpose(grid(arr)) : grid(arr);
+    const keyOf = (row) => row.map((v) => (typeof v === 'string' ? `s${v.toLowerCase()}` : `${typeof v}${v}`)).join('|');
+    const counts = new Map();
+    for (const row of g) { const k = keyOf(row); counts.set(k, (counts.get(k) || 0) + 1); }
+    const seen = new Set();
+    const only = once != null && toBool(once);
+    const out = g.filter((row) => { const k = keyOf(row); if (seen.has(k)) return false; seen.add(k); return !only || counts.get(k) === 1; });
+    if (!out.length) return ERR.calc;
+    return { rows: cols ? transpose(out) : out };
+  },
+  FILTER: (arr, include, ifEmpty) => {
+    const g = grid(arr); const inc = grid(include);
+    const keep = (v) => { if (isErr(v)) throw v; return typeof v === 'number' ? v !== 0 : toBool(v); };
+    let out;
+    if (inc.length === g.length && inc[0]?.length === 1) out = g.filter((_, i) => keep(inc[i][0]));
+    else if (inc.length === 1 && inc[0].length === (g[0]?.length || 0)) { const on = inc[0].map(keep); out = g.map((row) => row.filter((_, j) => on[j])); if (!out[0]?.length) out = []; } else return ERR.value;
+    if (!out.length) return ifEmpty === undefined ? ERR.calc : ifEmpty;
+    return { rows: out };
+  },
+  SEQUENCE: (rows, cols, start, stepBy) => {
+    const R = Math.trunc(toNum(rows)); const C = cols == null ? 1 : Math.trunc(toNum(cols));
+    const st = start == null ? 1 : toNum(start); const sp = stepBy == null ? 1 : toNum(stepBy);
+    if (R < 1 || C < 1) return ERR.calc;
+    if (R * C > 1_000_000) return ERR.num;
+    return { rows: Array.from({ length: R }, (_, i) => Array.from({ length: C }, (__, j) => st + (i * C + j) * sp)) };
+  },
   ROWS: (r) => grid(r).length,
   COLUMNS: (r) => grid(r)[0]?.length || 0,
   PMT: (rate, n, pv, fv, type) => pmt(toNum(rate), toNum(n), toNum(pv), toNum(fv ?? 0), toNum(type ?? 0)),
@@ -682,10 +856,38 @@ const fns = {
   SLN: (cost, salvage, life) => { const l = toNum(life); if (l === 0) return ERR.div0; return (toNum(cost) - toNum(salvage)) / l; },
 };
 
+/** The reference a text names ("B3", "Sheet2!A1:B4", a defined name) as a parse node, or null. */
+function refFromText(t) {
+  const ast = String(t).trim() ? parsed(String(t).trim()) : null;
+  return ast && ['ref', 'range', 'name'].includes(ast.t) ? ast : null;
+}
+/** OFFSET's arguments → the reference node it points to (or an error). */
+function offsetRef(args, ev, eng, si) {
+  let base = args[0];
+  if (base?.t === 'fn' && base.name === 'INDIRECT') base = refFromText(toStr(scalar(ev(base.args[0]))));
+  else if (base?.t === 'fn' && base.name === 'OFFSET') base = offsetRef(base.args, ev, eng, si);
+  if (isErr(base)) return base;
+  if (!base || (base.t !== 'ref' && base.t !== 'range')) return ERR.value;
+  const g = base.t === 'ref' ? { r1: base.r, c1: base.c, r2: base.r, c2: base.c } : base;
+  const num = (a, d) => (a == null || a.t === 'missing' ? d : Math.trunc(toNum(scalar(ev(a)))));
+  const dr = num(args[1], 0); const dc = num(args[2], 0);
+  const h = num(args[3], g.r2 - g.r1 + 1); const w = num(args[4], g.c2 - g.c1 + 1);
+  const r1 = g.r1 + dr; const c1 = g.c1 + dc;
+  if (h < 1 || w < 1 || r1 < 0 || c1 < 0 || r1 + h > MAX_ROWS || c1 + w > MAX_COLS) return ERR.ref;
+  if (h === 1 && w === 1) return { t: 'ref', sheet: base.sheet, r: r1, c: c1 };
+  return { t: 'range', sheet: base.sheet, r1, c1, r2: r1 + h - 1, c2: c1 + w - 1 };
+}
+
 // Functions that need unevaluated arguments (short-circuit / error trapping / references).
 const lazy = {
   IF: (args, ev) => {
-    const c = scalar(ev(args[0]));
+    const c0 = ev(args[0]);
+    if (isArr(c0)) { // IF over an array works item by item (=SUM(IF(A1:A5>2, B1:B5)))
+      const yes = args[1] ? ev(args[1]) : true; const no = args[2] ? ev(args[2]) : false;
+      const pick = (v, i, j) => (isArr(v) ? v.rows[v.rows.length === 1 ? 0 : i]?.[v.rows[0].length === 1 ? 0 : j] ?? ERR.na : v);
+      return { rows: c0.rows.map((row, i) => row.map((x, j) => safe(() => (isErr(x) ? x : toBool(x) ? pick(yes, i, j) : pick(no, i, j))))) };
+    }
+    const c = c0;
     if (isErr(c)) return c;
     return toBool(c) ? (args[1] ? ev(args[1]) : true) : (args[2] ? ev(args[2]) : false);
   },
@@ -718,6 +920,23 @@ const lazy = {
     }
     return fns[name]({ rows: [vals] });
   },
+  SWITCH: (args, ev) => {
+    const v = scalar(ev(args[0]));
+    if (isErr(v)) return v;
+    let i = 1;
+    for (; i + 1 < args.length; i += 2) { const w = scalar(ev(args[i])); if (isErr(w)) return w; if (compare(v, w, '=')) return ev(args[i + 1]); }
+    return i < args.length ? ev(args[i]) : ERR.na;
+  },
+  // INDIRECT("B3"), INDIRECT("Sheet2!A1:B4"), INDIRECT(name): the reference a text names (A1 style).
+  INDIRECT: (args, ev, eng, si) => {
+    const ast = refFromText(toStr(scalar(ev(args[0]))));
+    return ast ? eng.eval(ast, si) : ERR.ref;
+  },
+  // OFFSET(reference, rows, cols, [height], [width]): a reference moved from a starting cell / range.
+  OFFSET: (args, ev, eng, si) => {
+    const g = offsetRef(args, ev, eng, si);
+    return isErr(g) ? g : eng.eval(g, si);
+  },
   ROW: (args, ev, eng) => (args[0] ? args[0].r ?? args[0].r1 : eng.cur?.r ?? 0) + 1,
   COLUMN: (args, ev, eng) => (args[0] ? args[0].c ?? args[0].c1 : eng.cur?.c ?? 0) + 1,
 };
@@ -730,11 +949,11 @@ export const FUNCS = {
 /** Function names grouped like Excel's Formulas tab (also used for autocomplete hints). */
 export const FUNCTION_GROUPS = {
   'Math & Trig': ['SUBTOTAL', 'SUM', 'SUMIF', 'SUMIFS', 'SUMPRODUCT', 'PRODUCT', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'INT', 'TRUNC', 'ABS', 'SQRT', 'POWER', 'MOD', 'CEILING', 'FLOOR', 'EXP', 'LN', 'LOG', 'LOG10', 'PI', 'RAND', 'RANDBETWEEN', 'SIGN'],
-  Statistical: ['AVERAGE', 'AVERAGEIF', 'COUNT', 'COUNTA', 'COUNTBLANK', 'COUNTIF', 'COUNTIFS', 'MAX', 'MIN', 'MEDIAN', 'STDEV', 'LARGE', 'SMALL', 'RANK'],
-  Logical: ['IF', 'IFS', 'IFERROR', 'IFNA', 'AND', 'OR', 'NOT'],
+  Statistical: ['AVERAGE', 'AVERAGEIF', 'AVERAGEIFS', 'MAXIFS', 'MINIFS', 'COUNT', 'COUNTA', 'COUNTBLANK', 'COUNTIF', 'COUNTIFS', 'MAX', 'MIN', 'MEDIAN', 'STDEV', 'LARGE', 'SMALL', 'RANK'],
+  Logical: ['IF', 'IFS', 'IFERROR', 'IFNA', 'SWITCH', 'AND', 'OR', 'NOT'],
   Text: ['CONCAT', 'CONCATENATE', 'TEXTJOIN', 'LEFT', 'RIGHT', 'MID', 'LEN', 'UPPER', 'LOWER', 'PROPER', 'TRIM', 'SUBSTITUTE', 'FIND', 'SEARCH', 'REPT', 'TEXT', 'VALUE', 'EXACT'],
-  'Date & Time': ['TODAY', 'NOW', 'DATE', 'TIME', 'YEAR', 'MONTH', 'DAY', 'HOUR', 'MINUTE', 'WEEKDAY', 'EDATE', 'EOMONTH', 'DAYS', 'NETWORKDAYS'],
-  'Lookup & Reference': ['VLOOKUP', 'HLOOKUP', 'XLOOKUP', 'INDEX', 'MATCH', 'CHOOSE', 'ROWS', 'COLUMNS'],
+  'Date & Time': ['TODAY', 'NOW', 'DATE', 'TIME', 'YEAR', 'MONTH', 'DAY', 'HOUR', 'MINUTE', 'WEEKDAY', 'EDATE', 'EOMONTH', 'DAYS', 'DATEDIF', 'NETWORKDAYS', 'WORKDAY'],
+  'Lookup & Reference': ['VLOOKUP', 'HLOOKUP', 'XLOOKUP', 'LOOKUP', 'INDEX', 'MATCH', 'CHOOSE', 'INDIRECT', 'OFFSET', 'ROWS', 'COLUMNS', 'UNIQUE', 'FILTER', 'SEQUENCE'],
   Information: ['ISBLANK', 'ISNUMBER', 'ISTEXT', 'ISERROR', 'ISNA', 'NA'],
   Financial: ['FV', 'IPMT', 'IRR', 'NPER', 'NPV', 'PMT', 'PPMT', 'PV', 'RATE', 'SLN'],
 };
@@ -854,4 +1073,10 @@ export function adjustFormula(raw, { formulaSheet, sheetName, axis, at, count })
 export function renameSheetInFormula(raw, oldName, newName) {
   if (typeof raw !== 'string' || raw[0] !== '=') return raw;
   return `=${rewrite(raw.slice(1), ({ sheet, a, b }) => (sheet && sheet.toUpperCase() === oldName.toUpperCase() ? { sheet: newName, a, b } : { a, b }))}`;
+}
+
+/** References to a deleted sheet become #REF!, as in Excel. */
+export function deleteSheetInFormula(raw, name) {
+  if (typeof raw !== 'string' || raw[0] !== '=') return raw;
+  return `=${rewrite(raw.slice(1), ({ sheet, a, b }) => (sheet && sheet.toUpperCase() === name.toUpperCase() ? null : { a, b }))}`;
 }

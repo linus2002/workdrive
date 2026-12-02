@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Play, Pause, RotateCcw, RotateCw, Volume2, VolumeX, Repeat, Music } from 'lucide-react';
 import { realUrl } from '../components/preview/Viewers';
+import { useActiveT as useT } from '../i18n';
 
 const fmt = (t) => {
   if (!Number.isFinite(t)) return '0:00';
@@ -66,6 +67,7 @@ const BARS = 120;
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
 
 export default function AudioPlayer({ item }) {
+  const t = useT();
   const real = realUrl(item);
   // Created and revoked in the same effect (a useMemo URL would be revoked by StrictMode's extra cleanup).
   const [sampleUrl, setSampleUrl] = useState(null);
@@ -138,34 +140,34 @@ export default function AudioPlayer({ item }) {
       <div className="audio-card">
         <div className="audio-art" aria-hidden="true"><Music size={40} strokeWidth={1.4} /></div>
         <div className="audio-title truncate">{item.name.replace(/\.[^.]+$/, '')}</div>
-        <div className="audio-sub">{real ? item.ext.toUpperCase() : 'Sample audio · generated preview tone'}</div>
+        <div className="audio-sub">{real ? item.ext.toUpperCase() : t('Sample audio · generated preview tone')}</div>
 
         <audio ref={ref} src={url} preload="metadata" loop={loop}
           onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
           onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)} onLoadedMetadata={(e) => { setDur(e.currentTarget.duration); e.currentTarget.playbackRate = speed; }}
           onDurationChange={(e) => setDur(e.currentTarget.duration)} onError={() => setError(true)} />
 
-        {error ? <div className="banner warning">This browser can't play this audio format. Download the file to listen to it.</div> : (
+        {error ? <div className="banner warning">{t("This browser can't play this audio format. Download the file to listen to it.")}</div> : (
           <>
-            <div className="audio-wave" role="slider" tabIndex={0} aria-label="Seek" aria-valuemin={0} aria-valuemax={Math.round(dur)} aria-valuenow={Math.round(time)} aria-valuetext={`${fmt(time)} of ${fmt(dur)}`}
+            <div className="audio-wave" role="slider" tabIndex={0} aria-label={t('Seek')} aria-valuemin={0} aria-valuemax={Math.round(dur)} aria-valuenow={Math.round(time)} aria-valuetext={t('{time} of {duration}', { time: fmt(time), duration: fmt(dur) })}
               onClick={onWave} onKeyDown={onWaveKey}>
               {bars.map((p, i) => <span key={i} className={i / BARS < pct ? 'on' : ''} style={{ height: `${Math.max(6, p * 100)}%` }} />)}
             </div>
             <div className="audio-times"><span>{fmt(time)}</span><span>{fmt(dur)}</span></div>
             <div className="audio-controls">
-              <button className={`icon-btn on-dark ${loop ? 'active' : ''}`} onClick={() => setLoop(!loop)} aria-pressed={loop} aria-label="Repeat" data-tip="Repeat"><Repeat size={17} /></button>
-              <button className="icon-btn on-dark" onClick={() => seek(time - 10)} aria-label="Back 10 seconds" data-tip="Back 10s (J)"><RotateCcw size={18} /></button>
-              <button className="audio-play" onClick={toggle} aria-label={playing ? 'Pause' : 'Play'} data-tip={playing ? 'Pause (Space)' : 'Play (Space)'}>
+              <button className={`icon-btn on-dark ${loop ? 'active' : ''}`} onClick={() => setLoop(!loop)} aria-pressed={loop} aria-label={t('Repeat')} data-tip={t('Repeat')}><Repeat size={17} /></button>
+              <button className="icon-btn on-dark" onClick={() => seek(time - 10)} aria-label={t('Back 10 seconds')} data-tip={t('Back 10s (J)')}><RotateCcw size={18} /></button>
+              <button className="audio-play" onClick={toggle} aria-label={playing ? t('Pause') : t('Play')} data-tip={playing ? t('Pause (Space)') : t('Play (Space)')}>
                 {playing ? <Pause size={26} fill="currentColor" /> : <Play size={26} fill="currentColor" />}
               </button>
-              <button className="icon-btn on-dark" onClick={() => seek(time + 10)} aria-label="Forward 10 seconds" data-tip="Forward 10s (L)"><RotateCw size={18} /></button>
-              <select className="audio-speed" value={speed} onChange={(e) => setSpeed(Number(e.target.value))} aria-label="Playback speed">
+              <button className="icon-btn on-dark" onClick={() => seek(time + 10)} aria-label={t('Forward 10 seconds')} data-tip={t('Forward 10s (L)')}><RotateCw size={18} /></button>
+              <select className="audio-speed" value={speed} onChange={(e) => setSpeed(Number(e.target.value))} aria-label={t('Playback speed')}>
                 {SPEEDS.map((s) => <option key={s} value={s}>{s}×</option>)}
               </select>
             </div>
             <div className="audio-volume">
-              <button className="icon-btn on-dark" onClick={() => setMuted(!muted)} aria-label={muted ? 'Unmute' : 'Mute'}>{muted || vol === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}</button>
-              <input type="range" min={0} max={1} step={0.05} value={muted ? 0 : vol} onChange={(e) => { setVol(Number(e.target.value)); setMuted(false); }} aria-label="Volume" />
+              <button className="icon-btn on-dark" onClick={() => setMuted(!muted)} aria-label={muted ? t('Unmute') : t('Mute')}>{muted || vol === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}</button>
+              <input type="range" min={0} max={1} step={0.05} value={muted ? 0 : vol} onChange={(e) => { setVol(Number(e.target.value)); setMuted(false); }} aria-label={t('Volume')} />
             </div>
           </>
         )}

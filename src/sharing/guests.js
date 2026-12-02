@@ -3,6 +3,7 @@ import { isExternalUser } from '../dlp/dlp';
 import { isTrashedDeep, locationOf, shareActive } from '../store/selectors';
 import { toDateInput } from '../utils/format';
 import { csvCell } from '../utils/csv';
+import { t } from '../i18n';
 
 export const DAY = 86400000;
 export const EXPIRING_DAYS = 7;
@@ -17,9 +18,9 @@ export function sharingPolicyBlock(state, email) {
   const policies = state.org.policies;
   const domain = domainOf(email);
   if (domain === String(state.org.domain || '').toLowerCase()) return null;
-  if (!policies.externalSharing) return 'External sharing is disabled by your administrator';
+  if (!policies.externalSharing) return t('External sharing is disabled by your administrator');
   const allowed = String(policies.allowedDomains || '').split(',').map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
-  if (allowed.length && !allowed.includes(domain)) return `Sharing with @${domain} is not allowed by policy`;
+  if (allowed.length && !allowed.includes(domain)) return t('Sharing with @{domain} is not allowed by policy', { domain });
   return null;
 }
 

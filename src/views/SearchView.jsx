@@ -10,6 +10,7 @@ import { searchItems } from '../components/layout/SearchBar';
 import FileBrowser from '../components/files/FileBrowser';
 import PageHeader from '../components/layout/PageHeader';
 import { FilterDropdown } from '../components/files/FileToolbar';
+import { useT } from '../i18n';
 
 /** Menu icon that renders a label's colour dot. */
 const dotIcon = (color) => function LabelDot({ className }) { return <span className={`label-dot lg ${className || ''}`} style={{ background: color }} />; };
@@ -51,6 +52,7 @@ const MATCH = [
 ];
 
 export default function SearchView() {
+  const t = useT();
   const { state } = useDrive();
   const loc = useLocation();
   const navigate = useNavigate();
@@ -108,20 +110,20 @@ export default function SearchView() {
   }, [state, q, loc.search, indexVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const label = labels.find((l) => l.id === f.label);
-  const tpl = templates.find((t) => t.id === f.tpl);
+  const tpl = templates.find((x) => x.id === f.tpl);
   const typeLabel = CATEGORY_FILTERS.find((c) => c.id === f.type)?.label;
-  const title = q ? `Results for “${q}”` : label && active.length === 1 ? `Label: ${label.name}` : tpl && active.length === 1 ? tpl.name : f.type !== 'all' && active.length === 1 ? typeLabel : active.length ? 'Filtered results' : 'Search';
+  const title = q ? t('Results for “{q}”', { q }) : label && active.length === 1 ? t('Label: {name}', { name: label.name }) : tpl && active.length === 1 ? tpl.name : f.type !== 'all' && active.length === 1 ? t(typeLabel) : active.length ? t('Filtered results') : t('Search');
   const owners = useMemo(() => state.users.filter((u) => u.id !== state.meId && Object.values(state.items).some((i) => i.ownerId === u.id && canSee(state, i))), [state]);
 
   return (
     <div className="page page-browser">
       <PageHeader
         title={title}
-        subtitle={q.trim() || active.length ? `${results.length} result${results.length === 1 ? '' : 's'}` : undefined}
+        subtitle={q.trim() || active.length ? t('{n, plural, one {# result} other {# results}}', { n: results.length }) : undefined}
         actions={(
-          <div className="seg search-scope" role="radiogroup" aria-label="Location">
+          <div className="seg search-scope" role="radiogroup" aria-label={t('Location')}>
             {LOCATIONS.map((l) => (
-              <button key={l.id} role="radio" aria-checked={f.in === l.id} className={f.in === l.id ? 'active' : ''} onClick={() => setParam('in', l.id)}>{l.label}</button>
+              <button key={l.id} role="radio" aria-checked={f.in === l.id} className={f.in === l.id ? 'active' : ''} onClick={() => setParam('in', l.id)}>{t(l.label)}</button>
             ))}
           </div>
         )}
@@ -143,14 +145,14 @@ export default function SearchView() {
                 ...labels.map((l) => ({ id: l.id, label: l.name, icon: dotIcon(l.color) }))]} />
             {templates.length > 0 && (
               <FilterDropdown icon={ListPlus} label="Custom fields" value={f.tpl} onChange={(v) => setParam('tpl', v)}
-                options={[{ id: 'any', label: 'Any' }, { id: 'with', label: 'Has custom fields' }, { header: 'Data template' }, ...templates.map((t) => ({ id: t.id, label: t.name }))]} />
+                options={[{ id: 'any', label: 'Any' }, { id: 'with', label: 'Has custom fields' }, { header: 'Data template' }, ...templates.map((x) => ({ id: x.id, label: x.name }))]} />
             )}
             {state.org.policies.dlp?.enabled && (
               <FilterDropdown icon={ShieldAlert} label="Sensitive data" value={f.dlp} onChange={(v) => setParam('dlp', v)}
                 options={[{ id: 'any', label: 'Any file' }, { id: 'with', label: 'Contains sensitive data' }, { id: 'high', label: 'High severity' }, { id: 'exposed', label: 'Sensitive and shared outside' }]} />
             )}
             {q.trim() && <FilterDropdown icon={ScanText} label="Match in" value={f.match} onChange={(v) => setParam('match', v)} options={MATCH} />}
-            {active.filter((k) => k !== 'in').length > 1 && <button className="link-btn" onClick={clearFilters}>Clear all</button>}
+            {active.filter((k) => k !== 'in').length > 1 && <button className="link-btn" onClick={clearFilters}>{t('Clear all')}</button>}
           </>
         )}
         items={results}
@@ -161,8 +163,8 @@ export default function SearchView() {
         foldersFirst={false}
         defaultSort={{ key: 'modified', dir: 'desc' }}
         emptyState={q || active.length
-          ? { icon: SearchX, title: q ? `No results for “${q}”` : 'Nothing matches these filters', text: active.length ? 'Try removing a filter or searching a different location.' : 'Check the spelling, try a broader term, or search in a different location.' }
-          : { icon: Search, title: 'Search your drive', text: 'Type in the search bar, or pick a filter above: type, owner, date, size, label or custom fields.' }}
+          ? { icon: SearchX, title: q ? t('No results for “{q}”', { q }) : t('Nothing matches these filters'), text: active.length ? t('Try removing a filter or searching a different location.') : t('Check the spelling, try a broader term, or search in a different location.') }
+          : { icon: Search, title: t('Search your drive'), text: t('Type in the search bar, or pick a filter above: type, owner, date, size, label or custom fields.') }}
       />
     </div>
   );

@@ -9,14 +9,15 @@ import { splitName } from '../../utils/format';
 import { Modal, FolderGlyph } from '../common';
 import { TEMPLATES } from '../../data/mockData';
 import { TemplatePreview } from '../../views/TemplatesView';
+import { t, useT } from '../../i18n';
 
 const INVALID = /[\\/:*?"<>|]/;
 
 export function validateName(name) {
   const v = name.trim();
-  if (!v) return 'Name cannot be empty';
-  if (INVALID.test(v)) return 'Name cannot contain \\ / : * ? " < > |';
-  if (v.length > 120) return 'Name is too long (max 120 characters)';
+  if (!v) return t('Name cannot be empty');
+  if (INVALID.test(v)) return t('Name cannot contain \\ / : * ? " < > |');
+  if (v.length > 120) return t('Name is too long (max 120 characters)');
   return null;
 }
 
@@ -24,7 +25,8 @@ export function validateName(name) {
  * Generic confirmation. With `danger`, the Cancel button gets focus so Enter can't destroy anything by accident.
  * `confirmText`: the user must type this exact text (e.g. a team name) before the confirm button enables.
  */
-export function ConfirmDialog({ title, message, confirmLabel = 'Confirm', cancelLabel = 'Cancel', danger, confirmText, confirmPrompt, onConfirm, onClose }) {
+export function ConfirmDialog({ title, message, confirmLabel, cancelLabel, danger, confirmText, confirmPrompt, onConfirm, onCancel, onClose }) {
+  const t = useT();
   const [typed, setTyped] = useState('');
   const needsText = typeof confirmText === 'string' && confirmText.length > 0;
   const ok = !needsText || typed.trim() === confirmText.trim();
@@ -32,15 +34,15 @@ export function ConfirmDialog({ title, message, confirmLabel = 'Confirm', cancel
   return (
     <Modal title={title} onClose={onClose} width={420} icon={danger ? <AlertTriangle size={20} className="text-danger" /> : null}
       footer={<>
-        <button className="btn btn-secondary" data-autofocus={danger && !needsText ? true : undefined} onClick={onClose}>{cancelLabel}</button>
-        <button className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`} data-autofocus={!danger && !needsText ? true : undefined} disabled={!ok} onClick={go}>{confirmLabel}</button>
+        <button className="btn btn-secondary" data-autofocus={danger && !needsText ? true : undefined} onClick={() => { onCancel?.(); onClose(); }}>{cancelLabel || t('Cancel')}</button>
+        <button className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`} data-autofocus={!danger && !needsText ? true : undefined} disabled={!ok} onClick={go}>{confirmLabel || t('Confirm')}</button>
       </>}>
       {typeof message === 'string' ? <p className="dialog-text">{message}</p> : <div className="dialog-text">{message}</div>}
       {needsText && (
         <form className="form type-confirm" onSubmit={(e) => { e.preventDefault(); go(); }}>
           <label className="field">
-            <span className="field-label">{confirmPrompt || <>Type <strong>{confirmText}</strong> to confirm</>}</span>
-            <input className="input" data-autofocus value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" spellCheck={false} aria-label={`Type ${confirmText} to confirm`} />
+            <span className="field-label">{confirmPrompt || (() => { const [a, b = ''] = t('Type {text} to confirm', { text: '\u0000' }).split('\u0000'); return <>{a}<strong>{confirmText}</strong>{b}</>; })()}</span>
+            <input className="input" data-autofocus value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" spellCheck={false} aria-label={t('Type {text} to confirm', { text: confirmText })} />
           </label>
         </form>
       )}
@@ -49,6 +51,10 @@ export function ConfirmDialog({ title, message, confirmLabel = 'Confirm', cancel
 }
 
 /** Folder <select> listing writable destinations. value = `${space}|${id||''}` */
+// The folder list names the root "My Folders" in English (it is also the stored path); show it translated.
+const optName = (o) => (o.root && o.space === 'my' ? t(o.name) : o.name);
+const optPath = (o) => (o.space === 'my' ? o.path.replace(/^My Folders/, t('My Folders')) : o.path);
+
 export function FolderSelect({ value, onChange, id }) {
   const { state } = useDrive();
   const options = useMemo(() => writableFolders(state), [state]);
@@ -107,7 +113,7 @@ export function FolderSelect({ value, onChange, id }) {
         onClick={() => (open ? setOpen(false) : show())} onKeyDown={onKey}
       >
         {current && iconFor(current)}
-        <span className="truncate">{current?.name}</span>
+        <span className="truncate">{current && optName(current)}</span>
       </button>
       {open && pos && createPortal(
         <ul ref={listRef} className="fsel-list" role="listbox"
@@ -118,7 +124,7 @@ export function FolderSelect({ value, onChange, id }) {
               style={{ paddingLeft: 10 + o.depth * 16 }}
               onMouseEnter={() => setActive(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(o)}>
               {iconFor(o)}
-              <span className="truncate grow">{o.name}</span>
+              <span className="truncate grow">{optName(o)}</span>
               {keyOf(o) === value && <Check size={15} className="fsel-check" />}
             </li>
           ))}
@@ -131,10 +137,11 @@ export function FolderSelect({ value, onChange, id }) {
 const parseDest = (v) => { const [space, id] = v.split('|'); return { space, parentId: id || null }; };
 
 export function CreateFolderDialog({ parentId, space = 'my', onClose }) {
-  const { api } = useDrive();
+  const { state, api } = useDrive();
   const { toast } = useUI();
   const navigate = useNavigate();
-  const [name, setName] = useState('Untitled folder');
+  const t = useT();
+  const [name, setName] = useState(() => t('Untitled folder'));
   const [dest, setDest] = useState(`${space}|${parentId || ''}`);
   const [touched, setTouched] = useState(false);
   const [openAfter, setOpenAfter] = useState(false);
@@ -146,30 +153,32 @@ export function CreateFolderDialog({ parentId, space = 'my', onClose }) {
     setTouched(true);
     if (err) return;
     const d = parseDest(dest);
+    const finalName = uniqueName(state, name.trim(), d.parentId || null, d.space);
     const id = api.createFolder(name.trim(), d.parentId, d.space);
-    toast(`Folder "${name.trim()}" created`, { type: 'success' });
+    toast(finalName === name.trim() ? t('Folder "{name}" created', { name: finalName }) : t('Folder "{name}" created: a folder named "{original}" already exists here', { name: finalName, original: name.trim() }), { type: 'success' });
     onClose();
     if (openAfter) navigate(folderRoute({ id, space: d.space }));
     else if (d.parentId !== (parentId || null) || d.space !== space) navigate(d.parentId ? folderRoute({ id: d.parentId, space: d.space }) : spaceRoute(d.space));
   };
   return (
-    <Modal title="New folder" onClose={onClose} width={460} icon={<FolderPlus size={20} />}
+    <Modal title={t('New folder')} onClose={onClose} width={460} icon={<FolderPlus size={20} />}
       footer={<>
-        <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" form="create-folder" type="submit" disabled={touched && !!err}>Create</button>
+        <button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button>
+        <button className="btn btn-primary" form="create-folder" type="submit" disabled={touched && !!err}>{t('Create')}</button>
       </>}>
       <form id="create-folder" onSubmit={submit} className="form">
         <label className="field">
-          <span className="field-label">Folder name</span>
+          <span className="field-label">{t('Folder name')}</span>
           <input ref={inputRef} className={`input ${touched && err ? 'invalid' : ''}`} value={name} onChange={(e) => { setName(e.target.value); setTouched(true); }} maxLength={130} aria-invalid={touched && !!err} />
           {touched && err && <span className="field-error">{err}</span>}
+          {!err && (() => { const d = parseDest(dest); const u = uniqueName(state, name.trim(), d.parentId || null, d.space); return u !== name.trim() ? <span className="field-warn">{t('A folder with this name already exists there. It will be created as "{name}".', { name: u })}</span> : null; })()}
         </label>
         <label className="field">
-          <span className="field-label">Location</span>
+          <span className="field-label">{t('Location')}</span>
           <FolderSelect value={dest} onChange={setDest} />
         </label>
         <label className="check-row">
-          <input type="checkbox" className="cb" checked={openAfter} onChange={(e) => setOpenAfter(e.target.checked)} /> Open folder after creating
+          <input type="checkbox" className="cb" checked={openAfter} onChange={(e) => setOpenAfter(e.target.checked)} /> {t('Open folder after creating')}
         </label>
       </form>
     </Modal>
@@ -179,6 +188,7 @@ export function CreateFolderDialog({ parentId, space = 'my', onClose }) {
 export function RenameDialog({ id, onClose }) {
   const { api, state } = useDrive();
   const { toast } = useUI();
+  const t = useT();
   const item = state.items[id];
   const [name, setName] = useState(item?.name || '');
   const ref = useRef(null);
@@ -200,25 +210,28 @@ export function RenameDialog({ id, onClose }) {
     e.preventDefault();
     if (err) return;
     if (name.trim() !== item.name) {
-      if (lockedByOther(state, item)) { toast('This item is locked by someone else and can’t be renamed', { type: 'error' }); return; }
+      if (lockedByOther(state, item)) { toast(t('This item is locked by someone else and can’t be renamed'), { type: 'error' }); return; }
       const finalName = uniqueName(state, name.trim(), item.parentId, item.space, id);
       api.renameItem(id, name.trim());
-      toast(finalName === name.trim() ? `Renamed to "${finalName}"` : `Renamed to "${finalName}": an item named "${name.trim()}" already exists here`, { type: 'success' });
+      toast(finalName === name.trim() ? t('Renamed to "{name}"', { name: finalName }) : t('Renamed to "{name}": an item named "{original}" already exists here', { name: finalName, original: name.trim() }), { type: 'success' });
     }
     onClose();
   };
   return (
-    <Modal title={`Rename ${item.type === 'folder' ? 'folder' : 'file'}`} onClose={onClose} width={440} icon={<PenLine size={20} />}
+    <Modal title={item.type === 'folder' ? t('Rename folder') : t('Rename file')} onClose={onClose} width={440} icon={<PenLine size={20} />}
       footer={<>
-        <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" type="submit" form="rename-form" disabled={!!err}>Rename</button>
+        <button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button>
+        <button className="btn btn-primary" type="submit" form="rename-form" disabled={!!err}>{t('Rename')}</button>
       </>}>
       <form id="rename-form" onSubmit={submit} className="form">
         <label className="field">
-          <span className="field-label">Name</span>
+          <span className="field-label">{t('Name')}</span>
           <input ref={ref} className={`input ${err ? 'invalid' : ''}`} value={name} onChange={(e) => setName(e.target.value)} aria-invalid={!!err} />
           {err && <span className="field-error">{err}</span>}
-          {!err && extChanged && <span className="field-warn">Changing the file extension may make the file unusable.</span>}
+          {!err && name.trim() !== item.name && uniqueName(state, name.trim(), item.parentId, item.space, id) !== name.trim() && (
+            <span className="field-warn">{t('An item with this name already exists here. It will be renamed to "{name}".', { name: uniqueName(state, name.trim(), item.parentId, item.space, id) })}</span>
+          )}
+          {!err && extChanged && <span className="field-warn">{t('Changing the file extension changes how WorkDrive opens this file, and may make it unusable.')}</span>}
         </label>
       </form>
     </Modal>
@@ -229,6 +242,7 @@ export function MoveCopyDialog({ ids, mode = 'move', onClose }) {
   const { api, state } = useDrive();
   const { toast } = useUI();
   const navigate = useNavigate();
+  const t = useT();
   const [m, setM] = useState(mode);
   const [filter, setFilter] = useState('');
   const [newName, setNewName] = useState(null); // null = not creating; string = inline name field shown
@@ -244,7 +258,7 @@ export function MoveCopyDialog({ ids, mode = 'move', onClose }) {
   const shown = filter ? options.filter((o) => o.name.toLowerCase().includes(filter.toLowerCase())) : options;
   const d = parseDest(dest);
   const sameAsCurrent = m === 'move' && items.every((i) => (i.parentId || null) === d.parentId && i.space === d.space);
-  const label = items.length === 1 ? `"${items[0].name}"` : `${items.length} items`;
+  const label = items.length === 1 ? `"${items[0].name}"` : t('{n} items', { n: items.length });
   const destName = options.find((o) => `${o.space}|${o.id || ''}` === dest)?.name;
   const intoItself = blocked.has(d.parentId);
   // Roving focus: one row is tabbable (the selected one, else the first enabled), arrows move between rows.
@@ -265,12 +279,12 @@ export function MoveCopyDialog({ ids, mode = 'move', onClose }) {
     if (m === 'move') {
       const origin = ids.map((id) => ({ id, parentId: state.items[id]?.parentId || null, space: state.items[id]?.space }));
       const res = api.moveItems(ids, d.parentId, d.space);
-      if (res.quota) { toast(`Nothing was moved: ${res.quota}`, { type: 'error' }); return; }
-      const why = [res.locked && `${res.locked} locked`, res.denied && `${res.denied} view-only`, res.held && `${res.held} on legal hold`, res.lostAccess && `${res.lostAccess} you'd lose access to (it isn't yours)`].filter(Boolean).join(', ');
-      const what = res.moved === ids.length ? label : `${res.moved} of ${ids.length} items`;
-      toast(res.moved ? `Moved ${what} to "${destName}"${why ? ` · skipped ${why}` : ''}` : `Nothing was moved${why ? `: ${why}` : ''}`, {
+      if (res.quota) { toast(t('Nothing was moved: {reason}', { reason: res.quota }), { type: 'error' }); return; }
+      const why = [res.locked && t('{n} locked', { n: res.locked }), res.denied && t('{n} view-only', { n: res.denied }), res.held && t('{n} on legal hold', { n: res.held }), res.lostAccess && t("{n} you'd lose access to (it isn't yours)", { n: res.lostAccess })].filter(Boolean).join(', ');
+      const what = res.moved === ids.length ? label : t('{n} of {total} items', { n: res.moved, total: ids.length });
+      toast(res.moved ? (why ? t('Moved {what} to "{dest}" · skipped {why}', { what, dest: destName, why }) : t('Moved {what} to "{dest}"', { what, dest: destName })) : (why ? t('Nothing was moved: {reason}', { reason: why }) : t('Nothing was moved')), {
         type: res.moved ? 'success' : 'warning',
-        action: res.moved ? { label: 'Undo', onClick: () => {
+        action: res.moved ? { label: t('Undo'), onClick: () => {
           const groups = new Map();
           origin.forEach((o) => { const k = `${o.space}|${o.parentId || ''}`; if (!groups.has(k)) groups.set(k, { ...o, ids: [] }); groups.get(k).ids.push(o.id); });
           groups.forEach((g) => api.moveItems(g.ids, g.parentId, g.space));
@@ -278,52 +292,52 @@ export function MoveCopyDialog({ ids, mode = 'move', onClose }) {
       });
     } else if (m === 'shortcut') {
       const created = api.createShortcuts(ids, d.parentId, d.space);
-      toast(`Added ${created.length} shortcut${created.length === 1 ? '' : 's'} to "${destName}"`, { type: 'success', action: { label: 'Open', onClick: () => navigate(d.parentId ? folderRoute({ id: d.parentId, space: d.space }) : spaceRoute(d.space)) } });
+      toast(t('{n, plural, one {Added # shortcut to "{dest}"} other {Added # shortcuts to "{dest}"}}', { n: created.length, dest: destName }), { type: 'success', action: { label: t('Open'), onClick: () => navigate(d.parentId ? folderRoute({ id: d.parentId, space: d.space }) : spaceRoute(d.space)) } });
     } else {
       const n = api.copyItems(ids, d.parentId, d.space);
-      if (!n) toast(api.copyItems.lastError || 'Nothing was copied', { type: 'error' });
-      else toast(`Copied ${n === ids.length ? label : `${n} of ${ids.length} items`} to "${destName}"${n < ids.length ? ' · the rest can’t be copied' : ''}`, { type: 'success', action: { label: 'Open', onClick: () => navigate(d.parentId ? folderRoute({ id: d.parentId, space: d.space }) : spaceRoute(d.space)) } });
+      if (!n) toast(api.copyItems.lastError || t('Nothing was copied'), { type: 'error' });
+      else toast(n < ids.length ? t('Copied {what} to "{dest}" · the rest can’t be copied', { what: t('{n} of {total} items', { n, total: ids.length }), dest: destName }) : t('Copied {what} to "{dest}"', { what: label, dest: destName }), { type: 'success', action: { label: t('Open'), onClick: () => navigate(d.parentId ? folderRoute({ id: d.parentId, space: d.space }) : spaceRoute(d.space)) } });
     }
     onClose();
   };
-  const VERB = { move: 'Move', copy: 'Copy', shortcut: 'Add shortcut to' };
+  const TITLE = { move: 'Move {what}', copy: 'Copy {what}', shortcut: 'Add shortcut to {what}' };
   const allShortcuts = items.every((i) => i.type === 'shortcut');
 
   return (
-    <Modal title={`${VERB[m]} ${label}`} onClose={onClose} width={520} icon={m === 'move' ? <FolderInput size={20} /> : m === 'shortcut' ? <CornerUpRight size={20} /> : <Copy size={20} />}
+    <Modal title={t(TITLE[m], { what: label })} onClose={onClose} width={520} icon={m === 'move' ? <FolderInput size={20} /> : m === 'shortcut' ? <CornerUpRight size={20} /> : <Copy size={20} />}
       footer={<>
         <button className="btn btn-secondary" onClick={() => setNewName('')} disabled={newName !== null}>
-          <FolderPlus size={15} /> New folder
+          <FolderPlus size={15} /> {t('New folder')}
         </button>
         <span className="grow" />
-        <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" onClick={submit} disabled={sameAsCurrent || intoItself}>{m === 'move' ? 'Move here' : m === 'shortcut' ? 'Add shortcut here' : 'Copy here'}</button>
+        <button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button>
+        <button className="btn btn-primary" onClick={submit} disabled={sameAsCurrent || intoItself}>{m === 'move' ? t('Move here') : m === 'shortcut' ? t('Add shortcut here') : t('Copy here')}</button>
       </>}>
       <div className="seg full" role="radiogroup">
-        <button role="radio" aria-checked={m === 'move'} className={m === 'move' ? 'active' : ''} onClick={() => setM('move')}>Move</button>
-        <button role="radio" aria-checked={m === 'copy'} className={m === 'copy' ? 'active' : ''} onClick={() => setM('copy')}>Copy</button>
-        {!allShortcuts && <button role="radio" aria-checked={m === 'shortcut'} className={m === 'shortcut' ? 'active' : ''} onClick={() => setM('shortcut')}>Shortcut</button>}
+        <button role="radio" aria-checked={m === 'move'} className={m === 'move' ? 'active' : ''} onClick={() => setM('move')}>{t('Move')}</button>
+        <button role="radio" aria-checked={m === 'copy'} className={m === 'copy' ? 'active' : ''} onClick={() => setM('copy')}>{t('Copy')}</button>
+        {!allShortcuts && <button role="radio" aria-checked={m === 'shortcut'} className={m === 'shortcut' ? 'active' : ''} onClick={() => setM('shortcut')}>{t('Shortcut')}</button>}
       </div>
-      {m === 'shortcut' && <div className="field-hint">A shortcut points to the original: nothing is copied, and it always opens the latest version.</div>}
+      {m === 'shortcut' && <div className="field-hint">{t('A shortcut points to the original: nothing is copied, and it always opens the latest version.')}</div>}
       <div className="input-icon">
         <Search size={15} />
-        <input className="input" placeholder="Search folders" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <input className="input" placeholder={t('Search folders')} value={filter} onChange={(e) => setFilter(e.target.value)} />
       </div>
-      <div className="folder-picker" role="listbox" aria-label="Destination folder" onKeyDown={onPickerKey}>
+      <div className="folder-picker" role="listbox" aria-label={t('Destination folder')} onKeyDown={onPickerKey}>
         {shown.map((o) => {
           const key = `${o.space}|${o.id || ''}`;
           const disabled = blocked.has(o.id);
           return (
             <button key={key} role="option" aria-selected={dest === key} disabled={disabled} data-key={key}
-              tabIndex={key === rovingKey ? 0 : -1} title={disabled ? 'You can’t move a folder into itself' : undefined}
+              tabIndex={key === rovingKey ? 0 : -1} title={disabled ? t('You can’t move a folder into itself') : undefined}
               className={`picker-row ${dest === key ? 'selected' : ''} ${o.root ? 'root' : ''}`} style={{ paddingLeft: 10 + (filter ? 0 : o.depth * 18) }}
               onClick={() => setDest(key)} onDoubleClick={() => { setDest(key); }}>
               {o.root ? (o.team ? <Users size={16} className="muted" /> : <FolderGlyph size={18} />) : <FolderGlyph size={18} />}
-              <span className="truncate">{filter ? o.path : o.name}</span>
+              <span className="truncate">{filter ? optPath(o) : optName(o)}</span>
             </button>
           );
         })}
-        {shown.length === 0 && <div className="muted pad">No folders match “{filter}”.</div>}
+        {shown.length === 0 && <div className="muted pad">{t('No folders match “{query}”.', { query: filter })}</div>}
       </div>
       {newName !== null && (
         <form className="inline-create" onSubmit={(e) => {
@@ -336,30 +350,31 @@ export function MoveCopyDialog({ ids, mode = 'move', onClose }) {
           setFilter('');
         }}>
           <FolderGlyph size={18} />
-          <input className="input" autoFocus placeholder={`New folder in "${destName}"`} value={newName} onChange={(e) => setNewName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setNewName(null); } }} aria-label="New folder name" maxLength={130} />
-          <button className="btn btn-primary btn-sm" type="submit" disabled={!!validateName(newName.trim())}>Create</button>
-          <button className="btn btn-secondary btn-sm" type="button" onClick={() => setNewName(null)}>Cancel</button>
+          <input className="input" autoFocus placeholder={t('New folder in "{dest}"', { dest: destName })} value={newName} onChange={(e) => setNewName(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setNewName(null); } }} aria-label={t('New folder name')} maxLength={130} />
+          <button className="btn btn-primary btn-sm" type="submit" disabled={!!validateName(newName.trim())}>{t('Create')}</button>
+          <button className="btn btn-secondary btn-sm" type="button" onClick={() => setNewName(null)}>{t('Cancel')}</button>
         </form>
       )}
-      {sameAsCurrent && <div className="field-hint">Items are already in this folder. Choose another destination.</div>}
-      {!sameAsCurrent && intoItself && <div className="field-hint">You can’t move a folder into itself. Choose another destination.</div>}
+      {sameAsCurrent && <div className="field-hint">{t('Items are already in this folder. Choose another destination.')}</div>}
+      {!sameAsCurrent && intoItself && <div className="field-hint">{t('You can’t move a folder into itself. Choose another destination.')}</div>}
     </Modal>
   );
 }
 
 const KIND = {
-  docx: { label: 'Document', icon: FileText, ext: 'docx', base: 'Untitled document' },
-  xlsx: { label: 'Spreadsheet', icon: Sheet, ext: 'xlsx', base: 'Untitled spreadsheet' },
-  pptx: { label: 'Presentation', icon: Presentation, ext: 'pptx', base: 'Untitled presentation' },
+  docx: { title: 'New Document', created: 'Document "{name}" created', icon: FileText, ext: 'docx', base: 'Untitled document' },
+  xlsx: { title: 'New Spreadsheet', created: 'Spreadsheet "{name}" created', icon: Sheet, ext: 'xlsx', base: 'Untitled spreadsheet' },
+  pptx: { title: 'New Presentation', created: 'Presentation "{name}" created', icon: Presentation, ext: 'pptx', base: 'Untitled presentation' },
 };
 
-export function CreateDocDialog({ kind = 'docx', template, onClose }) {
+export function CreateDocDialog({ kind = 'docx', template, stay = false, onClose }) {
   const { api } = useDrive();
   const ui = useUI();
   const navigate = useNavigate();
+  const t = useT();
   const k = KIND[kind] || KIND.docx;
-  const [name, setName] = useState(template ? template.name : k.base);
+  const [name, setName] = useState(() => (template ? template.name : t(k.base)));
   // Default to the current folder when you can write there, otherwise My Folders.
   const [dest, setDest] = useState(ui.cwd.writable ? `${ui.cwd.space}|${ui.cwd.parentId || ''}` : 'my|');
   const err = validateName(name);
@@ -374,24 +389,26 @@ export function CreateDocDialog({ kind = 'docx', template, onClose }) {
     const size = (content?.length || 0) + JSON.stringify(sheet || slides || '').length + 4096;
     const created = api.createFile({ name: `${name.trim()}.${k.ext}`, ext: k.ext, parentId: d.parentId, space: d.space, content, sheet, slides, size });
     api.logEvent(template ? 'Created from template' : 'File created', created.name, template ? template.name : '');
-    ui.toast(`${k.label} "${created.name}" created`, { type: 'success' });
+    ui.toast(t(k.created, { name: created.name }), { type: 'success' });
     // Also close the template picker underneath, if this was opened from it.
     ui.closeAllDialogs();
     api.markOpened(created.id);
+    // From an app's home page: open the editor on top of that page; closing it comes back there.
+    if (stay) { setTimeout(() => ui.openPreview(created.id, [created.id], { edit: true }), 0); return; }
     // Go to the folder it was saved in (highlighted there), with the new file open on top.
     const folderPath = d.parentId ? folderRoute({ id: d.parentId, space: d.space }) : spaceRoute(d.space);
     setTimeout(() => navigate(`${folderPath}?highlight=${created.id}&preview=${created.id}`), 30);
   };
   return (
-    <Modal title={template ? `New from “${template.name}”` : `New ${k.label}`} onClose={onClose} width={460} icon={<k.icon size={20} />}
+    <Modal title={template ? t('New from “{name}”', { name: template.name }) : t(k.title)} onClose={onClose} width={460} icon={<k.icon size={20} />}
       footer={<>
-        <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" type="submit" form="create-doc" disabled={!!err}>Create & open</button>
+        <button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button>
+        <button className="btn btn-primary" type="submit" form="create-doc" disabled={!!err}>{t('Create & open')}</button>
       </>}>
       <form id="create-doc" className="form" onSubmit={submit}>
         {template && <div className="tpl-mini"><TemplatePreview t={template} /></div>}
         <label className="field">
-          <span className="field-label">Name</span>
+          <span className="field-label">{t('Name')}</span>
           <div className="input-suffix">
             <input className={`input ${err ? 'invalid' : ''}`} value={name} onChange={(e) => setName(e.target.value)} />
             <span>.{k.ext}</span>
@@ -399,7 +416,7 @@ export function CreateDocDialog({ kind = 'docx', template, onClose }) {
           {err && <span className="field-error">{err}</span>}
         </label>
         <label className="field">
-          <span className="field-label">Save in</span>
+          <span className="field-label">{t('Save in')}</span>
           <FolderSelect value={dest} onChange={setDest} />
         </label>
       </form>
@@ -409,13 +426,14 @@ export function CreateDocDialog({ kind = 'docx', template, onClose }) {
 
 export function TemplatePickerDialog({ onClose }) {
   const { pushDialog } = useUI();
+  const t = useT();
   return (
-    <Modal title="Create from template" onClose={onClose} width={760} icon={<LayoutTemplate size={20} />}>
+    <Modal title={t('Create from template')} onClose={onClose} width={760} icon={<LayoutTemplate size={20} />}>
       <div className="tpl-grid compact">
-        {TEMPLATES.map((t) => (
-          <button key={t.id} className="tpl-card" onClick={() => pushDialog('createDoc', { kind: t.ext, template: t })}>
-            <TemplatePreview t={t} />
-            <div className="tpl-info"><div className="min0"><div className="tpl-name">{t.name}</div><div className="tpl-desc">{t.category}</div></div></div>
+        {TEMPLATES.map((tpl) => (
+          <button key={tpl.id} className="tpl-card" onClick={() => pushDialog('createDoc', { kind: tpl.ext, template: tpl })}>
+            <TemplatePreview t={tpl} />
+            <div className="tpl-info"><div className="min0"><div className="tpl-name">{tpl.name}</div><div className="tpl-desc">{t(tpl.category)}</div></div></div>
           </button>
         ))}
       </div>

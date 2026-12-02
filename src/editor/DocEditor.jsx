@@ -15,6 +15,7 @@ import {
   FileStack, MailPlus, SpellCheck, BookOpenText, Volume2, Accessibility as AccessibilityIcon, Languages, MessageSquareX, ListFilter, PanelRight,
   FilePenLine, GitCompare, Lock, PenOff, Calculator, CircleCheck as CheckCircle, CircleX,
   Globe, Focus, Glasses, SquareSplitVertical, ArrowUp, ArrowDown, Plus, LetterText, ChevronsLeft, ChevronsRight, Rows3,
+  TableCellsMerge, TableCellsSplit, Grid2x2, SquareDashed, TableProperties, MoveHorizontal,
 } from 'lucide-react';
 import { splitDoc, joinDoc, sanitizeHtml, docHtmlOf, PAGE_SIZES, MARGINS, pageInches, printDoc, htmlToDocx, PAGE_CSS, DEFAULT_FONT, DEFAULT_SIZE_PT, hfFill, docxToHtml, textToHtml, marginsOf, columnStyle, LINE_NUMBERS, htmlToText, DEFAULT_SETUP } from './richText';
 import {
@@ -36,7 +37,7 @@ import { hashSecret, verifySecret } from '../data/storage/secrets';
 import { Spin, PageSetupDialog, ParagraphDialog, ColumnsDialog, SelectionPane, CM } from './layoutTools';
 import { saveBlob, makeZip } from '../utils/exporters';
 import { xlsxGrid } from '../search/extract';
-import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useRibbonFit } from './ribbon';
+import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useRibbonFit, useF6Regions, useTipPlacement, tabListKeys } from './ribbon';
 import { NavigationPane, HRuler, VRuler, ZoomDialog, ReadMode } from './viewUI';
 import {
   validView, validImmersive, COLUMN_WIDTHS, PAGE_COLORS, LINE_FOCUS, LEVEL_LABELS, levelOfTag, tagOfLevel, shiftLevel, outlineRows,
@@ -45,7 +46,7 @@ import {
 import { imageToDataUrl } from './images';
 import {
   svgToPng, SHAPE_LIST, ShapeSvg, shapeSize, ICON_NAMES, IconSvg, MODELS, smartArt, COVERS, coverHtml, TEXT_BOXES, WORDART, ESIGN_FIELDS,
-  EQUATIONS, eqToHtml, eqHtml, SmartArtDialog, ChartDialog, EquationDialog, FieldsDialog, BookmarkDialog, CrossRefDialog, HeaderFooterDialog,
+  EQUATIONS, eqToHtml, eqHtml, SmartArtDialog, ChartDialog, EquationDialog, FieldsDialog, BookmarkDialog, CrossRefDialog, HeaderFooterDialog, Shell,
 } from './insertTools';
 import { ChartSvg } from '../sheet/charts';
 import { SYMBOLS as SYMBOLS_ALL } from '../sheet/objects';
@@ -97,6 +98,28 @@ const HIGHLIGHTS = [['FFFF00', 'Yellow'], ['00FF00', 'Bright green'], ['00FFFF',
   ['000080', 'Dark blue'], ['008080', 'Teal'], ['008000', 'Green'], ['800080', 'Violet'], ['800000', 'Dark red'], ['808000', 'Dark yellow'],
   ['808080', 'Gray 50%'], ['C0C0C0', 'Gray 25%'], ['000000', 'Black']];
 
+// Screen-only styles of the editor and the read-only view that the shared stylesheet doesn't have: phone (reflow)
+// layout, table-cell selection, comment pop-ups in the read-only view, and a few fixes.
+const EDITOR_CSS = `
+.wd-col.wide .wd-row .wd-btn{width:auto;flex:1 1 auto;justify-content:flex-start;}
+.wd-btn > svg{flex:none;}
+.wd-canvas.wd-narrow{padding:0 !important;align-items:stretch;}
+.wd-canvas.wd-narrow .wd-page{width:auto !important;min-height:100% !important;zoom:1 !important;padding:16px 14px 40px !important;box-shadow:none;background-image:none;}
+.wd-canvas.wd-narrow .wd-body{column-count:auto !important;font-size:16px;}
+.wd-canvas.wd-narrow .wd-body table{width:100% !important;table-layout:auto;margin-left:0 !important;margin-right:0 !important;}
+.wd-canvas.wd-narrow .wd-body td,.wd-canvas.wd-narrow .wd-body th{width:auto !important;word-break:break-word;}
+.wd-canvas.wd-narrow .wd-body img{height:auto !important;}
+.wd-canvas.wd-narrow .wd-hf-flow{font:12px/1.4 var(--font, sans-serif);color:#555;padding:4px 0;}
+.wd-editable td.wd-cell-sel,.wd-editable th.wd-cell-sel{background-image:linear-gradient(rgba(24,90,189,.18),rgba(24,90,189,.18));}
+.wd-cmt-pop{position:fixed;z-index:500;max-width:min(320px,calc(100vw - 24px));background:var(--bg,#fff);color:var(--text,#111);border:1px solid var(--border-strong,#c8c8c8);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.18);padding:8px 10px;font:13px/1.4 var(--font,sans-serif);}
+.wd-cmt-pop strong{display:block;font-size:12.5px;margin-bottom:2px;}
+.wd-cmt-pop .wd-cmt-reply{margin-top:6px;padding-top:6px;border-top:1px solid var(--border,#e5e5e5);}
+.wd-cmt-pop small{color:var(--text-2,#666);}
+.wd-import-notes{margin:6px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:3px;font-size:13px;}
+.wd-tgrid:focus-within .wd-tcell:focus{outline:2px solid var(--wd-accent);outline-offset:1px;}
+.wd-font-missing{font-style:italic;}
+`;
+
 let cssAdded = false;
 /** The page's own styles (shared with the read-only view and printing) are added to the document once. */
 export function usePageCss() {
@@ -104,19 +127,66 @@ export function usePageCss() {
     if (cssAdded || document.getElementById('wd-page-css')) { cssAdded = true; return; }
     const s = document.createElement('style');
     s.id = 'wd-page-css';
-    s.textContent = PAGE_CSS;
+    s.textContent = PAGE_CSS + EDITOR_CSS;
     document.head.appendChild(s);
     cssAdded = true;
   }, []);
 }
 
+/** True on phone-width screens (re-checked on resize and rotation), where pages reflow to the screen width. */
+export function useNarrow(max = 720) {
+  const q = `(max-width: ${max}px)`;
+  const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.(q).matches);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+    const mq = window.matchMedia(q);
+    const check = () => setNarrow(mq.matches);
+    mq.addEventListener?.('change', check);
+    window.addEventListener('resize', check);
+    window.addEventListener('orientationchange', check);
+    check();
+    return () => { mq.removeEventListener?.('change', check); window.removeEventListener('resize', check); window.removeEventListener('orientationchange', check); };
+  }, [q]);
+  return narrow;
+}
+
+/** Whether a font is installed (document.fonts.check), remembered per name; true when the browser can't tell. */
+const fontKnown = new Map();
+function fontAvailable(name) {
+  if (!name || typeof document === 'undefined' || !document.fonts?.check) return true;
+  if (!fontKnown.has(name)) {
+    let ok = true;
+    try {
+      // check() is also true for fonts that don't exist at all, so compare with a family that surely doesn't.
+      ok = document.fonts.check(`12px "${name}"`) && !(document.fonts.check('12px "wd-no-such-font-x"') && !isLocalFont(name));
+    } catch { ok = true; }
+    fontKnown.set(name, ok);
+  }
+  return fontKnown.get(name);
+}
+/** Text width differs from the fallback's when the font is really there. */
+function isLocalFont(name) {
+  try {
+    const c = document.createElement('canvas').getContext('2d');
+    const probe = 'mmmmmmmmmmlli1WQ@#';
+    return ['monospace', 'serif'].some((base) => {
+      c.font = `40px ${base}`; const w0 = c.measureText(probe).width;
+      c.font = `40px "${name}", ${base}`; return c.measureText(probe).width !== w0;
+    });
+  } catch { return true; }
+}
+
 /* ---------------- Small helpers ---------------- */
 
-const q = (cmd) => { try { return document.queryCommandState(cmd); } catch { return false; } };
 const elOf = (node) => (node?.nodeType === 1 ? node : node?.parentElement) || null;
 const ptOfPx = (px) => Math.round(parseFloat(px) * 0.75 * 2) / 2;
 const firstFont = (ff) => (ff || '').split(',')[0].replace(/['"]/g, '').trim();
+/** CSS length (px, pt, in, cm, mm) → points; 0 when empty. */
+const toPtCss = (v) => { const m = /^(-?[\d.]+)(px|pt|in|cm|mm)?$/.exec(String(v || '').trim()); if (!m) return 0; const n = Number(m[1]); return Math.round({ px: n * 0.75, pt: n, in: n * 72, cm: (n * 72) / 2.54, mm: (n * 72) / 25.4 }[m[2] || 'px'] * 10) / 10; };
 const pxPerIn = 96;
+const UNDO_KEYS = ['size', 'orient', 'margins', 'sizeCustom', 'marginsCustom', 'columns', 'lineNumbers', 'hyphenate', 'header', 'headerAlign', 'footer', 'footerAlign', 'design'];
+const pickUndo = (s) => Object.fromEntries(UNDO_KEYS.map((k) => [k, s[k]]));
+const setupKey = (s) => JSON.stringify(UNDO_KEYS.map((k) => s[k]));
 
 
 /* ---------------- Editor ---------------- */
@@ -125,7 +195,7 @@ const pxPerIn = 96;
  * Word-style editor for documents. `html` is the stored document (page setup + body) and is only read when the
  * editor opens; every change is reported through `onChange(html)`.
  */
-export default function DocEditor({ html, onChange, name = 'Document', onSave, toast = () => {}, author = 'You', onCreateDoc }) {
+export default function DocEditor({ html, onChange, name = 'Document', onSave, toast = () => {}, author = 'You', onCreateDoc, flushRef }) {
   usePageCss();
   const docTitle = name.replace(/\.[^.]+$/, '') || 'Document';
   const ed = useRef(null);
@@ -153,6 +223,13 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   });
   const vwRef = useRef(vw);
   vwRef.current = vw;
+  // Phones: Print Layout shows the text reflowed to the screen width at a readable size (Word's mobile view),
+  // unless the user asks for the page view anyway.
+  const narrow = useNarrow();
+  const [phonePrint, setPhonePrint] = useState(false);
+  const effMode = narrow && vw.mode === 'print' && !phonePrint ? 'web' : vw.mode;
+  const narrowRef = useRef(false);
+  narrowRef.current = effMode !== vw.mode;
   const [focusMode, setFocusMode] = useState(false);
   const [readMode, setReadMode] = useState(null); // { html } while Read Mode is open
   const [readSet, setReadSet] = useState(() => { try { return { width: 'default', color: 'none', size: 100, ...JSON.parse(localStorage.getItem('wd-read') || '{}') }; } catch { return { width: 'default', color: 'none', size: 100 }; } });
@@ -288,19 +365,27 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   /* ----- Change tracking & history ----- */
+  const lastEmitted = useRef(null);
+  const emitTimer = useRef(0);
   const emit = useCallback(() => {
     if (!ed.current) return;
-    onChangeRef.current?.(joinDoc(setupRef.current, ed.current.innerHTML));
+    lastEmitted.current = joinDoc(setupRef.current, ed.current.innerHTML);
+    onChangeRef.current?.(lastEmitted.current);
   }, []);
+  // Save / Cancel / close ask the editor to report anything not yet reported (only if it really changed).
+  if (flushRef) flushRef.current = () => { clearTimeout(emitTimer.current); if (ed.current && joinDoc(setupRef.current, ed.current.innerHTML) !== lastEmitted.current) emit(); };
   const syncHist = () => { const h = hist.current; setHistState({ undo: h.i > 0, redo: h.i < h.stack.length - 1 }); };
+  // Undo covers the page setup and design too (margins, size, orientation, columns, watermark, page colour, header
+  // and footer, style set…), not Track Changes, protection, mail merge or sources.
+  const snapOf = (sel = saveOffsets()) => ({ html: ed.current.innerHTML, sel, setup: setupKey(setupRef.current), layout: pickUndo(setupRef.current) });
   const pushHistory = () => {
     const el = ed.current;
     if (!el) return;
     clearTimeout(typingTimer.current);
     typingTimer.current = 0;
     const h = hist.current;
-    const snap = { html: el.innerHTML, sel: saveOffsets() };
-    if (h.stack[h.i]?.html === snap.html) { h.stack[h.i].sel = snap.sel; return; }
+    const snap = snapOf();
+    if (h.stack[h.i]?.html === snap.html && h.stack[h.i]?.setup === snap.setup) { h.stack[h.i].sel = snap.sel; return; }
     h.stack = h.stack.slice(0, h.i + 1);
     h.stack.push(snap);
     if (h.stack.length > 300) h.stack.shift();
@@ -308,6 +393,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     syncHist();
   };
   const applySnap = (s) => {
+    if (s.layout && s.setup !== setupKey(setupRef.current)) {
+      setupRef.current = { ...setupRef.current, ...s.layout };
+      setSetupState(setupRef.current);
+    }
     ed.current.innerHTML = s.html;
     ed.current.focus({ preventScroll: true });
     restoreOffsets(s.sel);
@@ -324,6 +413,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   /* ----- Formatting state for the ribbon ----- */
   const refreshFrame = useRef(0);
   const countTimer = useRef(0);
+  /** Whether `test` holds for `el` or an inline ancestor (up to its paragraph). */
+  const upTo = (el, test) => { for (let n = el; n && n !== ed.current && !/^(P|H[1-6]|LI|TD|TH|DIV|BLOCKQUOTE|PRE)$/.test(n.tagName); n = n.parentElement) if (test(n)) return true; return false; };
   const refresh = () => {
     cancelAnimationFrame(refreshFrame.current);
     refreshFrame.current = requestAnimationFrame(() => {
@@ -339,8 +430,14 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const tag = block?.tagName.toLowerCase();
       const style = STYLES.find((s) => s.tag === tag && (s.cls ? block.classList.contains(s.cls) : !STYLES.some((x) => x.cls && block.classList.contains(x.cls))))?.key || (tag === 'li' ? 'list' : 'normal');
       const list = el.closest('ul,ol');
-      setFmt({
-        bold: q('bold'), italic: q('italic'), underline: q('underline'), strike: q('strikeThrough'), sub: q('subscript'), sup: q('superscript'),
+      const cellEl = el.closest('td,th');
+      const next = {
+        cellW: cellEl ? Math.round((cellEl.getBoundingClientRect().width / (zoomRef.current || 1) / pxPerIn) * CM * 100) / 100 : 0,
+        // From the element and its inline ancestors (queryCommandState costs several ms a key on long documents).
+        bold: (parseInt(cs.fontWeight, 10) || 400) >= 600, italic: /italic|oblique/.test(cs.fontStyle),
+        underline: upTo(el, (n) => n.tagName === 'U' || (n.tagName === 'INS' && !n.classList.contains('rev-ins')) || /underline/.test(n.style?.textDecoration || n.style?.textDecorationLine || '')),
+        strike: upTo(el, (n) => n.tagName === 'S' || n.tagName === 'STRIKE' || (n.tagName === 'DEL' && !n.classList.contains('rev-del')) || /line-through/.test(n.style?.textDecoration || n.style?.textDecorationLine || '')),
+        sub: upTo(el, (n) => n.tagName === 'SUB' || n.style?.verticalAlign === 'sub'), sup: upTo(el, (n) => n.tagName === 'SUP' || n.style?.verticalAlign === 'super'),
         ul: list?.tagName === 'UL', ol: list?.tagName === 'OL',
         align: getComputedStyle(block || el).textAlign,
         font: firstFont(cs.fontFamily) || DEFAULT_FONT, size: ptOfPx(cs.fontSize) || DEFAULT_SIZE_PT,
@@ -353,11 +450,26 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           return b ? { indentL: cm(b.marginLeft), indentR: cm(b.marginRight), firstLine: cm(b.textIndent), before: pt(b.marginTop), after: pt(b.marginBottom), lnSkip: block.classList.contains('ln-skip') }
             : { indentL: 0, indentR: 0, firstLine: 0, before: 0, after: 8, lnSkip: false };
         })(),
-      });
+      };
+      // Re-render the (large) ribbon only when what it shows changed, not on every key press.
+      setFmt((prev) => (Object.keys(next).length === Object.keys(prev).length && Object.keys(next).every((k) => prev[k] === next[k]) ? prev : next));
     });
-    clearTimeout(countTimer.current);
-    countTimer.current = setTimeout(updateCounts, 250);
+    scheduleCounts();
     if (immersiveRef.current?.lineFocus) requestAnimationFrame(() => placeBand());
+  };
+  /**
+   * Word count, page count, page breaks, line numbers and the comments list are measured when typing pauses, in
+   * idle time; long documents wait a little longer so typing never waits for them.
+   */
+  const idleRef = useRef(0);
+  const scheduleCounts = () => {
+    clearTimeout(countTimer.current);
+    if (idleRef.current && window.cancelIdleCallback) window.cancelIdleCallback(idleRef.current);
+    const big = (ed.current?.childElementCount || 0) > 300;
+    countTimer.current = setTimeout(() => {
+      if (window.requestIdleCallback) idleRef.current = window.requestIdleCallback(() => { idleRef.current = 0; updateCounts(); }, { timeout: 1500 });
+      else updateCounts();
+    }, big ? 800 : 250);
   };
   /** Layout → Line Numbers: one number per line of text, in the left margin (tables and suppressed paragraphs skipped). */
   const lineNumbersOf = (el, page, z, ph, force) => {
@@ -391,7 +503,19 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const el = ed.current;
     const page = pageRef.current;
     if (!el || !page) return;
-    const text = el.innerText.replace(/\u200B/g, '');
+    layoutBreaks();
+    // The text, paragraph by paragraph (walking the text nodes is much cheaper than innerText on long documents);
+    // tracked deletions and hidden index / authority marks don't count.
+    let text = '';
+    let lastBlock = null;
+    const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+      const p = n.parentElement;
+      if (p.closest('del.rev-del, .doc-xe, .doc-ta')) continue;
+      const b = p.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,div,blockquote,pre');
+      if (b !== lastBlock) { if (text) text += '\n'; lastBlock = b; }
+      text += n.nodeValue.replace(/\u200B/g, '');
+    }
     const words = (text.match(/[\p{L}\p{N}'’-]+/gu) || []).length;
     // Measured on screen (zoomed), then scaled back to page units.
     const z = zoomRef.current;
@@ -420,8 +544,39 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const rect = (r.getClientRects()[0] || elOf(r.startContainer)?.getBoundingClientRect());
       if (rect) cur = Math.min(pages, Math.max(1, Math.floor((rect.top - box.top) / (ph * z)) + 1));
     }
-    setCounts({ words, chars: text.replace(/\s/g, '').length, charsAll: text.replace(/\n/g, '').length, pages, page: cur });
+    const nc = { words, chars: text.replace(/\s/g, '').length, charsAll: text.replace(/\n/g, '').length, pages, page: cur };
+    setCounts((prev) => (Object.keys(nc).every((k) => prev[k] === nc[k]) ? prev : nc));
     syncView(pages);
+  };
+  /**
+   * Print Layout: content after a manual page break starts at the top of the next page (below its top margin).
+   * The space is given by a stylesheet rule per break (never written into the document), so the page count and
+   * everything after the break move down as they do in Word.
+   */
+  const breakStyle = useRef(null);
+  const layoutBreaks = () => {
+    const el = ed.current; const page = pageRef.current; const st = breakStyle.current;
+    if (!el || !page || !st) return;
+    const v = vwRef.current;
+    const on = v.mode === 'print' && !narrowRef.current && !immersiveRef.current && setupRef.current.columns.n < 2;
+    const breaks = on ? [...el.children].map((k, i) => [k, i]).filter(([k]) => k.classList.contains('page-break')) : [];
+    if (!breaks.length) { if (st.textContent) st.textContent = ''; return; }
+    // 1. Measure each break where it sits with no extra space (one layout), 2. add the space each one needs.
+    st.textContent = breaks.map(([, i]) => `.wd-editable > :nth-child(${i + 1}){margin:0 !important;height:0 !important;}`).join('');
+    const z = zoomRef.current || 1;
+    const ph = pageInches(setupRef.current).h * pxPerIn;
+    const mt = marginsOf(setupRef.current)[0] * pxPerIn;
+    const top0 = page.getBoundingClientRect().top;
+    const tops = breaks.map(([b]) => (b.getBoundingClientRect().top - top0) / z);
+    const nextMargins = breaks.map(([b]) => { const nx = b.nextElementSibling; return nx ? parseFloat(getComputedStyle(nx).marginTop) || 0 : 0; });
+    let shift = 0;
+    st.textContent = breaks.map(([, i], k) => {
+      const y = tops[k] + shift;
+      const target = (Math.floor(y / ph) + 1) * ph + mt; // where the next paragraph's text should start
+      const h = Math.max(0, target - y - 1 - nextMargins[k]);
+      shift += h;
+      return `.wd-editable > :nth-child(${i + 1}){margin:0 !important;height:${h.toFixed(1)}px !important;}`;
+    }).join('');
   };
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
@@ -443,7 +598,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     r.setStart(el.firstElementChild || el, 0); r.collapse(true);
     const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r);
     rangeRef.current = r.cloneRange();
-    hist.current = { stack: [{ html: el.innerHTML, sel: { text: [0, 0], path: null } }], i: 0 };
+    hist.current = { stack: [snapOf({ text: [0, 0], path: null })], i: 0 };
     origBody.current = el.innerHTML; // Review → Compare with the version you opened
     // Small screens start zoomed to fit the page's width.
     const avail = (canvasRef.current?.clientWidth || 0) - 16;
@@ -451,6 +606,16 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (avail > 0 && avail < pw) setZoom(Math.max(0.3, Math.floor((avail / pw) * 100) / 100));
     refresh();
     updateCounts();
+    lastEmitted.current = joinDoc(setupRef.current, el.innerHTML); // what "unchanged" looks like
+    // A Word file with things the editor can't keep: say so once, before anything is saved over it.
+    const notes = setupRef.current.importNotes || [];
+    if (notes.length) {
+      setupRef.current = { ...setupRef.current, importNotes: [] };
+      setSetupState(setupRef.current);
+      hist.current.stack[0] = snapOf({ text: [0, 0], path: null });
+      setDlg({ kind: 'importNotes', notes });
+      emit(); // the editable copy no longer carries the list
+    }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- the document is loaded once per editing session
 
   useEffect(() => {
@@ -476,13 +641,27 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     return () => { document.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey, true); };
   }, [menu]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { updateCounts(); }, [setup, zoom]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { updateCounts(); }, [setup, zoom, effMode, immersive]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Rotating or resizing (tablets, split windows): a page wider than the window is zoomed to fit again.
+  useEffect(() => {
+    const onResize = () => {
+      if (narrowRef.current) return; // phones reflow the text instead
+      const avail = (canvasRef.current?.clientWidth || 0) - 16;
+      const pw = pageInches(setupRef.current).w * pxPerIn;
+      if (avail > 0 && avail < pw * zoomRef.current) setZoom(Math.max(0.3, Math.floor((avail / pw) * 100) / 100));
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => { window.removeEventListener('resize', onResize); window.removeEventListener('orientationchange', onResize); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Menus are placed in window coordinates under their button and kept inside the window, so a scrolled
   // (phone) ribbon can't clip them. Scrolling the ribbon or resizing closes the open menu.
   const rootRef = useRef(null);
   const ribbonRef = useRef(null);
   useRibbonFit(ribbonRef, tab);
+  useF6Regions(rootRef, ['.wd-tablist [role="tab"][aria-selected="true"]', '.wd-editable', '.wd-status']);
+  useTipPlacement(rootRef);
   useLayoutEffect(() => {
     const anchor = menu && rootRef.current?.querySelector(`[data-menu="${menu}"]`);
     const pop = anchor?.querySelector('.wd-pop');
@@ -609,6 +788,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!n || n < 1 || n > 1638) { toast('Enter a font size between 1 and 1638', { type: 'warning' }); return; }
     applyInline({ 'font-size': `${n}pt` });
   };
+  const stepFont = (dir) => setSize(Math.max(1, Math.min(1638, (fmt.size || DEFAULT_SIZE_PT) + dir)));
   const growFont = (dir) => {
     const cur = fmt.size || DEFAULT_SIZE_PT;
     const next = dir > 0 ? SIZES.find((s) => s > cur) || cur + 10 : [...SIZES].reverse().find((s) => s < cur) || Math.max(1, cur - 1);
@@ -1068,8 +1248,13 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Comments */
   const openComment = () => {
-    const r = restoreSel();
-    if (!r || r.collapsed || !r.toString().trim()) { toast('Select the text you want to comment on', { type: 'info' }); return; }
+    let r = restoreSel();
+    if (r && r.collapsed) {
+      // Nothing selected: comment on the word at the cursor, as Word does.
+      const w = wordAtCursor();
+      if (w?.range && w.word.trim()) { const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(w.range); rangeRef.current = w.range.cloneRange(); r = w.range; }
+    }
+    if (!r || r.collapsed || !r.toString().trim()) { toast('Put the cursor in a word or select the text you want to comment on', { type: 'info' }); return; }
     setCommentDraft('');
     setMenu('comment');
   };
@@ -1089,7 +1274,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     setShowComments(true);
     // One undo step: the snapshot applyInline just took becomes the commented version.
     const h = hist.current;
-    h.stack[h.i] = { html: ed.current.innerHTML, sel: saveOffsets() };
+    h.stack[h.i] = snapOf();
     emit();
     refresh();
   };
@@ -1285,7 +1470,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     return n;
   };
   /** After inserting a table, fill it again: inserting it moved the text, so the page numbers may have changed. */
-  const settle = (kinds) => { regenBlocks(kinds); const h = hist.current; h.stack[h.i] = { html: ed.current.innerHTML, sel: saveOffsets() }; emit(); };
+  const settle = (kinds) => { regenBlocks(kinds); const h = hist.current; h.stack[h.i] = snapOf(); emit(); };
   const insertGenerated = (kind, cls, inner) => { setMenu(null); setDlg(null); insertBlock(`<div class="${cls}" contenteditable="false">${inner}</div>`); settle([kind]); };
   const updateTable = (kind, what) => {
     setMenu(null);
@@ -1605,7 +1790,11 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Proofing */
   const loadWords = async () => {
-    if (!wordsMod.current) { const m = await import('../sheet/words'); const d = m.loadDictionary(); wordsMod.current = { ...d, synonyms: m.synonyms }; }
+    if (!wordsMod.current) {
+      const [m, th] = await Promise.all([import('../sheet/words'), import('./thesaurus')]);
+      const d = m.loadDictionary();
+      wordsMod.current = { ...d, synonyms: (w) => th.docSynonyms(w, m.THESAURUS) };
+    }
     const custom = (() => { try { return JSON.parse(localStorage.getItem('wd-dict') || '[]'); } catch { return []; } })();
     custom.forEach((w) => wordsMod.current.dict.add(String(w).toLowerCase()));
     return wordsMod.current;
@@ -2095,6 +2284,186 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     changed();
   };
 
+  /* Table layout: merge / split cells, borders, widths, Table Properties. A table is handled as a grid of cells
+     (row, column, row span, column span); changes are made on the grid and written back to the rows. */
+  const tableModel = (table) => {
+    const cells = [];
+    const occ = [];
+    const rows = [...table.rows];
+    rows.forEach((tr, r) => {
+      occ[r] ||= [];
+      let c = 0;
+      for (const td of tr.cells) {
+        while (occ[r][c]) c++;
+        const cell = { el: td, r, c, rs: Math.max(1, Math.min(td.rowSpan || 1, rows.length - r)), cs: Math.max(1, td.colSpan || 1) };
+        cells.push(cell);
+        for (let dr = 0; dr < cell.rs; dr++) for (let dc = 0; dc < cell.cs; dc++) (occ[r + dr] ||= [])[c + dc] = cell;
+        c += cell.cs;
+      }
+    });
+    return { cells, rows, n: rows.length };
+  };
+  const writeTable = (m) => {
+    const rows = [...m.rows];
+    for (let r = rows.length; r < m.n; r++) { const tr = document.createElement('tr'); rows[r - 1].after(tr); rows.push(tr); }
+    rows.forEach((tr, r) => {
+      const mine = m.cells.filter((x) => x.r === r).sort((a, b) => a.c - b.c);
+      tr.replaceChildren(...mine.map((x) => {
+        if (x.cs > 1) x.el.colSpan = x.cs; else x.el.removeAttribute('colspan');
+        if (x.rs > 1) x.el.rowSpan = x.rs; else x.el.removeAttribute('rowspan');
+        return x.el;
+      }));
+    });
+  };
+  /** The selected cells (all cells the selection touches; the caret's cell when nothing is selected). */
+  const selectedCells = () => {
+    const r = restoreSel();
+    const cell = r && elOf(r.startContainer)?.closest('td,th');
+    if (!cell || !inEditor(cell)) return null;
+    const table = cell.closest('table');
+    const m = tableModel(table);
+    const picked = r.collapsed ? m.cells.filter((x) => x.el === cell) : m.cells.filter((x) => r.intersectsNode(x.el) && x.el.closest('table') === table);
+    // The rectangle the selection covers (grown to whole merged cells).
+    let r0 = Math.min(...picked.map((x) => x.r)); let r1 = Math.max(...picked.map((x) => x.r + x.rs - 1));
+    let c0 = Math.min(...picked.map((x) => x.c)); let c1 = Math.max(...picked.map((x) => x.c + x.cs - 1));
+    for (let grown = true; grown;) {
+      grown = false;
+      for (const x of m.cells) {
+        const inside = x.r <= r1 && x.r + x.rs - 1 >= r0 && x.c <= c1 && x.c + x.cs - 1 >= c0;
+        if (!inside) continue;
+        const nr0 = Math.min(r0, x.r); const nr1 = Math.max(r1, x.r + x.rs - 1); const nc0 = Math.min(c0, x.c); const nc1 = Math.max(c1, x.c + x.cs - 1);
+        if (nr0 !== r0 || nr1 !== r1 || nc0 !== c0 || nc1 !== c1) { [r0, r1, c0, c1] = [nr0, nr1, nc0, nc1]; grown = true; }
+      }
+    }
+    const inRect = m.cells.filter((x) => x.r >= r0 && x.r + x.rs - 1 <= r1 && x.c >= c0 && x.c + x.cs - 1 <= c1);
+    return { table, m, cell, cells: inRect, rect: { r0, r1, c0, c1 } };
+  };
+  const placeCaret = (el) => {
+    if (!el?.isConnected) return;
+    const nr = document.createRange(); nr.selectNodeContents(el); nr.collapse(true);
+    const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(nr); rangeRef.current = nr.cloneRange();
+  };
+  const BORDER = '1px solid #000000';
+  const tableCmd = (op, val) => {
+    setMenu(null);
+    const s = selectedCells();
+    if (!s) { toast('Put the cursor in a table first', { type: 'info' }); return; }
+    const { m, cells, rect } = s;
+    if (op === 'split' && !val) {
+      const c = cells.length === 1 ? cells[0] : null;
+      if (!c) { toast('Select one cell to split', { type: 'info' }); return; }
+      setDlg({ kind: 'splitCells', cols: c.cs > 1 ? c.cs : 2, rows: c.rs });
+      return;
+    }
+    pushHistory();
+    let focus = s.cell;
+    if (op === 'merge') {
+      if (cells.length < 2) { toast('Select two or more cells to merge', { type: 'info' }); return; }
+      const main = cells.find((x) => x.r === rect.r0 && x.c === rect.c0);
+      for (const x of cells) {
+        if (x === main) continue;
+        if (x.el.textContent.replace(/\u200B/g, '').trim() || x.el.querySelector('img,table')) {
+          if (main.el.lastChild?.nodeName !== 'BR') main.el.append(document.createElement('br'));
+          main.el.append(...x.el.childNodes);
+        }
+        m.cells.splice(m.cells.indexOf(x), 1);
+      }
+      main.rs = rect.r1 - rect.r0 + 1; main.cs = rect.c1 - rect.c0 + 1;
+      writeTable(m);
+      focus = main.el;
+    } else if (op === 'split') {
+      const x = cells[0];
+      const cols = Math.max(1, val.cols); const rowsN = Math.max(1, val.rows);
+      // Grid lines are added where the cell needs more than it spans (other cells in those rows / columns widen).
+      const addC = Math.max(0, cols - x.cs); const addR = Math.max(0, rowsN - x.rs);
+      if (addC) for (const y of m.cells) { if (y === x) continue; const last = x.c + x.cs - 1; if (y.c <= last && y.c + y.cs - 1 >= last) y.cs += addC; else if (y.c > last) y.c += addC; }
+      if (addR) for (const y of m.cells) { if (y === x) continue; const last = x.r + x.rs - 1; if (y.r <= last && y.r + y.rs - 1 >= last) y.rs += addR; else if (y.r > last) y.r += addR; }
+      x.cs += addC; x.rs += addR; m.n += addR;
+      const part = (total, n, i) => Math.floor((total * (i + 1)) / n) - Math.floor((total * i) / n);
+      let rr = x.r;
+      for (let i = 0; i < rowsN; i++) {
+        const h = part(x.rs, rowsN, i);
+        let cc = x.c;
+        for (let j = 0; j < cols; j++) {
+          const w = part(x.cs, cols, j);
+          if (i === 0 && j === 0) { x.rs2 = h; x.cs2 = w; } else {
+            const el = Object.assign(document.createElement(x.el.tagName.toLowerCase()), { innerHTML: '<br>' });
+            if (x.el.getAttribute('style')) el.setAttribute('style', x.el.getAttribute('style').replace(/(^|;\s*)width:[^;]*/g, ''));
+            m.cells.push({ el, r: rr, c: cc, rs: h, cs: w });
+          }
+          cc += w;
+        }
+        rr += h;
+      }
+      x.rs = x.rs2; x.cs = x.cs2;
+      writeTable(m);
+    } else if (op === 'border') {
+      const edge = (x, side) => ({ top: x.r === rect.r0, bottom: x.r + x.rs - 1 === rect.r1, left: x.c === rect.c0, right: x.c + x.cs - 1 === rect.c1 })[side];
+      for (const x of cells) {
+        for (const side of ['top', 'right', 'bottom', 'left']) {
+          const outer = edge(x, side);
+          const want = { all: true, none: false, outside: outer ? true : undefined, inside: outer ? undefined : true, top: side === 'top' && outer ? true : undefined,
+            bottom: side === 'bottom' && outer ? true : undefined, left: side === 'left' && outer ? true : undefined, right: side === 'right' && outer ? true : undefined }[val];
+          if (want === true) x.el.style.setProperty(`border-${side}`, BORDER);
+          else if (want === false) x.el.style.setProperty(`border-${side}`, 'none');
+        }
+        if (val === 'reset') ['top', 'right', 'bottom', 'left'].forEach((side) => x.el.style.removeProperty(`border-${side}`));
+        if (!x.el.getAttribute('style')) x.el.removeAttribute('style');
+      }
+    } else if (op === 'colWidth') {
+      // The width of the columns the selection covers (cells spanning one column there).
+      for (const x of m.cells) {
+        if (x.cs !== 1 || x.c < rect.c0 || x.c > rect.c1) continue;
+        if (val) x.el.style.width = `${Math.round((val / CM) * 72 * 10) / 10}pt`; else x.el.style.removeProperty('width');
+        if (!x.el.getAttribute('style')) x.el.removeAttribute('style');
+      }
+    } else if (op === 'distribute') {
+      const cols = Math.max(...m.cells.map((x) => x.c + x.cs));
+      const w = Math.round(((contentWidth() * 0.75) / cols) * 10) / 10;
+      for (const x of m.cells) x.el.style.width = `${Math.round(w * x.cs * 10) / 10}pt`;
+    }
+    placeCaret(focus);
+    changed();
+  };
+  const tableInfo = () => {
+    const s = selectedCells();
+    if (!s) return null;
+    const ts = s.table.style;
+    const align = ts.marginLeft === 'auto' ? (ts.marginRight === 'auto' ? 'center' : 'right') : 'left';
+    const w = ts.width || '';
+    const cellW = s.cell.style.width ? toPtCss(s.cell.style.width) : 0;
+    const cs = s.cell.style;
+    return {
+      align, wmode: /%$/.test(w) ? 'pct' : w ? 'cm' : 'auto', wval: /%$/.test(w) ? String(parseFloat(w)) : w ? String(Math.round((toPtCss(w) / 72) * CM * 100) / 100) : '100',
+      colw: cellW ? String(Math.round((cellW / 72) * CM * 100) / 100) : '', padTB: String(toPtCss(cs.paddingTop) || 2), padLR: String(toPtCss(cs.paddingLeft) || 5),
+      valign: cs.verticalAlign === 'middle' || cs.verticalAlign === 'bottom' ? cs.verticalAlign : 'top',
+    };
+  };
+  const openTableProps = () => { setMenu(null); const v = tableInfo(); if (!v) { toast('Put the cursor in a table first', { type: 'info' }); return; } setDlg({ kind: 'tableProps', v }); };
+  const applyTableProps = (v) => {
+    const s = selectedCells();
+    if (!s) return;
+    pushHistory();
+    const t = s.table;
+    t.style.removeProperty('margin-left'); t.style.removeProperty('margin-right');
+    if (v.align === 'center') { t.style.marginLeft = 'auto'; t.style.marginRight = 'auto'; } else if (v.align === 'right') t.style.marginLeft = 'auto';
+    if (v.wmode === 'auto') t.style.removeProperty('width');
+    else if (v.wmode === 'pct') t.style.width = `${Math.min(100, Math.max(1, Number(v.wval)))}%`;
+    else t.style.width = `${Math.round((Number(v.wval) / CM) * 72 * 10) / 10}pt`;
+    const pad = (x) => `${Math.max(0, Math.min(72, Number(x) || 0))}pt`;
+    for (const x of s.m.cells) {
+      x.el.style.paddingTop = pad(v.padTB); x.el.style.paddingBottom = pad(v.padTB);
+      x.el.style.paddingLeft = pad(v.padLR); x.el.style.paddingRight = pad(v.padLR);
+    }
+    for (const x of s.cells) { if (v.valign === 'top') x.el.style.removeProperty('vertical-align'); else x.el.style.verticalAlign = v.valign; }
+    for (const x of s.m.cells) {
+      if (x.cs === 1 && x.c >= s.rect.c0 && x.c <= s.rect.c1) { if (Number(v.colw) > 0) x.el.style.width = `${Math.round((Number(v.colw) / CM) * 72 * 10) / 10}pt`; else x.el.style.removeProperty('width'); }
+      if (!x.el.getAttribute('style')) x.el.removeAttribute('style');
+    }
+    if (!t.getAttribute('style')) t.removeAttribute('style');
+    changed();
+  };
+
   /* Pictures */
   const imgOp = (op, val) => {
     if (!selImg?.isConnected) { setSelImg(null); return; }
@@ -2171,10 +2540,13 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Page setup */
   const setPage = (patch) => {
+    const undoable = Object.keys(patch).some((k) => UNDO_KEYS.includes(k));
+    if (undoable && ed.current) pushHistory(); // the state before (if not already the last undo step)
     const next = { ...setupRef.current, ...patch };
     setupRef.current = next;
     setSetupState(next);
     setMenu(null);
+    if (undoable && ed.current) pushHistory(); // …and after: one Undo puts the page setup / design back
     emit();
   };
 
@@ -2286,7 +2658,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     typingTimer.current = setTimeout(pushHistory, 600);
     clearTimeout(syncTimer.current);
     syncTimer.current = setTimeout(() => { const off = saveOffsets(); if (syncRefs()) { restoreOffsets(off); emit(); } }, 400);
-    emit();
+    // Report typing in batches (serialising a long document on every key is slow); Save flushes the rest.
+    clearTimeout(emitTimer.current);
+    emitTimer.current = setTimeout(emit, 250);
     refresh();
     if (find.open) paintFind(findIdx, false);
   };
@@ -2298,6 +2672,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       if (painter) { e.preventDefault(); e.stopPropagation(); setPainter(null); return; }
       if (find.open) { e.preventDefault(); e.stopPropagation(); closeFind(); return; }
     }
+    if (e.key === 'Escape') { escTab.current = true; return; }
+    if (e.key === 'Tab' && escTab.current) { escTab.current = false; return; } // Esc, Tab: move focus out of the page
+    if (e.key !== 'Shift') escTab.current = false;
     if (e.key === 'Tab' && !mod && !e.altKey) {
       const el = elOf(document.getSelection()?.anchorNode);
       const cell = el?.closest('td,th');
@@ -2341,7 +2718,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       z: () => (e.shiftKey ? redo() : undo()), y: redo,
       b: () => exec('bold'), i: () => exec('italic'), u: () => exec('underline'),
       e: () => exec('justifyCenter'), l: () => (e.shiftKey ? listCmd(false) : exec('justifyLeft')), r: () => exec('justifyRight'), j: () => exec('justifyFull'),
-      ']': () => growFont(1), '[': () => growFont(-1), '>': () => growFont(1), '<': () => growFont(-1), '.': () => e.shiftKey && growFont(1), ',': () => e.shiftKey && growFont(-1),
+      ']': () => stepFont(1), '[': () => stepFont(-1), '>': () => growFont(1), '<': () => growFont(-1), '.': () => e.shiftKey && growFont(1), ',': () => e.shiftKey && growFont(-1),
       '=': () => exec('subscript'), '+': () => exec('superscript'),
       k: openLink, f: () => openFind(false), h: () => openFind(true),
       enter: () => insertBlock('<div class="page-break" contenteditable="false"></div>'),
@@ -2357,6 +2734,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   const plainPaste = useRef(false);
+  const escTab = useRef(false);
   const onPaste = async (e) => {
     const dt = e.clipboardData;
     if (!dt) return;
@@ -2674,7 +3052,37 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     setZoom(Math.max(0.3, Math.min(3, Math.floor(((h - 48) / (pin.h * pxPerIn)) * 100) / 100)));
   };
 
+  /** Arrow keys inside a gallery (Styles, style sets): one tab stop, arrows move between its options. */
+  const galleryKeys = (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    const opts = [...e.currentTarget.querySelectorAll('[role="option"]')];
+    const at = opts.indexOf(document.activeElement);
+    if (at < 0) return;
+    let to = null;
+    if (step) to = opts[Math.min(opts.length - 1, Math.max(0, at + step))];
+    else if (e.key === 'Home') [to] = opts;
+    else if (e.key === 'End') to = opts[opts.length - 1];
+    if (!to) return;
+    e.preventDefault();
+    opts.forEach((o) => { o.tabIndex = o === to ? 0 : -1; });
+    to.focus();
+    to.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
+  /** Insert Table grid: arrow keys grow / shrink the table size, Enter inserts it. */
+  const tableGridKeys = (e) => {
+    const d = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0] }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    const [r0, c0] = tableHover[0] ? tableHover : [1, 1];
+    const r = Math.min(8, Math.max(1, r0 + d[0])); const c = Math.min(10, Math.max(1, c0 + d[1]));
+    setTableHover([r, c]);
+    e.currentTarget.querySelector(`[data-rc="${r - 1},${c - 1}"]`)?.focus();
+  };
   const curStyle = STYLES.find((s) => s.key === fmt.style);
+  const tableColCm = fmt.cellW || 0;
+  const fontName = fmt.font || DEFAULT_FONT;
+  // When a font isn't installed the browser shows a substitute: say which one (e.g. "Aptos (shown as Calibri)").
+  const fontShown = fontAvailable(fontName) ? fontName : `${fontName} (shown as ${['Calibri', 'Segoe UI', 'Arial', 'Helvetica'].find(fontAvailable) || 'a default font'})`;
   const alignOf = (a) => (a === 'start' ? 'left' : a === 'end' ? 'right' : a);
   const align = alignOf(fmt.align);
   const P = { menu, setMenu };
@@ -2702,11 +3110,11 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       <Group label="Font">
         <div className="wd-rows">
           <div className="wd-row">
-            <Combo id="font" {...P} label="Font" value={fmt.font || DEFAULT_FONT} options={FONTS} onPick={setFont} width={150}
-              render={(f) => <span style={{ fontFamily: `'${f}'` }}>{f}</span>} />
+            <Combo id="font" {...P} label="Font" value={fontShown} options={FONTS} onPick={(f) => setFont(f.replace(/\s*\(shown as [^)]*\)$/, ''))} width={fontShown === fontName ? 150 : 210}
+              render={(f) => <span style={{ fontFamily: `'${f}'` }} className={fontAvailable(f) ? '' : 'wd-font-missing'}>{f}{fontAvailable(f) ? '' : ' (not installed)'}</span>} />
             <Combo id="size" {...P} label="Font size" value={fmt.size || DEFAULT_SIZE_PT} options={SIZES} onPick={setSize} width={62} />
-            <Btn icon={AArrowUp} label="Increase Font Size" tip="Increase Font Size (Ctrl+])" onClick={() => growFont(1)} />
-            <Btn icon={AArrowDown} label="Decrease Font Size" tip="Decrease Font Size (Ctrl+[)" onClick={() => growFont(-1)} />
+            <Btn icon={AArrowUp} label="Increase Font Size" tip="Increase Font Size (Ctrl+Shift+>; Ctrl+] adds 1 pt)" onClick={() => growFont(1)} />
+            <Btn icon={AArrowDown} label="Decrease Font Size" tip="Decrease Font Size (Ctrl+Shift+<; Ctrl+[ takes off 1 pt)" onClick={() => growFont(-1)} />
             <Drop id="case" {...P} icon={CaseSensitive} label="Change Case">
               <MenuItem label="Sentence case." onClick={() => { setMenu(null); changeCase('sentence'); }} />
               <MenuItem label="lowercase" onClick={() => { setMenu(null); changeCase('lower'); }} />
@@ -2801,9 +3209,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       </Group>
       <Group label="Styles" className="wd-styles-group">
         <div className="wd-styles-wrap wd-drop" data-menu="styles">
-          <div className="wd-styles" role="listbox" aria-label="Styles">
-            {STYLES.map((s) => (
-              <button key={s.key} type="button" role="option" aria-selected={fmt.style === s.key} className={`wd-style ${fmt.style === s.key ? 'on' : ''}`} onMouseDown={keep} onClick={() => setStyle(s.key)} data-tip={s.label}>
+          <div className="wd-styles" role="listbox" aria-label="Styles" onKeyDown={galleryKeys}>
+            {STYLES.map((s, i) => (
+              <button key={s.key} type="button" role="option" aria-selected={fmt.style === s.key} tabIndex={(STYLES.some((x) => x.key === fmt.style) ? fmt.style === s.key : i === 0) ? 0 : -1} className={`wd-style ${fmt.style === s.key ? 'on' : ''}`} onMouseDown={keep} onClick={() => setStyle(s.key)} data-tip={s.label}>
                 <span className={`wd-style-sample s-${s.key}`}>{s.key === 'normal' || s.key === 'nospacing' ? 'AaBbCcDd' : s.key === 'title' ? 'AaBb' : 'AaBbCc'}</span>
                 <span className="wd-style-name">{s.label}</span>
               </button>
@@ -2876,9 +3284,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         <Drop id="table" {...P} big icon={Table} label="Table">
           <div className="wd-table-pick" onMouseLeave={() => setTableHover([0, 0])}>
             <div className="wd-pal-title">{tableHover[0] ? `${tableHover[1]}x${tableHover[0]} Table` : 'Insert Table'}</div>
-            <div className="wd-tgrid">
+            <div className="wd-tgrid" role="group" aria-label="Table size: use the arrow keys, then Enter" onKeyDown={tableGridKeys}>
               {Array.from({ length: 8 }, (_, r) => Array.from({ length: 10 }, (__, c) => (
-                <button key={`${r}-${c}`} type="button" className={`wd-tcell ${r < tableHover[0] && c < tableHover[1] ? 'on' : ''}`} onMouseDown={keep}
+                <button key={`${r}-${c}`} type="button" data-rc={`${r},${c}`} tabIndex={(tableHover[0] ? r === tableHover[0] - 1 && c === tableHover[1] - 1 : r === 0 && c === 0) ? 0 : -1} className={`wd-tcell ${r < tableHover[0] && c < tableHover[1] ? 'on' : ''}`} onMouseDown={keep}
                   onMouseEnter={() => setTableHover([r + 1, c + 1])} onFocus={() => setTableHover([r + 1, c + 1])} onClick={() => insertTable(r + 1, c + 1)} aria-label={`${c + 1} by ${r + 1} table`} />
               )))}
             </div>
@@ -2961,7 +3369,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       </Group>
       <Group label="Comments">
         <div className="wd-drop" data-menu="comment">
-          <Btn big icon={MessageSquarePlus} label="Comment" tip="New Comment: select text first" onClick={openComment} />
+          <Btn big icon={MessageSquarePlus} label="Comment" tip="New Comment on the selection (or the word at the cursor)" onClick={openComment} />
           {commentForm}
         </div>
       </Group>
@@ -3212,16 +3620,16 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
             <Btn icon={MessageSquarePlus} label="New Comment" showLabel onClick={() => { if (!showComments) { setShowComments(true); setShowSel(false); setPane(null); } openComment(); }} />
             {commentForm}
           </div>
-          <Drop id="cdel" {...P} icon={MessageSquareX} label="Delete" showLabel>
+          <Drop id="cdel" {...P} icon={MessageSquareX} label="Delete" showLabel disabled={!comments.length}>
             <MenuItem label="Delete" detail="The comment at the cursor" onClick={() => { setMenu(null); const id = currentCommentId(); if (id) deleteComment(id); else toast('Put the cursor in a comment’s text first', { type: 'info' }); }} />
-            <MenuItem label="Delete All Comments in Document" onClick={deleteAllComments} />
+            <MenuItem label="Delete All Comments in Document" onClick={() => { setMenu(null); if (!comments.length) return; setDlg({ kind: 'confirm', title: 'Delete all comments?', text: `All ${comments.length} comment${comments.length === 1 ? '' : 's'} in this document will be deleted, with their replies. You can undo this.`, okLabel: 'Delete All', onOk: deleteAllComments }); }} />
           </Drop>
           <div className="wd-row">
-            <Btn icon={ChevronLeft} label="Previous" tip="Previous comment" showLabel onClick={() => stepComment(-1)} />
-            <Btn icon={ChevronRight} label="Next" tip="Next comment" showLabel onClick={() => stepComment(1)} />
+            <Btn icon={ChevronLeft} label="Previous" tip="Previous comment" showLabel disabled={!comments.length} onClick={() => stepComment(-1)} />
+            <Btn icon={ChevronRight} label="Next" tip="Next comment" showLabel disabled={!comments.length} onClick={() => stepComment(1)} />
           </div>
         </div>
-        <Btn big icon={MessageSquare} label="Show Comments" active={showComments} onClick={() => { setShowComments((v) => !v); setShowSel(false); setPane(null); }} />
+        <Btn big icon={MessageSquare} label="Show Comments" tip="Comments in this document" active={showComments} onClick={() => { setShowComments((v) => !v); setShowSel(false); setPane(null); }} />
       </Group>
       <Group label="Markup">
         <Drop id="filtermk" {...P} big icon={ListFilter} label="Filter All Markup">
@@ -3677,11 +4085,36 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           <Btn icon={Trash2} label="Delete Table" showLabel onClick={() => tableOp('delTable')} />
         </div>
       </Group>
+      <Group label="Merge">
+        <Btn big icon={TableCellsMerge} label="Merge Cells" tip="Merge the selected cells into one" onClick={() => tableCmd('merge')} />
+        <Btn big icon={TableCellsSplit} label="Split Cells" tip="Split the cell into several columns or rows" onClick={() => tableCmd('split')} />
+      </Group>
+      <Group label="Cell Size">
+        <div className="wd-col">
+          <Spin label="Width" icon={MoveHorizontal} unit="cm" step={0.25} min={0} max={50} value={tableColCm} onCommit={(v) => tableCmd('colWidth', v)} width={76} />
+          <Btn icon={Columns3} label="Distribute Columns" showLabel onClick={() => tableCmd('distribute')} />
+        </div>
+      </Group>
       <Group label="Style">
         <Btn big icon={Bold} label="Header Row" onClick={() => tableOp('header')} />
         <Drop id="cellshade" {...P} big icon={PaintBucket} label="Shading">
           <Palette none onPick={(c) => { setMenu(null); setShading(c); }} />
         </Drop>
+        <Drop id="cellborders" {...P} big icon={Grid2x2} label="Borders">
+          <MenuItem icon={Grid2x2} label="All Borders" onClick={() => tableCmd('border', 'all')} />
+          <MenuItem icon={Square} label="Outside Borders" onClick={() => tableCmd('border', 'outside')} />
+          <MenuItem icon={Plus} label="Inside Borders" onClick={() => tableCmd('border', 'inside')} />
+          <MenuItem icon={ArrowUpToLine} label="Top Border" onClick={() => tableCmd('border', 'top')} />
+          <MenuItem icon={ArrowDownToLine} label="Bottom Border" onClick={() => tableCmd('border', 'bottom')} />
+          <MenuItem icon={ArrowLeftToLine} label="Left Border" onClick={() => tableCmd('border', 'left')} />
+          <MenuItem icon={ArrowRightToLine} label="Right Border" onClick={() => tableCmd('border', 'right')} />
+          <MenuItem icon={SquareDashed} label="No Border" onClick={() => tableCmd('border', 'none')} />
+          <div className="wd-sep" />
+          <MenuItem label="Reset to Table Default" onClick={() => tableCmd('border', 'reset')} />
+        </Drop>
+      </Group>
+      <Group label="Table">
+        <Btn big icon={TableProperties} label="Properties" tip="Table Properties: alignment, width, cell margins" onClick={openTableProps} />
       </Group>
     </>
   );
@@ -3711,10 +4144,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const ctx = [...(vw.mode === 'outline' ? [['outline', 'Outlining']] : []), ...(immersive ? [['immersive', 'Immersive Reader']] : []),
     ...(fmt.inTable ? [['table', 'Table']] : []), ...(selImg ? [['picture', 'Picture']] : [])];
   const activeTab = (tab === 'table' && !fmt.inTable) || (tab === 'picture' && !selImg) || (tab === 'outline' && vw.mode !== 'outline') || (tab === 'immersive' && !immersive) ? 'home' : tab;
-  const printLike = vw.mode === 'print' && !immersive; // page chrome: headers, footers, line numbers, borders, rulers
+  const printLike = effMode === 'print' && !immersive; // page chrome: headers, footers, line numbers, borders, rulers
   const imColor = immersive ? PAGE_COLORS[immersive.color] : null;
   const imStyle = imColor ? { '--im-w': `${COLUMN_WIDTHS[immersive.width][1]}px`, '--im-bg': imColor[1], '--im-fg': imColor[2] } : {};
-  const viewCls = `mode-${vw.mode}${immersive ? ` wd-immersive im-${immersive.color}${immersive.spacing ? ' im-spacing' : ''}` : ''}${outline.plain ? ' ol-plain' : ''}${outline.firstLine ? ' ol-first' : ''}`;
+  const viewCls = `mode-${effMode}${narrowRef.current ? ' wd-narrow' : ''}${immersive ? ` wd-immersive im-${immersive.color}${immersive.spacing ? ' im-spacing' : ''}` : ''}${outline.plain ? ' ol-plain' : ''}${outline.firstLine ? ' ol-first' : ''}`;
 
   return (
     <div className={`wd-editor${focusMode ? ' wd-focus' : ''}`} ref={rootRef}
@@ -3740,17 +4173,19 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
             </div>
           )}
         </div>
-        <div className="wd-tablist" role="tablist" aria-label="Ribbon">
-          {tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={activeTab === k} className={`wd-tab ${activeTab === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{l}</button>)}
-          {ctx.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={activeTab === k} className={`wd-tab ctx ${activeTab === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{l}</button>)}
+        <div className="wd-tablist" role="tablist" aria-label="Ribbon" onKeyDown={tabListKeys}>
+          {[...tabs.map((x) => [...x, '']), ...ctx.map((x) => [...x, ' ctx'])].map(([k, l, extra]) => (
+            <button key={k} id={`wd-tab-${k}`} type="button" role="tab" aria-selected={activeTab === k} aria-controls="wd-ribbon-panel" tabIndex={activeTab === k ? 0 : -1}
+              className={`wd-tab${extra} ${activeTab === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{l}</button>
+          ))}
         </div>
         <div className="wd-tabs-right">
-          <Btn icon={MessageSquare} label="Comments" tip="Show comments" showLabel active={showComments} onClick={() => { setShowComments((v) => !v); setShowSel(false); setPane(null); }} className="wd-comments-toggle" />
+          <Btn icon={MessageSquare} label="Show Comments" tip="Comments in this document" showLabel active={showComments} onClick={() => { setShowComments((v) => !v); setShowSel(false); setPane(null); }} className="wd-comments-toggle" />
           <Btn icon={Undo2} label="Undo" tip="Undo (Ctrl+Z)" onClick={undo} disabled={!histState.undo} />
           <Btn icon={Redo2} label="Redo" tip="Redo (Ctrl+Y)" onClick={redo} disabled={!histState.redo} />
         </div>
       </div>
-      <div className="wd-ribbon" ref={ribbonRef} role="toolbar" aria-label={`${activeTab} tools`}>
+      <div className="wd-ribbon" ref={ribbonRef} id="wd-ribbon-panel" role="tabpanel" aria-labelledby={`wd-tab-${activeTab}`}>
         {activeTab === 'home' && home}
         {activeTab === 'insert' && insert}
         {activeTab === 'design' && designTab}
@@ -3810,6 +4245,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           </div>
         )}
       {vw.mode === 'outline' && <style>{olCss}</style>}
+      <style ref={breakStyle} />
       <div className={`wd-canvas ${viewCls}${vw.grid ? ' wd-gridlines' : ''}`} ref={canvasRef} onScroll={immersive?.lineFocus ? placeBand : undefined}
         style={{ ...(vw.split ? { flex: `0 0 ${splitAt * 100}%` } : {}), ...imStyle }}>
         {vw.ruler && printLike && <HRuler pageW={pin.w} mar={mar} zoom={zoom} onSetup={() => setDlg({ kind: 'pagesetup' })}
@@ -3996,6 +4432,34 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         fields={[{ key: 'long', label: 'Long citation', value: dlg.text }, { key: 'short', label: 'Short citation', value: dlg.text.slice(0, 60) }, { key: 'cat', label: 'Category', value: 'Cases', type: 'select', options: TA_CATEGORIES.map((c) => [c, c]) }]}
         valid={(v) => !!v.long.trim()}
         onOk={(v) => { setDlg(null); insertMark(`<span class="doc-ta" contenteditable="false" data-ta="${escHtml([v.cat, v.long.trim().replace(/\|/g, '/'), (v.short.trim() || v.long.trim()).replace(/\|/g, '/')].join('|'))}"></span>`); }} />}
+      {dlg?.kind === 'importNotes' && (
+        <Shell title="Some parts of this Word file can’t be edited here" width={520} okLabel="Continue editing" onCancel={closeDlg} onOk={closeDlg}>
+          <p className="wd-dlg-note">Saving keeps everything else in the file. These parts are simplified or left out of the saved copy:</p>
+          <ul className="wd-import-notes">{dlg.notes.map((n) => <li key={n}>{n}</li>)}</ul>
+          <p className="wd-dlg-note">To keep them exactly, close without saving and edit the file in Word, or save your changes as a new file.</p>
+        </Shell>
+      )}
+      {dlg?.kind === 'confirm' && (
+        <Shell title={dlg.title} width={420} okLabel={dlg.okLabel || 'OK'} onCancel={closeDlg} onOk={() => { const fn = dlg.onOk; closeDlg(); fn?.(); }}>
+          <p className="wd-dlg-note">{dlg.text}</p>
+        </Shell>
+      )}
+      {dlg?.kind === 'tableProps' && <FieldsDialog title="Table Properties" okLabel="OK" onCancel={closeDlg} note="Widths are in centimetres; leave a width blank to size it automatically. Cell margins are in points."
+        fields={[
+          { key: 'align', label: 'Table alignment', value: dlg.v.align, type: 'select', options: [['left', 'Left'], ['center', 'Center'], ['right', 'Right']] },
+          { key: 'wmode', label: 'Preferred table width', value: dlg.v.wmode, type: 'select', options: [['auto', 'Automatic (page width)'], ['pct', 'Percent of page'], ['cm', 'Centimetres']] },
+          { key: 'wval', label: 'Width (percent or cm)', value: dlg.v.wval, type: 'number', step: 'any', min: 1, max: 100 },
+          { key: 'colw', label: 'Width of this column (cm)', value: dlg.v.colw, type: 'number', step: 'any', min: 0.3, max: 50 },
+          { key: 'padTB', label: 'Cell margins: top and bottom (pt)', value: dlg.v.padTB, type: 'number', step: 'any', min: 0, max: 72 },
+          { key: 'padLR', label: 'Cell margins: left and right (pt)', value: dlg.v.padLR, type: 'number', step: 'any', min: 0, max: 72 },
+          { key: 'valign', label: 'Vertical alignment of the selected cells', value: dlg.v.valign, type: 'select', options: [['top', 'Top'], ['middle', 'Center'], ['bottom', 'Bottom']] },
+        ]}
+        valid={(v) => v.wmode === 'auto' || Number(v.wval) > 0}
+        onOk={(v) => { setDlg(null); applyTableProps(v); }} />}
+      {dlg?.kind === 'splitCells' && <FieldsDialog title="Split Cells" okLabel="OK" onCancel={closeDlg}
+        fields={[{ key: 'cols', label: 'Number of columns', value: String(dlg.cols), type: 'number', min: 1, max: 20 }, { key: 'rows', label: 'Number of rows', value: String(dlg.rows), type: 'number', min: 1, max: 50 }]}
+        valid={(v) => Number(v.cols) >= 1 && Number(v.rows) >= 1 && Number(v.cols) <= 20 && Number(v.rows) <= 50}
+        onOk={(v) => { setDlg(null); tableCmd('split', { cols: Math.round(Number(v.cols)), rows: Math.round(Number(v.rows)) }); }} />}
       {dlg?.kind === 'zoom' && <ZoomDialog zoom={zoom} onCancel={closeDlg} onOk={applyZoom} />}
       {dlg?.kind === 'pagesetup' && <PageSetupDialog setup={setup} onCancel={closeDlg} onOk={(patch) => { setDlg(null); setPage(patch); }} />}
       {dlg?.kind === 'paragraph' && <ParagraphDialog values={{ align: alignOf(fmt.align), indentL: fmt.indentL ?? 0, indentR: fmt.indentR ?? 0, firstLine: fmt.firstLine ?? 0, before: fmt.before ?? 0, after: fmt.after ?? 8, lineHeight: fmt.lineHeight }} onCancel={closeDlg} onOk={applyParagraph} />}
@@ -4022,8 +4486,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         <button type="button" className="wd-status-btn" onMouseDown={keep} onClick={() => setFocusMode(true)} aria-label="Focus" data-tip="Focus"><Focus size={14} /></button>
         <span className="wd-status-views" role="group" aria-label="Views">
           <button type="button" className="wd-status-btn" onMouseDown={keep} onClick={openReadMode} aria-label="Read Mode" data-tip="Read Mode"><BookOpen size={14} /></button>
-          <button type="button" className={`wd-status-btn ${vw.mode === 'print' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMode('print')} aria-label="Print Layout" aria-pressed={vw.mode === 'print'} data-tip="Print Layout"><FileText size={14} /></button>
-          <button type="button" className={`wd-status-btn ${vw.mode === 'web' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMode('web')} aria-label="Web Layout" aria-pressed={vw.mode === 'web'} data-tip="Web Layout"><Globe size={14} /></button>
+          <button type="button" className={`wd-status-btn ${effMode === 'print' ? 'on' : ''}`} onMouseDown={keep} onClick={() => { if (narrow) setPhonePrint(true); setMode('print'); }} aria-label="Print Layout" aria-pressed={effMode === 'print'} data-tip="Print Layout"><FileText size={14} /></button>
+          <button type="button" className={`wd-status-btn ${effMode === 'web' ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setPhonePrint(false); setMode(narrow ? 'print' : 'web'); }} aria-label="Web Layout" aria-pressed={effMode === 'web'} data-tip="Web Layout"><Globe size={14} /></button>
         </span>
         <button type="button" className={`wd-status-btn ${marks ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMarks(!marks)} aria-label="Show formatting marks" aria-pressed={marks} data-tip="Formatting marks"><Pilcrow size={14} /></button>
         <button type="button" className="wd-status-btn" onMouseDown={keep} onClick={() => setZoom((z) => Math.max(0.3, Math.round((z - 0.1) * 10) / 10))} aria-label="Zoom out"><Minus size={14} /></button>
@@ -4061,20 +4525,62 @@ export function RichDocView({ html, item, fallbackText = '', zoom = 1 }) {
     setPages(Math.max(1, Math.ceil((el.getBoundingClientRect().height / z + (mar[0] + mar[2]) * pxPerIn - 2) / (pin.h * pxPerIn))));
   }, [clean, zoom, fit, mar[0], mar[2], pin.h]); // eslint-disable-line react-hooks/exhaustive-deps
   const title = (item?.name || '').replace(/\.[^.]+$/, '');
+  // Phones: the text reflows to the screen width at a readable size instead of a shrunken page.
+  const narrow = useNarrow();
+  // Comments: hovering or clicking highlighted text shows the comment (and its replies).
+  const [cmt, setCmt] = useState(null);
+  const commentAt = (target) => {
+    const sp = target.closest?.('span.doc-comment[data-cid]');
+    if (!sp || !bodyRef.current?.contains(sp)) return null;
+    let replies = [];
+    try { replies = JSON.parse(sp.dataset.replies || '[]'); } catch { /* none */ }
+    const r = sp.getBoundingClientRect();
+    const w = Math.min(320, window.innerWidth - 24);
+    return { cid: sp.dataset.cid, author: sp.dataset.author || 'Comment', at: Number(sp.dataset.at) || 0, text: sp.dataset.comment || '', replies, resolved: sp.dataset.resolved === '1',
+      x: Math.max(12, Math.min(r.left, window.innerWidth - w - 12)), y: r.bottom + 6 + 160 > window.innerHeight ? Math.max(8, r.top - 6 - 160) : r.bottom + 6 };
+  };
+  useEffect(() => {
+    if (!cmt) return undefined;
+    const close = (e) => { if (e.type === 'keydown' && e.key !== 'Escape') return; if (e.type === 'pointerdown' && e.target.closest?.('.wd-cmt-pop, span.doc-comment')) return; setCmt(null); };
+    window.addEventListener('keydown', close);
+    window.addEventListener('pointerdown', close, true);
+    box.current?.addEventListener('scroll', close, { passive: true });
+    const b = box.current;
+    return () => { window.removeEventListener('keydown', close); window.removeEventListener('pointerdown', close, true); b?.removeEventListener('scroll', close); };
+  }, [cmt]);
+  useEffect(() => {
+    // Highlighted comments can be reached with the keyboard too (Tab, then Enter shows the comment).
+    bodyRef.current?.querySelectorAll('span.doc-comment[data-cid]').forEach((sp) => { sp.tabIndex = 0; sp.setAttribute('role', 'button'); sp.setAttribute('aria-label', `Comment by ${sp.dataset.author || 'someone'}: ${sp.dataset.comment || ''}`); });
+  }, [clean]);
   const onClick = (e) => {
+    const c = commentAt(e.target);
+    if (c) { setCmt((cur) => (cur?.cid === c.cid ? null : c)); return; }
     const a = e.target.closest?.('a[href^="#"]');
     if (!a) return;
     e.preventDefault();
     try { bodyRef.current?.querySelector(`#${CSS.escape(a.getAttribute('href').slice(1))}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch { /* bad id */ }
   };
   return (
-    <div className="wd-canvas readonly" ref={box} tabIndex={0} role="region" aria-label="Document">
-      <div className="wd-page" style={{ '--wd-pw': `${pin.w * pxPerIn}px`, '--wd-ph': `${pin.h * pxPerIn}px`, zoom: zoom * fit, padding: `${mar[0]}in ${mar[1]}in ${mar[2]}in ${mar[3]}in`, minHeight: `${pin.h * pxPerIn * pages}px`, ...designVars(setup.design), ...(setup.design.pageColor ? { backgroundColor: setup.design.pageColor } : {}) }}>
-        <PageDecor design={setup.design} pages={pages} pin={pin} />
-        {setup.header && <div className={`wd-hf top ${setup.headerAlign}`} style={{ height: `${mar[0]}in`, left: `${mar[3]}in`, right: `${mar[1]}in` }}><span>{hfFill(setup.header, { page: 1, pages, title })}</span></div>}
-        {setup.footer && <div className={`wd-hf bottom ${setup.footerAlign}`} style={{ height: `${mar[2]}in`, left: `${mar[3]}in`, right: `${mar[1]}in` }}><span>{hfFill(setup.footer, { page: pages, pages, title })}</span></div>}
-        <div className={`wd-body ${designClass(setup.design)}${setup.hyphenate ? ' hyph' : ''}`} lang="en" style={columnStyle(setup)} ref={bodyRef} onClick={onClick} dangerouslySetInnerHTML={{ __html: clean }} />
+    <div className={`wd-canvas readonly${narrow ? ' mode-web wd-narrow' : ''}`} ref={box} tabIndex={0} role="region" aria-label="Document">
+      <div className="wd-page" style={{ '--wd-pw': `${pin.w * pxPerIn}px`, '--wd-ph': `${pin.h * pxPerIn}px`, zoom: narrow ? 1 : zoom * fit, padding: `${mar[0]}in ${mar[1]}in ${mar[2]}in ${mar[3]}in`, minHeight: narrow ? undefined : `${pin.h * pxPerIn * pages}px`, ...designVars(setup.design), ...(setup.design.pageColor ? { backgroundColor: setup.design.pageColor } : {}) }}>
+        {!narrow && <PageDecor design={setup.design} pages={pages} pin={pin} />}
+        {narrow && setup.header && <div className="wd-hf-flow" style={{ textAlign: setup.headerAlign }}>{hfFill(setup.header, { page: 1, pages, title })}</div>}
+        {!narrow && setup.header && <div className={`wd-hf top ${setup.headerAlign}`} style={{ height: `${mar[0]}in`, left: `${mar[3]}in`, right: `${mar[1]}in` }}><span>{hfFill(setup.header, { page: 1, pages, title })}</span></div>}
+        {!narrow && setup.footer && <div className={`wd-hf bottom ${setup.footerAlign}`} style={{ height: `${mar[2]}in`, left: `${mar[3]}in`, right: `${mar[1]}in` }}><span>{hfFill(setup.footer, { page: pages, pages, title })}</span></div>}
+        <div className={`wd-body ${designClass(setup.design)}${setup.hyphenate ? ' hyph' : ''}`} lang="en" style={columnStyle(setup)} ref={bodyRef} onClick={onClick}
+          onMouseOver={(e) => { const c = commentAt(e.target); if (c && cmt?.cid !== c.cid) setCmt(c); }}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { const c = commentAt(e.target); if (c) { e.preventDefault(); setCmt((cur) => (cur?.cid === c.cid ? null : c)); } } }}
+          dangerouslySetInnerHTML={{ __html: clean }} />
+        {narrow && setup.footer && <div className="wd-hf-flow" style={{ textAlign: setup.footerAlign }}>{hfFill(setup.footer, { page: pages, pages, title })}</div>}
       </div>
+      {cmt && (
+        <div className="wd-cmt-pop" role="dialog" aria-label={`Comment by ${cmt.author}`} style={{ left: cmt.x, top: cmt.y }} onMouseLeave={() => setCmt(null)}>
+          <strong>{cmt.author}{cmt.resolved ? ' (resolved)' : ''}</strong>
+          {cmt.at > 0 && <small>{new Date(cmt.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</small>}
+          <div>{cmt.text}</div>
+          {cmt.replies.map((rp, i) => <div key={i} className="wd-cmt-reply"><strong>{rp.a}</strong><div>{rp.t}</div></div>)}
+        </div>
+      )}
     </div>
   );
 }

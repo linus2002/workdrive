@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Download, Share2, MoreVertical, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Info, Star, PenLine, Save, Check, Maximize2, MessageSquare, Lock, Highlighter, Eye, EyeOff, FileDown, GalleryHorizontalEnd, PenTool, Keyboard, AlertTriangle, RotateCcw, Search, ChevronUp, ChevronDown } from 'lucide-react';
+import { t as tr, useT } from '../../i18n';
 import { useDrive } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { useItemActions, fileBlob } from '../../store/useItemActions';
@@ -17,6 +18,7 @@ import { MarkedImage, MarkedPdf, MarkupToolbar, useMarkup, supportsMarkup, downl
 import { Filmstrip, Slideshow } from '../../viewing/Gallery';
 import { signWaitingForMe } from '../../signatures/signing';
 import { FindContext } from '../../viewing/PdfPages';
+import { saveDraft, loadDraft, deleteDraft } from '../../utils/drafts';
 const loadRich = () => import('../../editor/richText');
 const loadBook = () => import('../../sheet/workbook');
 const loadDeck = () => import('../../slides/deck');
@@ -105,13 +107,14 @@ function useTextFind(rootRef, enabled, query, index, report) {
 }
 
 function FindBar({ value, onChange, result, index, unavailable, onNext, onPrev, onClose, inputRef }) {
+  const t = useT();
   const { count, pending } = result;
-  const status = unavailable ? 'Search isn’t available in this view'
-    : !value.trim() ? '' : pending && !count ? 'Searching…' : count ? `${(((index % count) + count) % count) + 1} of ${count}${pending ? '+' : ''}` : 'No results';
+  const status = unavailable ? t('Search isn’t available in this view')
+    : !value.trim() ? '' : pending && !count ? t('Searching…') : count ? t('{n} of {count}', { n: (((index % count) + count) % count) + 1, count: `${count}${pending ? '+' : ''}` }) : t('No results');
   return (
-    <div className="find-bar" role="search" aria-label="Find in file" data-find-skip>
+    <div className="find-bar" role="search" aria-label={t('Find in file')} data-find-skip>
       <Search size={15} aria-hidden="true" className="find-icon" />
-      <input ref={inputRef} className="find-input" value={value} placeholder="Find in file" aria-label="Find in file" spellCheck={false}
+      <input ref={inputRef} className="find-input" value={value} placeholder={t('Find in file')} aria-label={t('Find in file')} spellCheck={false}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') { e.preventDefault(); if (e.shiftKey) onPrev(); else onNext(); }
@@ -119,9 +122,9 @@ function FindBar({ value, onChange, result, index, unavailable, onNext, onPrev, 
           else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); e.currentTarget.select(); }
         }} />
       <span className={`find-count ${unavailable ? 'wide' : ''}`} role="status" aria-live="polite">{status}</span>
-      <button className="icon-btn on-dark sm" onClick={onPrev} disabled={!count || unavailable} aria-label="Previous match" data-tip="Previous (Shift+Enter)"><ChevronUp size={16} /></button>
-      <button className="icon-btn on-dark sm" onClick={onNext} disabled={!count || unavailable} aria-label="Next match" data-tip="Next (Enter)"><ChevronDown size={16} /></button>
-      <button className="icon-btn on-dark sm" onClick={onClose} aria-label="Close find" data-tip="Close (Esc)"><X size={16} /></button>
+      <button className="icon-btn on-dark sm" onClick={onPrev} disabled={!count || unavailable} aria-label={t('Previous match')} data-tip={t('Previous (Shift+Enter)')}><ChevronUp size={16} /></button>
+      <button className="icon-btn on-dark sm" onClick={onNext} disabled={!count || unavailable} aria-label={t('Next match')} data-tip={t('Next (Enter)')}><ChevronDown size={16} /></button>
+      <button className="icon-btn on-dark sm" onClick={onClose} aria-label={t('Close find')} data-tip={t('Close (Esc)')}><X size={16} /></button>
     </div>
   );
 }
@@ -144,6 +147,7 @@ function useNarrow() {
 }
 
 function ShortcutsPopover({ cat, markup, onClose, find }) {
+  const t = useT();
   const ref = useRef(null);
   useEffect(() => {
     const onDown = (e) => { if (!ref.current?.contains(e.target) && !e.target.closest?.('.kbd-help-btn')) onClose(); };
@@ -153,22 +157,22 @@ function ShortcutsPopover({ cat, markup, onClose, find }) {
     return () => { document.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey, true); };
   }, [onClose]);
   const rows = [
-    ['← / →', 'Previous / next file'],
-    ['+ / −', 'Zoom in / out'],
-    ['Esc', markup ? 'Cancel markup' : 'Close preview'],
-    ['Ctrl+S', 'Save'],
+    ['← / →', t('Previous / next file')],
+    ['+ / −', t('Zoom in / out')],
+    ['Esc', markup ? t('Cancel markup') : t('Close preview')],
+    ['Ctrl+S', t('Save')],
   ];
-  if (find) rows.push(['Ctrl+F', 'Find in file'], ['Enter / Shift+Enter', 'Next / previous match']);
-  if (cat === 'presentation') rows.push(['PgUp / PgDn', 'Previous / next slide']);
-  if (cat === 'audio') rows.push(['Space / K', 'Play / pause'], ['J / L', 'Back / forward 10 seconds']);
-  if (cat === 'image') rows.push(['Slideshow: Space', 'Play / pause'], ['Slideshow: F', 'Full screen']);
+  if (find) rows.push(['Ctrl+F', t('Find in file')], ['Enter / Shift+Enter', t('Next / previous match')]);
+  if (cat === 'presentation') rows.push(['PgUp / PgDn', t('Previous / next slide')]);
+  if (cat === 'audio') rows.push(['Space / K', t('Play / pause')], ['J / L', t('Back / forward 10 seconds')]);
+  if (cat === 'image') rows.push([t('Slideshow: {key}', { key: 'Space' }), t('Play / pause')], [t('Slideshow: {key}', { key: 'F' }), t('Full screen')]);
   if (markup) {
-    rows.push(...TOOLS.map((t) => [t.key.toUpperCase(), t.label]));
-    rows.push(['Ctrl+Z / Ctrl+Y', 'Undo / redo'], ['Del', 'Delete selected mark']);
+    rows.push(...TOOLS.map((tool) => [tool.key.toUpperCase(), t(tool.label)]));
+    rows.push(['Ctrl+Z / Ctrl+Y', t('Undo / redo')], ['Del', t('Delete selected mark')]);
   }
   return (
-    <div className="kbd-help" ref={ref} role="dialog" aria-label="Keyboard shortcuts">
-      <div className="kbd-help-head"><strong>Keyboard shortcuts</strong><button className="icon-btn" onClick={onClose} aria-label="Close keyboard shortcuts"><X size={16} /></button></div>
+    <div className="kbd-help" ref={ref} role="dialog" aria-label={t('Keyboard shortcuts')}>
+      <div className="kbd-help-head"><strong>{t('Keyboard shortcuts')}</strong><button className="icon-btn" onClick={onClose} aria-label={t('Close keyboard shortcuts')}><X size={16} /></button></div>
       <dl>
         {rows.map(([k, l]) => <div key={k + l} className="kbd-row"><dt><kbd>{k}</kbd></dt><dd>{l}</dd></div>)}
       </dl>
@@ -187,6 +191,7 @@ export default function FilePreview() {
   const { state, api } = useDrive();
   const ui = useUI();
   const actions = useItemActions();
+  const t = useT();
   const { preview, closePreview, setPreview } = ui;
   const item = preview ? state.items[preview.id] : null;
   const [zoom, setZoom] = useState(1);
@@ -195,7 +200,14 @@ export default function FilePreview() {
   const [draft, setDraft] = useState('');
   const [sheet, setSheet] = useState(null); // the workbook being edited
   const [slides, setSlides] = useState(null); // the deck being edited
+  const draftState = draft; const sheetState = sheet; const slidesState = slides;
   const [dirty, setDirty] = useState(false);
+  // The editors report changes through setDraft/setSheet/setSlides; these refs see them at once (state updates
+  // land later), and flushRef asks the open editor to commit what is still being typed (a cell, a text box, notes).
+  const dirtyRef = useRef(false);
+  const latestRef = useRef(undefined);
+  const flushRef = useRef(null);
+  const flushEditor = () => { try { flushRef.current?.(); } catch { /* the editor closed */ } return dirtyRef.current; };
   const [infoTab, setInfoTab] = useState('details');
   const m = useMarkup(item);
   const [showMarkup, setShowMarkup] = useState(true);
@@ -263,16 +275,25 @@ export default function FilePreview() {
 
   const unsaved = dirty || m.dirty;
   const unsavedRef = useRef(unsaved);
-  unsavedRef.current = unsaved;
+  unsavedRef.current = unsaved || dirtyRef.current;
 
-  const discard = () => { setEditing(false); setDirty(false); m.stop(); };
+  const discard = () => { if (item) deleteDraft(item.id); setEditing(false); setDirty(false); dirtyRef.current = false; latestRef.current = undefined; m.stop(); };
+  // Autosave a draft every few seconds while there are unsaved edits (recovered on the next Edit after a crash).
+  useEffect(() => {
+    if (!editing || !item) return undefined;
+    const t = setInterval(() => {
+      if (dirtyRef.current && latestRef.current !== undefined) saveDraft(item.id, { version: versionNo(item), cat, value: latestRef.current });
+    }, 4000);
+    return () => clearInterval(t);
+  }, [editing, item?.id, item?.version]); // eslint-disable-line react-hooks/exhaustive-deps
   /** Run `fn` now, or after confirming that unsaved edits / markup may be thrown away. */
-  const guard = (fn, { title = 'Discard unsaved changes?', message } = {}) => {
+  const guard = (fn, { title = t('Discard unsaved changes?'), message } = {}) => {
+    if (editing && flushEditor()) unsavedRef.current = true;
     if (!unsavedRef.current) { fn(); return; }
     ui.openDialog('confirm', {
       title,
-      message: message || (m.dirty ? 'Your markup hasn’t been saved. If you continue, it will be lost.' : 'Your edits haven’t been saved. If you continue, they will be lost.'),
-      confirmLabel: 'Discard', cancelLabel: 'Keep editing', danger: true,
+      message: message || (m.dirty ? t('Your markup hasn’t been saved. If you continue, it will be lost.') : t('Your edits haven’t been saved. If you continue, they will be lost.')),
+      confirmLabel: t('Discard'), cancelLabel: t('Keep editing'), danger: true,
       onConfirm: () => { discard(); unsavedRef.current = false; fn(); },
     });
   };
@@ -283,7 +304,7 @@ export default function FilePreview() {
     guard(() => { setPreview({ ...preview, id: next }); api.markOpened(next); });
   };
   const close = () => guard(() => closePreview());
-  const cancelMarkup = () => { if (!m.dirty) m.stop(); else guard(() => {}, { title: 'Discard your markup changes?' }); };
+  const cancelMarkup = () => { if (!m.dirty) m.stop(); else guard(() => {}, { title: t('Discard your markup changes?') }); };
   const saveMarkup = () => {
     const list = m.cleaned();
     if (!m.dirty && list.length === (m.list || []).length) { m.stop(); return; }
@@ -291,15 +312,15 @@ export default function FilePreview() {
     m.stop();
     setShowMarkup(true);
     setStaleHidden(false);
-    ui.toast(list.length ? `Markup saved · ${list.length} mark${list.length === 1 ? '' : 's'}` : 'Markup removed', { type: 'success' });
+    ui.toast(list.length ? t('{n, plural, one {Markup saved · # mark} other {Markup saved · # marks}}', { n: list.length }) : t('Markup removed'), { type: 'success' });
   };
   const exportMarkup = async () => {
-    ui.toast('Preparing a copy with markup…', { type: 'info' });
+    ui.toast(t('Preparing a copy with markup…'), { type: 'info' });
     try {
       await downloadWithMarkup(item, item.annotations || [], nameOf);
       api.logEvent('Downloaded with markup', item.name, `${(item.annotations || []).length} marks`, { itemId: item.id });
     } catch (e) {
-      ui.toast(e?.message || 'Could not create the marked-up copy', { type: 'error', duration: 6000 });
+      ui.toast(e?.message || t('Could not create the marked-up copy'), { type: 'error', duration: 6000 });
     }
   };
 
@@ -315,9 +336,9 @@ export default function FilePreview() {
       restoring = true;
       window.history.go(1);
       ui.openDialog('confirm', {
-        title: 'Discard unsaved changes?',
-        message: 'You have unsaved changes in this preview. Leave and discard them?',
-        confirmLabel: 'Discard and leave', cancelLabel: 'Keep editing', danger: true,
+        title: tr('Discard unsaved changes?'),
+        message: tr('You have unsaved changes in this preview. Leave and discard them?'),
+        confirmLabel: tr('Discard and leave'), cancelLabel: tr('Keep editing'), danger: true,
         onConfirm: () => { leaving = true; discard(); unsavedRef.current = false; window.history.back(); },
       });
     };
@@ -336,7 +357,7 @@ export default function FilePreview() {
       if (e.key === 'Escape' && (!typing || gridSink(document.activeElement))) {
         e.preventDefault();
         if (keysOpen) setKeysOpen(false); else if (findOpen) closeFind(); else if (m.active) cancelMarkup();
-        else if (!(editing && (cat === 'document' || cat === 'spreadsheet'))) close(); // like Word/Excel, Esc never closes a file being edited
+        else if (!editing) close(); // like Office, Esc never closes a file being edited
         return;
       }
       if (typing) {
@@ -389,20 +410,37 @@ export default function FilePreview() {
   if (!preview || !item || gone) return null;
 
   const startEdit = async () => {
+    // Unsaved changes from a tab that closed or crashed: offer to bring them back.
+    const d = await loadDraft(item.id);
+    if (d && d.cat === cat && d.version === versionNo(item) && d.value != null) {
+      const use = await new Promise((res) => ui.openDialog('confirm', {
+        title: t('Recover unsaved changes?'),
+        message: t('You have changes to this file from {date} that were never saved. Do you want them back?', { date: formatDate(d.at) }),
+        confirmLabel: t('Recover changes'), cancelLabel: t('Discard them'), onConfirm: () => res(true), onCancel: () => res(false),
+      }));
+      if (use) {
+        if (cat === 'spreadsheet') { await loadBook(); setSheet(d.value); } else if (cat === 'presentation') { await loadDeck(); setSlides(d.value); } else setDraft(d.value);
+        if (cat !== 'text' && window.innerWidth < 1700) setInfo(false);
+        setEditing(true);
+        setDirty(true); dirtyRef.current = true; latestRef.current = d.value;
+        return;
+      }
+      deleteDraft(item.id);
+    }
     if (cat === 'spreadsheet') {
       const wb = await loadBook();
       if (item.book) setSheet(item.book);
       else if (isUploadedCsv(item) || (isLegacyBinary && item.ext === 'xlsx')) {
         // Edit the uploaded file's own cells, not sample data.
         const blob = await fileBlob(item).catch(() => null);
-        if (!blob) { ui.toast("This file's contents aren't available in this browser", { type: 'error' }); return; }
+        if (!blob) { ui.toast(t("This file's contents aren't available in this browser"), { type: 'error' }); return; }
         if (item.ext === 'xlsx') {
           try {
             const b = await wb.xlsxToBook(blob);
-            if (b.truncated) ui.toast('This workbook is very large; only the first 20,000 rows and 300 columns of each sheet are opened.', { type: 'warning', duration: 7000 });
+            if (b.truncated) ui.toast(t('This workbook is very large; only the first 20,000 rows and 300 columns of each sheet are opened.'), { type: 'warning', duration: 7000 });
             setSheet(b);
-          } catch (e) { ui.toast(e?.message || 'This Excel file can’t be opened for editing', { type: 'error' }); return; }
-        } else setSheet(wb.bookOf({ sheet: parseCsv(await blob.text()) }));
+          } catch (e) { ui.toast(e?.message || t('This Excel file can’t be opened for editing'), { type: 'error' }); return; }
+        } else setSheet(wb.bookOf({ name: item.name, sheet: parseCsv(await blob.text()) }));
       } else setSheet(wb.bookOf(item, sampleSheet(item)));
       if (window.innerWidth < 1700) setInfo(false);
     } else if (cat === 'presentation') {
@@ -410,34 +448,42 @@ export default function FilePreview() {
       if (item.deck) setSlides(item.deck);
       else if (isLegacyBinary) {
         const blob = await fileBlob(item).catch(() => null);
-        if (!blob) { ui.toast("This file's contents aren't available in this browser", { type: 'error' }); return; }
-        try { setSlides(await dm.pptxToDeck(blob)); } catch (e) { ui.toast(e?.message || 'This PowerPoint file can’t be opened for editing', { type: 'error' }); return; }
+        if (!blob) { ui.toast(t("This file's contents aren't available in this browser"), { type: 'error' }); return; }
+        try { setSlides(await dm.pptxToDeck(blob)); } catch (e) { ui.toast(e?.message || t('This PowerPoint file can’t be opened for editing'), { type: 'error' }); return; }
       } else setSlides(dm.deckFromSlides(sampleSlides(item)));
       if (window.innerWidth < 1700) setInfo(false);
     }
     else if (cat === 'text' && item.content == null && (realUrl(item) || item.mime)) {
       // Text kept only as bytes (large uploads): edit the real text, never an empty draft that would overwrite it.
       const blob = await fileBlob(item).catch(() => null);
-      if (!blob) { ui.toast("This file's contents aren't available in this browser", { type: 'error' }); return; }
-      if (blob.size > TEXT_PREVIEW_MAX) { ui.toast('This file is too large to edit here. Download it to edit it.', { type: 'warning' }); return; }
+      if (!blob) { ui.toast(t("This file's contents aren't available in this browser"), { type: 'error' }); return; }
+      if (blob.size > TEXT_PREVIEW_MAX) { ui.toast(t('This file is too large to edit here. Download it to edit it.'), { type: 'warning' }); return; }
       setDraft(await blob.text());
     } else if (cat === 'document') {
       const rich = await loadRich();
       if (item.html) setDraft(item.html);
       else if (isLegacyBinary) {
         const blob = await fileBlob(item).catch(() => null);
-        if (!blob) { ui.toast("This file's contents aren't available in this browser", { type: 'error' }); return; }
-        try { setDraft(await rich.docxToHtml(blob)); } catch (e) { ui.toast(e?.message || 'This Word file can’t be opened for editing', { type: 'error' }); return; }
+        if (!blob) { ui.toast(t("This file's contents aren't available in this browser"), { type: 'error' }); return; }
+        try { setDraft(await rich.docxToHtml(blob)); } catch (e) { ui.toast(e?.message || t('This Word file can’t be opened for editing'), { type: 'error' }); return; }
       } else setDraft(rich.docHtmlOf(item, sampleText(item)));
       if (window.innerWidth < 1700) setInfo(false); // the page and ribbon need the room
     } else setDraft(item.content ?? '');
     setEditing(true);
     setDirty(false);
+    dirtyRef.current = false;
+    latestRef.current = undefined;
   };
   startEditRef.current = startEdit;
   async function save() {
     if (!editing) return;
-    if (!dirty) { ui.toast('No changes to save', { type: 'info' }); return; }
+    flushEditor();
+    if (!dirty && !dirtyRef.current) { ui.toast(t('No changes to save'), { type: 'info' }); return; }
+    // The newest content: what the editor last reported (it may not have reached state yet).
+    const latest = latestRef.current;
+    const draft = cat === 'document' || cat === 'text' ? (latest ?? draftState) : draftState;
+    const sheet = cat === 'spreadsheet' ? (latest ?? sheetState) : sheetState;
+    const slides = cat === 'presentation' ? (latest ?? slidesState) : slidesState;
     const rich = cat === 'document' ? await loadRich() : null;
     const wb = cat === 'spreadsheet' ? await loadBook() : null;
     const dm = cat === 'presentation' ? await loadDeck() : null;
@@ -445,16 +491,41 @@ export default function FilePreview() {
       : cat === 'presentation' ? (() => { const deck = dm.normalizeDeck(dm.cloneDeck(slides)); return { deck, slides: dm.deckToSlides(deck), size: JSON.stringify(deck).length + 8192 }; })()
       : cat === 'document' ? (() => { const html = rich.sanitizeDoc(draft); return { html, content: rich.htmlToText(html), size: new Blob([html]).size }; })()
       : { content: draft, size: new Blob([draft]).size };
+    // H5: a deck's videos/pictures are stored separately first; if that fails, don't report a save that didn't happen.
+    if (cat === 'presentation') {
+      const failed = await (await import('../../slides/media')).persistDeckMedia(patch.deck).catch(() => 1);
+      if (failed) {
+        ui.toast(t('Not saved: {n, plural, one {a picture or video} other {# pictures or videos}} couldn’t be stored (the browser may be out of space). Your changes are still open.', { n: failed }), { type: 'error', duration: 8000 });
+        return;
+      }
+    }
     if (!api.saveVersion(item.id, patch)) {
-      ui.toast(`${lockHolder || 'Someone else'} locked this file. Copy your changes before closing.`, { type: 'error', duration: 6000 });
+      ui.toast(t('{name} locked this file. Copy your changes before closing.', { name: lockHolder || t('Someone else') }), { type: 'error', duration: 6000 });
       return;
     }
-    setEditing(false);
+    // Like Word and Excel, saving keeps you in the editor.
+    deleteDraft(item.id);
     setDirty(false);
-    ui.toast(`Saved as version ${versionNo(item) + 1}`, { type: 'success' });
+    dirtyRef.current = false;
+    latestRef.current = undefined;
+    ui.toast(t('Saved as version {n}', { n: versionNo(item) + 1 }), { type: 'success' });
   }
-  const wrap = (setter) => (v) => { setter(v); setDirty(true); };
-  const cancelEdit = () => { if (!dirty) { setEditing(false); return; } guard(() => {}); };
+  const wrap = (setter) => (v) => { setter(v); setDirty(true); dirtyRef.current = true; latestRef.current = v; };
+  /** Download: while editing with unsaved changes, save first so the file has what's on screen. */
+  const downloadCurrent = () => {
+    if (editing && flushEditor()) {
+      ui.openDialog('confirm', {
+        title: t('Save before downloading?'),
+        message: t('The download is made from the saved file. Save your changes first so it includes them?'),
+        confirmLabel: t('Save and download'), cancelLabel: t('Download last saved version'),
+        onConfirm: async () => { await save(); setTimeout(() => actions.download([item]), 50); },
+        onCancel: () => actions.download([item]),
+      });
+      return;
+    }
+    actions.download([item]);
+  };
+  const cancelEdit = () => { if (!flushEditor() && !dirty) { setEditing(false); return; } guard(() => {}); };
 
   // Marks on pages this version doesn't have aren't counted (or shown, or exported).
   const visibleAnnots = pageCount ? annots.filter((a) => (a.page || 1) <= pageCount) : annots;
@@ -471,9 +542,9 @@ export default function FilePreview() {
   const pickImage = (id) => { if (id !== item.id) guard(() => { setPreview({ ...preview, id }); api.markOpened(id); }); };
 
   const clearStale = () => ui.openDialog('confirm', {
-    title: 'Clear markup?', message: `All ${annots.length} mark${annots.length === 1 ? '' : 's'} on this file will be removed for everyone.`,
-    confirmLabel: 'Clear markup', danger: true,
-    onConfirm: () => { api.saveAnnotations(item.id, []); ui.toast('Markup cleared', { type: 'success' }); },
+    title: t('Clear markup?'), message: t('{n, plural, one {All # mark on this file will be removed for everyone.} other {All # marks on this file will be removed for everyone.}}', { n: annots.length }),
+    confirmLabel: t('Clear markup'), danger: true,
+    onConfirm: () => { api.saveAnnotations(item.id, []); ui.toast(t('Markup cleared'), { type: 'success' }); },
   });
 
   // On phones the secondary actions live in the More menu so the title and primary actions keep their room.
@@ -481,21 +552,21 @@ export default function FilePreview() {
     if (!narrow) return [];
     const out = [];
     if (zoomable) {
-      out.push({ label: 'Zoom in', icon: ZoomIn, onClick: () => setZoom((z) => Math.min(3, z + 0.25)) });
-      out.push({ label: 'Zoom out', icon: ZoomOut, onClick: () => setZoom((z) => Math.max(0.5, z - 0.25)) });
-      if (zoom !== 1) out.push({ label: `Reset zoom (${Math.round(zoom * 100)}%)`, icon: RotateCcw, onClick: () => setZoom(1) });
+      out.push({ label: t('Zoom in'), icon: ZoomIn, onClick: () => setZoom((z) => Math.min(3, z + 0.25)) });
+      out.push({ label: t('Zoom out'), icon: ZoomOut, onClick: () => setZoom((z) => Math.max(0.5, z - 0.25)) });
+      if (zoom !== 1) out.push({ label: t('Reset zoom ({pct}%)', { pct: Math.round(zoom * 100) }), icon: RotateCcw, onClick: () => setZoom(1) });
     }
-    if (canFind) out.push({ label: 'Find in file', icon: Search, onClick: openFind });
-    if (canMarkup && !m.active) out.push({ label: 'Markup', icon: Highlighter, onClick: () => { m.start(); setInfo(false); } });
+    if (canFind) out.push({ label: t('Find in file'), icon: Search, onClick: openFind });
+    if (canMarkup && !m.active) out.push({ label: t('Markup'), icon: Highlighter, onClick: () => { m.start(); setInfo(false); } });
     if (annotCount > 0 && !m.active) {
-      out.push({ label: showMarkup ? `Hide markup (${annotCount})` : `Show markup (${annotCount})`, icon: showMarkup ? EyeOff : Eye, onClick: () => setShowMarkup(!showMarkup) });
-      out.push({ label: 'Download with markup', icon: FileDown, onClick: exportMarkup });
+      out.push({ label: showMarkup ? t('Hide markup ({n})', { n: annotCount }) : t('Show markup ({n})', { n: annotCount }), icon: showMarkup ? EyeOff : Eye, onClick: () => setShowMarkup(!showMarkup) });
+      out.push({ label: t('Download with markup'), icon: FileDown, onClick: exportMarkup });
     }
-    if (supportsEdit && editable && !lockedOther && !editing && !m.active) out.push({ label: 'Edit', icon: PenLine, onClick: startEdit });
-    if (!item.trashed && !m.active) out.push({ label: 'Comments', icon: MessageSquare, onClick: () => openInfoTab('comments') });
-    if (!m.active) out.push({ label: 'File information', icon: Info, onClick: () => openInfoTab('details') });
-    if (!item.trashed) out.push({ label: 'Share', icon: Share2, onClick: () => ui.openDialog('share', { id: item.id }) });
-    out.push({ label: 'Keyboard shortcuts', icon: Keyboard, onClick: () => setKeysOpen(true) });
+    // `key` (English) lets more() drop the same commands from the file menu.
+    if (!item.trashed && !m.active) out.push({ key: 'File comments', label: t('File comments'), icon: MessageSquare, onClick: () => openInfoTab('comments') });
+    if (!m.active) out.push({ key: 'File information', label: t('File information'), icon: Info, onClick: () => openInfoTab('details') });
+    if (!item.trashed) out.push({ key: 'Share', label: t('Share'), icon: Share2, onClick: () => ui.openDialog('share', { id: item.id }) });
+    out.push({ label: t('Keyboard shortcuts'), icon: Keyboard, onClick: () => setKeysOpen(true) });
     if (out.length) out.push({ divider: true });
     return out;
   };
@@ -503,9 +574,13 @@ export default function FilePreview() {
     const r = e.currentTarget.getBoundingClientRect();
     // Item actions (Show in folder, Move, Trash, …) leave or change the file: confirm before losing unsaved work.
     const fileItems = actions.menuFor([item], item.trashed ? 'trash' : 'browse')
-      .filter((x) => !['Open', 'Preview'].includes(x.label))
+      .filter((x) => !['Open', 'Preview'].flatMap((l) => [l, tr(l)]).includes(x.label))
       .map((x) => (x.divider || !x.onClick ? x : { ...x, onClick: (...args) => guard(() => x.onClick(...args)) }));
-    ui.showMenu({ x: Math.max(8, r.right - 220), y: r.bottom + 4 }, [...narrowItems(), ...fileItems]);
+    // On phones the quick items (Share, Comments, …) come first; drop the same commands from the file menu below.
+    const same = { 'File information': ['View details', 'Details'], 'File comments': ['Comments'], Share: ['Share'] };
+    const quick = new Set(narrowItems().flatMap((x) => (x.label ? [x.label, ...(same[x.key] || [])] : [])).flatMap((l) => [l, tr(l)]));
+    const rest = fileItems.filter((x) => x.divider || !quick.has(x.label));
+    ui.showMenu({ x: Math.max(8, r.right - 220), y: r.bottom + 4 }, [...narrowItems(), ...rest]);
   };
 
   const viewer = () => {
@@ -514,9 +589,9 @@ export default function FilePreview() {
       case 'pdf': return pdfCanvas ? <MarkedPdf item={item} zoom={zoom} m={m} show={showMarkup} /> : <PdfViewer item={item} zoom={zoom} onDownload={() => actions.download([item])} />;
       case 'audio': return <AudioViewer item={item} />;
       case 'text': return <TextViewer item={item} editing={editing} draft={draft} setDraft={wrap(setDraft)} />;
-      case 'document': return <DocViewer item={item} editing={editing} draft={draft} setDraft={wrap(setDraft)} zoom={zoom} onSave={save} toast={ui.toast} />;
-      case 'spreadsheet': return <SheetViewer item={item} editing={editing} sheet={sheet} setSheet={wrap(setSheet)} onSave={save} toast={ui.toast} />;
-      case 'presentation': return <SlidesViewer item={item} editing={editing} slides={slides} setSlides={wrap(setSlides)} onSave={save} toast={ui.toast} />;
+      case 'document': return <DocViewer item={item} editing={editing} draft={draft} setDraft={wrap(setDraft)} zoom={zoom} onSave={save} toast={ui.toast} flushRef={flushRef} />;
+      case 'spreadsheet': return <SheetViewer item={item} editing={editing} sheet={sheet} setSheet={wrap(setSheet)} onSave={save} toast={ui.toast} flushRef={flushRef} />;
+      case 'presentation': return <SlidesViewer item={item} editing={editing} slides={slides} setSlides={wrap(setSlides)} onSave={save} toast={ui.toast} flushRef={flushRef} />;
       case 'video': return <VideoViewer item={item} onDownload={() => actions.download([item])} />;
       case 'archive': return <ArchiveViewer item={item} onExtract={!item.trashed && item.ext === 'zip' ? () => { closePreview(); actions.extractZip(item); } : undefined} />;
       default: return <NoPreview item={item} onDownload={() => actions.download([item])} />;
@@ -524,101 +599,110 @@ export default function FilePreview() {
   };
 
   return createPortal(
-    <div className="preview-overlay fade-in" role="dialog" aria-modal="true" aria-label={`Preview of ${item.name}`} ref={overlayRef} tabIndex={-1}>
+    <div className="preview-overlay fade-in" role="dialog" aria-modal="true" aria-label={t('Preview of {name}', { name: item.name })} ref={overlayRef} tabIndex={-1}>
       {/* While a document/spreadsheet/presentation is being edited the bar turns light and compact, like the ribbon below it. */}
-      <div className={`preview-bar ${docEditing ? 'light' : ''}`} role="group" aria-label="File actions">
-        <button className="icon-btn on-dark" onClick={close} aria-label="Close preview" data-tip="Close (Esc)"><X size={docEditing ? 18 : 20} /></button>
+      <div className={`preview-bar ${docEditing ? 'light' : ''}`} role="group" aria-label={t('File actions')}>
+        <button className="icon-btn on-dark" onClick={close} aria-label={t('Close preview')} data-tip={t('Close (Esc)')}><X size={docEditing ? 18 : 20} /></button>
         <FileIcon item={item} size={docEditing ? 20 : 26} />
         <div className="preview-title min0">
-          <div className="truncate strong">{item.name}{unsaved && <span className="unsaved"> · Unsaved changes</span>}</div>
+          <div className="truncate strong">{item.name}{unsaved && <span className="unsaved"> · {t('Unsaved changes')}</span>}</div>
           <div className="preview-sub truncate">
-            {formatSize(item.size)} · Modified {formatDate(item.modifiedAt)} ·{' '}
-            <button className="preview-loc" onClick={() => guard(() => actions.showInFolder(item))} aria-label={`Show in folder: ${locationOf(state, item)}`} data-tip="Show in folder">
+            {t('{size} · Modified {date} ·', { size: formatSize(item.size), date: formatDate(item.modifiedAt) })}{' '}
+            <button className="preview-loc" onClick={() => guard(() => actions.showInFolder(item))} aria-label={t('Show in folder: {location}', { location: locationOf(state, item) })} data-tip={t('Show in folder')}>
               {locationOf(state, item)}
             </button>
           </div>
         </div>
         {siblings.length > 1 && (
           <div className="preview-nav hide-sm">
-            <button className="icon-btn on-dark" disabled={idx <= 0} onClick={() => go(-1)} aria-label="Previous file" data-tip="Previous (←)"><ChevronLeft size={18} /></button>
-            <span title="Position of this file in the folder">File {idx + 1} of {siblings.length}</span>
-            <button className="icon-btn on-dark" disabled={idx >= siblings.length - 1} onClick={() => go(1)} aria-label="Next file" data-tip="Next (→)"><ChevronRight size={18} /></button>
+            <button className="icon-btn on-dark" disabled={idx <= 0} onClick={() => go(-1)} aria-label={t('Previous file')} data-tip={t('Previous (←)')}><ChevronLeft size={18} /></button>
+            <span title={t('Position of this file in the folder')}>{t('File {n} of {total}', { n: idx + 1, total: siblings.length })}</span>
+            <button className="icon-btn on-dark" disabled={idx >= siblings.length - 1} onClick={() => go(1)} aria-label={t('Next file')} data-tip={t('Next (→)')}><ChevronRight size={18} /></button>
           </div>
         )}
         <div className="preview-actions">
           {zoomable && !narrow && (
             <div className={`zoom-group ${m.active ? '' : 'hide-sm'}`}>
-              <button className="icon-btn on-dark" onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))} aria-label="Zoom out" data-tip="Zoom out (−)"><ZoomOut size={17} /></button>
-              <button className="zoom-val" onClick={() => setZoom(1)} aria-label={`Zoom ${Math.round(zoom * 100)}%, reset`} data-tip="Reset zoom">{Math.round(zoom * 100)}%</button>
-              <button className="icon-btn on-dark" onClick={() => setZoom((z) => Math.min(3, z + 0.25))} aria-label="Zoom in" data-tip="Zoom in (+)"><ZoomIn size={17} /></button>
+              <button className="icon-btn on-dark" onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))} aria-label={t('Zoom out')} data-tip={t('Zoom out (−)')}><ZoomOut size={17} /></button>
+              <button className="zoom-val" onClick={() => setZoom(1)} aria-label={t('Zoom {pct}%, reset', { pct: Math.round(zoom * 100) })} data-tip={t('Reset zoom')}>{Math.round(zoom * 100)}%</button>
+              <button className="icon-btn on-dark" onClick={() => setZoom((z) => Math.min(3, z + 0.25))} aria-label={t('Zoom in')} data-tip={t('Zoom in (+)')}><ZoomIn size={17} /></button>
             </div>
           )}
           {!narrow && canFind && (
-            <button className={`icon-btn on-dark ${findOpen ? 'active' : ''}`} onClick={() => (findOpen ? closeFind() : openFind())} aria-label="Find in file" aria-pressed={findOpen} data-tip="Find in file (Ctrl+F)"><Search size={18} /></button>
+            <button className={`icon-btn on-dark ${findOpen ? 'active' : ''}`} onClick={() => (findOpen ? closeFind() : openFind())} aria-label={t('Find in file')} aria-pressed={findOpen} data-tip={t('Find in file (Ctrl+F)')}><Search size={18} /></button>
           )}
           {!narrow && canMarkup && !m.active && (
-            <button className="btn btn-ghost-dark" onClick={() => { m.start(); setInfo(false); }} aria-label="Markup" data-tip="Draw, highlight, add notes and stamps"><Highlighter size={15} /> <span className="btn-text">Markup</span></button>
+            <button className="btn btn-ghost-dark" onClick={() => { m.start(); setInfo(false); }} aria-label={t('Markup')} data-tip={t('Draw, highlight, add notes and stamps')}><Highlighter size={15} /> <span className="btn-text">{t('Markup')}</span></button>
           )}
           {!narrow && annotCount > 0 && !m.active && (
             <>
-              <button className={`icon-btn on-dark with-count ${showMarkup ? 'active' : ''}`} onClick={() => setShowMarkup(!showMarkup)} aria-pressed={showMarkup} aria-label={showMarkup ? `Hide markup (${annotCount})` : `Show markup (${annotCount})`} data-tip={showMarkup ? 'Hide markup' : 'Show markup'}>
+              <button className={`icon-btn on-dark with-count ${showMarkup ? 'active' : ''}`} onClick={() => setShowMarkup(!showMarkup)} aria-pressed={showMarkup} aria-label={showMarkup ? t('Hide markup ({n})', { n: annotCount }) : t('Show markup ({n})', { n: annotCount })} data-tip={showMarkup ? t('Hide markup') : t('Show markup')}>
                 {showMarkup ? <Eye size={18} /> : <EyeOff size={18} />}<span className="btn-count">{annotCount}</span>
               </button>
-              <button className="icon-btn on-dark hide-xs" onClick={exportMarkup} aria-label="Download with markup" data-tip="Download with markup"><FileDown size={18} /></button>
+              <button className="icon-btn on-dark hide-xs" onClick={exportMarkup} aria-label={t('Download with markup')} data-tip={t('Download with markup')}><FileDown size={18} /></button>
             </>
           )}
-          {mySign && !m.active && <button className="btn btn-primary" onClick={() => guard(() => ui.openDialog('signDocument', { requestId: mySign.id, signerId: mySign.mySigner.id }))} aria-label="Sign this document"><PenTool size={15} /> <span className="btn-text">Sign</span></button>}
+          {mySign && !m.active && <button className="btn btn-primary" onClick={() => guard(() => ui.openDialog('signDocument', { requestId: mySign.id, signerId: mySign.mySigner.id }))} aria-label={t('Sign this document')}><PenTool size={15} /> <span className="btn-text">{t('Sign')}</span></button>}
           {!mySign && canRequestSign && !m.active && (
-            <button className="icon-btn on-dark hide-xs" onClick={() => ui.openDialog('signRequest', { itemId: item.id })} aria-label="Request signature" data-tip="Request signature"><PenTool size={18} /></button>
+            <button className="icon-btn on-dark hide-xs" onClick={() => ui.openDialog('signRequest', { itemId: item.id })} aria-label={t('Request signature')} data-tip={t('Request signature')}><PenTool size={18} /></button>
           )}
           {cat === 'image' && imageSiblings.length > 1 && !m.active && (
-            <button className="icon-btn on-dark hide-xs" onClick={() => setSlideshow(true)} aria-label="Slideshow" data-tip="Slideshow"><GalleryHorizontalEnd size={18} /></button>
+            <button className="icon-btn on-dark hide-xs" onClick={() => setSlideshow(true)} aria-label={t('Slideshow')} data-tip={t('Slideshow')}><GalleryHorizontalEnd size={18} /></button>
           )}
           <PresenceStack item={item} dark />
           {supportsEdit && editable && lockedOther && !editing && (
-            <span className="lock-chip" data-tip={`${lockHolder} has this file checked out`} aria-label={`Locked by ${lockHolder}`}><Lock size={13} /> <span className="btn-text">Locked by {lockHolder?.split(' ')[0]}</span></span>
+            <span className="lock-chip" data-tip={t('{name} has this file checked out', { name: lockHolder })} aria-label={t('Locked by {name}', { name: lockHolder })}><Lock size={13} /> <span className="btn-text">{t('Locked by {name}', { name: lockHolder?.split(' ')[0] })}</span></span>
           )}
           {supportsEdit && editable && (!lockedOther || editing) && (editing ? (
             <>
-              <button className="btn btn-ghost-dark" onClick={cancelEdit} aria-label="Cancel editing">Cancel</button>
-              <button className="btn btn-primary" onClick={save} disabled={!dirty} aria-label="Save changes"><Save size={15} /> <span className="btn-text">Save</span></button>
+              <button className="btn btn-ghost-dark" onClick={cancelEdit} aria-label={t('Cancel editing')}>{t('Cancel')}</button>
+              <button className="btn btn-primary" onClick={save} aria-label={t('Save changes')} data-tip={t('Save (Ctrl+S)')}><Save size={15} /> <span className="btn-text">{t('Save')}</span></button>
             </>
-          ) : !narrow && !m.active && (
-            <button className="btn btn-ghost-dark" onClick={startEdit} aria-label="Edit"><PenLine size={15} /> <span className="btn-text">Edit</span></button>
+          ) : !m.active && (
+            <button className="btn btn-ghost-dark" onClick={startEdit} aria-label={t('Edit')}><PenLine size={15} /> <span className="btn-text">{t('Edit')}</span></button>
           ))}
-          {!narrow && !item.trashed && <button className="icon-btn on-dark" onClick={() => ui.openDialog('share', { id: item.id })} aria-label="Share" data-tip="Share"><Share2 size={18} /></button>}
-          <button className="icon-btn on-dark" onClick={() => actions.download([item])} aria-label="Download" data-tip="Download"><Download size={18} /></button>
+          {!narrow && !item.trashed && <button className="icon-btn on-dark" onClick={() => ui.openDialog('share', { id: item.id })} aria-label={t('Share')} data-tip={t('Share')}><Share2 size={18} /></button>}
+          <button className="icon-btn on-dark" onClick={downloadCurrent} aria-label={t('Download')} data-tip={t('Download')}><Download size={18} /></button>
           {!item.trashed && (
-            <button className={`icon-btn on-dark hide-xs ${item.favorite ? 'fav-on' : ''}`} onClick={() => actions.setFavorite([item], !item.favorite)} aria-label={item.favorite ? 'Remove from favorites' : 'Add to favorites'} aria-pressed={!!item.favorite} data-tip={item.favorite ? 'Remove from favorites' : 'Add to favorites'}>
+            <button className={`icon-btn on-dark hide-xs ${item.favorite ? 'fav-on' : ''}`} onClick={() => actions.setFavorite([item], !item.favorite)} aria-label={item.favorite ? t('Remove from favorites') : t('Add to favorites')} aria-pressed={!!item.favorite} data-tip={item.favorite ? t('Remove from favorites') : t('Add to favorites')}>
               <Star size={18} fill={item.favorite ? 'currentColor' : 'none'} />
             </button>
           )}
           {newTabUrl(item) && ['pdf', 'image', 'video'].includes(cat) && (
-            <a className="icon-btn on-dark hide-xs" href={newTabUrl(item)} target="_blank" rel="noreferrer" aria-label="Open in new tab" data-tip="Open in new tab"><Maximize2 size={17} /></a>
+            <a className="icon-btn on-dark hide-xs" href={newTabUrl(item)} target="_blank" rel="noreferrer" aria-label={t('Open in new tab')} data-tip={t('Open in new tab')}><Maximize2 size={17} /></a>
           )}
           {!narrow && !item.trashed && (
-            <button className={`icon-btn on-dark with-count ${info && infoTab === 'comments' ? 'active' : ''}`} onClick={() => (info && infoTab === 'comments' ? setInfo(false) : openInfoTab('comments'))} aria-label={openCommentCount(item) ? `Comments (${openCommentCount(item)} open)` : 'Comments'} data-tip="Comments">
+            <button className={`icon-btn on-dark with-count ${info && infoTab === 'comments' ? 'active' : ''}`} onClick={() => (info && infoTab === 'comments' ? setInfo(false) : openInfoTab('comments'))} aria-label={openCommentCount(item) ? t('File comments ({n} open)', { n: openCommentCount(item) }) : t('File comments')} data-tip={t('File comments (about the file, not inside it)')}>
               <MessageSquare size={18} />{openCommentCount(item) > 0 && <span className="btn-count">{openCommentCount(item)}</span>}
             </button>
           )}
-          {!narrow && <button className={`icon-btn on-dark ${info && infoTab !== 'comments' ? 'active' : ''}`} onClick={() => (info ? setInfo(false) : openInfoTab('details'))} aria-label="Toggle file information" aria-pressed={info && infoTab !== 'comments'} data-tip="File information"><Info size={18} /></button>}
+          {!narrow && <button className={`icon-btn on-dark ${info && infoTab !== 'comments' ? 'active' : ''}`} onClick={() => (info ? setInfo(false) : openInfoTab('details'))} aria-label={t('Toggle file information')} aria-pressed={info && infoTab !== 'comments'} data-tip={t('File information')}><Info size={18} /></button>}
           {!narrow && (
             <div className="kbd-help-wrap hide-sm">
-              <button className={`icon-btn on-dark kbd-help-btn ${keysOpen ? 'active' : ''}`} onClick={() => setKeysOpen(!keysOpen)} aria-label="Keyboard shortcuts" aria-expanded={keysOpen} data-tip="Keyboard shortcuts (?)"><Keyboard size={18} /></button>
+              <button className={`icon-btn on-dark kbd-help-btn ${keysOpen ? 'active' : ''}`} onClick={() => setKeysOpen(!keysOpen)} aria-label={t('Keyboard shortcuts')} aria-expanded={keysOpen} data-tip={t('Keyboard shortcuts (?)')}><Keyboard size={18} /></button>
             </div>
           )}
-          <button className="icon-btn on-dark" onClick={more} aria-label="More actions" data-tip="More actions"><MoreVertical size={18} /></button>
+          <button className="icon-btn on-dark" onClick={more} aria-label={t('More actions')} data-tip={t('More actions')}><MoreVertical size={18} /></button>
         </div>
         {keysOpen && <ShortcutsPopover cat={cat} markup={m.active} find={canFind} onClose={() => setKeysOpen(false)} />}
       </div>
+      {item.trashed && (
+        <div className="markup-stale" role="status">
+          <AlertTriangle size={15} />
+          <span className="grow min0">{t('This file is in Trash. Restore it to edit, share or comment.')}</span>
+          {canEdit(accessOf(state, item)) && <button className="btn btn-ghost-dark btn-sm" onClick={() => actions.restore([item])}><RotateCcw size={14} /> {t('Restore')}</button>}
+        </div>
+      )}
       {m.active && <MarkupToolbar m={m} onCancel={cancelMarkup} onSave={saveMarkup} />}
       {showStale && (
         <div className="markup-stale" role="status">
           <AlertTriangle size={15} />
-          <span className="grow min0">Markup was added on version {item.annotatedVersion}. It may not line up with this version{annots.length > annotCount ? ` (${annots.length - annotCount} mark${annots.length - annotCount === 1 ? ' is' : 's are'} on pages this version doesn’t have)` : ''}.</span>
-          {!m.active && <button className="btn btn-ghost-dark btn-sm" onClick={() => { setShowMarkup(false); setStaleHidden(true); }}>Hide</button>}
-          {!m.active && editable && <button className="btn btn-ghost-dark btn-sm" onClick={clearStale}>Clear markup</button>}
-          {m.active && <button className="icon-btn on-dark" onClick={() => setStaleHidden(true)} aria-label="Dismiss"><X size={15} /></button>}
+          <span className="grow min0">{annots.length > annotCount
+            ? t('{n, plural, one {Markup was added on version {version}. It may not line up with this version (# mark is on pages this version doesn’t have).} other {Markup was added on version {version}. It may not line up with this version (# marks are on pages this version doesn’t have).}}', { n: annots.length - annotCount, version: item.annotatedVersion })
+            : t('Markup was added on version {version}. It may not line up with this version.', { version: item.annotatedVersion })}</span>
+          {!m.active && <button className="btn btn-ghost-dark btn-sm" onClick={() => { setShowMarkup(false); setStaleHidden(true); }}>{t('Hide')}</button>}
+          {!m.active && editable && <button className="btn btn-ghost-dark btn-sm" onClick={clearStale}>{t('Clear markup')}</button>}
+          {m.active && <button className="icon-btn on-dark" onClick={() => setStaleHidden(true)} aria-label={t('Dismiss')}><X size={15} /></button>}
         </div>
       )}
       <div className="preview-body">
@@ -629,13 +713,13 @@ export default function FilePreview() {
               onNext={() => stepFind(1)} onPrev={() => stepFind(-1)} onClose={() => { closeFind(); stageRef.current?.closest('.preview-overlay')?.focus?.(); }} />
           )}
           {showStrip && <Filmstrip ids={imageSiblings} current={item.id} onPick={pickImage} />}
-          {siblings.length > 1 && idx > 0 && !m.active && !docEditing && <button className="stage-arrow left" onClick={() => go(-1)} aria-label="Previous file"><ChevronLeft size={26} /></button>}
-          {siblings.length > 1 && idx < siblings.length - 1 && !m.active && !docEditing && <button className="stage-arrow right" onClick={() => go(1)} aria-label="Next file"><ChevronRight size={26} /></button>}
-          {editing && !docEditing && <div className="edit-hint"><Check size={13} /> Editing · Ctrl+S to save</div>}
+          {siblings.length > 1 && idx > 0 && !m.active && !docEditing && <button className="stage-arrow left" onClick={() => go(-1)} aria-label={t('Previous file')}><ChevronLeft size={26} /></button>}
+          {siblings.length > 1 && idx < siblings.length - 1 && !m.active && !docEditing && <button className="stage-arrow right" onClick={() => go(1)} aria-label={t('Next file')}><ChevronRight size={26} /></button>}
+          {editing && !docEditing && <div className="edit-hint"><Check size={13} /> {t('Editing · Ctrl+S to save')}</div>}
         </div>
         {info && !m.active && (
           <aside className="preview-info slide-in">
-            <div className="details-head"><strong>File information</strong><button className="icon-btn" onClick={() => setInfo(false)} aria-label="Close information"><X size={18} /></button></div>
+            <div className="details-head"><strong>{t('File information')}</strong><button className="icon-btn" onClick={() => setInfo(false)} aria-label={t('Close information')}><X size={18} /></button></div>
             <div className="details-scroll"><DetailsContent key={item.id} item={item} initialTab={infoTab} onTabChange={setInfoTab} /></div>
           </aside>
         )}

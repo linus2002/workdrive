@@ -279,8 +279,17 @@ export function sequenceCss(groups, { pos, still = false, offset = 0, size, scop
 
 /* ---------------- .pptx timing ---------------- */
 
-const SUB = { top: 1, right: 2, bottom: 4, left: 8 };
-const SUB_DIR = { 1: 'top', 2: 'right', 4: 'bottom', 8: 'left' };
+// presetSubtype: directions are bit flags (1 top, 2 right, 4 bottom, 8 left); Split adds 16 for "in" / 32 for "out"
+// to 5 (vertical) or 10 (horizontal). Float In/Out are two presets: Ascend (42, Float Up) and Descend (47, Float Down).
+const SUB = { top: 1, right: 2, bottom: 4, left: 8, vin: 21, hin: 26, vout: 37, hout: 42 };
+const SUB_DIR = { 1: 'top', 2: 'right', 4: 'bottom', 8: 'left', 21: 'vin', 26: 'hin', 37: 'vout', 42: 'hout' };
+/** PowerPoint's presetID and presetSubtype for an animation. */
+export function presetOf(a) {
+  const e = effectOf(a);
+  if (!e) return { id: 0, sub: 0 };
+  if (a.effect === 'float') return { id: a.dir === 'down' ? 47 : 42, sub: 0 };
+  return { id: e.id, sub: a.dir && SUB[a.dir] ? SUB[a.dir] : 0 };
+}
 const WIPE_FILTER = { bottom: 'wipe(up)', top: 'wipe(down)', left: 'wipe(right)', right: 'wipe(left)' };
 const BARN = { vin: 'barn(inVertical)', vout: 'barn(outVertical)', hin: 'barn(inHorizontal)', hout: 'barn(outHorizontal)' };
 const ms = (s) => Math.max(1, Math.round(s * 1000));
@@ -340,13 +349,17 @@ function behaviours(a, spid, cid, size, shape, para) {
  * <p:timing> for a slide, or '' when it has no animations. `spidOf(shapeId)` gives the shape's id in the file
  * (null if it wasn't written); `isSp(shapeId)` is true for shapes written as <p:sp> (they get a build entry).
  */
-export function timingXml(slide, { spidOf, isSp = () => true, size }) {
-  const groups = buildSequence({ ...slide, anims: (slide.anims || []).filter((a) => spidOf(a.shapeId) != null) });
-  if (!groups.length) return '';
+export function timingXml(slide, { spidOf, isSp = () => true, size, media = [] }) {
+  const written = (slide.anims || []).filter((a) => spidOf(a.shapeId) != null && (!a.trigger || spidOf(a.trigger) != null));
+  const groups = buildSequence({ ...slide, anims: written });
+  // Triggered animations (Trigger → On Click of): an interactive sequence started by a click on the trigger.
+  const trig = new Map();
+  for (const a of written) if (a.trigger && a.trigger !== a.shapeId && slide.shapes?.some((s) => s.id === a.trigger)) trig.set(a.trigger, [...(trig.get(a.trigger) || []), a]);
+  if (!groups.length && !trig.size && !media.length) return '';
   let id = 2;
   const cid = () => { id += 1; return id; };
   const builds = new Map();
-  const groupXml = groups.map((g, gi) => {
+  const groupXml = (g, auto, firstNode) => {
     // clusters: a new one at each click or After Previous item; With Previous items join the current one
     const clusters = [];
     g.items.forEach((it, i) => {
@@ -354,32 +367,57 @@ export function timingXml(slide, { spidOf, isSp = () => true, size }) {
       clusters[clusters.length - 1].items.push(it);
     });
     const outerId = cid();
-    const clustersXml = clusters.map((c) => {
+    const clustersXml = clusters.map((c, ci) => {
       const cId = cid();
-      const effects = c.items.map((it) => {
+      const effects = c.items.map((it, ii) => {
         const a = it.anim;
         const spid = spidOf(a.shapeId);
         const grp = builds.get(a.shapeId)?.grpId ?? builds.size;
         if (!builds.has(a.shapeId)) builds.set(a.shapeId, { spid, grpId: grp, para: it.para != null, sp: isSp(a.shapeId) });
-        const e = effectOf(a);
-        const sub = a.dir && SUB[a.dir] ? SUB[a.dir] : 0;
-        const node = it.start === 'click' ? 'clickEffect' : it.start === 'with' ? 'withEffect' : 'afterEffect';
+        const { id: pid, sub } = presetOf(a);
+        const node = firstNode && ci === 0 && ii === 0 ? firstNode : it.start === 'click' ? 'clickEffect' : it.start === 'with' ? 'withEffect' : 'afterEffect';
         const eId = cid();
-        return `<p:par><p:cTn id="${eId}" presetID="${e.id}" presetClass="${a.cls}" presetSubtype="${sub}"${a.repeat > 1 ? ` repeatCount="${a.repeat * 1000}"` : ''} fill="hold"${a.cls === 'path' ? '' : ` grpId="${grp}"`} nodeType="${node}"><p:stCondLst><p:cond delay="${Math.round(Math.max(0, it.t0 - c.at) * 1000)}"/></p:stCondLst><p:childTnLst>${behaviours(a, spid, cid, size, it.shape, it.para)}</p:childTnLst></p:cTn></p:par>`;
+        return `<p:par><p:cTn id="${eId}" presetID="${pid}" presetClass="${a.cls}" presetSubtype="${sub}"${a.repeat > 1 ? ` repeatCount="${a.repeat * 1000}"` : ''} fill="hold"${a.cls === 'path' ? '' : ` grpId="${grp}"`} nodeType="${node}"><p:stCondLst><p:cond delay="${Math.round(Math.max(0, it.t0 - c.at) * 1000)}"/></p:stCondLst><p:childTnLst>${behaviours(a, spid, cid, size, it.shape, it.para)}</p:childTnLst></p:cTn></p:par>`;
       }).join('');
       return `<p:par><p:cTn id="${cId}" fill="hold"><p:stCondLst><p:cond delay="${Math.round(c.at * 1000)}"/></p:stCondLst><p:childTnLst>${effects}</p:childTnLst></p:cTn></p:par>`;
     }).join('');
-    const auto = gi === 0 && g.auto;
-    const cond = auto ? '<p:cond delay="indefinite"/><p:cond evt="onBegin" delay="0"><p:tn val="2"/></p:cond>' : '<p:cond delay="indefinite"/>';
+    const cond = auto === 'trigger' ? '<p:cond delay="0"/>' : auto ? '<p:cond delay="indefinite"/><p:cond evt="onBegin" delay="0"><p:tn val="2"/></p:cond>' : '<p:cond delay="indefinite"/>';
     return `<p:par><p:cTn id="${outerId}" fill="hold"><p:stCondLst>${cond}</p:stCondLst><p:childTnLst>${clustersXml}</p:childTnLst></p:cTn></p:par>`;
+  };
+  const main = groups.map((g, gi) => groupXml(g, gi === 0 && g.auto)).join('');
+  const mainSeq = groups.length ? `<p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>${main}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq>` : '';
+  const click = (spid) => `<p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="${spid}"/></p:tgtEl></p:cond>`;
+  const interactive = [...trig].map(([tid, list]) => {
+    const tg = buildSequence({ ...slide, anims: list }, { only: list, allAfter: true })[0];
+    if (!tg) return '';
+    const spid = spidOf(tid);
+    const sId = cid();
+    return `<p:seq concurrent="1" nextAc="seek"><p:cTn id="${sId}" restart="whenNotActive" fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq"><p:stCondLst>${click(spid)}</p:stCondLst><p:endSync evt="end" delay="0"><p:rtn val="all"/></p:endSync><p:childTnLst>${groupXml(tg, 'trigger', 'clickEffect')}</p:childTnLst></p:cTn><p:nextCondLst>${click(spid)}</p:nextCondLst></p:seq>`;
+  }).join('');
+  // Video and audio objects: a media node each (narration is marked as such).
+  const mediaXml = media.map((m) => {
+    const tag = m.kind === 'audio' ? 'audio' : 'video';
+    return `<p:${tag}${m.narration ? ' isNarration="1"' : ''}><p:cMediaNode vol="80000"${m.kind === 'audio' ? ' showWhenStopped="0"' : ''}><p:cTn id="${cid()}" fill="hold" display="0"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="${m.spid}"/></p:tgtEl></p:cMediaNode></p:${tag}>`;
   }).join('');
   const bld = [...builds.values()].filter((b) => b.sp).map((b) => `<p:bldP spid="${b.spid}" grpId="${b.grpId}"${b.para ? ' build="p"' : ' animBg="1"'}/>`).join('');
-  return `<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>${groupXml}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst>${bld ? `<p:bldLst>${bld}</p:bldLst>` : ''}</p:timing>`;
+  return `<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst>${mainSeq}${interactive}${mediaXml}</p:childTnLst></p:cTn></p:par></p:tnLst>${bld ? `<p:bldLst>${bld}</p:bldLst>` : ''}</p:timing>`;
 }
 
 /* ---------------- .pptx import ---------------- */
 
-const BY_ID = (cls, id) => Object.entries(EFFECTS[cls] || {}).find(([, e]) => e.id === id && !e.hidden)?.[0];
+const BY_ID = (cls, id) => (id === 47 && (cls === 'entr' || cls === 'exit') ? 'float' : Object.entries(EFFECTS[cls] || {}).find(([, e]) => e.id === id && !e.hidden)?.[0]);
+const FILTER_DIR = { 'wipe(up)': 'bottom', 'wipe(down)': 'top', 'wipe(right)': 'left', 'wipe(left)': 'right', 'barn(inVertical)': 'vin', 'barn(outVertical)': 'vout', 'barn(inHorizontal)': 'hin', 'barn(outHorizontal)': 'hout' };
+/** The trigger shape (file id) of an effect inside an interactive sequence, if any. */
+function triggerSpid(el) {
+  for (let p = el.parentNode; p && p.nodeType === 1; p = p.parentNode) {
+    if (p.localName === 'cTn' && p.getAttribute('nodeType') === 'interactiveSeq') {
+      const st = [...p.childNodes].find((x) => x.localName === 'stCondLst');
+      const sp = st && [...st.getElementsByTagName('*')].find((x) => x.localName === 'spTgt');
+      return sp?.getAttribute('spid') || null;
+    }
+  }
+  return null;
+}
 const FALLBACK = { entr: 'fade', exit: 'fade', emph: 'pulse', path: 'lines' };
 
 /**
@@ -422,7 +460,14 @@ export function readTiming(timing, shapeOf, size) {
     }
     a.effect = effect || FALLBACK[cls];
     const e = EFFECTS[cls][a.effect];
-    if (e.dirs) a.dir = (SUB_DIR[sub] && e.dirs.some(([d]) => d === SUB_DIR[sub]) ? SUB_DIR[sub] : null) || e.dirs[0][0];
+    // Direction: from the preset (Float Up / Down), the subtype, or the effect's filter (wipe(up), barn(inVertical)…)
+    const filt = [...c.getElementsByTagName('*')].find((el) => el.localName === 'animEffect')?.getAttribute('filter');
+    const fromFilter = filt && FILTER_DIR[filt];
+    const subDir = SUB_DIR[sub];
+    if (a.effect === 'float') a.dir = presetId === 47 ? 'down' : 'up';
+    else if (e.dirs) a.dir = [subDir, fromFilter].find((d) => d && e.dirs.some(([x]) => x === d)) || e.dirs[0][0];
+    const trigSpid = triggerSpid(c);
+    if (trigSpid) { const t = shapeOf(trigSpid); if (t && t !== shapeId) a.trigger = t; }
     if (!end) a.dur = e.dur;
     if (para) a.seq = 'para';
     out.push(a);

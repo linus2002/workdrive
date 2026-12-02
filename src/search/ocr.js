@@ -1,12 +1,17 @@
 // OCR with Tesseract.js, loaded only when first needed.
-// Recognition runs in a Web Worker inside this browser; files never leave the device. The first run downloads
-// the recognition engine and English language data (about 10 MB) from a public CDN; the browser caches them.
+// Recognition runs in a Web Worker inside this browser; files never leave the device. The engine and English
+// language data are served by this app from /ocr (copied there by scripts/copy-ocr.mjs), so no internet is needed.
 
 let workerPromise = null;
+const base = (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || '/';
 
 function worker() {
   if (!workerPromise) {
-    workerPromise = import('tesseract.js').then(({ createWorker }) => createWorker('eng'));
+    workerPromise = import('tesseract.js').then(({ createWorker }) => createWorker('eng', 1, {
+      workerPath: `${base}ocr/worker.min.js`,
+      corePath: `${base}ocr/`,
+      langPath: `${base}ocr`,
+    }));
     workerPromise.catch(() => { workerPromise = null; }); // allow a retry (e.g. after going back online)
   }
   return workerPromise;

@@ -20,6 +20,7 @@ import { isGuest } from '../sharing/guests';
 import { useSearchIndex, indexStatus } from '../search/searchIndex';
 import { FileIcon, Toasts, ProgressBar } from '../components/common';
 import { ImageViewer, PdfViewer, TextViewer, DocViewer, SheetViewer, SlidesViewer, VideoViewer, AudioViewer, ArchiveViewer, NoPreview } from '../components/preview/Viewers';
+import { useT } from '../i18n';
 
 /* ------------------------------------------------------------------ */
 /* Shared chrome                                                       */
@@ -46,6 +47,7 @@ export function useIsDark() {
  * when an admin has set it up; `brand` overrides the saved branding (used by the admin live preview).
  */
 export function PublicShell({ children, wide, right, brand, preview = false }) {
+  const t = useT();
   const { state } = useDrive();
   const b = brand || brandingOf(state);
   const on = b.enabled;
@@ -55,16 +57,16 @@ export function PublicShell({ children, wide, right, brand, preview = false }) {
   return (
     <div className={`public-page ${on ? 'branded' : ''}`} style={brandVars(b, dark)}>
       <header className="public-bar">
-        <img className={`brand-logo ${on && b.logo ? 'custom' : ''}`} src={logo} alt={on && b.logo ? `${name} logo` : ''} />
+        <img className={`brand-logo ${on && b.logo ? 'custom' : ''}`} src={logo} alt={on && b.logo ? t('{name} logo', { name }) : ''} />
         {!(on && b.logo && b.hideName) && <span className="public-org" title={name}>{name}{(!on || b.poweredBy) && <span className="public-product"> · WorkDrive</span>}</span>}
         <span className="grow" />
         {right}
       </header>
       <main className={`public-main ${wide ? 'wide' : ''}`}>{children}</main>
       <footer className="public-foot muted small">
-        {on && b.footerText?.trim() ? <span>{b.footerText.trim()}</span> : <span>Shared securely with {state.org.name} WorkDrive</span>}
+        {on && b.footerText?.trim() ? <span>{b.footerText.trim()}</span> : <span>{t('Shared securely with {org} WorkDrive', { org: state.org.name })}</span>}
         {on && b.supportEmail?.trim() && <span> · <a href={`mailto:${b.supportEmail.trim()}`}><Mail size={12} /> {b.supportEmail.trim()}</a></span>}
-        {on && b.poweredBy && (b.footerText?.trim() || b.logo) && <span className="public-powered"> · Powered by WorkDrive</span>}
+        {on && b.poweredBy && (b.footerText?.trim() || b.logo) && <span className="public-powered"> · {t('Powered by WorkDrive')}</span>}
       </footer>
       {!preview && <Toasts />}
     </div>
@@ -73,6 +75,7 @@ export function PublicShell({ children, wide, right, brand, preview = false }) {
 
 /** The organization's welcome message for a public page ('link' or 'request'). */
 export function Welcome({ kind, sender, file, brand }) {
+  const t = useT();
   const { state } = useDrive();
   const b = brand || brandingOf(state);
   const raw = kind === 'request' ? b.welcomeRequest : b.welcomeLink;
@@ -80,7 +83,7 @@ export function Welcome({ kind, sender, file, brand }) {
   return (
     <div className="public-welcome">
       <MessageSquareText size={18} />
-      <p>{fillMessage(raw.trim(), { sender: sender || 'Someone', org: (b.displayName?.trim()) || state.org.name, file })}</p>
+      <p>{fillMessage(raw.trim(), { sender: sender || t('Someone'), org: (b.displayName?.trim()) || state.org.name, file })}</p>
     </div>
   );
 }
@@ -98,6 +101,7 @@ function Gate({ icon: Icon, tone = '', title, text, children }) {
 
 /** onSubmit(pwd) may return a Promise (passwords are checked against a hash, asynchronously). */
 export function PasswordGate({ onSubmit, error, what = 'file' }) {
+  const t = useT();
   const [pwd, setPwd] = useState('');
   const [checking, setChecking] = useState(false);
   const submit = async (e) => {
@@ -107,11 +111,12 @@ export function PasswordGate({ onSubmit, error, what = 'file' }) {
     try { await onSubmit(pwd); } finally { setChecking(false); }
   };
   return (
-    <Gate icon={KeyRound} title="Password required" text={`Enter the password the sender gave you to open this ${what}.`}>
+    <Gate icon={KeyRound} title={t('Password required')} text={what === 'folder' ? t('Enter the password the sender gave you to open this folder.')
+      : what === 'upload page' ? t('Enter the password the sender gave you to open this upload page.') : t('Enter the password the sender gave you to open this file.')}>
       <form className="gate-form" onSubmit={submit}>
-        <input className="input" type="password" value={pwd} onChange={(e) => setPwd(e.target.value)} placeholder="Password" aria-label="Password" autoFocus />
+        <input className="input" type="password" value={pwd} onChange={(e) => setPwd(e.target.value)} placeholder={t('Password')} aria-label={t('Password')} autoFocus />
         {error && !checking && <span className="field-error" role="alert">{error}</span>}
-        <button className="btn btn-primary btn-block" disabled={!pwd || checking}>{checking ? 'Checking…' : 'Continue'}</button>
+        <button className="btn btn-primary btn-block" disabled={!pwd || checking}>{checking ? t('Checking…') : t('Continue')}</button>
       </form>
     </Gate>
   );
@@ -348,6 +353,7 @@ export function PublicLinkView() {
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function FileRequestView() {
+  const t = useT();
   const { id } = useParams();
   const { state, api } = useDrive();
   const ui = useUI();
@@ -369,16 +375,18 @@ export function FileRequestView() {
   const inputRef = useRef(null);
 
   if (st === 'missing' || st === 'closed') {
-    return <PublicShell><Gate icon={Inbox} title="This request is closed" text="The person who asked for files is no longer accepting uploads." /></PublicShell>;
+    return <PublicShell><Gate icon={Inbox} title={t('This request is closed')} text={t('The person who asked for files is no longer accepting uploads.')} /></PublicShell>;
   }
   if (st === 'expired') {
-    return <PublicShell><Gate icon={Clock} title="This request has expired" text={`Uploads closed on ${formatDate(req.expires)}. Contact ${requester?.name || 'the requester'} if you still need to send files.`} /></PublicShell>;
+    return <PublicShell><Gate icon={Clock} title={t('This request has expired')} text={requester?.name
+      ? t('Uploads closed on {date}. Contact {name} if you still need to send files.', { date: formatDate(req.expires), name: requester.name })
+      : t('Uploads closed on {date}. Contact the requester if you still need to send files.', { date: formatDate(req.expires) })} /></PublicShell>;
   }
   if (hasSecret(req) && !unlocked) {
     const check = async (p) => {
       let ok = false;
       try { ok = await verifySecret(p, storedSecret(req)); } catch { /* treated as wrong */ }
-      if (ok) { setUnlocked(true); setPwdError(''); } else setPwdError('That password is not correct.');
+      if (ok) { setUnlocked(true); setPwdError(''); } else setPwdError(t('That password is not correct.'));
     };
     return <PublicShell><PasswordGate what="upload page" error={pwdError} onSubmit={check} /></PublicShell>;
   }
@@ -387,23 +395,23 @@ export function FileRequestView() {
     const incoming = [...list].filter((f) => f.size > 0 || splitName(f.name)[1]);
     const tooBig = incoming.filter((f) => f.size > MAX_FILE_SIZE);
     setFiles((cur) => [...cur, ...incoming.filter((f) => f.size <= MAX_FILE_SIZE && !cur.some((c) => c.name === f.name && c.size === f.size))]);
-    if (tooBig.length) ui.toast(`${tooBig.map((f) => f.name).join(', ')} ${tooBig.length === 1 ? 'is' : 'are'} larger than ${formatSize(MAX_FILE_SIZE)}`, { type: 'error' });
+    if (tooBig.length) ui.toast(t('{n, plural, one {{names} is larger than {size}} other {{names} are larger than {size}}}', { n: tooBig.length, names: tooBig.map((f) => f.name).join(', '), size: formatSize(MAX_FILE_SIZE) }), { type: 'error' });
   };
 
-  const idErr = req.requireIdentity && (!name.trim() ? 'Enter your name' : !EMAIL.test(email.trim()) ? 'Enter a valid email address' : null);
+  const idErr = req.requireIdentity && (!name.trim() ? t('Enter your name') : !EMAIL.test(email.trim()) ? t('Enter a valid email address') : null);
   const send = async () => {
     setTouched(true);
     if (idErr || !files.length) return;
     // The request may have been closed (or file requests turned off) since the page opened.
     const fresh = api.get();
     const freshReq = (fresh.fileRequests || []).find((r) => r.id === id);
-    if (!freshReq || requestStatus(freshReq, Date.now(), fresh) !== 'active') { ui.toast('This request is no longer accepting uploads.', { type: 'error' }); return; }
+    if (!freshReq || requestStatus(freshReq, Date.now(), fresh) !== 'active') { ui.toast(t('This request is no longer accepting uploads.'), { type: 'error' }); return; }
     // Uploads land with the requester's rights: they must still be able to add files to the folder,
     // and the folder's storage (their My Folders or the team folder) must have room.
     const asRequester = { ...fresh, meId: freshReq.createdBy };
     const target = fresh.items[folder.id];
-    if (!target || isTrashedDeep(fresh.items, folder.id) || !canEdit(accessOf(asRequester, target))) { ui.toast('This request is no longer accepting uploads.', { type: 'error' }); return; }
-    if (quotaError(asRequester, target.space, files.reduce((n, f) => n + f.size, 0))) { ui.toast('There isn’t enough storage space for these files. Contact the requester.', { type: 'error' }); return; }
+    if (!target || isTrashedDeep(fresh.items, folder.id) || !canEdit(accessOf(asRequester, target))) { ui.toast(t('This request is no longer accepting uploads.'), { type: 'error' }); return; }
+    if (quotaError(asRequester, target.space, files.reduce((n, f) => n + f.size, 0))) { ui.toast(t('There isn’t enough storage space for these files. Contact the requester.'), { type: 'error' }); return; }
     setBusy(5);
     setFailed([]);
     const ids = [];
@@ -440,7 +448,7 @@ export function FileRequestView() {
     if (bad.length) {
       setFiles(bad);
       setFailed(bad.map((f) => f.name));
-      ui.toast(`${bad.length} file${bad.length === 1 ? '' : 's'} couldn’t be uploaded. Try again.`, { type: 'error' });
+      ui.toast(t('{n, plural, one {# file couldn’t be uploaded. Try again.} other {# files couldn’t be uploaded. Try again.}}', { n: bad.length }), { type: 'error' });
       if (!ids.length) return;
     } else setFiles([]);
     setDone(names);
@@ -449,10 +457,11 @@ export function FileRequestView() {
   if (done) {
     return (
       <PublicShell>
-        <Gate icon={CheckCircle2} tone="ok" title={`${done.length} file${done.length === 1 ? '' : 's'} sent`} text={`${requester?.name || 'The requester'} has been notified. You can close this page.`}>
+        <Gate icon={CheckCircle2} tone="ok" title={t('{n, plural, one {# file sent} other {# files sent}}', { n: done.length })} text={requester?.name
+          ? t('{name} has been notified. You can close this page.', { name: requester.name }) : t('The requester has been notified. You can close this page.')}>
           <ul className="sent-list">{done.map((n) => <li key={n}><CheckCircle2 size={14} /> {n}</li>)}</ul>
-          {failed.length > 0 && <p className="field-error"><AlertTriangle size={13} /> Not sent: {failed.join(', ')}</p>}
-          <button className="btn btn-secondary" onClick={() => setDone(null)}><FileUp size={15} /> {failed.length ? 'Retry the files that failed' : 'Send more files'}</button>
+          {failed.length > 0 && <p className="field-error"><AlertTriangle size={13} /> {t('Not sent: {names}', { names: failed.join(', ') })}</p>}
+          <button className="btn btn-secondary" onClick={() => setDone(null)}><FileUp size={15} /> {failed.length ? t('Retry the files that failed') : t('Send more files')}</button>
         </Gate>
       </PublicShell>
     );
@@ -463,14 +472,14 @@ export function FileRequestView() {
       <div className="request-card">
         <span className="gate-icon"><Inbox size={26} /></span>
         <h1>{req.title}</h1>
-        <p className="muted">{requester?.name || 'Someone'} from {state.org.name} is requesting files.{req.expires ? ` Open until ${formatDateTime(req.expires)}.` : ''}</p>
+        <p className="muted">{t('{name} from {org} is requesting files.', { name: requester?.name || t('Someone'), org: state.org.name })}{req.expires ? ` ${t('Open until {date}.', { date: formatDateTime(req.expires) })}` : ''}</p>
         <Welcome kind="request" sender={requester?.name} file={folder?.name} />
         {req.message && <blockquote className="request-msg">{req.message}</blockquote>}
 
         {req.requireIdentity && (
           <div className="form-grid">
-            <label className="field"><span className="field-label">Your name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" /></label>
-            <label className="field"><span className="field-label">Your email</span><input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></label>
+            <label className="field"><span className="field-label">{t('Your name')}</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" /></label>
+            <label className="field"><span className="field-label">{t('Your email')}</span><input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></label>
           </div>
         )}
 
@@ -483,9 +492,9 @@ export function FileRequestView() {
           role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inputRef.current?.click(); } }}
         >
           <UploadCloud size={30} />
-          <strong>Drop files here or click to choose</strong>
-          <span className="muted small">Up to {formatSize(MAX_FILE_SIZE)} per file. You won't see what others have uploaded.</span>
-          <input ref={inputRef} type="file" multiple hidden onChange={(e) => { add(e.target.files); e.target.value = ''; }} aria-label="Choose files" />
+          <strong>{t('Drop files here or click to choose')}</strong>
+          <span className="muted small">{t("Up to {size} per file. You won't see what others have uploaded.", { size: formatSize(MAX_FILE_SIZE) })}</span>
+          <input ref={inputRef} type="file" multiple hidden onChange={(e) => { add(e.target.files); e.target.value = ''; }} aria-label={t('Choose files')} />
         </div>
 
         {files.length > 0 && (
@@ -495,18 +504,18 @@ export function FileRequestView() {
                 <FileIcon item={{ type: 'file', ext: splitName(f.name)[1], name: f.name }} size={22} />
                 <span className="grow truncate">{f.name}</span>
                 <span className="muted small">{formatSize(f.size)}</span>
-                {failed.includes(f.name) && <span className="pill pill-red">Failed</span>}
-                {!busy && <button className="icon-btn sm" onClick={() => setFiles(files.filter((_, j) => j !== i))} aria-label={`Remove ${f.name}`} data-tip="Remove"><X size={15} /></button>}
+                {failed.includes(f.name) && <span className="pill pill-red">{t('Failed')}</span>}
+                {!busy && <button className="icon-btn sm" onClick={() => setFiles(files.filter((_, j) => j !== i))} aria-label={t('Remove {name}', { name: f.name })} data-tip={t('Remove')}><X size={15} /></button>}
               </li>
             ))}
           </ul>
         )}
 
-        {touched && (idErr || !files.length) && <span className="field-error">{idErr || 'Choose at least one file'}</span>}
+        {touched && (idErr || !files.length) && <span className="field-error">{idErr || t('Choose at least one file')}</span>}
         {busy > 0 ? (
-          <div className="request-progress"><ProgressBar value={busy} /><span className="muted small">Uploading… {busy}%</span></div>
+          <div className="request-progress"><ProgressBar value={busy} /><span className="muted small">{t('Uploading… {pct}%', { pct: busy })}</span></div>
         ) : (
-          <button className="btn btn-primary btn-block" onClick={send}><UploadCloud size={16} /> Upload {files.length ? `${files.length} file${files.length === 1 ? '' : 's'}` : ''}</button>
+          <button className="btn btn-primary btn-block" onClick={send}><UploadCloud size={16} /> {files.length ? t('{n, plural, one {Upload # file} other {Upload # files}}', { n: files.length }) : t('Upload')}</button>
         )}
       </div>
     </PublicShell>

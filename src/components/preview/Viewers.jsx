@@ -13,6 +13,7 @@ import { fileBlob } from '../../store/useItemActions';
 import { readZipIndex, safeZipPath, ZipError } from '../../utils/zip';
 import { parseCsv } from '../../utils/csv';
 import { lazyNamed } from '../../utils/lazy';
+import { useT } from '../../i18n';
 
 // The document editor and formatted view load when a document is first opened.
 const DocEditor = lazyNamed(() => import('../../editor/DocEditor'));
@@ -22,7 +23,7 @@ const SheetEditor = lazyNamed(() => import('../../sheet/SheetEditor'));
 const loadBook = () => import('../../sheet/workbook');
 const SlideEditor = lazyNamed(() => import('../../slides/SlideEditor'));
 const loadDeck = () => import('../../slides/deck');
-const Loading = () => <div className="viewer-center"><div className="muted">Loading…</div></div>;
+const Loading = () => { const t = useT(); return <div className="viewer-center"><div className="muted">{t('Loading…')}</div></div>; };
 
 /**
  * Contents read from an uploaded Office file's bytes with `read(blob)` (docx text, xlsx cells, pptx slides):
@@ -41,7 +42,7 @@ function useOfficeContent(item, active, read) {
   return state.key === key ? state.value : undefined;
 }
 const loadExtract = () => import('../../search/extract');
-const SimplifiedNote = ({ what }) => <div className="sign-message" role="status">Simplified preview: the {what}, without formatting or pictures. Download the file to see it exactly as it looks.</div>;
+const SimplifiedNote = ({ text }) => <div className="sign-message" role="status">{text}</div>;
 
 export const realUrl = (item) => blobRegistry.get(item.id)?.url || item.dataUrl || null;
 
@@ -98,12 +99,13 @@ export const pdfNeedsCanvas = () => {
 };
 
 function PdfCanvasViewer({ item, zoom, onDownload }) {
+  const t = useT();
   const { blobsVersion } = useDrive();
   const pdf = usePdfDocument(() => fileBlob(item), `${item.id}@${item.version || 1}#${blobsVersion}`);
   if (pdf.error) {
     return (
       <NoPreview item={item} onDownload={onDownload}
-        text={`${pdf.error}${onDownload ? ' Download it to open it in a PDF app.' : ''}`} />
+        text={onDownload ? t('{error} Download it to open it in a PDF app.', { error: pdf.error }) : pdf.error} />
     );
   }
   return <PdfPages pdf={pdf} zoom={zoom} />;
@@ -126,16 +128,18 @@ function PdfFrame({ url, title }) {
  * pages, where the browser viewer's own Download / Print buttons would skip the link's download rules.
  */
 export function PdfViewer({ item, zoom, onDownload, contained = false }) {
+  const t = useT();
   const url = realUrl(item);
   const [canvas] = useState(() => contained || pdfNeedsCanvas());
   if (url && canvas) return <PdfCanvasViewer item={item} zoom={zoom} onDownload={onDownload} />;
   if (url) return <PdfFrame url={url} title={item.name} />;
   // Uploaded files carry a mime type; if their bytes are missing, say so instead of showing sample text.
-  if (item.mime) return <NoPreview item={item} text="This file's contents aren't available in this browser. Upload it again to preview it." />;
+  if (item.mime) return <NoPreview item={item} text={t("This file's contents aren't available in this browser. Upload it again to preview it.")} />;
   return <div className="viewer-scroll"><PaperPages title={item.name.replace(/\.pdf$/i, '')} text={sampleText(item).split('\n').slice(item.content ? 0 : 2).join('\n')} zoom={zoom} /></div>;
 }
 
 export function TextViewer({ item, editing, draft, setDraft, mono = true }) {
+  const t = useT();
   // Uploads keep their text inline only under 1 MB; bigger ones are read from the stored bytes.
   const fromBytes = item.content == null && (!!realUrl(item) || !!item.mime);
   const loaded = useFileText(item, fromBytes && !editing);
@@ -147,36 +151,36 @@ export function TextViewer({ item, editing, draft, setDraft, mono = true }) {
     if (lang === 'markdown') {
       return (
         <div className="md-split">
-          <textarea className="doc-editor mono" value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus spellCheck aria-label="Markdown source" />
-          <div className="md-split-preview" aria-label="Live preview"><div className="md-page"><Markdown source={draft} /></div></div>
+          <textarea className="doc-editor mono" value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus spellCheck aria-label={t('Markdown source')} />
+          <div className="md-split-preview" aria-label={t('Live preview')}><div className="md-page"><Markdown source={draft} /></div></div>
         </div>
       );
     }
     return (
       <div className="viewer-scroll">
-        <textarea className={`doc-editor ${mono ? 'mono' : ''}`} value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus spellCheck={!mono} aria-label="File contents" />
+        <textarea className={`doc-editor ${mono ? 'mono' : ''}`} value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus spellCheck={!mono} aria-label={t('File contents')} />
       </div>
     );
   }
-  if (fromBytes && loaded === undefined) return <div className="viewer-center"><div className="muted">Loading…</div></div>;
-  if (fromBytes && loaded === null) return <NoPreview item={item} text="This file's contents aren't available in this browser. Upload it again to preview it." />;
+  if (fromBytes && loaded === undefined) return <div className="viewer-center"><div className="muted">{t('Loading…')}</div></div>;
+  if (fromBytes && loaded === null) return <NoPreview item={item} text={t("This file's contents aren't available in this browser. Upload it again to preview it.")} />;
   if (!text) {
-    return <div className="viewer-scroll"><pre className="text-view"><span className="muted">This file is empty.</span></pre></div>;
+    return <div className="viewer-scroll" tabIndex={0} role="region" aria-label={t('File contents')}><pre className="text-view"><span className="muted">{t('This file is empty.')}</span></pre></div>;
   }
   if (loaded?.truncated) {
     return (
-      <div className="viewer-scroll">
-        <div className="sign-message" role="status">Showing the first {formatSize(TEXT_PREVIEW_MAX)} of {formatSize(item.size)}. Download the file to see all of it.</div>
+      <div className="viewer-scroll" tabIndex={0} role="region" aria-label={t('File contents')}>
+        <div className="sign-message" role="status">{t('Showing the first {max} of {size}. Download the file to see all of it.', { max: formatSize(TEXT_PREVIEW_MAX), size: formatSize(item.size) })}</div>
         <CodeViewer code={text} lang={lang === 'markdown' ? null : lang} embedded />
       </div>
     );
   }
   if (lang === 'markdown') {
     return (
-      <div className="viewer-scroll md-viewer">
-        <div className="md-mode seg-dark" role="tablist" aria-label="Markdown view">
-          <button role="tab" aria-selected={mode === 'rendered'} className={mode === 'rendered' ? 'active' : ''} onClick={() => setMode('rendered')}>Preview</button>
-          <button role="tab" aria-selected={mode === 'source'} className={mode === 'source' ? 'active' : ''} onClick={() => setMode('source')}>Source</button>
+      <div className="viewer-scroll md-viewer" tabIndex={0} role="region" aria-label={t('File contents')}>
+        <div className="md-mode seg-dark" role="tablist" aria-label={t('Markdown view')}>
+          <button role="tab" aria-selected={mode === 'rendered'} className={mode === 'rendered' ? 'active' : ''} onClick={() => setMode('rendered')}>{t('Preview')}</button>
+          <button role="tab" aria-selected={mode === 'source'} className={mode === 'source' ? 'active' : ''} onClick={() => setMode('source')}>{t('Source')}</button>
         </div>
         {mode === 'rendered' ? <div className="md-page"><Markdown source={text} /></div> : <CodeViewer code={text} lang={null} langName="Markdown" embedded />}
       </div>
@@ -184,7 +188,7 @@ export function TextViewer({ item, editing, draft, setDraft, mono = true }) {
   }
   if (lang) return <CodeViewer code={lang === 'json' ? prettyJson(text) : text} lang={lang} langName={getFileType(item.ext).name} />;
   return (
-    <div className="viewer-scroll">
+    <div className="viewer-scroll" tabIndex={0} role="region" aria-label={t('File contents')}>
       <pre className="text-view">{text}</pre>
     </div>
   );
@@ -204,7 +208,8 @@ export function AudioViewer({ item }) {
  * Documents: the Word-style editor while editing, otherwise the formatted page. Uploaded .docx files are read
  * with their formatting (headings, lists, tables, pictures); if that fails, their plain text is shown.
  */
-export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast }) {
+export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast, flushRef }) {
+  const t = useT();
   const { state, api } = useDrive();
   // Mailings → Finish & Merge and Labels make a new document in the same folder.
   const onCreateDoc = (base, html, text) => api.createFile({ name: `${base}.docx`, ext: 'docx', parentId: item.parentId ?? null, space: item.space || 'my', html, content: text, size: new Blob([html]).size }).name;
@@ -214,13 +219,13 @@ export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast 
     try { return { html: await (await loadRich()).docxToHtml(b) }; } catch { /* fall back to the plain text */ }
     return { text: (await (await loadExtract()).docxParagraphs(b, 5000)).map((p) => p.text).join('\n\n') };
   });
-  if (editing) return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={draft} onChange={setDraft} name={item.name} onSave={onSave} toast={toast} author={author} onCreateDoc={onCreateDoc} /></Suspense>;
+  if (editing) return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={draft} onChange={setDraft} name={item.name} onSave={onSave} toast={toast} author={author} onCreateDoc={onCreateDoc} flushRef={flushRef} /></Suspense>;
   if (uploadedBinary && item.ext === 'docx') {
     if (docx === undefined) return <Loading />;
     if (docx?.html) return <Suspense fallback={<Loading />}><RichDocView html={docx.html} zoom={zoom} /></Suspense>;
-    if (docx?.text) return <div className="viewer-scroll"><SimplifiedNote what="document’s text" /><PaperPages text={docx.text} zoom={zoom} /></div>;
+    if (docx?.text) return <div className="viewer-scroll"><SimplifiedNote text={t('Simplified preview: the document’s text, without formatting or pictures. Download the file to see it exactly as it looks.')} /><PaperPages text={docx.text} zoom={zoom} /></div>;
   }
-  if (uploadedBinary) return <NoPreview item={item} text="This document can’t be shown here. Download it to open it in Word or another word processor." />;
+  if (uploadedBinary) return <NoPreview item={item} text={t('This document can’t be shown here. Download it to open it in Word or another word processor.')} />;
   return <Suspense fallback={<Loading />}><RichDocView item={item} fallbackText={sampleText(item)} zoom={zoom} /></Suspense>;
 }
 
@@ -260,7 +265,8 @@ export const isUploadedCsv = (item) => item.ext === 'csv' && !item.sheet && (!!r
  * read with their sheets, formulas and formatting (falling back to the first sheet's values); uploaded CSVs show
  * their own rows.
  */
-export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast }) {
+export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast, flushRef }) {
+  const t = useT();
   const { state } = useDrive();
   const author = state.users?.find((u) => u.id === state.meId)?.name || 'You'; // Review → comments and Show Changes
   const uploadedBinary = !!realUrl(item) && !item.sheet && !item.book;
@@ -272,16 +278,16 @@ export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast }) {
     return { book: { sheets: [{ name: 'Sheet1', data: await (await loadExtract()).xlsxGrid(b, 5000, 200) }] }, simplified: true };
   });
   const version = `${item.id}@${item.version || 1}`;
-  if (editing) return <Suspense fallback={<Loading />}><SheetEditor key={item.id} book={sheet} onChange={setSheet} name={item.name} onSave={onSave} toast={toast} author={author} /></Suspense>;
+  if (editing) return <Suspense fallback={<Loading />}><SheetEditor key={item.id} book={sheet} onChange={setSheet} name={item.name} onSave={onSave} toast={toast} author={author} flushRef={flushRef} /></Suspense>;
   if (xlsx && xlsxBook === undefined) return <Loading />;
-  if (uploadedBinary && !csv && !(xlsx && xlsxBook?.book?.sheets?.[0]?.data?.length)) return <NoPreview item={item} text="This spreadsheet can’t be shown here. Download it to open it in Excel or another spreadsheet app." />;
+  if (uploadedBinary && !csv && !(xlsx && xlsxBook?.book?.sheets?.[0]?.data?.length)) return <NoPreview item={item} text={t('This spreadsheet can’t be shown here. Download it to open it in Excel or another spreadsheet app.')} />;
   if (csv && csvRows === undefined) return <Loading />;
-  if (csv && csvRows === null) return <NoPreview item={item} text="This file's contents aren't available in this browser. Upload it again to preview it." />;
+  if (csv && csvRows === null) return <NoPreview item={item} text={t("This file's contents aren't available in this browser. Upload it again to preview it.")} />;
   const book = item.book || (xlsx ? xlsxBook.book : { sheets: [{ name: item.name.replace(/\.[^.]+$/, '').slice(0, 31) || 'Sheet1', data: csv ? csvRows : sampleSheet(item) }] });
   return (
     <Suspense fallback={<Loading />}>
       <div className="sheet-view-wrap">
-        {xlsxBook?.simplified && <SimplifiedNote what="first sheet’s values" />}
+        {xlsxBook?.simplified && <SimplifiedNote text={t('Simplified preview: the first sheet’s values, without formatting or pictures. Download the file to see it exactly as it looks.')} />}
         <SheetEditor key={version} book={book} name={item.name} readOnly toast={toast} author={author} />
       </div>
     </Suspense>
@@ -293,7 +299,8 @@ export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast }) {
  * notes, slide show). Uploaded .pptx files are read with their layout, text formatting, shapes and pictures
  * (falling back to their plain text).
  */
-export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast }) {
+export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast, flushRef }) {
+  const t = useT();
   const { state } = useDrive();
   const author = state.users?.find((u) => u.id === state.meId)?.name || 'You'; // Review → comments
   const uploadedBinary = !!realUrl(item) && !item.slides && !item.deck;
@@ -310,15 +317,15 @@ export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast }
     if (!editing && !item.deck && !uploadedBinary) loadDeck().then((m) => { if (alive) setFallback({ id: `${item.id}@${item.version || 1}`, deck: m.deckFromSlides(sampleSlides(item)) }); });
     return () => { alive = false; };
   }, [item.id, item.version, item.deck, editing, uploadedBinary]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (editing) return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={slides} onChange={setSlides} name={item.name} onSave={onSave} toast={toast} author={author} /></Suspense>;
+  if (editing) return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={slides} onChange={setSlides} name={item.name} onSave={onSave} toast={toast} author={author} flushRef={flushRef} /></Suspense>;
   if (pptx && pptxDeck === undefined) return <Loading />;
-  if (uploadedBinary && !(pptx && pptxDeck?.deck)) return <NoPreview item={item} text="This presentation can’t be shown here. Download it to open it in PowerPoint or another presentation app." />;
+  if (uploadedBinary && !(pptx && pptxDeck?.deck)) return <NoPreview item={item} text={t('This presentation can’t be shown here. Download it to open it in PowerPoint or another presentation app.')} />;
   const deck = item.deck || pptxDeck?.deck || (fallback?.id === `${item.id}@${item.version || 1}` ? fallback.deck : null);
   if (!deck) return <Loading />;
   return (
     <Suspense fallback={<Loading />}>
       <div className="slides-view-wrap">
-        {pptxDeck?.simplified && <SimplifiedNote what="slides’ text" />}
+        {pptxDeck?.simplified && <SimplifiedNote text={t('Simplified preview: the slides’ text, without formatting or pictures. Download the file to see it exactly as it looks.')} />}
         <SlideEditor key={`${item.id}@${item.version || 1}`} deck={deck} name={item.name} readOnly toast={toast} />
       </div>
     </Suspense>
@@ -327,11 +334,12 @@ export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast }
 
 /** contained: hide the browser's own download / picture-in-picture options (public link and embed pages). */
 export function VideoViewer({ item, contained = false, onDownload }) {
+  const t = useT();
   const url = realUrl(item);
   // A damaged file, or a format this browser can't decode (e.g. HEVC on some systems): say so instead of a black box.
   const [failed, setFailed] = useState(null);
   useEffect(() => { setFailed(null); }, [url]);
-  if (url && failed === url) return <NoPreview item={item} onDownload={contained ? undefined : onDownload} text="This video can’t be played in this browser. The file may be damaged or use a format it doesn’t support. Download it to play it in a video app." />;
+  if (url && failed === url) return <NoPreview item={item} onDownload={contained ? undefined : onDownload} text={t('This video can’t be played in this browser. The file may be damaged or use a format it doesn’t support. Download it to play it in a video app.')} />;
   if (url) {
     const lock = contained ? { controlsList: 'nodownload noremoteplayback', disablePictureInPicture: true, onContextMenu: (e) => e.preventDefault() } : {};
     return <div className="viewer-center dark"><video className="preview-video" src={url} controls autoPlay {...lock} onError={() => setFailed(url)} /></div>;
@@ -341,14 +349,15 @@ export function VideoViewer({ item, contained = false, onDownload }) {
       <div className="video-placeholder">
         <Film size={48} strokeWidth={1.2} />
         <div className="strong">{item.name}</div>
-        <div className="muted small">{formatSize(item.size)} · Sample video</div>
-        <p>This is a sample file without media data. Upload an MP4 to play it here with full playback controls.</p>
+        <div className="muted small">{t('{size} · Sample video', { size: formatSize(item.size) })}</div>
+        <p>{t('This is a sample file without media data. Upload an MP4 to play it here with full playback controls.')}</p>
       </div>
     </div>
   );
 }
 
 export function ArchiveViewer({ item, onExtract }) {
+  const t = useT();
   // Real .zip files (uploaded or generated samples) are listed from their actual central directory.
   const [entries, setEntries] = useState(null);
   const [error, setError] = useState(null);
@@ -359,15 +368,15 @@ export function ArchiveViewer({ item, onExtract }) {
     fileBlob(item)
       .then((b) => b.arrayBuffer())
       .then((buf) => { if (alive) setEntries(readZipIndex(buf).filter((e) => !e.dir && safeZipPath(e.path)).map((e) => ({ name: e.path, size: e.size }))); })
-      .catch((e) => { if (alive) { setError(e instanceof ZipError ? e.message : 'Could not read this archive.'); setEntries([]); } });
+      .catch((e) => { if (alive) { setError(e instanceof ZipError ? e.message : t('Could not read this archive.')); setEntries([]); } });
     return () => { alive = false; };
   }, [item.id, item.version]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!entries) return <div className="viewer-center"><span className="muted">Reading archive…</span></div>;
+  if (!entries) return <div className="viewer-center"><span className="muted">{t('Reading archive…')}</span></div>;
   return (
     <div className="viewer-scroll">
       <div className="archive-box">
-        <div className="archive-head"><FileArchive size={20} /> <strong>{item.name}</strong> <span className="muted">· {entries.length} file{entries.length === 1 ? '' : 's'}</span>
-          {onExtract && !error && entries.length > 0 && <button className="btn btn-secondary btn-sm ml-auto" onClick={onExtract}>Extract here</button>}
+        <div className="archive-head"><FileArchive size={20} /> <strong>{item.name}</strong> <span className="muted">· {t('{n, plural, one {# file} other {# files}}', { n: entries.length })}</span>
+          {onExtract && !error && entries.length > 0 && <button className="btn btn-secondary btn-sm ml-auto" onClick={onExtract}>{t('Extract here')}</button>}
         </div>
         {error && <div className="banner warning">{error}</div>}
         <ul>
@@ -381,13 +390,14 @@ export function ArchiveViewer({ item, onExtract }) {
 }
 
 export function NoPreview({ item, text, onDownload }) {
+  const t = useT();
   return (
     <div className="viewer-center">
       <div className="no-preview">
         <FileGlyph ext={item.ext} size={64} />
         <div className="strong">{item.name}</div>
-        <p className="muted">{text || 'Preview is not available for this file type.'}</p>
-        {onDownload && <button className="btn btn-primary" onClick={onDownload}><Download size={15} /> Download</button>}
+        <p className="muted">{text || t('Preview is not available for this file type.')}</p>
+        {onDownload && <button className="btn btn-primary" onClick={onDownload}><Download size={15} /> {t('Download')}</button>}
       </div>
     </div>
   );

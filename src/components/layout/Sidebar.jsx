@@ -166,6 +166,17 @@ export default function Sidebar() {
     };
   }, []);
   useEffect(() => { setFlyout(null); }, [location.pathname, location.search, collapsed]);
+  // Keep the current page's entry visible: Trash, Recent, Favorites… sit below long folder trees on short screens.
+  useEffect(() => {
+    const id = requestAnimationFrame(() => {
+      const nav = asideRef.current?.querySelector('.sidebar-nav');
+      const el = nav?.querySelector('.nav-item.active, .tree-link.active');
+      if (!nav || !el) return;
+      const r = el.getBoundingClientRect(), n = nav.getBoundingClientRect();
+      if (r.top < n.top || r.bottom > n.bottom) el.scrollIntoView({ block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [location.pathname, location.search]);
 
   const activeChain = useMemo(() => {
     const m = location.pathname.match(/\/(?:folders|team-folders\/[^/]+)\/([^/]+)/);
@@ -287,7 +298,7 @@ export default function Sidebar() {
           )}
 
           <div className="nav-sep" />
-          <NavItem to="/my-files" icon={FileText} label={t('All my files')} collapsed={collapsed} onNavigate={onNavigate} />
+          <NavItem to="/my-files" icon={FileText} label={t('My Files')} collapsed={collapsed} onNavigate={onNavigate} />
           <NavItem to="/shared-with-me" icon={UserRoundCheck} label={t('Shared with Me')} collapsed={collapsed} badge={unseenShared || null} onNavigate={onNavigate} forceActive={inSharedSub} />
           <NavItem to="/shared-by-me" icon={Share2} label={t('Shared by Me')} collapsed={collapsed} onNavigate={onNavigate} />
           <NavItem to="/file-requests" icon={Inbox} label={t('File Requests')} collapsed={collapsed} onNavigate={onNavigate} badge={openRequests || null} />

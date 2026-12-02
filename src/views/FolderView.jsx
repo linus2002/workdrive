@@ -37,14 +37,14 @@ export default function FolderView({ mode }) {
   const canonical = folder && !missing ? folderRoute(folder) : null;
   const wrongUrl = canonical && location.pathname.replace(/\/$/, '') !== canonical;
   const blocked = missing || noAccess || wrongUrl;
-  const title = folder ? folder.name : team ? team.name : 'My Folders';
+  const title = folder ? folder.name : team ? team.name : t('My Folders');
 
   useEffect(() => {
     if (blocked) return;
     ui.setCwd({ parentId: folder?.id || null, space, writable, inFolder: true, label: title });
     ui.setDetailsId(folder?.id || null);
   }, [folder?.id, space, writable, blocked, title]); // eslint-disable-line
-  useEffect(() => () => ui.setCwd({ parentId: null, space: 'my', writable: true, inFolder: false, label: 'My Folders' }), []); // eslint-disable-line
+  useEffect(() => () => ui.setCwd({ parentId: null, space: 'my', writable: true, inFolder: false, label: t('My Folders') }), []); // eslint-disable-line
 
   // ?restore=1 (e.g. from an unusual-activity notification) opens "Restore to a date" for this team folder or folder.
   const wantsRestore = new URLSearchParams(location.search).get('restore') === '1';
@@ -90,22 +90,22 @@ export default function FolderView({ mode }) {
 
   const newFolder = () => ui.openDialog('createFolder', { parentId: folder?.id || null, space });
   const backgroundMenu = writable ? [
-    { label: 'New folder', icon: FolderPlus, onClick: newFolder },
-    { label: 'Upload files', icon: Upload, onClick: () => ui.openDialog('upload') },
-    { label: 'New document', icon: FileText, onClick: () => ui.openDialog('createDoc', { kind: 'docx' }) },
-    { label: 'New spreadsheet', icon: Sheet, onClick: () => ui.openDialog('createDoc', { kind: 'xlsx' }) },
+    { label: t('New folder'), icon: FolderPlus, onClick: newFolder },
+    { label: t('Upload files'), icon: Upload, onClick: () => ui.openDialog('upload') },
+    { label: t('New document'), icon: FileText, onClick: () => ui.openDialog('createDoc', { kind: 'docx' }) },
+    { label: t('New spreadsheet'), icon: Sheet, onClick: () => ui.openDialog('createDoc', { kind: 'xlsx' }) },
   ] : null;
 
   const teamActions = activeTeam && [
-    { label: canManageTeam ? 'Members' : 'View members', icon: UserPlus, onClick: () => ui.openDialog('teamMembers', { teamId: activeTeam.id }) },
-    canManageTeam && { label: 'Rename team folder', icon: PenLine, onClick: () => ui.openDialog('teamRename', { teamId: activeTeam.id }) },
-    { label: 'View activity', icon: Activity, onClick: () => ui.openDialog('teamActivity', { teamId: activeTeam.id }) },
-    (canManageTeam || isOrgAdmin) && { label: 'Restore to a date…', icon: History, onClick: () => ui.openDialog('restoreFolder', { space: activeTeam.id }) },
+    { label: canManageTeam ? t('Members') : t('View members'), icon: UserPlus, onClick: () => ui.openDialog('teamMembers', { teamId: activeTeam.id }) },
+    canManageTeam && { label: t('Rename team folder'), icon: PenLine, onClick: () => ui.openDialog('teamRename', { teamId: activeTeam.id }) },
+    { label: t('View activity'), icon: Activity, onClick: () => ui.openDialog('teamActivity', { teamId: activeTeam.id }) },
+    (canManageTeam || isOrgAdmin) && { label: t('Restore to a date…'), icon: History, onClick: () => ui.openDialog('restoreFolder', { space: activeTeam.id }) },
     teamRole === 'admin' && { divider: true },
-    teamRole === 'admin' && { label: 'Delete team folder', icon: Trash2, danger: true, onClick: () => ui.openDialog('confirm', {
-      title: `Delete "${activeTeam.name}"?`, message: `All files in this team folder will be permanently deleted for all ${activeTeam.members.length} members. This can't be undone.`, confirmLabel: 'Delete team folder', danger: true,
-      confirmText: activeTeam.name, confirmPrompt: <>Type the team folder name <strong>{activeTeam.name}</strong> to confirm</>,
-      onConfirm: () => { const r = api.deleteTeam(activeTeam.id); if (!r.deleted) { ui.toast(`Can't delete: ${r.held} item${r.held === 1 ? ' is' : 's are'} on legal hold. Release the hold first.`, { type: 'error', duration: 7000 }); return; } navigate('/team-folders'); ui.toast('Team folder deleted', { type: 'success' }); },
+    teamRole === 'admin' && { label: t('Delete team folder'), icon: Trash2, danger: true, onClick: () => ui.openDialog('confirm', {
+      title: t('Delete "{name}"?', { name: activeTeam.name }), message: t("{n, plural, one {All files in this team folder will be permanently deleted for all # members. This can't be undone.} other {All files in this team folder will be permanently deleted for all # members. This can't be undone.}}", { n: activeTeam.members.length }), confirmLabel: t('Delete team folder'), danger: true,
+      confirmText: activeTeam.name, confirmPrompt: (() => { const [pre, post] = t('Type the team folder name {name} to confirm', { name: '\u0000' }).split('\u0000'); return <>{pre}<strong>{activeTeam.name}</strong>{post}</>; })(),
+      onConfirm: () => { const r = api.deleteTeam(activeTeam.id); if (!r.deleted) { ui.toast(t("{n, plural, one {Can't delete: # item is on legal hold. Release the hold first.} other {Can't delete: # items are on legal hold. Release the hold first.}}", { n: r.held }), { type: 'error', duration: 7000 }); return; } navigate('/team-folders'); ui.toast(t('Team folder deleted'), { type: 'success' }); },
     }) },
   ].filter(Boolean);
 
@@ -114,28 +114,28 @@ export default function FolderView({ mode }) {
 
   const headerActions = (
     <>
-      {!writable && <span className="pill pill-gray"><Eye size={12} /> View only</span>}
+      {!writable && <span className="pill pill-gray"><Eye size={12} /> {t('View only')}</span>}
       {activeTeam && (
-        <button className="members-btn" onClick={() => ui.openDialog('teamMembers', { teamId: activeTeam.id })} data-tip={canManageTeam ? 'Manage members' : 'View members'} aria-label={canManageTeam ? 'Manage members' : 'View members'}>
+        <button className="members-btn" onClick={() => ui.openDialog('teamMembers', { teamId: activeTeam.id })} data-tip={canManageTeam ? t('Manage members') : t('View members')} aria-label={canManageTeam ? t('Manage members') : t('View members')}>
           <AvatarStack users={memberUsers} max={4} size={26} />
         </button>
       )}
       {folder && (
-        <button className="btn btn-secondary" onClick={() => ui.openDialog('share', { id: folder.id })} disabled={!writable && access !== 'owner'} title={!writable && access !== 'owner' ? 'You need edit access to share this folder' : undefined}>
-          <Share2 size={15} /><span className="btn-text">Share</span>
+        <button className="btn btn-secondary" onClick={() => ui.openDialog('share', { id: folder.id })} disabled={!writable && access !== 'owner'} title={!writable && access !== 'owner' ? t('You need edit access to share this folder') : undefined}>
+          <Share2 size={15} /><span className="btn-text">{t('Share')}</span>
         </button>
       )}
       {!activeTeam && !folder && (
-        <button className="btn btn-secondary" onClick={newFolder} aria-label="New folder"><FolderPlus size={15} /><span className="btn-text">New folder</span></button>
+        <button className="btn btn-secondary" onClick={newFolder} aria-label={t('New folder')}><FolderPlus size={15} /><span className="btn-text">{t('New folder')}</span></button>
       )}
       {activeTeam && !folder && (
         <div className="popover-anchor" ref={teamMenu.ref}>
-          <button className="icon-btn bordered" onClick={teamMenu.toggle} aria-label="Team folder options" data-tip="Team options"><Settings2 size={17} /></button>
+          <button className="icon-btn bordered" onClick={teamMenu.toggle} aria-label={t('Team folder options')} data-tip={t('Team options')}><Settings2 size={17} /></button>
           {teamMenu.open && <div className="popover pop-in"><MenuList items={teamActions} onClose={() => teamMenu.setOpen(false)} /></div>}
         </div>
       )}
       {folder && (
-        <button className="icon-btn bordered" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); ui.showMenu({ x: r.right - 220, y: r.bottom + 4 }, actions.menuFor([folder], 'browse')); }} aria-label="Folder options" data-tip="Folder options">
+        <button className="icon-btn bordered" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); ui.showMenu({ x: r.right - 220, y: r.bottom + 4 }, actions.menuFor([folder], 'browse')); }} aria-label={t('Folder options')} data-tip={t('Folder options')}>
           <MoreHorizontal size={17} />
         </button>
       )}
@@ -151,7 +151,7 @@ export default function FolderView({ mode }) {
         subtitle={activeTeam && !folder ? (
           <span className="team-sub">
             <span className="truncate">{activeTeam.description}</span>
-            <span className="team-storage"><ProgressBar value={(used / activeTeam.quota) * 100} /> {formatSize(used)} of {formatSize(activeTeam.quota)}</span>
+            <span className="team-storage"><ProgressBar value={(used / activeTeam.quota) * 100} /> {t('{used} of {quota}', { used: formatSize(used), quota: formatSize(activeTeam.quota) })}</span>
           </span>
         ) : null}
         actions={headerActions}
@@ -166,12 +166,12 @@ export default function FolderView({ mode }) {
         teamColor={undefined}
         emptyState={{
           icon: FolderOpen,
-          title: writable ? 'This folder is empty' : 'Nothing here yet',
-          text: writable ? 'Drag and drop files here, or use the buttons below to add content.' : 'Files added by the owner will appear here.',
+          title: writable ? t('This folder is empty') : t('Nothing here yet'),
+          text: writable ? t('Drag and drop files here, or use the buttons below to add content.') : t('Files added by the owner will appear here.'),
           action: writable && (
             <div className="btn-row center">
-              <button className="btn btn-primary" onClick={() => ui.openDialog('upload')}><Upload size={15} /> Upload files</button>
-              <button className="btn btn-secondary" onClick={newFolder}><FolderPlus size={15} /> New folder</button>
+              <button className="btn btn-primary" onClick={() => ui.openDialog('upload')}><Upload size={15} /> {t('Upload files')}</button>
+              <button className="btn btn-secondary" onClick={newFolder}><FolderPlus size={15} /> {t('New folder')}</button>
             </div>
           ),
         }}

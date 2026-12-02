@@ -5,6 +5,7 @@ import { useUI } from '../../store/UIContext';
 import { peopleWithAccess } from '../../store/selectors';
 import { toDateInput, pastDateError } from '../../utils/format';
 import { Modal, Avatar, FileIcon } from '../common';
+import { useT } from '../../i18n';
 
 const endOfDay = (dateStr) => (dateStr ? new Date(`${dateStr}T23:59:00`).getTime() : null);
 
@@ -26,7 +27,8 @@ function usePeople(item, { includeMe = true } = {}) {
 export function TaskDialog({ itemId, taskId, onClose }) {
   const { state, api } = useDrive();
   const ui = useUI();
-  const existing = taskId ? state.tasks.find((t) => t.id === taskId) : null;
+  const t = useT();
+  const existing = taskId ? state.tasks.find((x) => x.id === taskId) : null;
   const item = state.items[existing?.itemId || itemId];
   const people = usePeople(item);
   const [title, setTitle] = useState(existing?.title || '');
@@ -38,47 +40,47 @@ export function TaskDialog({ itemId, taskId, onClose }) {
   const assignee = people.find((p) => p.id === assigneeId);
   // An overdue task can keep its date; a newly picked date can't be in the past.
   const dueErr = due !== toDateInput(existing?.due) ? pastDateError(due) : null;
-  const err = !title.trim() ? 'Describe the task' : dueErr;
+  const err = !title.trim() ? t('Describe the task') : dueErr;
 
   const submit = (e) => {
     e.preventDefault();
     if (err) return;
     if (existing) {
       api.updateTask(existing.id, { title: title.trim(), note: note.trim(), assigneeId, due: endOfDay(due), priority });
-      ui.toast('Task updated', { type: 'success' });
+      ui.toast(t('Task updated'), { type: 'success' });
     } else {
       api.createTask({ itemId: item.id, title, note, assigneeId, due: endOfDay(due), priority });
-      ui.toast(assigneeId === state.meId ? 'Task added to your list' : `Task assigned to ${assignee?.name}`, { type: 'success' });
+      ui.toast(assigneeId === state.meId ? t('Task added to your list') : t('Task assigned to {name}', { name: assignee?.name }), { type: 'success' });
     }
     onClose();
   };
 
   return (
-    <Modal title={existing ? 'Edit task' : 'Add task'} onClose={onClose} width={500} icon={<CheckSquare size={20} />}
-      footer={<><button className="btn btn-secondary" onClick={onClose}>Cancel</button><button className="btn btn-primary" type="submit" form="task-form" disabled={!!err}>{existing ? 'Save' : 'Add task'}</button></>}>
+    <Modal title={existing ? t('Edit task') : t('Add task')} onClose={onClose} width={500} icon={<CheckSquare size={20} />}
+      footer={<><button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button><button className="btn btn-primary" type="submit" form="task-form" disabled={!!err}>{existing ? t('Save') : t('Add task')}</button></>}>
       <form id="task-form" className="form" onSubmit={submit}>
         <div className="on-item"><FileIcon item={item} size={20} /><span className="truncate">{item.name}</span></div>
-        <label className="field"><span className="field-label">Task</span>
-          <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Review the pricing section" maxLength={140} data-autofocus />
+        <label className="field"><span className="field-label">{t('Task')}</span>
+          <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('e.g. Review the pricing section')} maxLength={140} data-autofocus />
         </label>
         <div className="form-grid">
-          <label className="field"><span className="field-label">Assign to</span>
+          <label className="field"><span className="field-label">{t('Assign to')}</span>
             <select className="select full" value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
-              {people.map((p) => <option key={p.id} value={p.id}>{p.id === state.meId ? `${p.name} (me)` : p.name}{p.hasAccess ? '' : ' · no access'}</option>)}
+              {people.map((p) => <option key={p.id} value={p.id}>{p.id === state.meId ? t('{name} (me)', { name: p.name }) : p.name}{p.hasAccess ? '' : ` · ${t('no access')}`}</option>)}
             </select>
           </label>
-          <label className="field"><span className="field-label">Due date</span>
+          <label className="field"><span className="field-label">{t('Due date')}</span>
             <input className="input" type="date" value={due} min={toDateInput(Date.now())} onChange={(e) => setDue(e.target.value)} aria-invalid={!!dueErr || undefined} />
             {dueErr && <span className="field-error">{dueErr}</span>}
           </label>
         </div>
-        {assignee && !assignee.hasAccess && <div className="field-warn"><AlertTriangle size={13} /> {assignee.name} can't open this {item.type} yet. Share it with them so they can work on the task.</div>}
-        <div className="field"><span className="field-label">Priority</span>
-          <div className="seg" role="radiogroup" aria-label="Priority">
-            {[['low', 'Low'], ['normal', 'Normal'], ['high', 'High']].map(([v, l]) => <button type="button" key={v} role="radio" aria-checked={priority === v} className={priority === v ? 'active' : ''} onClick={() => setPriority(v)}>{l}</button>)}
+        {assignee && !assignee.hasAccess && <div className="field-warn"><AlertTriangle size={13} /> {item.type === 'folder' ? t("{name} can't open this folder yet. Share it with them so they can work on the task.", { name: assignee.name }) : t("{name} can't open this file yet. Share it with them so they can work on the task.", { name: assignee.name })}</div>}
+        <div className="field"><span className="field-label">{t('Priority')}</span>
+          <div className="seg" role="radiogroup" aria-label={t('Priority')}>
+            {[['low', 'Low'], ['normal', 'Normal'], ['high', 'High']].map(([v, l]) => <button type="button" key={v} role="radio" aria-checked={priority === v} className={priority === v ? 'active' : ''} onClick={() => setPriority(v)}>{t(l)}</button>)}
           </div>
         </div>
-        <label className="field"><span className="field-label">Notes <span className="muted">(optional)</span></span>
+        <label className="field"><span className="field-label">{t('Notes')} <span className="muted">{t('(optional)')}</span></span>
           <textarea className="input textarea" rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
         </label>
       </form>
@@ -92,6 +94,7 @@ export function TaskDialog({ itemId, taskId, onClose }) {
 export function ApprovalDialog({ itemId, onClose }) {
   const { state, api } = useDrive();
   const ui = useUI();
+  const t = useT();
   const item = state.items[itemId];
   const people = usePeople(item, { includeMe: false });
   const [picked, setPicked] = useState([]);
@@ -104,57 +107,57 @@ export function ApprovalDialog({ itemId, onClose }) {
   const pending = (state.approvals || []).find((a) => a.itemId === itemId && a.status === 'pending');
   const shown = people.filter((p) => !picked.includes(p.id) && (!q || p.name.toLowerCase().includes(q.toLowerCase()) || p.email.toLowerCase().includes(q.toLowerCase())));
   const noAccess = picked.map((id) => people.find((p) => p.id === id)).filter((p) => p && !p.hasAccess);
-  const err = pending ? 'This file already has a pending approval' : !picked.length ? 'Choose at least one approver' : pastDateError(due);
+  const err = pending ? t('This file already has a pending approval') : !picked.length ? t('Choose at least one approver') : pastDateError(due);
 
   const submit = () => {
     if (err) return;
     api.requestApproval({ itemId, approverIds: picked, mode, due: endOfDay(due), message, applyLabel });
-    ui.toast(`Approval requested from ${picked.length} ${picked.length === 1 ? 'person' : 'people'}`, { type: 'success' });
+    ui.toast(t('{n, plural, one {Approval requested from # person} other {Approval requested from # people}}', { n: picked.length }), { type: 'success' });
     onClose();
   };
 
   return (
-    <Modal title="Request approval" onClose={onClose} width={540} icon={<BadgeCheck size={20} />}
-      footer={<><span className="muted small grow">{err && picked.length ? err : ''}</span><button className="btn btn-secondary" onClick={onClose}>Cancel</button><button className="btn btn-primary" onClick={submit} disabled={!!err}>Send request</button></>}>
+    <Modal title={t('Request approval')} onClose={onClose} width={540} icon={<BadgeCheck size={20} />}
+      footer={<><span className="muted small grow">{err && picked.length ? err : ''}</span><button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button><button className="btn btn-primary" onClick={submit} disabled={!!err}>{t('Send request')}</button></>}>
       <div className="form">
-        <div className="on-item"><FileIcon item={item} size={20} /><span className="truncate">{item.name}</span><span className="muted small">· version {item.version || 1}</span></div>
-        {pending && <div className="banner warning">An approval is already pending on this file. Cancel it first to start a new one.</div>}
+        <div className="on-item"><FileIcon item={item} size={20} /><span className="truncate">{item.name}</span><span className="muted small">· {t('version {n}', { n: item.version || 1 })}</span></div>
+        {pending && <div className="banner warning">{t('An approval is already pending on this file. Cancel it first to start a new one.')}</div>}
         <div className="field">
-          <span className="field-label">Approvers</span>
+          <span className="field-label">{t('Approvers')}</span>
           {picked.length > 0 && (
             <div className="chip-row">
               {picked.map((id) => {
                 const p = people.find((x) => x.id === id);
-                return <span key={id} className="token"><Avatar user={p} size={18} />{p?.name}<button type="button" onClick={() => setPicked(picked.filter((x) => x !== id))} aria-label={`Remove ${p?.name}`}><X size={12} /></button></span>;
+                return <span key={id} className="token"><Avatar user={p} size={18} />{p?.name}<button type="button" onClick={() => setPicked(picked.filter((x) => x !== id))} aria-label={t('Remove {name}', { name: p?.name })}><X size={12} /></button></span>;
               })}
             </div>
           )}
-          <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search people" aria-label="Search approvers" data-autofocus />
+          <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('Search people')} aria-label={t('Search approvers')} data-autofocus />
           <div className="pick-people">
             {shown.slice(0, 6).map((p) => (
               <button type="button" key={p.id} className="suggest-row" onClick={() => { setPicked([...picked, p.id]); setQ(''); }}>
                 <Avatar user={p} size={26} />
                 <span className="min0 grow"><span className="strong truncate block">{p.name}</span><span className="muted small truncate block">{p.title || p.email}</span></span>
-                {!p.hasAccess && <span className="pill pill-gray">No access</span>}
+                {!p.hasAccess && <span className="pill pill-gray">{t('No access')}</span>}
               </button>
             ))}
           </div>
-          {noAccess.length > 0 && <div className="field-warn"><AlertTriangle size={13} /> {noAccess.map((p) => p.name).join(', ')} can't open this file yet. Share it with them before they can review.</div>}
+          {noAccess.length > 0 && <div className="field-warn"><AlertTriangle size={13} /> {t("{names} can't open this file yet. Share it with them before they can review.", { names: noAccess.map((p) => p.name).join(', ') })}</div>}
         </div>
         {picked.length > 1 && (
-          <div className="field"><span className="field-label">Approval rule</span>
+          <div className="field"><span className="field-label">{t('Approval rule')}</span>
             <div className="seg full" role="radiogroup">
-              <button type="button" role="radio" aria-checked={mode === 'all'} className={mode === 'all' ? 'active' : ''} onClick={() => setMode('all')}>Everyone must approve</button>
-              <button type="button" role="radio" aria-checked={mode === 'any'} className={mode === 'any' ? 'active' : ''} onClick={() => setMode('any')}>Any one approver</button>
+              <button type="button" role="radio" aria-checked={mode === 'all'} className={mode === 'all' ? 'active' : ''} onClick={() => setMode('all')}>{t('Everyone must approve')}</button>
+              <button type="button" role="radio" aria-checked={mode === 'any'} className={mode === 'any' ? 'active' : ''} onClick={() => setMode('any')}>{t('Any one approver')}</button>
             </div>
           </div>
         )}
         <div className="form-grid">
-          <label className="field"><span className="field-label">Respond by</span><input className="input" type="date" value={due} min={toDateInput(Date.now())} onChange={(e) => setDue(e.target.value)} aria-invalid={!!pastDateError(due) || undefined} />{pastDateError(due) && <span className="field-error">{pastDateError(due)}</span>}</label>
-          <label className="check-row self-end"><input type="checkbox" className="cb" checked={applyLabel} onChange={(e) => setApplyLabel(e.target.checked)} /> Add the “Approved” label when approved</label>
+          <label className="field"><span className="field-label">{t('Respond by')}</span><input className="input" type="date" value={due} min={toDateInput(Date.now())} onChange={(e) => setDue(e.target.value)} aria-invalid={!!pastDateError(due) || undefined} />{pastDateError(due) && <span className="field-error">{pastDateError(due)}</span>}</label>
+          <label className="check-row self-end"><input type="checkbox" className="cb" checked={applyLabel} onChange={(e) => setApplyLabel(e.target.checked)} /> {t('Add the “Approved” label when approved')}</label>
         </div>
-        <label className="field"><span className="field-label">Message <span className="muted">(optional)</span></span>
-          <textarea className="input textarea" rows={2} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="What should they look at?" />
+        <label className="field"><span className="field-label">{t('Message')} <span className="muted">{t('(optional)')}</span></span>
+          <textarea className="input textarea" rows={2} value={message} onChange={(e) => setMessage(e.target.value)} placeholder={t('What should they look at?')} />
         </label>
       </div>
     </Modal>
@@ -177,17 +180,18 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigat
 const keyLabel = (k) => (isMac ? k.replace(/Ctrl/g, '⌘') : k);
 
 export function ShortcutsDialog({ onClose }) {
+  const t = useT();
   return (
-    <Modal title="Keyboard shortcuts" subtitle="Press ? anytime to see this list" onClose={onClose} width={760} icon={<Keyboard size={20} />}>
+    <Modal title={t('Keyboard shortcuts')} subtitle={t('Press ? anytime to see this list')} onClose={onClose} width={760} icon={<Keyboard size={20} />}>
       <div className="shortcut-sheet">
         {SHORTCUT_GROUPS.map(([group, rows]) => (
           <section key={group} className="shortcut-group">
-            <h3>{group}</h3>
+            <h3>{t(group)}</h3>
             {rows.map(([k, d]) => (
               <div key={k + d} className="shortcut-row">
-                <span>{d}</span>
+                <span>{t(d)}</span>
                 <span className="keys">{keyLabel(k).split(/( then | \+ | \/ | )/).filter((x) => x && x.trim()).map((part, i) => (
-                  part !== part.trim() ? <span key={i} className="muted small">{part.trim()}</span> : <kbd key={i}>{part}</kbd>
+                  part !== part.trim() ? <span key={i} className="muted small">{part.trim() === 'then' ? t('then') : part.trim()}</span> : <kbd key={i}>{part}</kbd>
                 ))}</span>
               </div>
             ))}

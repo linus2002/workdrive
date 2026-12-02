@@ -155,7 +155,7 @@ function TemplateThumb({ tpl, ext }) {
 export default function EditorHomeView({ kind }) {
   const k = KINDS[kind] || KINDS.docs;
   const t = useT();
-  const { state, api } = useDrive();
+  const { state } = useDrive();
   const ui = useUI();
   const actions = useItemActions();
   const [view, setView] = useStoredState('eh-view', 'grid');
@@ -171,18 +171,8 @@ export default function EditorHomeView({ kind }) {
     return list.sort(sort === 'title' ? (a, b) => a.name.localeCompare(b.name) : (a, b) => whenOf(b) - whenOf(a)).slice(0, 120);
   }, [state, k.cat, owner, sort]);
 
-  const create = (tpl) => {
-    const content = tpl?.content ?? (k.ext === 'docx' ? '' : null);
-    const sheet = tpl?.sheet || (k.ext === 'xlsx' ? [['', '', '', ''], ['', '', '', ''], ['', '', '', '']] : null);
-    const slides = tpl?.slides || (k.ext === 'pptx' ? [{ title: '', body: '' }] : null); // empty placeholders show their prompts
-    const size = (content?.length || 0) + JSON.stringify(sheet || slides || '').length + 4096;
-    const created = api.createFile({ name: `${tpl ? tpl.name : k.base}.${k.ext}`, ext: k.ext, parentId: null, space: 'my', content, sheet, slides, size });
-    api.logEvent(tpl ? 'Created from template' : 'File created', created.name, tpl ? tpl.name : '');
-    api.markOpened(created.id);
-    ui.toast(t('"{name}" created in My Folders', { name: created.name }), { type: 'success' });
-    // Opens on top of this page in the editor; closing it comes back here.
-    setTimeout(() => ui.openPreview(created.id, [created.id], { edit: true }), 0);
-  };
+  // Ask for a name and a folder first (each click used to drop another "Untitled" file into My Folders).
+  const create = (tpl) => ui.openDialog('createDoc', { kind: k.ext, template: tpl || undefined, stay: true });
 
   const ownerName = (i) => (i.ownerId === state.meId ? t('me') : state.users.find((u) => u.id === i.ownerId)?.name || '—');
   const shared = (i) => (i.sharedWith?.length || 0) > 0 || !!i.link?.enabled;
@@ -277,7 +267,7 @@ export default function EditorHomeView({ kind }) {
                   {list.map((f) => (
                     <li key={f.id} className="eh-card" onContextMenu={(e) => context(e, f)}>
                       <button type="button" className="eh-card-open" onClick={() => open(f)} aria-label={t('Open {name}', { name: f.name })}>
-                        <div className="eh-thumb"><CardPreview item={f} /></div>
+                        <div className="eh-thumb" aria-hidden="true"><CardPreview item={f} /></div>
                       </button>
                       <div className="eh-card-foot">
                         <button type="button" className="eh-card-name truncate" onClick={() => open(f)} title={f.name} tabIndex={-1}>{f.name}</button>

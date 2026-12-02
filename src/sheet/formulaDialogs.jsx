@@ -1,13 +1,16 @@
 // Formulas tab dialogs: Insert Function, Name Manager / Define Name, Create from Selection, Error Checking and
 // Evaluate Formula.
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useRef } from 'react';
+import { useDialogFocus } from '../utils/useDialogFocus';
 import { FUNCTION_GROUPS, FUNCTION_NAMES, parsed, isErr, formatGeneral } from './formula';
 import { FUNCTION_INFO, ERROR_HELP } from './fninfo';
 
 function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', extra, closeLabel }) {
+  const dlgRef = useRef(null);
+  useDialogFocus(dlgRef, onCancel);
   return (
     <div className="sx-dialog-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <form className="sx-dialog" style={width ? { width: `min(${width}px, 100%)` } : undefined} role="dialog" aria-label={title}
+      <form ref={dlgRef} className="sx-dialog" style={width ? { width: `min(${width}px, 100%)` } : undefined} role="dialog" aria-label={title}
         onSubmit={(e) => { e.preventDefault(); onOk?.(); }}
         onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }}>
         <div className="sx-dialog-title">{title}</div>

@@ -11,6 +11,7 @@ import { formatDateTime, uid } from '../utils/format';
 import { saveBlob } from '../utils/exporters';
 import { loadPdfjs } from '../utils/pdfThumb';
 import { realUrl } from '../components/preview/Viewers';
+import { t, useActiveT as useT } from '../i18n';
 import { PdfPages, usePdfDocument } from './PdfPages';
 import { flattenPdf, textPagesCanvas } from './pdfWriter';
 import {
@@ -195,7 +196,8 @@ function Shape({ a, w, h, nameOf }) {
  */
 export function AnnotationLayer({ page, w, h, list, m }) {
   const { state } = useDrive();
-  const nameOf = useCallback((id) => (id === state.meId ? state.users.find((u) => u.id === id)?.name || 'Me' : state.users.find((u) => u.id === id)?.name || 'Someone'), [state.users, state.meId]);
+  const tr = useT();
+  const nameOf = useCallback((id) => (id === state.meId ? state.users.find((u) => u.id === id)?.name || tr('Me') : state.users.find((u) => u.id === id)?.name || tr('Someone')), [state.users, state.meId, tr]);
   const svgRef = useRef(null);
   const [draft, setDraft] = useState(null); // shape being drawn
   const [viewNote, setViewNote] = useState(null); // read-only mode: note id with its popover open
@@ -230,7 +232,7 @@ export function AnnotationLayer({ page, w, h, list, m }) {
       e.preventDefault(); // otherwise the pointerdown's default focus change blurs (and removes) the new text box
       m.addTyped({ ...base(), kind: 'text', x, y, text: '', color: m.color, size: 1 });
     } else if (tool === 'stamp') {
-      m.change((l) => [...l, { ...base(), kind: 'stamp', x, y, label: m.stamp.label, color: m.stamp.color }]);
+      m.change((l) => [...l, { ...base(), kind: 'stamp', x, y, label: tr(m.stamp.label), color: m.stamp.color }]);
     } else if (tool === 'select') {
       m.setSelected(null);
     }
@@ -329,7 +331,7 @@ export function AnnotationLayer({ page, w, h, list, m }) {
 
       {selBox && m.mayChange(sel) && (
         <button type="button" className="annot-sel-del" style={{ left: Math.min(w - 14, selBox.x + selBox.w + 3), top: Math.max(-10, selBox.y - 14) }}
-          onPointerDown={(e) => e.stopPropagation()} onClick={() => m.remove(sel.id)} aria-label="Delete selected mark" data-tip="Delete (Del)">
+          onPointerDown={(e) => e.stopPropagation()} onClick={() => m.remove(sel.id)} aria-label={tr('Delete selected mark')} data-tip={tr('Delete (Del)')}>
           <Trash2 size={13} />
         </button>
       )}
@@ -358,6 +360,7 @@ const editorKeys = (e, done) => {
 };
 
 function TextEditor({ a, w, h, onChange, onDone }) {
+  const t = useT();
   const [v, setV] = useState(a.text || '');
   const ref = useRef(null);
   useLayoutEffect(() => {
@@ -371,24 +374,25 @@ function TextEditor({ a, w, h, onChange, onDone }) {
       style={{ left: a.x * w, top: a.y * h, fontSize: f, color: a.color, maxWidth: w - a.x * w - 4 }}
       onPointerDown={(e) => e.stopPropagation()}
       onBlur={onDone} onKeyDown={(e) => editorKeys(e, () => e.currentTarget.blur())}
-      aria-label="Annotation text" placeholder="Type…" />
+      aria-label={t('Annotation text')} placeholder={t('Type…')} />
   );
 }
 
 function NotePopover({ a, w, h, editable, author, onChange, onClose, onDelete }) {
+  const t = useT();
   const [v, setV] = useState(a.text || '');
   const left = Math.min(Math.max(8, a.x * w + 14), Math.max(8, w - 250));
   const top = Math.min(a.y * h + 14, Math.max(8, h - 170));
   return (
-    <div className="annot-note-pop" style={{ left, top }} onPointerDown={(e) => e.stopPropagation()} role="dialog" aria-label="Note">
+    <div className="annot-note-pop" style={{ left, top }} onPointerDown={(e) => e.stopPropagation()} role="dialog" aria-label={t('Note')}>
       <div className="small muted">{author} · {formatDateTime(a.at)}</div>
       {editable ? (
-        <textarea className="input textarea" rows={3} value={v} onChange={(e) => { setV(e.target.value); onChange(e.target.value); }} autoFocus placeholder="Write a note…" aria-label="Note text"
+        <textarea className="input textarea" rows={3} value={v} onChange={(e) => { setV(e.target.value); onChange(e.target.value); }} autoFocus placeholder={t('Write a note…')} aria-label={t('Note text')}
           onKeyDown={(e) => editorKeys(e, onClose)} />
-      ) : <p className="annot-note-text">{a.text || <span className="muted">Empty note</span>}</p>}
+      ) : <p className="annot-note-text">{a.text || <span className="muted">{t('Empty note')}</span>}</p>}
       <div className="btn-row end">
-        {onDelete && <button className="btn btn-ghost btn-sm annot-note-del" onClick={onDelete}><Trash2 size={13} /> Delete</button>}
-        <button className="btn btn-primary btn-sm" onClick={onClose}>{editable ? 'Done' : 'Close'}</button>
+        {onDelete && <button className="btn btn-ghost btn-sm annot-note-del" onClick={onDelete}><Trash2 size={13} /> {t('Delete')}</button>}
+        <button className="btn btn-primary btn-sm" onClick={onClose}>{editable ? t('Done') : t('Close')}</button>
       </div>
     </div>
   );
@@ -399,6 +403,7 @@ function NotePopover({ a, w, h, editable, author, onChange, onClose, onDelete })
 /* ------------------------------------------------------------------ */
 export function MarkupToolbar({ m, onCancel, onSave, saving }) {
   const ui = useUI();
+  const tr = useT();
   const [stampOpen, setStampOpen] = useState(false);
   const [menuPos, setMenuPos] = useState(null);
   const stampRef = useRef(null);
@@ -441,56 +446,56 @@ export function MarkupToolbar({ m, onCancel, onSave, saving }) {
   const others = m.list.some((a) => !m.mayChange(a));
   const clearable = m.list.filter((a) => m.mayChange(a));
   const clearAll = () => ui.openDialog('confirm', {
-    title: others ? 'Clear your marks?' : 'Clear all marks?',
+    title: others ? tr('Clear your marks?') : tr('Clear all marks?'),
     message: others
-      ? `Your ${clearable.length} mark${clearable.length === 1 ? '' : 's'} will be removed. Marks added by others stay. You can undo this until you save.`
-      : `All ${clearable.length} mark${clearable.length === 1 ? '' : 's'} will be removed. You can undo this until you save.`,
-    confirmLabel: 'Clear', danger: true,
+      ? tr('{n, plural, one {Your # mark will be removed.} other {Your # marks will be removed.}} Marks added by others stay. You can undo this until you save.', { n: clearable.length })
+      : tr('{n, plural, one {All # mark will be removed.} other {All # marks will be removed.}} You can undo this until you save.', { n: clearable.length }),
+    confirmLabel: tr('Clear'), danger: true,
     onConfirm: () => { m.finishTyped(); m.change((l) => l.filter((a) => !m.mayChange(a))); m.setSelected(null); },
   });
 
   return (
-    <div className="markup-bar" role="toolbar" aria-label="Markup tools">
+    <div className="markup-bar" role="toolbar" aria-label={tr('Markup tools')}>
       <div className="markup-scroll">
         <div className="markup-group">
           {TOOLS.map((t) => (t.id === 'stamp' ? (
             <div key={t.id} className="markup-stamp">
-              <button ref={stampRef} className={`icon-btn on-dark ${m.tool === 'stamp' ? 'active' : ''}`} onClick={() => { m.setTool('stamp'); openStamp(); }} aria-label={`Stamp: ${m.stamp.label}`} aria-haspopup="menu" aria-expanded={stampOpen} data-tip={`Stamp: ${m.stamp.label} (S)`}>
+              <button ref={stampRef} className={`icon-btn on-dark ${m.tool === 'stamp' ? 'active' : ''}`} onClick={() => { m.setTool('stamp'); openStamp(); }} aria-label={tr('Stamp: {label}', { label: tr(m.stamp.label) })} aria-haspopup="menu" aria-expanded={stampOpen} data-tip={tr('Stamp: {label} (S)', { label: tr(m.stamp.label) })}>
                 <Stamp size={17} /><ChevronDown size={11} />
               </button>
               {stampOpen && menuPos && (
                 <div className="markup-stamp-menu" role="menu" ref={menuRef} style={menuPos}>
                   {STAMPS.map((s) => (
                     <button key={s.label} role="menuitem" onClick={() => { m.setStamp(s); m.setTool('stamp'); setStampOpen(false); }} className={m.stamp.label === s.label ? 'active' : ''}>
-                      <span className="stamp-chip" style={{ color: s.color, borderColor: s.color }}>{s.label}</span>
+                      <span className="stamp-chip" style={{ color: s.color, borderColor: s.color }}>{tr(s.label)}</span>
                     </button>
                   ))}
                 </div>
               )}
             </div>
           ) : (
-            <button key={t.id} className={`icon-btn on-dark ${m.tool === t.id ? 'active' : ''}`} onClick={() => { m.setTool(t.id); setStampOpen(false); }} aria-label={t.label} aria-pressed={m.tool === t.id} data-tip={`${t.label} (${t.key.toUpperCase()})`}>
+            <button key={t.id} className={`icon-btn on-dark ${m.tool === t.id ? 'active' : ''}`} onClick={() => { m.setTool(t.id); setStampOpen(false); }} aria-label={tr(t.label)} aria-pressed={m.tool === t.id} data-tip={`${tr(t.label)} (${t.key.toUpperCase()})`}>
               <t.icon size={17} />
             </button>
           )))}
         </div>
         {['pen', 'highlight', 'rect', 'text'].includes(m.tool) && (
-          <div className="markup-group" role="radiogroup" aria-label="Colour">
+          <div className="markup-group" role="radiogroup" aria-label={tr('Colour')}>
             {palette.map((c) => (
-              <button key={c} role="radio" aria-checked={m.color === c} className={`mk-swatch ${m.color === c ? 'on' : ''}`} style={{ background: c }} onClick={() => m.setColor(c)} aria-label={`Colour ${c}`} />
+              <button key={c} role="radio" aria-checked={m.color === c} className={`mk-swatch ${m.color === c ? 'on' : ''}`} style={{ background: c }} onClick={() => m.setColor(c)} aria-label={tr('Colour {color}', { color: c })} />
             ))}
           </div>
         )}
         <div className="markup-group">
-          <button className="icon-btn on-dark" onClick={m.undo} disabled={!m.canUndo} aria-label="Undo" data-tip="Undo (Ctrl+Z)"><Undo2 size={17} /></button>
-          <button className="icon-btn on-dark" onClick={m.redo} disabled={!m.canRedo} aria-label="Redo" data-tip="Redo (Ctrl+Y)"><Redo2 size={17} /></button>
-          <button className="btn btn-ghost-dark btn-sm" onClick={clearAll} disabled={!clearable.length} aria-label={others ? 'Clear my marks' : 'Clear all marks'}>{others ? 'Clear mine' : 'Clear all'}</button>
+          <button className="icon-btn on-dark" onClick={m.undo} disabled={!m.canUndo} aria-label={tr('Undo')} data-tip={tr('Undo (Ctrl+Z)')}><Undo2 size={17} /></button>
+          <button className="icon-btn on-dark" onClick={m.redo} disabled={!m.canRedo} aria-label={tr('Redo')} data-tip={tr('Redo (Ctrl+Y)')}><Redo2 size={17} /></button>
+          <button className="btn btn-ghost-dark btn-sm" onClick={clearAll} disabled={!clearable.length} aria-label={others ? tr('Clear my marks') : tr('Clear all marks')}>{others ? tr('Clear mine') : tr('Clear all')}</button>
         </div>
       </div>
-      <span className="markup-count hide-sm">{m.list.length} mark{m.list.length === 1 ? '' : 's'}</span>
+      <span className="markup-count hide-sm">{tr('{n, plural, one {# mark} other {# marks}}', { n: m.list.length })}</span>
       <div className="markup-end">
-        <button className="btn btn-ghost-dark btn-sm" onClick={onCancel} aria-label="Cancel markup"><X size={14} /> <span className="btn-text">Cancel</span></button>
-        <button className="btn btn-primary btn-sm" onClick={onSave} disabled={!m.dirty || saving} aria-label="Save markup"><Save size={14} /> {saving ? 'Saving…' : 'Save markup'}</button>
+        <button className="btn btn-ghost-dark btn-sm" onClick={onCancel} aria-label={tr('Cancel markup')}><X size={14} /> <span className="btn-text">{tr('Cancel')}</span></button>
+        <button className="btn btn-primary btn-sm" onClick={onSave} disabled={!m.dirty || saving} aria-label={tr('Save markup')}><Save size={14} /> {saving ? tr('Saving…') : tr('Save markup')}</button>
       </div>
     </div>
   );
@@ -611,23 +616,25 @@ export async function exportWithMarkup(item, list, nameOf) {
     drawAnnotations(ctx, list, w, h, nameOf);
     const out = withNotesLegend(c, list.filter((a) => a.kind === 'note'), nameOf);
     const blob = await new Promise((r) => out.toBlob(r, 'image/png'));
-    return { blob, name: `${base} (marked up).png` };
+    return { blob, name: `${t('{name} (marked up)', { name: base })}.png` };
   }
   let src;
   try { src = await fileBlob(item); } catch (e) {
-    throw new Error(`${e?.message || 'The contents of this file aren’t available.'} The marked-up copy can’t be created.`);
+    throw new Error(t('{reason} The marked-up copy can’t be created.', { reason: e?.message || t('The contents of this file aren’t available.') }));
   }
-  const info = { title: `${base} (marked up)`, subject: 'Annotated copy' };
-  const notesBlocks = (notes) => notes.map((n, i) => ({ text: `${i + 1}. Page ${n.page} — ${n.text || '(empty note)'}  (${nameOf(n.by)}, ${formatDateTime(n.at)})` }));
+  const info = { title: t('{name} (marked up)', { name: base }), subject: t('Annotated copy') };
+  const notesBlocks = (notes) => notes.map((n, i) => ({
+    text: t('{no}. Page {page} — {text}  ({author}, {date})', { no: i + 1, page: n.page, text: n.text || t('(empty note)'), author: nameOf(n.by), date: formatDateTime(n.at) }),
+  }));
   // Preferred: draw the marks as vectors onto the original PDF (its text stays selectable, the file stays small).
   // Marks saved on another version may point at pages this version doesn't have: they are left out.
   try {
     const { stampMarkupPdf } = await import('./pdfStamp');
     const res = await stampMarkupPdf(new Uint8Array(await src.arrayBuffer()), {
-      list, nameOf, info, notesPage: (notes) => ({ title: 'Notes', subtitle: item.name, blocks: notesBlocks(notes) }),
+      list, nameOf, info, notesPage: (notes) => ({ title: t('Notes'), subtitle: item.name, blocks: notesBlocks(notes) }),
     });
     const blob = new Blob([res.bytes], { type: 'application/pdf' });
-    return { blob, name: `${base} (marked up).pdf`, flattened: false };
+    return { blob, name: `${t('{name} (marked up)', { name: base })}.pdf`, flattened: false };
   } catch (e) {
     console.warn('Markup export: could not edit the original PDF, flattening it instead.', e); // eslint-disable-line no-console
   }
@@ -636,7 +643,7 @@ export async function exportWithMarkup(item, list, nameOf) {
   if (pages) list = list.filter((a) => (a.page || 1) <= pages);
   // Notes are numbered across the whole document (page order) so the markers match the list on the last page.
   const notes = list.filter((a) => a.kind === 'note').map((a, i) => ({ a, i })).sort((p, q) => (p.a.page || 1) - (q.a.page || 1) || p.i - q.i).map((p) => p.a);
-  const extra = notes.length ? textPagesCanvas('Notes', notesBlocks(notes), { subtitle: item.name }) : [];
+  const extra = notes.length ? textPagesCanvas(t('Notes'), notesBlocks(notes), { subtitle: item.name }) : [];
   const blob = await flattenPdf(src, (ctx, page, w, h) => {
     const onPage = list.filter((a) => (a.page || 1) === page);
     ctx.save();
@@ -650,12 +657,13 @@ export async function exportWithMarkup(item, list, nameOf) {
     }
     ctx.restore();
   }, { extraPages: extra, info });
-  return { blob, name: `${base} (marked up).pdf`, flattened: true };
+  return { blob, name: `${t('{name} (marked up)', { name: base })}.pdf`, flattened: true };
 }
 
 export function useNameOf() {
   const { state } = useDrive();
-  return useMemo(() => (id) => state.users.find((u) => u.id === id)?.name || 'Someone', [state.users]);
+  const tr = useT();
+  return useMemo(() => (id) => state.users.find((u) => u.id === id)?.name || tr('Someone'), [state.users, tr]);
 }
 
 /** Saves the marked-up copy; resolves to { name, flattened } so callers can mention a flattened fallback. */

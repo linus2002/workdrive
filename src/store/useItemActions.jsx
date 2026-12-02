@@ -10,7 +10,7 @@ import { useDrive, blobRegistry, registerBlob, blobsReady } from './DriveStore';
 import { useUI } from './UIContext';
 import { accessOf, canEdit, folderRoute, parentRoute, liveDescendantIds, ancestors, isTrashedDeep, lockedByOther, lockedInside, canForceUnlock, openCommentCount, isPinned, shortcutTarget, uniqueName, canCommentAccess, blocksPermanentDelete, canManage, canDownload, quotaError, shareActive } from './selectors';
 import { getFileType, MIME, genThumb } from '../utils/fileTypes';
-import { makeZip, makePdf, makeDocx, makeXlsx, svgToRaster, svgToRasterNatural, dataUrlToBlob, saveBlob } from '../utils/exporters';
+import { makeZip, makePdf, makeXlsx, svgToRaster, svgToRasterNatural, dataUrlToBlob, saveBlob } from '../utils/exporters';
 import { sampleSheet, sampleText, sampleSlides, sampleArchive } from '../utils/sampleContent';
 import { readZip, safeZipPath, ZipError } from '../utils/zip';
 import { readUploadExtras } from './UploadContext';
@@ -43,7 +43,11 @@ export async function fileBlob(item) {
   if (cat === 'text') return new Blob([item.content ?? ''], { type: mime });
   if (cat === 'pdf') return makePdf(item.name.replace(/\.pdf$/i, ''), sampleText(item));
   if (item.ext === 'pptx') { const dm = await import('../slides/deck'); return dm.deckToPptx(item.deck || dm.deckFromSlides(sampleSlides(item))); }
-  if (item.ext === 'docx') return item.html ? (await import('../editor/richText')).htmlToDocx(item.html) : makeDocx(sampleText(item));
+  if (item.ext === 'docx') {
+    // Never-edited samples too get a real Word file (styles, headings, real bullet numbering), not plain lines.
+    const rt = await import('../editor/richText');
+    return rt.htmlToDocx(rt.docHtmlOf(item, sampleText(item)), { title: item.name.replace(/\.[^.]+$/, '') });
+  }
   if (item.ext === 'xlsx') return item.book ? (await import('../sheet/workbook')).bookToXlsx(item.book) : makeXlsx(sampleSheet(item));
   if (item.ext === 'csv') {
     const wb = await import('../sheet/workbook');
@@ -133,7 +137,13 @@ export function useItemActions() {
         const it = list[0];
         const blob = await fileBlob(it);
         api.logEvent('File downloaded', it.name, '', { itemId: it.id });
-        if (blob) { saveBlob(blob, it.name); toast(t('Downloading "{name}"', { name: it.name }), { type: 'success' }); }
+        if (blob) {
+          saveBlob(blob, it.name);
+          // An edited workbook may hold things the .xlsx can't carry: say so rather than drop them silently.
+          const gaps = it.ext === 'xlsx' && it.book ? (await import('../sheet/workbook')).xlsxExportGaps(it.book) : [];
+          if (gaps.length) toast(t('Downloading "{name}". Not included in the .xlsx: {list}.', { name: it.name, list: gaps.join(', ') }), { type: 'warning', duration: 9000 });
+          else toast(t('Downloading "{name}"', { name: it.name }), { type: 'success' });
+        }
         else { saveBlob(placeholderBlob(it), `${it.name}.txt`); toast(t('"{name}" is a sample file, so a text placeholder was downloaded', { name: it.name }), { type: 'info' }); }
         return;
       }
@@ -163,7 +173,7 @@ export function useItemActions() {
       api.logEvent('File downloaded', name, `${entries.length} file(s)`);
       toast(t('Downloaded {name}', { name }), { type: 'success' });
     } catch (e) {
-      toast(e?.message?.includes('aren’t available') ? e.message : t('Download failed. Please try again.'), { type: 'error' });
+      toast(e?.message?.includes('aren’t available') ? t(e.message) : t('Download failed. Please try again.'), { type: 'error' });
     }
   }, [api, toast, state, t]);
 
@@ -179,7 +189,7 @@ export function useItemActions() {
       const dirs = entries.filter((e) => e.dir && safeZipPath(e.path));
       if (!files.length && !dirs.length) { ui.dismissToast(tid); toast(t('The archive is empty'), { type: 'info' }); return; }
       const qErr = quotaError(api.get(), item.space, files.reduce((n, e) => n + (e.data?.length || 0), 0));
-      if (qErr) { ui.dismissToast(tid); toast(`${qErr}. Free up space and try again.`, { type: 'error' }); return; }
+      if (qErr) { ui.dismissToast(tid); toast(t('{error}. Free up space and try again.', { error: qErr }), { type: 'error' }); return; }
       // The store snapshot only refreshes on render, so work out the folder's final name now.
       const folderName = uniqueName(api.get(), item.name.replace(/\.zip$/i, '') || 'Extracted', item.parentId, item.space);
       const folderId = api.createFolder(folderName, item.parentId, item.space);
