@@ -3,13 +3,16 @@
 // item.book = { sheets: [Sheet], active }   (item.sheet keeps the first sheet's displayed values for older code)
 // Sheet = { name, data: string[][] (what was typed, formulas start with "="), fmt: { "r,c": Fmt }, colFmt, rowFmt,
 //           colW: { c: px }, rowH: { r: px }, hiddenRows: [], hiddenCols: [], merges: [Range], freeze: { r, c },
-//           cf: [Rule], filter: null | { r1, c1, r2, c2, hide: { c: [text] } }, grid: true }
+//           cf: [Rule], filter: null | { r1, c1, r2, c2, hide: { c: [text] } }, grid: true,
+//           objects: [Obj]  floating charts / pictures / shapes / icons / text boxes, x/y/w/h in sheet pixels,
+//           notes: { "r,c": text }, links: { "r,c": url }, sparks: { "r,c": { kind, range } }, print: { header, footer } }
 // Fmt = { b, i, u, s, font, size, color, fill, ha, va, wrap, indent, rot, nf, dp, sep, bd: { t, r, b, l } }
 
 import { Engine, adjustFormula, renameSheetInFormula, shiftFormula, colName, cellName, isErr, literal, MAX_ROWS, MAX_COLS } from './formula';
 import { display, toExcelFormat, fromExcelFormat } from './format';
 import { makeZip } from '../utils/exporters';
 import { readZip } from '../utils/zip';
+import { pageSetup, themeOf } from './layout';
 
 export const DEFAULT_COL_W = 72;
 export const DEFAULT_ROW_H = 21;
@@ -19,12 +22,26 @@ export const DEFAULT_SIZE = 11;
 /* ---------------- Model ---------------- */
 
 export function newSheet(name, data = []) {
-  return { name, data, fmt: {}, colFmt: {}, rowFmt: {}, colW: {}, rowH: {}, hiddenRows: [], hiddenCols: [], merges: [], freeze: { r: 0, c: 0 }, cf: [], filter: null, grid: true };
+  return {
+    name, data, fmt: {}, colFmt: {}, rowFmt: {}, colW: {}, rowH: {}, hiddenRows: [], hiddenCols: [], merges: [], freeze: { r: 0, c: 0 }, cf: [], filter: null, grid: true,
+    objects: [], notes: {}, links: {}, sparks: {}, print: {},
+    validation: [], outline: { rows: [], cols: [] }, // Data → Data Validation; Data → Group / Subtotal
+  };
 }
 /** Fill in missing fields (older or imported workbooks). */
 export function normalizeBook(b) {
   const sheets = (b?.sheets?.length ? b.sheets : [newSheet('Sheet1')]).map((s, i) => ({ ...newSheet(s.name || `Sheet${i + 1}`), ...s, data: (s.data || []).map((r) => (r || []).map((v) => (v == null ? '' : String(v)))) }));
-  return { sheets, active: Math.min(Math.max(0, b?.active || 0), sheets.length - 1) };
+  // Keep the workbook theme (Page Layout → Themes); everything else book-level is rebuilt.
+  return {
+    ...(b?.theme ? { theme: { ...b.theme } } : {}),
+    ...(b?.names && Object.keys(b.names).length ? { names: { ...b.names } } : {}), // Formulas → Name Manager
+    ...(b?.calc === 'manual' ? { calc: 'manual' } : {}), // Formulas → Calculation Options
+    ...(b?.queries?.length ? { queries: b.queries.map((q) => ({ ...q })) } : {}), // Data → Get Data imports
+    ...(b?.protect ? { protect: { ...b.protect } } : {}), // Review → Protect Workbook
+    ...(b?.views?.length ? { views: b.views.map((v) => ({ ...v })) } : {}), // View → Custom Views
+    ...(b?.changes?.length ? { changes: b.changes.map((x) => ({ ...x })) } : {}), // Review → Show Changes
+    sheets, active: Math.min(Math.max(0, b?.active || 0), sheets.length - 1),
+  };
 }
 /** Workbook for an item: its own, or one made from its grid of values. */
 export function bookOf(item, fallbackRows = []) {
@@ -149,13 +166,35 @@ export function shiftAxis(book, si, axis, at, count) {
     s.hiddenCols = remapList(s.hiddenCols, at, count);
   }
   s.fmt = remapKeys(s.fmt, axis, at, count);
-  s.merges = s.merges.map((g) => remapRange(g, axis, at, count)).filter((g) => g && (g.r1 !== g.r2 || g.c1 !== g.c2));
+  s.notes = remapKeys(s.notes, axis, at, count);
+  if (s.comments) s.comments = remapKeys(s.comments, axis, at, count);
+  if (s.notesShown) s.notesShown = remapKeys(s.notesShown, axis, at, count);
+  if (s.editRanges) s.editRanges = s.editRanges.map((x) => { const g = remapRange(x.range, axis, at, count); return g ? { ...x, range: g } : null; }).filter(Boolean);
+  s.links = remapKeys(s.links, axis, at, count);
+  s.sparks = Object.fromEntries(Object.entries(remapKeys(s.sparks, axis, at, count))
+    .map(([k, sp]) => [k, { ...sp, range: remapRange(sp.range, axis, at, count) }]).filter(([, sp]) => sp.range));
+  for (const o of s.objects || []) if (o.range) o.range = remapRange(o.range, axis, at, count) || o.range;
+  s.validation = (s.validation || []).map((v) => { const g = remapRange(v.range, axis, at, count); return g ? { ...v, range: g } : null; }).filter(Boolean);
+  if (s.outline) {
+    const k = axis === 'row' ? 'rows' : 'cols';
+    const [a, b] = axis === 'row' ? ['r1', 'r2'] : ['c1', 'c2'];
+    s.outline = { ...s.outline, [k]: (s.outline[k] || []).map((gr) => {
+      const g = remapRange({ r1: 0, c1: 0, r2: 0, c2: 0, [a]: gr.from, [b]: gr.to }, axis, at, count);
+      return g ? { ...gr, from: g[a], to: g[b] } : null;
+    }).filter(Boolean) };
+  }
+  s.merges =s.merges.map((g) => remapRange(g, axis, at, count)).filter((g) => g && (g.r1 !== g.r2 || g.c1 !== g.c2));
   s.cf = s.cf.map((rule) => { const g = remapRange(rule.range, axis, at, count); return g ? { ...rule, range: g } : null; }).filter(Boolean);
   if (s.filter) { const g = remapRange(s.filter, axis, at, count); s.filter = g ? { ...s.filter, ...g, hide: axis === 'col' ? {} : s.filter.hide } : null; }
   for (const sh of book.sheets) {
     for (const row of sh.data) for (let c = 0; c < row.length; c++) {
       if (row[c][0] === '=') row[c] = adjustFormula(row[c], { formulaSheet: sh.name, sheetName: s.name, axis, at, count });
     }
+  }
+  // Defined names hold sheet-qualified references; move them with the cells too.
+  for (const [k, d] of Object.entries(book.names || {})) {
+    const ref = adjustFormula(`=${String(d.ref).replace(/^=/, '')}`, { formulaSheet: '', sheetName: s.name, axis, at, count }).slice(1);
+    book.names[k] = { ...d, ref };
   }
   trim(s);
 }
@@ -164,6 +203,7 @@ export function renameSheet(book, si, name) {
   const old = book.sheets[si].name;
   book.sheets[si].name = name;
   for (const sh of book.sheets) for (const row of sh.data) for (let c = 0; c < row.length; c++) if (row[c][0] === '=') row[c] = renameSheetInFormula(row[c], old, name);
+  for (const [k, d] of Object.entries(book.names || {})) book.names[k] = { ...d, ref: renameSheetInFormula(`=${String(d.ref).replace(/^=/, '')}`, old, name).slice(1) };
 }
 
 /** A sheet name that isn't taken yet: "Sheet2", "Sheet3", … */
@@ -257,19 +297,22 @@ export function fillRange(s, src, dst) {
 const range = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
 
 /** Sort the rows of `g` by column `col` (values, then text, blanks last). */
+/** Sort the rows of g by column `col` (or by several keys: col = [{ c, desc }], first key first). */
 export function sortRows(s, engine, si, g, col, desc) {
+  const keys = Array.isArray(col) ? col : [{ c: col, desc }];
   const rows = [];
   for (let r = g.r1; r <= g.r2; r++) {
-    rows.push({ r, v: engine.value(si, r, col), cells: copyBlock(s, { r1: r, r2: r, c1: g.c1, c2: g.c2 })[0] });
+    rows.push({ r, vs: keys.map((k) => engine.value(si, r, k.c)), cells: copyBlock(s, { r1: r, r2: r, c1: g.c1, c2: g.c2 })[0] });
   }
   const rank = (v) => (v === null || v === '' ? 3 : typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : 2);
-  rows.sort((a, b) => {
-    const ra = rank(a.v); const rb = rank(b.v);
+  const one = (av, bv, d) => {
+    const ra = rank(av); const rb = rank(bv);
     if (ra === 3 || rb === 3) return ra - rb; // blanks always last
-    if (ra !== rb) return (ra - rb) * (desc ? -1 : 1);
-    const cmp = typeof a.v === 'string' ? a.v.localeCompare(b.v, undefined, { numeric: true, sensitivity: 'base' }) : a.v < b.v ? -1 : a.v > b.v ? 1 : 0;
-    return desc ? -cmp : cmp;
-  });
+    if (ra !== rb) return (ra - rb) * (d ? -1 : 1);
+    const cmp = typeof av === 'string' ? av.localeCompare(bv, undefined, { numeric: true, sensitivity: 'base' }) : av < bv ? -1 : av > bv ? 1 : 0;
+    return d ? -cmp : cmp;
+  };
+  rows.sort((a, b) => { for (let i = 0; i < keys.length; i++) { const x = one(a.vs[i], b.vs[i], keys[i].desc); if (x) return x; } return a.r - b.r; });
   rows.forEach((row, i) => {
     const target = g.r1 + i;
     row.cells.forEach((cell, j) => {
@@ -280,6 +323,42 @@ export function sortRows(s, engine, si, g, col, desc) {
 }
 
 /** The block of non-empty cells around (r, c) (Excel's "current region"). */
+export const PIVOT_AGGS = { sum: 'Sum', count: 'Count', average: 'Average', max: 'Max', min: 'Min' };
+/**
+ * PivotTable values for a range whose first row holds the headers: one row per distinct value of `rowCol`
+ * (sorted), the `agg` of `valCol` beside it, then a Grand Total row. Returns string rows ready for a sheet.
+ */
+export function pivotRows(s, engine, si, g, rowCol, valCol, agg = 'sum') {
+  const groups = new Map();
+  const all = [];
+  for (let r = g.r1 + 1; r <= g.r2; r++) {
+    const rawKey = getRaw(s, r, rowCol);
+    const rawVal = getRaw(s, r, valCol);
+    if (rawKey === '' && rawVal === '') continue;
+    const k = rawKey === '' ? '(blank)' : textOf(engine, s, si, r, rowCol);
+    const v = engine.value(si, r, valCol);
+    if (!groups.has(k)) groups.set(k, []);
+    const bucket = groups.get(k);
+    if (agg === 'count') { if (rawVal !== '') { bucket.push(1); all.push(1); } continue; }
+    if (typeof v === 'number') { bucket.push(v); all.push(v); }
+  }
+  const reduce = (list) => {
+    if (agg === 'count') return list.length;
+    if (!list.length) return agg === 'sum' ? 0 : '';
+    if (agg === 'sum') return list.reduce((a, b) => a + b, 0);
+    if (agg === 'average') return list.reduce((a, b) => a + b, 0) / list.length;
+    return agg === 'max' ? Math.max(...list) : Math.min(...list);
+  };
+  const num = (x) => (x === '' ? '' : String(Number(Number(x).toPrecision(12))));
+  const keys = [...groups.keys()].sort((a, b) => {
+    const na = Number(a); const nb = Number(b);
+    if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
+    return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  });
+  const head = [textOf(engine, s, si, g.r1, rowCol) || 'Row Labels', `${PIVOT_AGGS[agg]} of ${textOf(engine, s, si, g.r1, valCol) || 'Values'}`];
+  return [head, ...keys.map((k) => [k, num(reduce(groups.get(k)))]), ['Grand Total', num(reduce(all))]];
+}
+
 export function currentRegion(s, r, c) {
   const filled = (rr, cc) => rr >= 0 && cc >= 0 && getRaw(s, rr, cc) !== '';
   let g = { r1: r, r2: r, c1: c, c2: c };
@@ -690,45 +769,86 @@ export async function xlsxToBook(blob) {
 /* ---------------- Printing ---------------- */
 
 const escHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-/** Print (or save as PDF) the used range of a sheet. */
+/**
+ * Print / Save as PDF with the sheet's Page Layout settings: paper size, orientation, margins, print area, page
+ * breaks, rows repeated at the top (Print Titles), scale or fit-to-pages, printed gridlines and headings,
+ * header and footer.
+ */
 export function printSheet(bookIn, si, title = 'Sheet') {
   const book = normalizeBook(bookIn);
   const s = book.sheets[si];
   const engine = new Engine(book);
   const u = usedRange(s);
+  const ps = pageSetup(s);
+  const font = themeOf(book).font;
   const memo = new Map();
-  let html = '<table>';
-  for (let r = 0; r < u.rows; r++) {
-    if (s.hiddenRows.includes(r)) continue;
-    html += `<tr style="height:${s.rowH[r] || DEFAULT_ROW_H}px">`;
-    for (let c = 0; c < u.cols; c++) {
-      if (s.hiddenCols.includes(c)) continue;
-      const m = s.merges.find((g) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2);
-      if (m && (m.r1 !== r || m.c1 !== c)) continue;
-      const f = effFmt(s, r, c);
-      const cf = cfFor(s, engine, si, r, c, memo);
-      const d = display(engine.value(si, r, c), f);
-      const css = [
-        `width:${s.colW[c] || DEFAULT_COL_W}px`, `text-align:${f.ha || d.align}`, f.b && 'font-weight:bold', f.i && 'font-style:italic',
-        (f.u || f.s) && `text-decoration:${[f.u && 'underline', f.s && 'line-through'].filter(Boolean).join(' ')}`,
-        (cf?.color || f.color) && `color:${cf?.color || f.color}`, (cf?.fill || f.fill) && `background:${cf?.fill || f.fill}`,
-        f.size && `font-size:${f.size}pt`, f.font && `font-family:'${f.font}'`, f.wrap ? 'white-space:pre-wrap' : 'white-space:nowrap',
-        `vertical-align:${f.va === 'top' ? 'top' : f.va === 'middle' ? 'middle' : 'bottom'}`,
-        ...['t', 'r', 'b', 'l'].map((k) => f.bd?.[k] && `border-${{ t: 'top', r: 'right', b: 'bottom', l: 'left' }[k]}:${f.bd[k] === 'thick' ? 2 : 1}px ${f.bd[k] === 'double' ? 'double' : f.bd[k] === 'dashed' ? 'dashed' : f.bd[k] === 'dotted' ? 'dotted' : 'solid'} #000`),
-      ].filter(Boolean).join(';');
-      html += `<td${m ? ` rowspan="${m.r2 - m.r1 + 1}" colspan="${m.c2 - m.c1 + 1}"` : ''} style="${css}">${escHtml(d.prefix ? `${d.prefix} ${d.text}` : d.text)}</td>`;
+  const area = ps.area ? { r1: ps.area.r1, c1: ps.area.c1, r2: Math.min(ps.area.r2, Math.max(ps.area.r1, u.rows - 1)), c2: Math.min(ps.area.c2, Math.max(ps.area.c1, u.cols - 1)) } : { r1: 0, c1: 0, r2: u.rows - 1, c2: u.cols - 1 };
+  const titles = ps.titles && ps.titles.r2 < area.r1 + 10000 ? ps.titles : null;
+  const rowBreaks = new Set(ps.rowBreaks);
+  // Column breaks split the sheet into column groups, each printed on its own pages.
+  const colGroups = [];
+  let gStart = area.c1;
+  for (const c of [...ps.colBreaks].filter((c) => c > area.c1 && c <= area.c2).sort((a, b) => a - b)) { colGroups.push([gStart, c - 1]); gStart = c; }
+  colGroups.push([gStart, area.c2]);
+
+  const cellHtml = (r, c) => {
+    const m = s.merges.find((g) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2);
+    if (m && (m.r1 !== r || m.c1 !== c)) return '';
+    const f = effFmt(s, r, c);
+    const cf = cfFor(s, engine, si, r, c, memo);
+    const d = display(engine.value(si, r, c), f);
+    const css = [
+      `width:${s.colW[c] ?? DEFAULT_COL_W}px`, `text-align:${f.ha || d.align}`, f.b && 'font-weight:bold', f.i && 'font-style:italic',
+      (f.u || f.s) && `text-decoration:${[f.u && 'underline', f.s && 'line-through'].filter(Boolean).join(' ')}`,
+      (cf?.color || f.color) && `color:${cf?.color || f.color}`, (cf?.fill || f.fill) && `background:${cf?.fill || f.fill}`,
+      f.size && `font-size:${f.size}pt`, f.font && `font-family:'${f.font}'`, f.wrap ? 'white-space:pre-wrap' : 'white-space:nowrap',
+      `vertical-align:${f.va === 'top' ? 'top' : f.va === 'middle' ? 'middle' : 'bottom'}`,
+      ...['t', 'r', 'b', 'l'].map((k) => f.bd?.[k] && `border-${{ t: 'top', r: 'right', b: 'bottom', l: 'left' }[k]}:${f.bd[k] === 'thick' ? 2 : 1}px ${f.bd[k] === 'double' ? 'double' : f.bd[k] === 'dashed' ? 'dashed' : f.bd[k] === 'dotted' ? 'dotted' : 'solid'} #000`),
+    ].filter(Boolean).join(';');
+    return `<td${m ? ` rowspan="${m.r2 - m.r1 + 1}" colspan="${m.c2 - m.c1 + 1}"` : ''} style="${css}">${escHtml(d.prefix ? `${d.prefix} ${d.text}` : d.text)}</td>`;
+  };
+  const rowHtml = (r, c1, c2, brk) => {
+    if (s.hiddenRows.includes(r)) return '';
+    let tr = `<tr style="height:${s.rowH[r] || DEFAULT_ROW_H}px${brk ? ';break-before:page' : ''}">`;
+    if (ps.headings) tr += `<th class="rh">${r + 1}</th>`;
+    for (let c = c1; c <= c2; c++) if (!s.hiddenCols.includes(c)) tr += cellHtml(r, c);
+    return `${tr}</tr>`;
+  };
+  let html = '';
+  colGroups.forEach(([c1, c2], gi) => {
+    // Print Titles go in <thead>, which browsers repeat at the top of every printed page.
+    let head = '';
+    if (ps.headings) head += `<tr><th class="ch"></th>${Array.from({ length: c2 - c1 + 1 }, (_, i) => c1 + i).filter((c) => !s.hiddenCols.includes(c)).map((c) => `<th class="ch">${colName(c)}</th>`).join('')}</tr>`;
+    if (titles) for (let r = titles.r1; r <= titles.r2; r++) head += rowHtml(r, c1, c2, false);
+    let body = '';
+    for (let r = area.r1; r <= area.r2; r++) {
+      if (titles && r >= titles.r1 && r <= titles.r2) continue;
+      body += rowHtml(r, c1, c2, rowBreaks.has(r) && r > area.r1);
     }
-    html += '</tr>';
-  }
-  html += '</table>';
+    html += `<table${gi ? ' style="break-before:page"' : ''}>${head ? `<thead>${head}</thead>` : ''}<tbody>${body}</tbody></table>`;
+  });
+  // Insert → Header & Footer: printed above and below the sheet.
+  if (s.print?.header) html = `<div class="hf">${escHtml(s.print.header)}</div>${html}`;
+  if (s.print?.footer) html += `<div class="hf foot">${escHtml(s.print.footer)}</div>`;
   const frame = document.createElement('iframe');
   frame.setAttribute('aria-hidden', 'true');
   frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
   document.body.appendChild(frame);
   const d = frame.contentDocument;
+  const pageCss = `@page{size:${ps.pageW}in ${ps.pageH}in;margin:${ps.m.t}in ${ps.m.r}in ${ps.m.b}in ${ps.m.l}in}`;
+  const grid = ps.gridlines ? 'outline:0.5px solid #c8c8c8;' : '';
   d.open();
-  d.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escHtml(title)}</title><style>@page{margin:0.6in}body{margin:0;font:${DEFAULT_SIZE}pt '${DEFAULT_FONT}',Calibri,Arial,sans-serif;color:#000}table{border-collapse:collapse;table-layout:fixed}td{padding:1px 4px;overflow:hidden;${s.grid === false ? '' : 'outline:0.5px solid #d4d4d4;'}}</style></head><body>${html}</body></html>`);
+  d.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escHtml(title)}</title><style>${pageCss}body{margin:0;font:${DEFAULT_SIZE}pt '${font}',Calibri,Arial,sans-serif;color:#000}.hf{text-align:center;font-size:9pt;color:#444;margin:0 0 10px}.hf.foot{margin:10px 0 0}table{border-collapse:collapse;table-layout:fixed}td{padding:1px 4px;overflow:hidden;${grid}}th{font-weight:normal;font-size:9pt;color:#444;background:#f2f2f2;outline:0.5px solid #c8c8c8}th.rh{width:32px;text-align:center}th.ch{text-align:center;height:18px}thead{display:table-header-group}</style></head><body>${html}</body></html>`);
   d.close();
+  // Scale to Fit: shrink to the given number of pages wide / tall, else use the scale percentage.
+  let zoom = ps.scale / 100;
+  if (ps.fitW || ps.fitH) {
+    const tables = [...d.querySelectorAll('table')];
+    const w = Math.max(...tables.map((t) => t.offsetWidth), 1);
+    const h = tables.reduce((a, t) => a + t.offsetHeight, 0) || 1;
+    zoom = Math.min(1, ps.fitW ? (ps.areaW * ps.fitW) / w : 1, ps.fitH ? (ps.areaH * ps.fitH) / h : 1);
+  }
+  if (zoom !== 1) d.body.style.zoom = String(zoom);
   const done = () => setTimeout(() => frame.remove(), 1000);
   frame.contentWindow.addEventListener('afterprint', done);
   setTimeout(() => { frame.contentWindow.focus(); frame.contentWindow.print(); setTimeout(done, 60000); }, 150);

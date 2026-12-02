@@ -1,0 +1,223 @@
+// Dialogs for the spreadsheet editor: Format Cells, PivotTable, comments, Paste Special and Symbol.
+import { useState } from 'react';
+import { NUMBER_FORMATS, display } from './format';
+import { PIVOT_AGGS, DEFAULT_FONT, DEFAULT_SIZE } from './workbook';
+import { SYMBOLS } from './objects';
+import { THEME_ROWS, STANDARD } from '../editor/ribbon';
+
+const FONTS = ['Aptos Narrow', 'Aptos', 'Arial', 'Calibri', 'Cambria', 'Candara', 'Consolas', 'Courier New', 'Georgia', 'Segoe UI', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'];
+
+/** Shared frame: dimmed backdrop, title, body, Cancel / OK. Escape cancels. */
+function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', extra }) {
+  return (
+    <div className="sx-dialog-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
+      <form className="sx-dialog" style={width ? { width: `min(${width}px, 100%)` } : undefined} role="dialog" aria-label={title}
+        onSubmit={(e) => { e.preventDefault(); onOk?.(); }}
+        onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }}>
+        <div className="sx-dialog-title">{title}</div>
+        {children}
+        <div className="sx-dialog-actions">
+          {extra}
+          <span className="grow" />
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>{onOk ? 'Cancel' : 'Close'}</button>
+          {onOk && <button type="submit" className="btn btn-primary btn-sm">{okLabel}</button>}
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function Swatches({ value, onPick, none }) {
+  return (
+    <div className="sx-fc-swatches">
+      {none && <button type="button" className={`wd-color none ${!value ? 'on' : ''}`} onClick={() => onPick(undefined)} aria-label={none} data-tip={none} />}
+      {[...THEME_ROWS.flat(), ...STANDARD].map((c, i) => (
+        <button key={`${c}${i}`} type="button" className={`wd-color ${value?.toUpperCase() === `#${c}` ? 'on' : ''}`} style={{ background: `#${c}` }} onClick={() => onPick(`#${c}`)} aria-label={`#${c}`} />
+      ))}
+    </div>
+  );
+}
+
+const BORDER_KINDS = [['none', 'None'], ['outside', 'Outline'], ['all', 'All'], ['inside', 'Inside'], ['bottom', 'Bottom'], ['top', 'Top'], ['left', 'Left'], ['right', 'Right']];
+const BORDER_STYLES = [['thin', 'Thin'], ['medium', 'Medium'], ['thick', 'Thick'], ['double', 'Double'], ['dashed', 'Dashed'], ['dotted', 'Dotted']];
+
+/**
+ * Format Cells (Ctrl+1): Number, Alignment, Font, Border and Fill, starting from the active cell's format.
+ * onOk({ patch, border }) — `patch` for patchFmt, `border` ({ kind, style }) to apply across the selection, if chosen.
+ */
+export function FormatCellsDialog({ fmt, value, onOk, onCancel, initialTab = 'number' }) {
+  const [tab, setTab] = useState(initialTab);
+  const [f, setF] = useState({ ...fmt });
+  const [border, setBorder] = useState({ kind: null, style: 'thin' });
+  const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
+  const nfKey = f.nf === 'comma' ? 'number' : f.nf || 'general';
+  const nfDef = NUMBER_FORMATS.find((x) => x.key === nfKey) || NUMBER_FORMATS[0];
+  const sample = typeof value === 'number' ? display(value, { ...f, nf: nfKey === 'general' ? undefined : nfKey }).text : nfDef.sample;
+  const ok = () => {
+    const keys = ['nf', 'dp', 'sep', 'ha', 'va', 'wrap', 'indent', 'rot', 'font', 'size', 'b', 'i', 'u', 's', 'color', 'fill', 'unlocked', 'hideFx'];
+    const patch = {};
+    for (const k of keys) if (f[k] !== fmt[k]) patch[k] = f[k] === '' ? undefined : f[k];
+    if ('nf' in patch && patch.nf === 'general') patch.nf = undefined;
+    if ('font' in patch && patch.font === DEFAULT_FONT) patch.font = undefined;
+    if ('size' in patch && Number(patch.size) === DEFAULT_SIZE) patch.size = undefined;
+    onOk({ patch, border: border.kind ? border : null });
+  };
+  const tabs = [['number', 'Number'], ['align', 'Alignment'], ['font', 'Font'], ['border', 'Border'], ['fill', 'Fill'], ['protect', 'Protection']];
+  return (
+    <Shell title="Format Cells" width={500} onCancel={onCancel} onOk={ok}>
+      <div className="sx-fc-tabs" role="tablist">
+        {tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>)}
+      </div>
+      <div className="sx-fc-body">
+        {tab === 'number' && (
+          <div className="sx-fc-number">
+            <div className="sx-fc-list" role="listbox" aria-label="Category">
+              {NUMBER_FORMATS.map((x) => (
+                <button key={x.key} type="button" role="option" aria-selected={nfKey === x.key} className={nfKey === x.key ? 'on' : ''}
+                  onClick={() => setF((y) => ({ ...y, nf: x.key, dp: x.dp ?? undefined }))}>{x.label}</button>
+              ))}
+            </div>
+            <div className="sx-fc-col">
+              <div className="sx-fc-sample"><span>Sample</span><strong>{sample || ' '}</strong></div>
+              {nfDef.dp != null && (
+                <label className="sx-field">Decimal places
+                  <input className="input" type="number" min="0" max="15" value={f.dp ?? nfDef.dp} onChange={(e) => set('dp', Math.max(0, Math.min(15, Number(e.target.value) || 0)))} />
+                </label>
+              )}
+              {nfKey === 'number' && <label className="sx-check"><input type="checkbox" checked={!!f.sep} onChange={(e) => set('sep', e.target.checked || undefined)} /> Use 1000 Separator (,)</label>}
+              <p className="sx-fc-hint">{nfDef.label === 'General' ? 'General format cells have no specific number format.' : `Example: ${nfDef.sample}`}</p>
+            </div>
+          </div>
+        )}
+        {tab === 'align' && (
+          <div className="sx-fc-grid2">
+            <label className="sx-field">Horizontal
+              <select className="select" value={f.ha || ''} onChange={(e) => set('ha', e.target.value || undefined)}>
+                <option value="">General</option><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option>
+              </select>
+            </label>
+            <label className="sx-field">Vertical
+              <select className="select" value={f.va || ''} onChange={(e) => set('va', e.target.value || undefined)}>
+                <option value="top">Top</option><option value="middle">Center</option><option value="">Bottom</option>
+              </select>
+            </label>
+            <label className="sx-field">Indent
+              <input className="input" type="number" min="0" max="15" value={f.indent || 0} onChange={(e) => set('indent', Math.max(0, Math.min(15, Number(e.target.value) || 0)) || undefined)} />
+            </label>
+            <label className="sx-field">Orientation (degrees)
+              <input className="input" type="number" min="-90" max="90" value={f.rot || 0} onChange={(e) => set('rot', Math.max(-90, Math.min(90, Number(e.target.value) || 0)) || undefined)} />
+            </label>
+            <label className="sx-check"><input type="checkbox" checked={!!f.wrap} onChange={(e) => set('wrap', e.target.checked || undefined)} /> Wrap text</label>
+          </div>
+        )}
+        {tab === 'font' && (
+          <div className="sx-fc-grid2">
+            <label className="sx-field">Font
+              <select className="select" value={f.font || DEFAULT_FONT} onChange={(e) => set('font', e.target.value)}>{FONTS.map((x) => <option key={x}>{x}</option>)}</select>
+            </label>
+            <label className="sx-field">Size
+              <input className="input" type="number" min="1" max="409" value={f.size || DEFAULT_SIZE} onChange={(e) => set('size', Math.max(1, Math.min(409, Number(e.target.value) || DEFAULT_SIZE)))} />
+            </label>
+            <div className="sx-fc-checks">
+              <label className="sx-check"><input type="checkbox" checked={!!f.b} onChange={(e) => set('b', e.target.checked || undefined)} /> Bold</label>
+              <label className="sx-check"><input type="checkbox" checked={!!f.i} onChange={(e) => set('i', e.target.checked || undefined)} /> Italic</label>
+              <label className="sx-check"><input type="checkbox" checked={!!f.u} onChange={(e) => set('u', e.target.checked || undefined)} /> Underline</label>
+              <label className="sx-check"><input type="checkbox" checked={!!f.s} onChange={(e) => set('s', e.target.checked || undefined)} /> Strikethrough</label>
+            </div>
+            <div className="sx-fc-full"><div className="sx-fc-label">Color</div><Swatches value={f.color} onPick={(c) => set('color', c === '#000000' ? undefined : c)} none="Automatic" /></div>
+            <div className="sx-fc-full sx-fc-preview" style={{ fontFamily: `'${f.font || DEFAULT_FONT}', Calibri, sans-serif`, fontSize: `${Math.min(28, f.size || DEFAULT_SIZE)}pt`, fontWeight: f.b ? 700 : 400, fontStyle: f.i ? 'italic' : 'normal', textDecoration: [f.u && 'underline', f.s && 'line-through'].filter(Boolean).join(' ') || 'none', color: f.color || '#000', background: f.fill || '#fff' }}>AaBbCcYyZz</div>
+          </div>
+        )}
+        {tab === 'border' && (
+          <div className="sx-fc-col">
+            <div className="sx-fc-label">Presets</div>
+            <div className="sx-fc-chips">
+              {BORDER_KINDS.map(([k, l]) => <button key={k} type="button" className={`sx-chip-btn ${border.kind === k ? 'on' : ''}`} aria-pressed={border.kind === k} onClick={() => setBorder((b) => ({ ...b, kind: b.kind === k ? null : k }))}>{l}</button>)}
+            </div>
+            <div className="sx-fc-label">Line style</div>
+            <div className="sx-fc-chips">
+              {BORDER_STYLES.map(([k, l]) => <button key={k} type="button" className={`sx-chip-btn ${border.style === k ? 'on' : ''}`} aria-pressed={border.style === k} onClick={() => setBorder((b) => ({ ...b, style: k }))}>{l}</button>)}
+            </div>
+            <p className="sx-fc-hint">{border.kind ? `Applies “${BORDER_KINDS.find((x) => x[0] === border.kind)[1]}” in ${border.style} lines to the selected cells.` : 'Pick a preset to change the borders; leave it unselected to keep them.'}</p>
+          </div>
+        )}
+        {tab === 'fill' && (
+          <div className="sx-fc-col">
+            <div className="sx-fc-label">Background Color</div>
+            <Swatches value={f.fill} onPick={(c) => set('fill', c)} none="No Color" />
+            <div className="sx-fc-preview" style={{ background: f.fill || '#fff', color: f.color || '#000' }}>Sample</div>
+          </div>
+        )}
+        {tab === 'protect' && (
+          <div className="sx-fc-col">
+            <label className="sx-check"><input type="checkbox" checked={!f.unlocked} onChange={(e) => set('unlocked', e.target.checked ? undefined : true)} /> Locked</label>
+            <label className="sx-check"><input type="checkbox" checked={!!f.hideFx} onChange={(e) => set('hideFx', e.target.checked || undefined)} /> Hidden</label>
+            <p className="sx-fc-hint">Locking cells or hiding formulas has no effect until you protect the worksheet (Review tab, Protect Sheet button).</p>
+          </div>
+        )}
+      </div>
+    </Shell>
+  );
+}
+
+/** Insert → PivotTable → From Table/Range: group by one column, summarise another, onto a new sheet. */
+export function PivotDialog({ headers, rangeText, onOk, onCancel }) {
+  const nums = headers.filter((x) => x.numeric);
+  const [rowCol, setRowCol] = useState(headers[0]?.c ?? 0);
+  const [valCol, setValCol] = useState((nums.find((x) => x.c !== headers[0]?.c) || headers[1] || headers[0])?.c ?? 0);
+  const [agg, setAgg] = useState('sum');
+  return (
+    <Shell title="Create PivotTable" width={400} onCancel={onCancel} onOk={() => onOk({ rowCol: Number(rowCol), valCol: Number(valCol), agg })}>
+      <p className="sx-fc-hint">Table/Range: <strong>{rangeText}</strong>. The PivotTable goes on a new worksheet.</p>
+      <label className="sx-field">Rows (group by)
+        <select className="select" value={rowCol} onChange={(e) => setRowCol(e.target.value)}>{headers.map((x) => <option key={x.c} value={x.c}>{x.name}</option>)}</select>
+      </label>
+      <label className="sx-field">Values
+        <select className="select" value={valCol} onChange={(e) => setValCol(e.target.value)}>{headers.map((x) => <option key={x.c} value={x.c}>{x.name}</option>)}</select>
+      </label>
+      <label className="sx-field">Summarize values by
+        <select className="select" value={agg} onChange={(e) => setAgg(e.target.value)}>{Object.entries(PIVOT_AGGS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+      </label>
+    </Shell>
+  );
+}
+
+/** New / Edit Comment. */
+export function NoteDialog({ cell, value, onOk, onDelete, onCancel }) {
+  const [text, setText] = useState(value || '');
+  return (
+    <Shell title={value ? `Edit Comment · ${cell}` : `New Comment · ${cell}`} width={380} onCancel={onCancel} onOk={() => onOk(text.trim())} okLabel="Save"
+      extra={onDelete && <button type="button" className="btn btn-ghost btn-sm danger-text" onClick={onDelete}>Delete</button>}>
+      <textarea className="input sx-note-input" rows={5} value={text} autoFocus placeholder="Type a comment" aria-label="Comment"
+        onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); onOk(text.trim()); } }} />
+    </Shell>
+  );
+}
+
+/** Paste Special: what to paste from the copied cells. */
+export function PasteSpecialDialog({ onOk, onCancel }) {
+  const [mode, setMode] = useState('all');
+  const opts = [['all', 'All'], ['values', 'Values'], ['formats', 'Formats'], ['transpose', 'All, transposed (rows ↔ columns)']];
+  return (
+    <Shell title="Paste Special" width={340} onCancel={onCancel} onOk={() => onOk(mode)}>
+      <div className="sx-radio-list" role="radiogroup" aria-label="Paste">
+        {opts.map(([k, l]) => <label key={k} className="sx-check"><input type="radio" name="ps" checked={mode === k} onChange={() => setMode(k)} /> {l}</label>)}
+      </div>
+    </Shell>
+  );
+}
+
+/** Insert → Symbol: click to insert into the active cell; stays open for more. */
+export function SymbolDialog({ onPick, onCancel }) {
+  const [last, setLast] = useState('');
+  return (
+    <Shell title="Symbol" width={460} onCancel={onCancel}>
+      <div className="sx-symbols" role="listbox" aria-label="Symbols">
+        {SYMBOLS.map((ch) => (
+          <button key={ch} type="button" role="option" aria-selected={last === ch} className={`sx-symbol ${last === ch ? 'on' : ''}`} onClick={() => { setLast(ch); onPick(ch); }} aria-label={`Insert ${ch}`}>{ch}</button>
+        ))}
+      </div>
+      <p className="sx-fc-hint">Click a symbol to add it to the active cell.</p>
+    </Shell>
+  );
+}

@@ -4,18 +4,50 @@ import {
   AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, WrapText, IndentDecrease, IndentIncrease, TableCellsMerge,
   DollarSign, Percent, ArrowLeftFromLine, ArrowRightFromLine, Grid3x3, Square, ClipboardPaste, Scissors, Copy, Paintbrush, Undo2, Redo2,
   Sigma, ArrowDownAZ, ArrowUpAZ, Filter, FilterX, Search, Replace, Eraser, ArrowDown, ArrowRight, ArrowUp, ArrowLeft, Plus, Trash2,
-  Rows3, Columns3, Settings2, Table, FunctionSquare, CalendarDays, Clock, Snowflake, Eye, ZoomIn, ZoomOut, FileDown, Printer, Save,
+  Rows3, Columns3, Settings2, Table, FunctionSquare, CalendarDays, Clock, Snowflake, Eye, ZoomIn, FileDown, Printer, Save,
   ChevronDown, ChevronUp, X, Check, Highlighter, Palette as PaletteIcon, ListX, Type, RotateCcw, Hash, MoveVertical, MoveHorizontal,
+  ChartColumn, ChartBar, ChartLine, ChartArea, ChartPie, ChartScatter, ChartNoAxesColumn, Image as ImageIcon, Shapes, Smile, Link2, Unlink,
+  ExternalLink, MessageSquarePlus, MessageSquare, Omega, Table2, PanelBottom, WholeWord, TextCursorInput, BringToFront, SendToBack, Pencil,
+  MousePointer2, Lasso, CirclePlay, CircleHelp, PenLine, Droplets, Sparkles, SquareDashed, RectangleVertical, RectangleHorizontal, FileText,
+  SeparatorHorizontal, ImagePlus, ImageOff, TableProperties, Scaling, PanelRight, AlignStartVertical, Group as GroupIcon, RotateCw,
+  FlipHorizontal2, FlipVertical2, Grid2x2, Magnet, EyeOff, AlignCenterVertical, AlignEndVertical, AlignStartHorizontal, AlignCenterHorizontal,
+  AlignEndHorizontal, AlignHorizontalDistributeCenter, AlignVerticalDistributeCenter, Ungroup, Landmark, ToggleLeft, CalendarClock,
+  SearchCode, Pi, Ellipsis, History, Tags, Tag, CornerDownRight, CornerUpRight, TriangleAlert, ListTree, Glasses, Calculator, RefreshCw,
+  Sheet as SheetIcon, SquareFunction, Database, FileSpreadsheet, FileJson, Globe, Plug, ArrowUpDown, ListRestart, Columns2, Zap, ShieldCheck,
+  Combine, Target, TrendingUp, SquarePlus, SquareMinus, CircleOff, Circle, Cable, ListFilter,
+  SpellCheck, BookA, Gauge, Accessibility, Languages, MessagesSquare, MessageSquareX, StickyNote, Lock, LockOpen, BookLock, SquarePen, PenOff,
+  ChevronLeft, ChevronRight, PanelsTopLeft, LayoutGrid, Compass, Scan, AppWindow, SquareSplitHorizontal,
 } from 'lucide-react';
+import { THEMES, COLOR_SETS, FONT_SETS, EFFECTS, PAPER, MARGINS, pageSetup, themeOf, autoBreaks } from './layout';
+import { InkLayer, PenIcon, PEN_SIZES, PEN_COLORS, KIND_LABEL, loadPens, savePens, strokeHit, lassoPick, recognizeShape, bbox as inkBox } from './ink';
+import { CHART_KINDS, SPARK_KINDS, Sparkline, chartData, recommendKind, sparkValues } from './charts';
+import { SheetObject, SHAPES, ICONS, OBJ_COLORS, readImageFile } from './objects';
+import { FormatCellsDialog, PivotDialog, NoteDialog, PasteSpecialDialog, SymbolDialog } from './dialogs';
+import { InsertFunctionDialog, NameManagerDialog, DefineNameDialog, CreateNamesDialog, ErrorCheckDialog, EvaluateDialog } from './formulaDialogs';
+import { formulaRefs, dependentsOf, errorCells, evaluationSteps } from './audit';
+import { parseDelimited, rowsFromJson, flashFill, validates, ruleAt, listItems, describeRule, advancedMatches, consolidate, goalSeek, linearForecast } from './dataTools';
+import { ImportDialog, SortDialog, AdvancedFilterDialog, TextToColumnsDialog, RemoveDuplicatesDialog, ValidationDialog, ValidationAlert, ConsolidateDialog, GoalSeekDialog, ForecastDialog, SubtotalDialog } from './dataDialogs';
 import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useRibbonFit } from '../editor/ribbon';
 import { Engine, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal } from './formula';
 import { display, parseInput, editText, NUMBER_FORMATS } from './format';
 import {
   normalizeBook, cloneBook, newSheet, getRaw, setRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis, renameSheet, freshSheetName,
   copyBlock, pasteBlock, fillRange, sortRows, currentRegion, filteredRows, textOf, cfFor, CF_STYLES, SCALES, bookToXlsx, valuesOf, toCsv,
-  printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE,
+  printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook,
 } from './workbook';
 import { saveBlob } from '../utils/exporters';
+import { hashSecret, verifySecret } from '../data/storage/secrets';
+import {
+  protectionViolation, cellEditable, isLocked, inRange, editRangeAt, dataSnapshot, cellChanges, recordChanges, annotatedCells, stepAnnotated,
+  notesToComments, commentId, workbookStats, accessibilityIssues, performanceIssues, cleanEmptyFormatted, contrast, wordsIn, isKnown, suggest,
+  nextMisspelling, replaceWord, matchCase,
+} from './review';
+import {
+  ProtectSheetDialog, ProtectWorkbookDialog, PasswordDialog, ProtectedAlert, ConfirmDialog, EditRangesDialog, SpellingDialog, StatsDialog,
+  CommentThread, CommentsPane, AccessibilityPane, PerformancePane, ChangesPane, ThesaurusPane,
+} from './reviewUI';
+import { paginate, zoomToFit, captureView, applyViewToSheet, navItems } from './views';
+import { PageLayoutView, ZoomDialog, CustomViewsDialog, NavigationPane } from './viewUI';
 
 const HEAD_W = 46;
 const HEAD_H = 22;
@@ -98,6 +130,26 @@ function tidyFormula(text) {
   return out;
 }
 
+/** a..b inclusive. */
+const span = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
+
+/** Rows (or columns) inside collapsed outline groups. */
+function outlineHidden(list) {
+  const out = [];
+  for (const g of list || []) if (g.collapsed) for (let i = g.from; i <= g.to; i++) out.push(i);
+  return out;
+}
+
+/** Every formula cell's source and value right now (Formulas → Calculate Now; kept while calculation is Manual). */
+function formulaSnapshot(book) {
+  const e = new Engine(book);
+  const snap = new Map();
+  book.sheets.forEach((sh, a) => sh.data.forEach((row, r) => row.forEach((raw, c) => {
+    if (snap.size < 200000 && typeof raw === 'string' && raw.length > 1 && raw[0] === '=') snap.set(`${a}:${r}:${c}`, { raw, v: e.value(a, r, c) });
+  })));
+  return snap;
+}
+
 /* ---------------- Small dialog used for widths, heights, names and rule values ---------------- */
 function MiniDialog({ title, fields, onOk, onCancel, okLabel = 'OK', children }) {
   const [vals, setVals] = useState(() => Object.fromEntries(fields.map((f) => [f.name, f.value ?? ''])));
@@ -126,14 +178,25 @@ function MiniDialog({ title, fields, onOk, onCancel, okLabel = 'OK', children })
  * Excel-style workbook editor. `book` is read once when it opens; changes are reported through onChange(book).
  * readOnly shows the same grid (selection, copy, find, sheet tabs) without editing.
  */
-export default function SheetEditor({ book: initial, onChange, name = 'Book', onSave, toast = () => {}, readOnly = false }) {
+export default function SheetEditor({ book: initial, onChange, name = 'Book', onSave, toast = () => {}, readOnly = false, author = 'You' }) {
   const bookRef = useRef(null);
   if (!bookRef.current) bookRef.current = normalizeBook(cloneBook(initial));
   const book = bookRef.current;
   const [ver, setVer] = useState(0);
   const [si, setSiState] = useState(() => book.active || 0);
   const s = book.sheets[si] || book.sheets[0];
-  const engine = useMemo(() => new Engine(book), [ver, book]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Formulas → Calculation Options → Manual: formulas keep the values from the last Calculate Now (F9); constants
+  // and formulas you edit still update. snapRef holds { raw, v } of every formula cell at the last calculation.
+  const snapRef = useRef(null);
+  if (book.calc === 'manual' && !snapRef.current) snapRef.current = formulaSnapshot(book); // opened in Manual mode
+  const [calcTick, setCalcTick] = useState(0);
+  const engine = useMemo(() => {
+    const e = new Engine(book);
+    if (book.calc === 'manual' && snapRef.current) {
+      for (const [k, x] of snapRef.current) { const [a, b, c] = k.split(':').map(Number); if (e.raw(a, b, c) === x.raw) e.cache.set(k, x.v); }
+    }
+    return e;
+  }, [ver, book, calcTick]); // eslint-disable-line react-hooks/exhaustive-deps
   const [act, setAct] = useState({ r: 0, c: 0 });
   const [foc, setFoc] = useState({ r: 0, c: 0 });
   const sel = useMemo(() => norm(act, foc), [act, foc]);
@@ -159,6 +222,48 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const [hist, setHist] = useState({ undo: false, redo: false });
   const [fontColor, setFontColor] = useState('#C00000');
   const [fillColor, setFillColor] = useState('#FFFF00');
+  // Selected charts / pictures / shapes / text boxes (Shift/Ctrl+click adds); the last one is the "primary" one.
+  const [selIds, setSelIds] = useState([]);
+  const selObj = selIds.length ? selIds[selIds.length - 1] : null;
+  const setSelObj = (id) => setSelIds(id ? [id] : []);
+  const [editObj, setEditObj] = useState(null); // id of the object whose text is being typed
+  const [objText, setObjText] = useState('');
+  const [objPreview, setObjPreview] = useState(null); // { [id]: { x, y, w, h } } while objects are dragged or resized
+  const [xd, setXd] = useState(null); // larger dialogs: { type: 'format' | 'pivot' | 'note' | 'paste' | 'symbol', ... }
+  const [noteHover, setNoteHover] = useState(null); // { r, c } of the comment shown on hover
+  const [ctxSearch, setCtxSearch] = useState('');
+  // Draw tab: the active tool (null = Select; 'lasso' | 'eraser' | a pen id), the viewer's pens, the stroke being
+  // drawn, lasso-selected strokes, their drag offset, strokes being erased, Ink to Shape, and Ink Replay progress.
+  const [drawTool, setDrawTool] = useState(null);
+  const [pens, setPensState] = useState(loadPens);
+  const setPens = (p) => { setPensState(p); savePens(p); };
+  const [liveInk, setLiveInk] = useState(null);
+  const [inkSel, setInkSel] = useState([]);
+  const [inkMove, setInkMove] = useState(null);
+  const [inkErase, setInkErase] = useState(null);
+  const [inkToShape, setInkToShape] = useState(false);
+  const [replay, setReplay] = useState(null);
+  // Review tab: the protected-sheet alert, Allow Edit Ranges unlocked this session, the open pane, the comment card
+  // next to a cell (and the one shown on hover), notes shown by Show All / Previous / Next, Hide Ink, the speller.
+  const [protAlert, setProtAlert] = useState(null);
+  const [openRanges, setOpenRanges] = useState(() => new Set());
+  const [rPane, setRPane] = useState(null);
+  const [cCard, setCCard] = useState(null);
+  const [cHover, setCHover] = useState(null);
+  const [allNotes, setAllNotes] = useState(false);
+  const [notePin, setNotePin] = useState(null);
+  const [hideInk, setHideInk] = useState(false);
+  const [spell, setSpell] = useState(null);
+  const [a11yTick, setA11yTick] = useState(0);
+  // View tab: Normal / Page Layout / Page Break Preview, the ruler, Split (rows / columns above and left of the
+  // split, with their own scroll offsets), and the Navigation pane.
+  const [viewMode, setViewMode] = useState('normal');
+  const [ruler, setRuler] = useState(true);
+  const [split, setSplit] = useState(null);
+  const [splitOff, setSplitOff] = useState({ x: 0, y: 0 });
+  const [navOpen, setNavOpen] = useState(false);
+  const splitGeo = useRef({});
+  const picInput = useRef(null);
   const rootRef = useRef(null);
   const scroller = useRef(null);
   const viewRef = useRef(null);
@@ -184,8 +289,20 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   useRibbonFit(ribbonRef, `${tab}:${readOnly}`);
 
   /* ----- Geometry ----- */
-  const hidden = useMemo(() => new Set([...(s.hiddenRows || []), ...filteredRows(s, engine, si)]), [s, engine, si]);
-  const hiddenC = useMemo(() => new Set(s.hiddenCols || []), [s, ver]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Data → Advanced Filter (in place): data rows that don't meet the criteria (or repeat, with Unique records only).
+  const advHidden = useMemo(() => {
+    const a = s.advFilter;
+    if (!a) return [];
+    let keep = a.crit ? advancedMatches(engine, si, a.list, a.crit) : span(a.list.r1 + 1, a.list.r2);
+    if (a.unique) {
+      const seen = new Set();
+      keep = keep.filter((r) => { const k = span(a.list.c1, a.list.c2).map((c) => textOf(engine, s, si, r, c)).join('\u0001'); if (seen.has(k)) return false; seen.add(k); return true; });
+    }
+    const keepSet = new Set(keep);
+    return span(a.list.r1 + 1, a.list.r2).filter((r) => !keepSet.has(r));
+  }, [s, engine, si]); // eslint-disable-line react-hooks/exhaustive-deps
+  const hidden = useMemo(() => new Set([...(s.hiddenRows || []), ...filteredRows(s, engine, si), ...outlineHidden(s.outline?.rows), ...advHidden]), [s, engine, si, advHidden]);
+  const hiddenC = useMemo(() => new Set([...(s.hiddenCols || []), ...outlineHidden(s.outline?.cols)]), [s, ver]); // eslint-disable-line react-hooks/exhaustive-deps
   const used = usedRange(s);
   const nRows = Math.min(MAX_ROWS, Math.max(1000, used.rows + 200, act.r + 60, foc.r < MAX_ROWS - 1 ? foc.r + 60 : 0));
   const nCols = Math.min(MAX_COLS, Math.max(40, used.cols + 15, act.c + 15, foc.c < MAX_COLS - 1 ? foc.c + 15 : 0));
@@ -219,9 +336,16 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     for (let c = 0; c < nCols; c++) a[c + 1] = a[c] + (hiddenC.has(c) ? 0 : (s.colW[c] ?? DEFAULT_COL_W));
     return a;
   }, [nCols, hiddenC, s, ver]); // eslint-disable-line react-hooks/exhaustive-deps
-  const hw = headings ? HEAD_W : 0;
-  const hh = headings ? HEAD_H : 0;
-  const fr = { r: Math.min(s.freeze?.r || 0, nRows - 1), c: Math.min(s.freeze?.c || 0, nCols - 1) };
+  // Data → Group: an outline margin left of the row numbers / above the column letters, one step per level.
+  const rowLevels = Math.max(0, ...(s.outline?.rows || []).map((g) => g.level || 1));
+  const colLevels = Math.max(0, ...(s.outline?.cols || []).map((g) => g.level || 1));
+  const olW = rowLevels ? 10 + (rowLevels + 1) * 14 : 0;
+  const olH = colLevels ? 8 + (colLevels + 1) * 14 : 0;
+  const hw = (headings ? HEAD_W : 0) + olW;
+  const hh = (headings ? HEAD_H : 0) + olH;
+  const fr = split ? { r: Math.min(split.r, nRows - 1), c: Math.min(split.c, nCols - 1) } : { r: Math.min(s.freeze?.r || 0, nRows - 1), c: Math.min(s.freeze?.c || 0, nCols - 1) };
+  const offX = split ? splitOff.x : 0; // View → Split: how far the left / top panes are scrolled
+  const offY = split ? splitOff.y : 0;
   const frW = colLeft[fr.c];
   const frH = rowTop[fr.r];
   const vw = view.w / zoom;
@@ -232,6 +356,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const sy = scroll.y;
   const visCols = [idxAt(colLeft, frW + sx, nCols - 1), Math.min(nCols - 1, idxAt(colLeft, frW + sx + paneW, nCols - 1))];
   const visRows = [idxAt(rowTop, frH + sy, nRows - 1), Math.min(nRows - 1, idxAt(rowTop, frH + sy + paneH, nRows - 1))];
+  const topRows = split ? [idxAt(rowTop, offY, nRows - 1), idxAt(rowTop, offY + frH, nRows - 1)] : [0, fr.r - 1];
+  const leftCols = split ? [idxAt(colLeft, offX, nCols - 1), idxAt(colLeft, offX + frW, nCols - 1)] : [0, fr.c - 1];
+  splitGeo.current = { hw, hh, frW, frH, maxX: Math.max(0, colLeft[nCols] - frW), maxY: Math.max(0, rowTop[nRows] - frH) };
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -239,8 +366,25 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const ro = new ResizeObserver(() => setView({ w: el.clientWidth, h: el.clientHeight }));
     ro.observe(el);
     setView({ w: el.clientWidth, h: el.clientHeight });
+    // Back from Page Layout view: the grid is new, so put its scroll position back.
+    el.scrollLeft = live.current.scroll.x * live.current.zoom; el.scrollTop = live.current.scroll.y * live.current.zoom;
     return () => ro.disconnect();
-  }, []);
+  }, [viewMode === 'pagelayout']); // eslint-disable-line react-hooks/exhaustive-deps
+  // Split: the wheel scrolls the top panes up / down and (Shift+wheel) the left panes sideways.
+  useEffect(() => {
+    const el = viewRef.current;
+    if (!el || !split) return undefined;
+    const onWheel = (e) => {
+      const rect = el.getBoundingClientRect(); const z = live.current.zoom; const L = splitGeo.current;
+      const x = (e.clientX - rect.left) / z; const y = (e.clientY - rect.top) / z;
+      const horiz = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
+      const d = (horiz ? (e.deltaX || e.deltaY) : e.deltaY) / z;
+      if (!horiz && L.frH > 0 && y >= L.hh && y < L.hh + L.frH && x >= L.hw) { e.preventDefault(); setSplitOff((o) => ({ ...o, y: Math.max(0, Math.min(L.maxY, o.y + d)) })); }
+      else if (horiz && L.frW > 0 && x >= L.hw && x < L.hw + L.frW && y >= L.hh) { e.preventDefault(); setSplitOff((o) => ({ ...o, x: Math.max(0, Math.min(L.maxX, o.x + d)) })); }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [!!split, viewMode]); // eslint-disable-line react-hooks/exhaustive-deps
   const onScroll = () => {
     const el = scroller.current;
     setScroll({ x: el.scrollLeft / live.current.zoom, y: el.scrollTop / live.current.zoom });
@@ -252,6 +396,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const el = scroller.current;
     if (!el) return;
     const z = live.current.zoom;
+    // Split: rows / columns above and left of the split are in the panes with their own scroll offsets.
+    if (split && r < fr.r && r >= 0) { const t0 = rowTop[r]; const t1 = rowTop[r + 1]; setSplitOff((o) => (t0 < o.y ? { ...o, y: t0 } : t1 > o.y + frH ? { ...o, y: t1 - frH } : o)); }
+    if (split && c < fr.c && c >= 0) { const l0 = colLeft[c]; const l1 = colLeft[c + 1]; setSplitOff((o) => (l0 < o.x ? { ...o, x: l0 } : l1 > o.x + frW ? { ...o, x: l1 - frW } : o)); }
     if (r >= fr.r && r < nRows) {
       const top = rowTop[r] - frH; const bottom = rowTop[r + 1] - frH;
       if (top < sy) el.scrollTop = top * z; else if (bottom > sy + paneH) el.scrollTop = (bottom - paneH) * z;
@@ -267,8 +414,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const rect = viewRef.current.getBoundingClientRect();
     const x = (clientX - rect.left) / zoom;
     const y = (clientY - rect.top) / zoom;
-    const cx = x - hw < frW ? x - hw : x - hw + sx;
-    const cy = y - hh < frH ? y - hh : y - hh + sy;
+    const cx = x - hw < frW ? x - hw + offX : x - hw + sx;
+    const cy = y - hh < frH ? y - hh + offY : y - hh + sy;
     const c = idxAt(colLeft, Math.max(0, cx), nCols - 1);
     const r = idxAt(rowTop, Math.max(0, cy), nRows - 1);
     const zone = x < hw && y < hh ? 'corner' : y < hh ? 'col' : x < hw ? 'row' : 'cell';
@@ -303,14 +450,30 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     h.i = h.stack.length - 1;
     syncHist();
   };
-  /** Change the workbook (fn gets the active sheet and the book), then record it for undo and report it. */
-  const mutate = (fn) => {
-    if (readOnly) return;
-    fn(bookRef.current.sheets[live.current.si], bookRef.current);
+  /**
+   * Change the workbook (fn gets the active sheet and the book), then record it for undo and report it.
+   * With a protected sheet or workbook the change is tried on a copy first and refused (returning false, with
+   * Excel's alert) if it touches locked cells or anything Protect Sheet doesn't allow; `force` skips that check.
+   * Cell edits are logged for Review → Show Changes.
+   */
+  const mutate = (fn, { force = false } = {}) => {
+    if (readOnly) return false;
+    const b = bookRef.current;
+    const snap = dataSnapshot(b);
+    if (!force && (b.protect || b.sheets.some((x) => x.protect))) {
+      const draft = cloneBook(b);
+      fn(draft.sheets[live.current.si], draft);
+      const why = protectionViolation(b, draft, (sh, r, c) => cellEditable(sh, r, c, openRanges));
+      if (why) { setProtAlert(why); return false; }
+      for (const k of Object.keys(b)) delete b[k];
+      Object.assign(b, draft);
+    } else fn(b.sheets[live.current.si], b);
+    recordChanges(b, cellChanges(snap, b), author);
     bookRef.current.active = live.current.si;
     record();
     setVer((v) => v + 1);
     onChangeRef.current?.(bookRef.current);
+    return true;
   };
   const restore = (entry) => {
     bookRef.current = normalizeBook(JSON.parse(entry.json));
@@ -323,12 +486,14 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const undo = () => { if (edit) { cancelEdit(); return; } const h = history.current; if (h.i > 0) { h.i -= 1; restore(h.stack[h.i]); } };
   const redo = () => { const h = history.current; if (h.i < h.stack.length - 1) { h.i += 1; restore(h.stack[h.i]); } };
 
-  const focusGrid = () => setTimeout(() => sink.current?.focus({ preventScroll: true }), 0);
+  const focusGrid = () => setTimeout(() => (sink.current || plRef.current)?.focus({ preventScroll: true }), 0);
   useEffect(() => { focusGrid(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ----- Selection ----- */
   const select = (a, f = a, { scrollTo = true } = {}) => {
     const r = Math.max(0, Math.min(MAX_ROWS - 1, a.r)); const c = Math.max(0, Math.min(MAX_COLS - 1, a.c));
+    // Protect Sheet can stop people selecting locked (or unlocked) cells.
+    if (s.protect && !readOnly) { const al = s.protect.allow || {}; const lk = isLocked(s, r, c); if ((lk && al.selectLocked === false) || (!lk && al.selectUnlocked === false)) return; }
     const m = mergeAt(r, c);
     const na = m ? { r: m.r1, c: m.c1 } : { r, c };
     setAct(na);
@@ -370,6 +535,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   /* ----- Editing ----- */
   const startEdit = (text, mode = 'enter', bar = false) => {
     if (readOnly) return;
+    if (!cellEditable(s, act.r, act.c, openRanges)) { blockedEdit(act.r, act.c); return; }
     const raw = getRaw(s, act.r, act.c);
     setEdit({ r: act.r, c: act.c, text: text ?? editText(raw, effFmt(s, act.r, act.c)), mode, bar });
     pointRef.current = null;
@@ -398,9 +564,18 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     }
   };
   /** Store the edit; `all` (Ctrl+Enter) puts it in every selected cell, adjusting formulas. */
-  const commitEdit = (dr = 0, dc = 0, { all = false } = {}) => {
+  const commitEdit = (dr = 0, dc = 0, { all = false, force = false } = {}) => {
     const e = live.current.edit;
     if (!e) return;
+    // Data → Data Validation: check the entry first (formulas and multi-cell entry aren't checked, as in Excel).
+    if (!force && !all) {
+      const sh0 = bookRef.current.sheets[live.current.si];
+      const rule = ruleAt(sh0, e.r, e.c);
+      if (rule && rule.showError !== false && String(e.text).trim()[0] !== '=') {
+        const { raw: typed } = parseInput(e.text, effFmt(sh0, e.r, e.c));
+        if (!validates(rule, typed === '' ? '' : literal(typed), bookRef.current, live.current.si)) { setValAlert({ rule, dr, dc }); return; }
+      }
+    }
     mutate((sh) => {
       if (all && (sel.r1 !== sel.r2 || sel.c1 !== sel.c2)) {
         const g = clampRange(sh, sel);
@@ -459,7 +634,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const next = d > 0 ? SIZES.find((x) => x > cur) || cur + 10 : [...SIZES].reverse().find((x) => x < cur) || Math.max(1, cur - 1);
     fmtSel({ size: next === DEFAULT_SIZE ? undefined : next });
   };
-  const setBorders = (kind) => mutate((sh) => {
+  /** Borders on the selection; `st` is the line style (Format Cells → Border picks it; the ribbon uses thin). */
+  const bordersOn = (sh, kind, st = 'thin') => {
     const g = clampRange(sh, sel);
     for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) {
       const cur = { ...(sh.fmt[key(r, c)]?.bd || {}) };
@@ -467,20 +643,22 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       let bd = cur;
       switch (kind) {
         case 'none': bd = {}; break;
-        case 'all': bd = { t: 'thin', r: 'thin', b: 'thin', l: 'thin' }; break;
-        case 'bottom': if (bottom) bd = { ...cur, b: 'thin' }; break;
-        case 'top': if (top) bd = { ...cur, t: 'thin' }; break;
-        case 'left': if (left) bd = { ...cur, l: 'thin' }; break;
-        case 'right': if (right) bd = { ...cur, r: 'thin' }; break;
-        case 'outside': case 'thickOutside': { const w = kind === 'outside' ? 'thin' : 'thick'; bd = { ...cur, ...(top ? { t: w } : {}), ...(bottom ? { b: w } : {}), ...(left ? { l: w } : {}), ...(right ? { r: w } : {}) }; break; }
+        case 'all': bd = { t: st, r: st, b: st, l: st }; break;
+        case 'inside': bd = { ...cur, ...(!top ? { t: st } : {}), ...(!bottom ? { b: st } : {}), ...(!left ? { l: st } : {}), ...(!right ? { r: st } : {}) }; break;
+        case 'bottom': if (bottom) bd = { ...cur, b: st }; break;
+        case 'top': if (top) bd = { ...cur, t: st }; break;
+        case 'left': if (left) bd = { ...cur, l: st }; break;
+        case 'right': if (right) bd = { ...cur, r: st }; break;
+        case 'outside': case 'thickOutside': { const w = kind === 'outside' ? st : 'thick'; bd = { ...cur, ...(top ? { t: w } : {}), ...(bottom ? { b: w } : {}), ...(left ? { l: w } : {}), ...(right ? { r: w } : {}) }; break; }
         case 'bottomDouble': if (bottom) bd = { ...cur, b: 'double' }; break;
         case 'thickBottom': if (bottom) bd = { ...cur, b: 'thick' }; break;
-        case 'topBottom': bd = { ...cur, ...(top ? { t: 'thin' } : {}), ...(bottom ? { b: 'thin' } : {}) }; break;
+        case 'topBottom': bd = { ...cur, ...(top ? { t: st } : {}), ...(bottom ? { b: st } : {}) }; break;
         default: break;
       }
       patchFmt(sh, { r1: r, c1: c, r2: r, c2: c }, { bd: Object.keys(bd).length ? bd : undefined });
     }
-  });
+  };
+  const setBorders = (kind) => mutate((sh) => bordersOn(sh, kind));
   /** Columns still at the default width grow to fit numbers in the selection (Excel does this when a format is applied). */
   const widenFor = (sh, g) => {
     const cg = clampRange(sh, g);
@@ -549,12 +727,20 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const n = axis === 'row' ? sel.r2 - sel.r1 + 1 : sel.c2 - sel.c1 + 1;
     if (n > 5000 && !isFullCol(sel) && !isFullRow(sel)) return;
     const count = axis === 'row' ? (isFullCol(sel) ? 1 : n) : (isFullRow(sel) ? 1 : n);
-    mutate((_, b) => shiftAxis(b, si, axis, axis === 'row' ? sel.r1 : sel.c1, count));
+    if (protectBlocks(axis === 'row' ? 'insertRows' : 'insertColumns')) return;
+    mutate((_, b) => shiftAxis(b, si, axis, axis === 'row' ? sel.r1 : sel.c1, count), { force: !!s.protect });
   };
   const deleteAxis = (axis) => {
     const at = axis === 'row' ? sel.r1 : sel.c1;
     const count = axis === 'row' ? Math.min(sel.r2, Math.max(used.rows, sel.r1)) - sel.r1 + 1 : Math.min(sel.c2, Math.max(used.cols, sel.c1)) - sel.c1 + 1;
-    mutate((_, b) => shiftAxis(b, si, axis, at, -count));
+    if (protectBlocks(axis === 'row' ? 'deleteRows' : 'deleteColumns')) return;
+    if (s.protect) {
+      // Like Excel, rows / columns can be deleted only when all their cells are unlocked.
+      const [r1, r2] = axis === 'row' ? [at, at + count - 1] : [0, Math.max(0, used.rows - 1)];
+      const [c1, c2] = axis === 'col' ? [at, at + count - 1] : [0, Math.max(0, used.cols - 1)];
+      for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) if (!cellEditable(s, r, c, openRanges)) { setProtAlert('sheet'); return; }
+    }
+    if (mutate((_, b) => shiftAxis(b, si, axis, at, -count), { force: !!s.protect }) === false) return;
     select({ r: axis === 'row' ? sel.r1 : act.r, c: axis === 'col' ? sel.c1 : act.c });
   };
   const switchSheet = (i) => {
@@ -564,28 +750,29 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     setAct({ r: 0, c: 0 }); setFoc({ r: 0, c: 0 });
     if (scroller.current) { scroller.current.scrollTop = 0; scroller.current.scrollLeft = 0; }
     setFilterPop(null);
+    setSelObj(null); setEditObj(null); setNoteHover(null); setInkSel([]);
     focusGrid();
   };
   const addSheet = () => {
     const at = si + 1;
-    mutate((_, b) => { b.sheets.splice(at, 0, newSheet(freshSheetName(b))); });
+    if (mutate((_, b) => { b.sheets.splice(at, 0, newSheet(freshSheetName(b))); }) === false) return;
     switchSheet(at);
   };
   const deleteSheet = (i) => {
     if (book.sheets.length < 2) { toast('A workbook must contain at least one visible worksheet', { type: 'warning' }); return; }
     const nameOf = book.sheets[i].name;
-    mutate((_, b) => { b.sheets.splice(i, 1); });
+    if (mutate((_, b) => { b.sheets.splice(i, 1); }) === false) return;
     switchSheet(Math.max(0, Math.min(i, bookRef.current.sheets.length - 1)));
     toast(`Deleted “${nameOf}”. Press Ctrl+Z to bring it back.`, { type: 'info' });
   };
   const duplicateSheet = (i) => {
-    mutate((_, b) => { const c = cloneBook(b.sheets[i]); c.name = uniqueCopyName(b, b.sheets[i].name); b.sheets.splice(i + 1, 0, c); });
+    if (mutate((_, b) => { const c = cloneBook(b.sheets[i]); c.name = uniqueCopyName(b, b.sheets[i].name); b.sheets.splice(i + 1, 0, c); }) === false) return;
     switchSheet(i + 1);
   };
   const moveSheet = (i, d) => {
     const j = i + d;
     if (j < 0 || j >= book.sheets.length) return;
-    mutate((_, b) => { const [x] = b.sheets.splice(i, 1); b.sheets.splice(j, 0, x); });
+    if (mutate((_, b) => { const [x] = b.sheets.splice(i, 1); b.sheets.splice(j, 0, x); }) === false) return;
     switchSheet(j);
   };
   const doRename = (i, nm) => {
@@ -633,7 +820,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   };
   const sort = (desc, col = act.c) => {
     const { g } = sortTarget();
-    if (g.r2 <= g.r1) return;
+    if (g.r2 <= g.r1 || protectBlocks('sort')) return;
     mutate((sh) => sortRows(sh, engine, si, g, col, desc));
   };
   const toggleFilter = () => {
@@ -674,7 +861,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (isNum(act.r - 1, act.c)) { let r = act.r - 1; while (isNum(r - 1, act.c)) r--; range = `${cellName(r, act.c)}:${cellName(act.r - 1, act.c)}`; } else if (isNum(act.r, act.c - 1)) { let c = act.c - 1; while (isNum(act.r, c - 1)) c--; range = `${cellName(act.r, c)}:${cellName(act.r, act.c - 1)}`; }
     startEdit(`=${fn}(${range})`, 'edit');
   };
-  const insertFunction = (fn) => { setMenu(null); startEdit(`=${fn}(`, 'edit'); };
+  const insertFunction = (fn) => { setMenu(null); noteRecent(fn); startEdit(`=${fn}(`, 'edit'); };
 
   /* ----- Find & replace ----- */
   const matches = useMemo(() => {
@@ -816,6 +1003,26 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     }
     if (ctxMenu) setCtxMenu(null);
     const nav = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+    // Data → Group / Ungroup: Alt+Shift+→ / ← (before arrows move the selection).
+    if (e.altKey && e.shiftKey && (k === 'ArrowRight' || k === 'ArrowLeft') && !readOnly) { e.preventDefault(); groupDialog(k === 'ArrowRight'); return; }
+    // A selected chart / picture / shape takes the keys: Delete removes it, arrows nudge it, Enter edits its text.
+    // Draw tab: Delete removes lasso-selected ink; Esc stops a replay, clears the lasso, then returns to Select.
+    if (inkSel.length && !readOnly && (k === 'Delete' || k === 'Backspace')) { e.preventDefault(); deleteInk(inkSel); return; }
+    if (k === 'Escape' && (replay != null || inkSel.length || drawTool !== null)) {
+      e.preventDefault(); e.stopPropagation();
+      if (replay != null) stopReplay(); else if (inkSel.length) setInkSel([]); else setDrawTool(null);
+      return;
+    }
+    const so = selObj && (s.objects || []).find((x) => x.id === selObj);
+    if (so) {
+      if (k === 'Escape') { e.preventDefault(); e.stopPropagation(); setSelObj(null); return; }
+      if (!readOnly) {
+        if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); deleteObjects(selIds); return; }
+        if (nav[k]) { e.preventDefault(); const st = e.shiftKey ? 10 : 1; mutate((sh) => { sh.objects = (sh.objects || []).map((q) => (selIds.includes(q.id) ? { ...q, x: Math.max(0, q.x + nav[k][1] * st), y: Math.max(0, q.y + nav[k][0] * st) } : q)); }); return; }
+        if ((k === 'Enter' || k === 'F2') && textual(so)) { e.preventDefault(); startObjText(so); return; }
+      }
+      if (!mod) { e.preventDefault(); return; } // typing doesn't go into a cell while an object is selected
+    }
     if (nav[k]) { e.preventDefault(); move(...nav[k], { extend: e.shiftKey, ctrl: mod }); return; }
     if (k === 'Tab') { e.preventDefault(); move(0, e.shiftKey ? -1 : 1); return; }
     if (k === 'Enter' && !mod) { e.preventDefault(); move(e.shiftKey ? -1 : 1, 0); return; }
@@ -828,7 +1035,20 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     }
     if (k === 'Home') { e.preventDefault(); if (mod) select({ r: 0, c: 0 }); else select({ r: act.r, c: 0 }); return; }
     if (k === 'End' && mod) { e.preventDefault(); select({ r: Math.max(0, used.rows - 1), c: Math.max(0, used.cols - 1) }); return; }
-    if (k === 'Escape') { if (marquee) { setMarquee(null); clip.current = clip.current && { ...clip.current, cut: false }; } if (painter) setPainter(null); if (find.open) setFind((f) => ({ ...f, open: false })); e.stopPropagation(); return; }
+    if (k === 'Escape') {
+      // Keep Escape only when it dismisses something here; otherwise let it reach the preview (which closes the viewer).
+      if (!marquee && !painter && !find.open) return;
+      if (marquee) { setMarquee(null); clip.current = clip.current && { ...clip.current, cut: false }; } if (painter) setPainter(null); if (find.open) setFind((f) => ({ ...f, open: false }));
+      e.stopPropagation(); return;
+    }
+    if (e.altKey && k === 'ArrowDown' && !readOnly && ruleAt(s, act.r, act.c)?.type === 'list') { e.preventDefault(); setDvOpen(true); return; }
+    // Formulas: F9 calculates (needed in Manual mode), Shift+F3 Insert Function, Ctrl+F3 Name Manager.
+    if (k === 'F9') { e.preventDefault(); calcNow(); return; }
+    if (k === 'F3' && !readOnly) { e.preventDefault(); setXd({ type: mod ? 'names' : 'insertFn' }); return; }
+    // Review: F7 Spelling, Shift+F7 Thesaurus, Shift+F2 New / Edit Note, Ctrl+Alt+M New Comment.
+    if (k === 'F7' && !readOnly) { e.preventDefault(); if (e.shiftKey) togglePane('thesaurus'); else startSpelling(); return; }
+    if (k === 'F2' && e.shiftKey && !readOnly) { e.preventDefault(); noteDialog(); return; }
+    if (mod && e.altKey && k.toLowerCase() === 'm' && !readOnly) { e.preventDefault(); newComment(); return; }
     if (mod) {
       const lk = k.toLowerCase();
       const shortcuts = {
@@ -836,13 +1056,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         f: () => openFind(false), h: () => openFind(true), g: () => nameBox.current?.focus(),
         z: () => (e.shiftKey ? redo() : undo()), y: redo,
         b: () => toggle('b'), i: () => toggle('i'), u: () => toggle('u'), 5: () => toggle('s'),
-        d: () => fillShortcut('down'), r: () => fillShortcut('right'),
+        d: () => fillShortcut('down'), r: () => fillShortcut('right'), e: () => flashFillNow(), k: () => linkDialog(), '`': () => setShowFormulas((x) => !x),
         ';': () => { if (!readOnly) { const t = new Date(); mutate((sh) => writeCell(sh, act.r, act.c, `${t.getMonth() + 1}/${t.getDate()}/${t.getFullYear()}`)); } },
         p: () => printSheet(bookRef.current, si, name),
         ' ': () => select({ r: 0, c: act.c }, { r: MAX_ROWS - 1, c: foc.c }, { scrollTo: false }),
         l: () => e.shiftKey && toggleFilter(),
         $: () => setNumber('currency', 2), '%': () => setNumber('percent', 0), '!': () => setNumber('number', 2),
-        1: () => e.shiftKey && setNumber('number', 2),
+        1: () => (e.shiftKey ? setNumber('number', 2) : openFormat()),
       };
       if (readOnly && !['a', 'f', 'g', 'p', ' ', 'c'].includes(lk)) return;
       const fn = shortcuts[lk] || (e.shiftKey && shortcuts[k]);
@@ -896,13 +1116,20 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (e.target.closest('.sx-filter-btn, .sx-editor, .sx-ac')) return;
     const h = hit(e.clientX, e.clientY);
     setCtxMenu(null);
+    if (editObj) finishObjText();
+    if (selObj) setSelObj(null);
+    setNoteHover(null);
+    if (replay != null) { stopReplay(); return; }
+    // A Draw tool is active: the mouse draws, erases or lassos instead of selecting cells.
+    if (drawTool !== null && e.button === 0 && !readOnly && h.zone === 'cell') { inkDown(e, h); return; }
     if (e.button === 2) {
       e.preventDefault();
       const inside = h.r >= sel.r1 && h.r <= sel.r2 && h.c >= sel.c1 && h.c <= sel.c2;
       if (!inside && h.zone === 'cell') select({ r: h.r, c: h.c }, undefined, { scrollTo: false });
       if (!inside && h.zone === 'col') select({ r: 0, c: h.c }, { r: MAX_ROWS - 1, c: h.c }, { scrollTo: false });
       if (!inside && h.zone === 'row') select({ r: h.r, c: 0 }, { r: h.r, c: MAX_COLS - 1 }, { scrollTo: false });
-      setCtxMenu({ x: e.clientX, y: e.clientY, zone: h.zone });
+      setCtxSearch('');
+      setCtxMenu({ x: e.clientX, y: e.clientY, zone: h.zone, at: Date.now() });
       return;
     }
     e.preventDefault();
@@ -931,6 +1158,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           drag.current = { type: 'rows', start: e.shiftKey ? act.r : h.r };
         }
       } else {
+        // Ctrl+click follows a cell's hyperlink (a plain click just selects the cell, so links are still editable).
+        if ((e.ctrlKey || e.metaKey) && s.links?.[key(h.r, h.c)]) openLink(h.r, h.c);
         if (e.shiftKey) setFoc({ r: h.r, c: h.c }); else select({ r: h.r, c: h.c }, undefined, { scrollTo: false });
         drag.current = { type: 'cells' };
       }
@@ -1050,11 +1279,16 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       }
     }
     const filterBtn = s.filter && r === s.filter.r1 && c >= s.filter.c1 && c <= s.filter.c2;
+    const ck = key(r, c);
+    const link = s.links?.[ck];
+    const note = s.notes?.[ck];
+    const comment = s.comments?.[ck];
+    const spark = s.sparks?.[ck];
     const style = {
       left: colX(c) - bx, top: rowY(r) - by, width: w + spill, height: h,
       fontWeight: f.b ? 700 : undefined, fontStyle: f.i ? 'italic' : undefined,
-      textDecoration: f.u || f.s ? [f.u && 'underline', f.s && 'line-through'].filter(Boolean).join(' ') : undefined,
-      color: cf?.color || f.color || (isErr(v) ? undefined : undefined), background: fill || (spill ? 'var(--sx-cell)' : undefined),
+      textDecoration: f.u || f.s || link ? [(f.u || link) && 'underline', f.s && 'line-through'].filter(Boolean).join(' ') : undefined,
+      color: cf?.color || f.color || (link ? '#0563C1' : undefined), background: fill || (spill ? 'var(--sx-cell)' : undefined),
       fontFamily: f.font ? FONT_STACK(f.font) : undefined, fontSize: f.size ? `${f.size}pt` : undefined,
       alignItems: f.va === 'top' ? 'flex-start' : f.va === 'middle' ? 'center' : 'flex-end',
       zIndex: spill ? 1 : undefined,
@@ -1062,13 +1296,17 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const ha = f.ha || d.align;
     const bd = f.bd;
     return (
-      <div key={`${r}:${c}`} className={`sx-cell ${f.wrap ? 'wrap' : ''} ${fill ? 'filled' : ''} ${m ? 'merged' : ''}`} style={style} data-r={r} data-c={c}>
+      <div key={`${r}:${c}`} className={`sx-cell ${f.wrap ? 'wrap' : ''} ${fill ? 'filled' : ''} ${m ? 'merged' : ''} ${link ? 'link' : ''}`} style={style} data-r={r} data-c={c}
+        title={link ? `${link}\nCtrl+click to follow the link` : undefined}>
         {cf?.bar && <span className="sx-bar" style={{ width: `calc(${cf.bar.pct * 100}% - 4px)`, '--bar': cf.bar.color }} />}
         {d.prefix && !editingHere ? <span className="sx-prefix">{d.prefix}</span> : null}
         {!editingHere && d.text !== '' && (
           <span className="sx-text" style={{ textAlign: ha, paddingLeft: f.indent ? f.indent * 9 + 3 : undefined, paddingRight: filterBtn ? 18 : undefined, transform: f.rot ? `rotate(${-f.rot}deg)` : undefined }}>{d.text}</span>
         )}
         {bd && <span className="sx-bd" style={{ borderTop: BORDER_CSS[bd.t], borderRight: BORDER_CSS[bd.r], borderBottom: BORDER_CSS[bd.b], borderLeft: BORDER_CSS[bd.l] }} />}
+        {spark && <span className="sx-spark-wrap"><Sparkline kind={spark.kind} values={sparkValues(engine, s, si, spark.range)} w={w} h={h} /></span>}
+        {note && <span className="sx-note-mark" aria-hidden="true" />}
+        {comment && <span className={`sx-comment-mark ${comment.resolved ? 'resolved' : ''}`} aria-hidden="true" />}
         {filterBtn && !readOnly && (
           <button type="button" className={`sx-filter-btn ${s.filter.hide?.[c]?.length ? 'on' : ''}`} aria-label={`Filter ${colName(c)}`}
             onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); const rect = e.currentTarget.getBoundingClientRect(); setFilterPop({ c, x: rect.left, y: rect.bottom + 2 }); }}>
@@ -1131,9 +1369,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   // The main pane scrolls both ways; frozen rows (top) scroll sideways only, frozen columns (left) up/down only.
   const panes = [
     { key: 'main', rows: visRows, cols: visCols, x: hw + frW, y: hh + frH, w: paneW, h: paneH, bx: frW + sx, by: frH + sy },
-    fr.r > 0 && { key: 'top', rows: [0, fr.r - 1], cols: visCols, x: hw + frW, y: hh, w: paneW, h: frH, bx: frW + sx, by: 0 },
-    fr.c > 0 && { key: 'left', rows: visRows, cols: [0, fr.c - 1], x: hw, y: hh + frH, w: frW, h: paneH, bx: 0, by: frH + sy },
-    fr.r > 0 && fr.c > 0 && { key: 'corner', rows: [0, fr.r - 1], cols: [0, fr.c - 1], x: hw, y: hh, w: frW, h: frH, bx: 0, by: 0 },
+    fr.r > 0 && { key: 'top', rows: topRows, cols: visCols, x: hw + frW, y: hh, w: paneW, h: frH, bx: frW + sx, by: offY },
+    fr.c > 0 && { key: 'left', rows: visRows, cols: leftCols, x: hw, y: hh + frH, w: frW, h: paneH, bx: offX, by: frH + sy },
+    fr.r > 0 && fr.c > 0 && { key: 'corner', rows: topRows, cols: leftCols, x: hw, y: hh, w: frW, h: frH, bx: offX, by: offY },
   ].filter(Boolean);
 
   const paneOf = (r, c) => panes.find((p) => (r < fr.r ? p.key === 'top' || p.key === 'corner' : p.key === 'main' || p.key === 'left') && (c < fr.c ? p.key === 'left' || p.key === 'corner' : p.key === 'main' || p.key === 'top')) || panes[0];
@@ -1141,14 +1379,14 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const selRows = (r) => r >= sel.r1 && r <= sel.r2;
 
   const colHeaders = (cols, bx, x, w) => (
-    <div className="sx-colhead" style={{ left: x, width: w, height: hh }}>
+    <div className="sx-colhead" style={{ left: x, width: w, top: olH, height: hh - olH }}>
       {range(cols[0], cols[1]).map((c) => (hiddenC.has(c) ? null : (
         <div key={c} className={`sx-hcell ${selCols(c) ? (isFullCol(sel) ? 'full' : 'on') : ''}`} style={{ left: colX(c) - bx, width: colW(c) }}>{colName(c)}</div>
       )))}
     </div>
   );
   const rowHeaders = (rows, by, y, h) => (
-    <div className="sx-rowhead" style={{ top: y, height: h, width: hw }}>
+    <div className="sx-rowhead" style={{ top: y, height: h, left: olW, width: hw - olW }}>
       {range(rows[0], rows[1]).map((r) => (hidden.has(r) ? null : (
         <div key={r} className={`sx-hcell ${selRows(r) ? (isFullRow(sel) ? 'full' : 'on') : ''}`} style={{ top: rowY(r) - by, height: rowHt(r) }}>{r + 1}</div>
       )))}
@@ -1205,7 +1443,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const formatNum = (n) => String(Number(n.toPrecision(12)));
 
   /* ----- Values shown in the formula bar ----- */
-  const barText = edit ? edit.text : editText(getRaw(s, act.r, act.c), af);
+  // Format Cells → Protection → Hidden: the formula isn't shown while the sheet is protected.
+  const barText = edit ? edit.text : s.protect && af.hideFx ? '' : editText(getRaw(s, act.r, act.c), af);
   // Like Excel, the Name Box shows the active cell (while dragging, the size of the selection).
   const nameBoxText = drag.current?.type === 'cells' && (sel.r1 !== sel.r2 || sel.c1 !== sel.c2) ? `${sel.r2 - sel.r1 + 1}R x ${sel.c2 - sel.c1 + 1}C` : cellName(act.r, act.c);
   const [nameDraft, setNameDraft] = useState(null);
@@ -1225,6 +1464,1115 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const actVal = engine.value(si, act.r, act.c);
   const P = { menu, setMenu };
   const ha = af.ha || (typeof actVal === 'number' ? 'right' : 'left');
+
+  /* ----- Floating objects: charts, pictures, shapes, icons, text boxes, WordArt ----- */
+  const objects = s.objects || [];
+  /** An object's group (Page Layout → Group): all its members, or just itself. */
+  const groupOf = (id) => { const o = objects.find((x) => x.id === id); return o?.group ? objects.filter((x) => x.group === o.group).map((x) => x.id) : [id]; };
+  const newId =() => `o${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const textual = (o) => o.type === 'text' || o.type === 'wordart' || (o.type === 'shape' && !SHAPES.find((x) => x.id === o.shape)?.line);
+  /** Where a new object goes: by the active cell, or the top-left of the visible sheet if that's off screen. */
+  const spot = () => {
+    const x = colLeft[act.c]; const y = rowTop[act.r];
+    const inView = x >= frW + sx && x < frW + sx + paneW - 40 && y >= frH + sy && y < frH + sy + paneH - 40;
+    return inView ? { x: x + 8, y: y + 8 } : { x: frW + sx + 40, y: frH + sy + 30 };
+  };
+  /** Add an object and select it; `edit` opens its text for typing (focusing the grid would steal the caret). */
+  const addObject = (o, { edit: typeNow = false } = {}) => {
+    if (readOnly) return null;
+    setMenu(null);
+    const obj = { id: newId(), ...spot(), ...o };
+    mutate((sh) => { sh.objects = [...(sh.objects || []), obj]; });
+    setSelObj(obj.id);
+    if (typeNow) { setEditObj(obj.id); setObjText(obj.text || ''); } else focusGrid();
+    return obj;
+  };
+  const updateObject = (id, patch) => mutate((sh) => { sh.objects = (sh.objects || []).map((o) => (o.id === id ? { ...o, ...patch } : o)); });
+  const deleteObjects = (ids) => { mutate((sh) => { sh.objects = (sh.objects || []).filter((o) => !ids.includes(o.id)); }); setSelIds([]); setEditObj(null); focusGrid(); };
+  const startObjText = (o) => { setSelObj(o.id); setEditObj(o.id); setObjText(o.text || ''); };
+  const finishObjText = () => {
+    const id = editObj;
+    if (!id) return;
+    setEditObj(null);
+    const o = objects.find((x) => x.id === id);
+    if (o && (o.text || '') !== objText) updateObject(id, { text: objText });
+    focusGrid();
+  };
+  /** Move ('move') or resize (by handle) an object with the mouse; the change is saved on release. */
+  const objDown = (e, o, mode) => {
+    if (drawTool !== null && e.button === 0) return; // drawing goes over objects; the sheet handles it
+    if (readOnly) return;
+    e.stopPropagation();
+    if (edit) commitEdit();
+    setCtxMenu(null); setNoteHover(null);
+    const group = groupOf(o.id); // clicking a grouped object takes its whole group
+    if (e.button === 2) {
+      e.preventDefault();
+      if (!selIds.includes(o.id)) setSelIds([...group.filter((x) => x !== o.id), o.id]);
+      setCtxSearch('');
+      setCtxMenu({ x: e.clientX, y: e.clientY, zone: 'obj', id: o.id, at: Date.now() });
+      return;
+    }
+    if (e.button !== 0) return;
+    if (editObj === o.id && mode === 'move') return; // clicks inside the text being edited
+    e.preventDefault();
+    if (editObj && editObj !== o.id) finishObjText();
+    // Shift / Ctrl+click adds the object (or its group) to the selection, or takes it out again.
+    if ((e.shiftKey || e.ctrlKey || e.metaKey) && mode === 'move') {
+      setSelIds((cur) => (group.every((x) => cur.includes(x)) ? cur.filter((x) => !group.includes(x)) : [...cur.filter((x) => !group.includes(x)), ...group.filter((x) => x !== o.id), o.id]));
+      focusGrid();
+      return;
+    }
+    // Dragging one of several selected objects moves them all; resizing works on the one grabbed.
+    const moving = mode === 'move' && selIds.includes(o.id) ? selIds : mode === 'move' ? group : [o.id];
+    setSelIds([...moving.filter((x) => x !== o.id), o.id]);
+    const others = objects.filter((x) => moving.includes(x.id) && x.id !== o.id);
+    const x0 = e.clientX; const y0 = e.clientY;
+    const keepRatio = (o.type === 'image' || o.type === 'icon') && mode.length === 2;
+    let next = null;
+    let shift = null;
+    const onMove = (ev) => {
+      const dx = (ev.clientX - x0) / zoom; const dy = (ev.clientY - y0) / zoom;
+      if (!next && Math.abs(dx) + Math.abs(dy) < 3) return;
+      let { x, y, w, h } = o;
+      if (mode === 'move') {
+        // Keep the whole selection on the sheet.
+        const minX = Math.min(o.x, ...others.map((q) => q.x)); const minY = Math.min(o.y, ...others.map((q) => q.y));
+        x = o.x + Math.max(-minX, dx); y = o.y + Math.max(-minY, dy);
+      } else {
+        if (mode.includes('e')) w = o.w + dx;
+        if (mode.includes('s')) h = o.h + dy;
+        if (mode.includes('w')) { w = o.w - dx; x = o.x + dx; }
+        if (mode.includes('n')) { h = o.h - dy; y = o.y + dy; }
+        if (keepRatio || (ev.shiftKey && mode.length === 2)) {
+          const k = Math.max(w / o.w, h / o.h);
+          w = o.w * k; h = o.h * k;
+          if (mode.includes('w')) x = o.x + o.w - w;
+          if (mode.includes('n')) y = o.y + o.h - h;
+        }
+        w = Math.max(16, w); h = Math.max(16, h);
+        x = Math.max(0, x); y = Math.max(0, y);
+      }
+      // Page Layout → Align → Snap to Grid: edges land on cell boundaries.
+      if (snapGrid) {
+        if (mode === 'move') { x = snapX(x); y = snapY(y); } else {
+          if (mode.includes('e')) w = Math.max(16, snapX(x + w) - x);
+          if (mode.includes('s')) h = Math.max(16, snapY(y + h) - y);
+          if (mode.includes('w')) { const nx = snapX(x); w = Math.max(16, w + x - nx); x = nx; }
+          if (mode.includes('n')) { const ny = snapY(y); h = Math.max(16, h + y - ny); y = ny; }
+        }
+      }
+      next = { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+      shift = { dx: next.x - o.x, dy: next.y - o.y };
+      const pv = { [o.id]: next };
+      for (const q of others) pv[q.id] = { x: q.x + shift.dx, y: q.y + shift.dy, w: q.w, h: q.h };
+      setObjPreview(pv);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      setObjPreview(null);
+      if (next) {
+        mutate((sh) => {
+          sh.objects = (sh.objects || []).map((q) => (q.id === o.id ? { ...q, ...next }
+            : others.some((x) => x.id === q.id) ? { ...q, x: q.x + shift.dx, y: q.y + shift.dy } : q));
+        });
+      }
+      focusGrid();
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    focusGrid();
+  };
+
+  /** Range for charts and PivotTables: the selection, or the block of data around the active cell. */
+  const dataRange = () => (sel.r1 === sel.r2 && sel.c1 === sel.c2 ? currentRegion(s, act.r, act.c) : clampRange(s, sel));
+  const insertChart = (kind) => {
+    setMenu(null);
+    const g = dataRange();
+    const data = chartData(engine, s, si, g);
+    if (!data.series.some((x) => x.values.some((v) => v != null))) { toast('Select cells with numbers (and their labels), then insert a chart.', { type: 'warning' }); return; }
+    const k = kind === 'recommended' ? recommendKind(data) : kind;
+    addObject({ type: 'chart', kind: k, range: g, title: data.series.length === 1 ? data.series[0].name : 'Chart Title', w: 480, h: 290 });
+  };
+  const onPicture = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const img = await readImageFile(file);
+      const k = Math.min(1, 360 / img.w, 280 / img.h);
+      addObject({ type: 'image', src: img.src, alt: file.name.replace(/\.[^.]+$/, ''), w: Math.round(img.w * k), h: Math.round(img.h * k) });
+    } catch (err) { toast(err.message, { type: 'error' }); }
+  };
+  const insertShape = (id) => { const sh = SHAPES.find((x) => x.id === id); addObject({ type: 'shape', shape: id, fill: theme.colors[0], text: '', w: sh?.line ? 160 : 140, h: sh?.line ? 70 : 100 }); };
+  const insertIcon = (name) => addObject({ type: 'icon', icon: name, fill: theme.colors[0], w: 72, h: 72 });
+  const insertTextBox = () => addObject({ type: 'text', text: '', w: 220, h: 80 }, { edit: true });
+  const insertWordArt = () => addObject({ type: 'wordart', text: 'Your text here', size: 36, b: true, w: 420, h: 90 }, { edit: true });
+
+  /* ----- Links, comments, sparklines, PivotTable, symbols, Format Cells ----- */
+  const openLink = (r, c) => {
+    const url = s.links?.[key(r, c)];
+    if (!url || !/^(https?:|mailto:)/i.test(url)) return;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+  /** Only web and email links are stored, so a cell can't run script when followed. */
+  const cleanUrl = (raw) => {
+    const t = raw.trim();
+    if (!t) return '';
+    if (/^(https?:|mailto:)/i.test(t)) return t;
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t)) return `mailto:${t}`;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(t)) return null; // javascript:, data:, file: …
+    return `https://${t}`;
+  };
+  const linkDialog = () => {
+    setMenu(null); setCtxMenu(null);
+    const ck = key(act.r, act.c);
+    setDialog({
+      title: s.links?.[ck] ? 'Edit Hyperlink' : 'Insert Hyperlink',
+      fields: [
+        { name: 'url', label: 'Address (web page or email)', value: s.links?.[ck] || '' },
+        { name: 'text', label: 'Text to display', value: textOf(engine, s, si, act.r, act.c) },
+      ],
+      okLabel: 'Insert',
+      onOk: ({ url, text }) => {
+        const u = cleanUrl(url);
+        if (u === null) { toast('Use a web address (https://…) or an email address.', { type: 'warning' }); return; }
+        mutate((sh) => {
+          if (!sh.links) sh.links = {};
+          if (u) sh.links[ck] = u; else delete sh.links[ck];
+          const shown = text.trim() || (u ? u.replace(/^mailto:/i, '') : '');
+          if (shown && shown !== textOf(engine, s, si, act.r, act.c)) writeCell(sh, act.r, act.c, shown);
+        });
+        setDialog(null); focusGrid();
+      },
+    });
+  };
+  const removeLink = () => { setCtxMenu(null); mutate((sh) => { for (const k of Object.keys(sh.links || {})) { const [r, c] = k.split(',').map(Number); if (r >= sel.r1 && r <= sel.r2 && c >= sel.c1 && c <= sel.c2) delete sh.links[k]; } }); };
+  const noteDialog = () => { setMenu(null); setCtxMenu(null); setXd({ type: 'note', r: act.r, c: act.c }); };
+  const saveNote = (r, c, text) => {
+    mutate((sh) => { if (!sh.notes) sh.notes = {}; if (text) sh.notes[key(r, c)] = text; else delete sh.notes[key(r, c)]; });
+    setXd(null); focusGrid();
+  };
+  const sparkDialog = (kind) => {
+    setMenu(null);
+    const multi = sel.r1 !== sel.r2 || sel.c1 !== sel.c2;
+    const g = multi ? clampRange(s, sel) : null;
+    const loc = g ? (g.r1 === g.r2 ? cellName(g.r1, g.c2 + 1) : `${cellName(g.r1, g.c2 + 1)}:${cellName(g.r2, g.c2 + 1)}`) : cellName(act.r, act.c);
+    setDialog({
+      title: `Create ${SPARK_KINDS[kind]} Sparklines`,
+      fields: [{ name: 'data', label: 'Data Range', value: g ? rangeName(g) : '' }, { name: 'loc', label: 'Location Range', value: loc }],
+      okLabel: 'Create',
+      onOk: ({ data, loc: l }) => {
+        const dg = parseRangeName(data.trim()); const lg = parseRangeName(l.trim());
+        if (!dg || !lg) { toast('Enter ranges like B2:G2 and H2.', { type: 'warning' }); return; }
+        const vertical = lg.c1 === lg.c2; const horizontal = lg.r1 === lg.r2;
+        if (!vertical && !horizontal) { toast('The location must be a single row or column of cells.', { type: 'warning' }); return; }
+        const n = vertical ? lg.r2 - lg.r1 + 1 : lg.c2 - lg.c1 + 1;
+        const rows = dg.r2 - dg.r1 + 1; const cols = dg.c2 - dg.c1 + 1;
+        const byRow = n === 1 ? null : vertical && rows === n ? 'row' : horizontal && cols === n ? 'col' : undefined;
+        if (byRow === undefined) { toast('The location needs one cell for each row (or column) of data.', { type: 'warning' }); return; }
+        mutate((sh) => {
+          if (!sh.sparks) sh.sparks = {};
+          for (let i = 0; i < n; i++) {
+            const r = vertical ? lg.r1 + i : lg.r1; const c = vertical ? lg.c1 : lg.c1 + i;
+            const range = byRow === 'row' ? { r1: dg.r1 + i, r2: dg.r1 + i, c1: dg.c1, c2: dg.c2 } : byRow === 'col' ? { r1: dg.r1, r2: dg.r2, c1: dg.c1 + i, c2: dg.c1 + i } : dg;
+            sh.sparks[key(r, c)] = { kind, range };
+          }
+        });
+        setDialog(null); focusGrid();
+      },
+    });
+  };
+  const clearSparks = () => { setCtxMenu(null); mutate((sh) => { for (const k of Object.keys(sh.sparks || {})) { const [r, c] = k.split(',').map(Number); if (r >= sel.r1 && r <= sel.r2 && c >= sel.c1 && c <= sel.c2) delete sh.sparks[k]; } }); };
+  const openPivot = () => {
+    setMenu(null);
+    const g = dataRange();
+    if (g.r2 <= g.r1) { toast('Select a table or range with a header row and data, then try again.', { type: 'warning' }); return; }
+    const headers = [];
+    for (let c = g.c1; c <= g.c2 && headers.length < 60; c++) headers.push({ c, name: textOf(engine, s, si, g.r1, c) || `Column ${colName(c)}`, numeric: typeof engine.value(si, g.r1 + 1, c) === 'number' });
+    setXd({ type: 'pivot', g, headers });
+  };
+  const makePivot = ({ rowCol, valCol, agg }) => {
+    const rows = pivotRows(s, engine, si, xd.g, rowCol, valCol, agg);
+    const at = si + 1;
+    mutate((_, b) => {
+      const sh = newSheet(freshSheetName(b, 'PivotTable'), rows);
+      const last = rows.length - 1;
+      patchFmt(sh, { r1: 0, c1: 0, r2: 0, c2: 1 }, { b: true, fill: '#DDEBF7', bd: { b: 'thin' } });
+      patchFmt(sh, { r1: last, c1: 0, r2: last, c2: 1 }, { b: true, fill: '#DDEBF7', bd: { t: 'thin' } });
+      patchFmt(sh, { r1: 1, c1: 1, r2: last, c2: 1 }, { nf: 'number', dp: agg === 'average' ? 2 : 0, sep: true });
+      sh.colW = { 0: 170, 1: 150 };
+      b.sheets.splice(at, 0, sh);
+    });
+    setXd(null);
+    switchSheet(at);
+    toast('PivotTable created on a new sheet', { type: 'success' });
+  };
+  const insertSymbol = (ch) => {
+    if (edit) { setEdit((x) => x && { ...x, text: x.text + ch }); return; }
+    mutate((sh) => writeCell(sh, act.r, act.c, getRaw(sh, act.r, act.c) + ch));
+  };
+  const headerFooter = () => {
+    setMenu(null);
+    setDialog({
+      title: 'Header & Footer',
+      fields: [{ name: 'header', label: 'Header (top of each printed page)', value: s.print?.header || '' }, { name: 'footer', label: 'Footer (bottom of each printed page)', value: s.print?.footer || '' }],
+      onOk: ({ header, footer }) => { mutate((sh) => { sh.print = { header: header.trim() || undefined, footer: footer.trim() || undefined }; }); setDialog(null); focusGrid(); toast('Shown when you print this sheet (Ctrl+P)', { type: 'info' }); },
+    });
+  };
+  const openFormat = (tab = 'number') => { setMenu(null); setCtxMenu(null); if (!readOnly) setXd({ type: 'format', tab }); };
+  const applyFormatCells = ({ patch, border }) => {
+    mutate((sh) => {
+      if (Object.keys(patch).length) patchFmt(sh, sel, patch);
+      if (border) bordersOn(sh, border.kind, border.style);
+      if (patch.nf) widenFor(sh, sel);
+    });
+    setXd(null); focusGrid();
+  };
+  const cellDialog = (what) => {
+    setCtxMenu(null);
+    setDialog({
+      title: what === 'insert' ? 'Insert' : 'Delete',
+      fields: [{ name: 'axis', label: what === 'insert' ? 'Insert' : 'Delete', value: 'row', options: [['row', 'Entire row'], ['col', 'Entire column']] }],
+      onOk: ({ axis }) => { setDialog(null); if (what === 'insert') insertAxis(axis); else deleteAxis(axis); focusGrid(); },
+    });
+  };
+  /** Comments show on hover, like Excel's red-triangle notes. */
+  const onViewMove = (e) => {
+    if (drag.current || e.buttons) return;
+    const h = hit(e.clientX, e.clientY);
+    const has = h.zone === 'cell' && s.notes?.[key(h.r, h.c)];
+    if (has) { if (!noteHover || noteHover.r !== h.r || noteHover.c !== h.c) setNoteHover({ r: h.r, c: h.c }); } else if (noteHover) setNoteHover(null);
+    const hc = h.zone === 'cell' && s.comments?.[key(h.r, h.c)];
+    if (hc) { if (!cHover || cHover.r !== h.r || cHover.c !== h.c) setCHover({ r: h.r, c: h.c }); } else if (cHover) setCHover(null);
+  };
+
+  /* ----- Draw: ink ----- */
+  const ink = s.ink || [];
+  const activePen = pens.find((p) => p.id === drawTool) || null;
+  const pickTool = (t) => { setMenu(null); setDrawTool(t); setInkSel([]); setSelObj(null); if (edit) commitEdit(); focusGrid(); };
+  /** Mouse down on the sheet while a Draw tool is active: draw, erase, or lasso / move ink. */
+  const inkDown = (e, h) => {
+    e.preventDefault();
+    if (edit) commitEdit();
+    setSelObj(null);
+    const at = (ev) => { const p = hit(ev.clientX, ev.clientY); return [Math.round(p.cx * 10) / 10, Math.round(p.cy * 10) / 10]; };
+    const start = [h.cx, h.cy];
+    const t0 = Date.now();
+    const listen = (onMove, onUp) => {
+      const up = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', up); onUp(); focusGrid(); };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', up);
+    };
+    if (drawTool === 'eraser') {
+      const gone = new Set();
+      const r = 6 / zoom;
+      const rub = (x, y) => { for (const st of ink) if (!gone.has(st.id) && strokeHit(st, x, y, r)) gone.add(st.id); setInkErase(new Set(gone)); };
+      rub(...start);
+      listen((ev) => rub(...at(ev)), () => {
+        setInkErase(null);
+        if (gone.size) mutate((sh) => { sh.ink = (sh.ink || []).filter((st) => !gone.has(st.id)); });
+      });
+      return;
+    }
+    if (drawTool === 'lasso') {
+      const selBox = inkSel.length ? inkBox(ink.filter((st) => inkSel.includes(st.id)).flatMap((st) => st.points)) : null;
+      if (selBox && start[0] >= selBox.x1 - 6 && start[0] <= selBox.x2 + 6 && start[1] >= selBox.y1 - 6 && start[1] <= selBox.y2 + 6) {
+        // Drag the selected strokes.
+        let off = null;
+        listen((ev) => { const [x, y] = at(ev); off = { dx: x - start[0], dy: y - start[1] }; setInkMove(off); }, () => {
+          setInkMove(null);
+          if (off && (off.dx || off.dy)) mutate((sh) => { sh.ink = (sh.ink || []).map((st) => (inkSel.includes(st.id) ? { ...st, points: st.points.map(([x, y, t]) => [x + off.dx, y + off.dy, t]) } : st)); });
+        });
+        return;
+      }
+      const poly = [start];
+      setInkSel([]);
+      setLiveInk({ lasso: poly });
+      listen((ev) => { poly.push(at(ev)); setLiveInk({ lasso: [...poly] }); }, () => { setLiveInk(null); setInkSel(lassoPick(ink, poly)); });
+      return;
+    }
+    if (!activePen) return;
+    const pts = [[...start, 0]];
+    const stroke = { kind: activePen.kind, color: activePen.color, size: activePen.size, points: pts };
+    setInkSel([]);
+    setLiveInk(stroke);
+    listen((ev) => {
+      const [x, y] = at(ev);
+      const last = pts[pts.length - 1];
+      if (Math.hypot(x - last[0], y - last[1]) < 1.2 / zoom) return;
+      pts.push([x, y, Date.now() - t0]);
+      setLiveInk({ ...stroke, points: [...pts] });
+    }, () => {
+      setLiveInk(null);
+      const shape = inkToShape && activePen.kind !== 'highlighter' ? recognizeShape(pts) : null;
+      if (shape) {
+        const { shape: id, x, y, w: sw, h: shh } = shape;
+        mutate((sh) => { sh.objects = [...(sh.objects || []), { id: newId(), type: 'shape', shape: id, x: Math.round(x), y: Math.round(y), w: Math.round(sw), h: Math.round(shh), fill: 'none', stroke: activePen.color, strokeW: Math.max(1.5, activePen.size), text: '' }]; });
+        return;
+      }
+      mutate((sh) => { sh.ink = [...(sh.ink || []), { id: newId(), ...stroke, points: pts }]; });
+    });
+  };
+  const deleteInk = (ids) => { mutate((sh) => { sh.ink = (sh.ink || []).filter((st) => !ids.includes(st.id)); }); setInkSel([]); };
+  /** Ink Replay: redraw the sheet's strokes in the order they were made (click anywhere to stop). */
+  const replayRef = useRef(0);
+  const startReplay = () => {
+    setMenu(null);
+    const n = ink.reduce((a, st) => a + st.points.length, 0);
+    if (!n) return;
+    const dur = Math.max(1500, Math.min(10000, n * 8));
+    const t0 = performance.now();
+    cancelAnimationFrame(replayRef.current);
+    const tick = (now) => {
+      const p = Math.min(1, (now - t0) / dur);
+      setReplay(p);
+      if (p < 1) replayRef.current = requestAnimationFrame(tick); else setTimeout(() => setReplay(null), 400);
+    };
+    replayRef.current = requestAnimationFrame(tick);
+  };
+  const stopReplay = () => { cancelAnimationFrame(replayRef.current); setReplay(null); };
+  useEffect(() => () => cancelAnimationFrame(replayRef.current), []);
+  const inkHelp = () => {
+    setMenu(null);
+    setDialog({
+      title: 'Ink Help', fields: [], okLabel: 'Got it', onOk: () => { setDialog(null); focusGrid(); },
+      children: (
+        <ul className="sx-help-list">
+          <li><strong>Pens, pencil, highlighter:</strong> pick one and draw on the sheet. Click the selected pen again to change its thickness and colour.</li>
+          <li><strong>Add:</strong> make your own pen, pencil or highlighter. Your pens are remembered in this browser.</li>
+          <li><strong>Eraser:</strong> drag over strokes to remove them.</li>
+          <li><strong>Lasso Select:</strong> circle strokes, then drag them to move or press Delete.</li>
+          <li><strong>Ink to Shape:</strong> while it’s on, a rough circle, rectangle, triangle or straight line becomes a clean shape.</li>
+          <li><strong>Ink Replay:</strong> watch your drawing redraw stroke by stroke.</li>
+          <li><strong>Select</strong> (or Esc) goes back to working with cells. Ctrl+Z undoes ink like anything else.</li>
+        </ul>
+      ),
+    });
+  };
+  const addPen = (kind) => {
+    const pen = { id: `p-${Date.now().toString(36)}`, kind, color: kind === 'highlighter' ? '#00FF7F' : kind === 'pencil' ? '#404040' : '#7030A0', size: kind === 'highlighter' ? 14 : 2, custom: true };
+    setPens([...pens, pen]);
+    pickTool(pen.id);
+  };
+  const updatePen = (id, patch) => setPens(pens.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+
+  /* ----- Formulas tab ----- */
+  // Recently Used functions are a per-viewer convenience, kept in this browser.
+  const [recentFns, setRecentFns] = useState(() => { try { const v = JSON.parse(localStorage.getItem('sx-recent-fns')); return Array.isArray(v) ? v.filter((n) => FUNCTION_NAMES.includes(n)).slice(0, 10) : []; } catch { return []; } });
+  const noteRecent = (fn) => setRecentFns((cur) => {
+    const next = [fn, ...cur.filter((x) => x !== fn)].slice(0, 10);
+    try { localStorage.setItem('sx-recent-fns', JSON.stringify(next)); } catch { /* storage blocked */ }
+    return next;
+  });
+  const sumWith = (fn) => { setMenu(null); noteRecent(fn); autoSum(fn); };
+
+  // Defined names
+  const names = book.names || {};
+  const qSheet = (n) => (/^[A-Za-z_][\w.]*$/.test(n) ? n : `'${n.replace(/'/g, "''")}'`);
+  const absRef = (g) => { const a = `$${colName(g.c1)}$${g.r1 + 1}`; return g.r1 === g.r2 && g.c1 === g.c2 ? a : `${a}:$${colName(g.c2)}$${g.r2 + 1}`; };
+  const qualified = (g) => `${qSheet(s.name)}!${absRef(g)}`;
+  const toName = (text) => {
+    let n = String(text || '').trim().replace(/[^A-Za-z0-9_.]+/g, '_').replace(/^_+|_+$/g, '');
+    if (!n) return '';
+    if (/^[0-9.]/.test(n)) n = `_${n}`;
+    if (/^[A-Za-z]{1,3}\d{1,7}$/.test(n) || /^(TRUE|FALSE|R|C)$/i.test(n)) n = `${n}_`;
+    return n.slice(0, 255);
+  };
+  const saveName = (data, oldKey) => {
+    mutate((_, b) => { const n = { ...(b.names || {}) }; if (oldKey) delete n[oldKey]; n[data.name.toUpperCase()] = data; b.names = n; });
+  };
+  const deleteName = (k) => mutate((_, b) => { const n = { ...(b.names || {}) }; delete n[k]; b.names = n; });
+  const nameValue = (k) => { try { return engine.eval({ t: 'name', v: k }, si); } catch { return null; } };
+  const defineName = (back) => {
+    setMenu(null);
+    const g = sel.r1 === sel.r2 && sel.c1 === sel.c2 ? { r1: act.r, c1: act.c, r2: act.r, c2: act.c } : clampRange(s, sel);
+    // Suggest the label to the left of, or above, the selection.
+    const left = g.c1 > 0 ? textOf(engine, s, si, g.r1, g.c1 - 1) : '';
+    const above = g.r1 > 0 ? textOf(engine, s, si, g.r1 - 1, g.c1) : '';
+    const label = [left, above].find((t) => t && Number.isNaN(Number(t))) || '';
+    setXd({ type: 'defineName', initial: { name: toName(label), ref: qualified(g) }, back });
+  };
+  const insertName = (n) => {
+    setMenu(null);
+    if (edit) { setEdit((x) => x && { ...x, text: `${x.text}${n}` }); setTimeout(() => (edit.bar ? barInput : cellInput).current?.focus(), 0); return; }
+    startEdit(`=${n}`, 'edit');
+  };
+  const createNames = ({ top, left, bottom, right }) => {
+    const g = clampRange(s, sel);
+    const made = [];
+    const r1 = g.r1 + (top ? 1 : 0); const r2 = g.r2 - (bottom ? 1 : 0); const c1 = g.c1 + (left ? 1 : 0); const c2 = g.c2 - (right ? 1 : 0);
+    const add = (label, rg) => { const n = toName(label); if (n && rg.r2 >= rg.r1 && rg.c2 >= rg.c1) made.push({ name: n, ref: qualified(rg) }); };
+    if (top) for (let c = c1; c <= c2; c++) add(textOf(engine, s, si, g.r1, c), { r1, r2, c1: c, c2: c });
+    if (bottom) for (let c = c1; c <= c2; c++) add(textOf(engine, s, si, g.r2, c), { r1, r2, c1: c, c2: c });
+    if (left) for (let r = r1; r <= r2; r++) add(textOf(engine, s, si, r, g.c1), { r1: r, r2: r, c1, c2 });
+    if (right) for (let r = r1; r <= r2; r++) add(textOf(engine, s, si, r, g.c2), { r1: r, r2: r, c1, c2 });
+    setXd(null);
+    if (!made.length) { toast('No labels found to use as names. Select a range that includes its labels.', { type: 'warning' }); focusGrid(); return; }
+    mutate((_, b) => { const n = { ...(b.names || {}) }; for (const m of made) n[m.name.toUpperCase()] = m; b.names = n; });
+    toast(`${made.length} name${made.length === 1 ? '' : 's'} created: ${made.slice(0, 4).map((m) => m.name).join(', ')}${made.length > 4 ? ', …' : ''}`, { type: 'success' });
+    focusGrid();
+  };
+  const openCreateNames = () => {
+    setMenu(null);
+    const g = clampRange(s, sel);
+    if (g.r1 === g.r2 && g.c1 === g.c2) { toast('Select a range that includes its row or column labels first.', { type: 'info' }); return; }
+    const isText = (r, c) => { const v = engine.value(si, r, c); return typeof v === 'string' && v !== ''; };
+    let topText = 0; for (let c = g.c1 + 1; c <= g.c2; c++) if (isText(g.r1, c)) topText++;
+    let leftText = 0; for (let r = g.r1 + 1; r <= g.r2; r++) if (isText(r, g.c1)) leftText++;
+    setXd({ type: 'createNames', initial: { top: topText > 0 && topText >= (g.c2 - g.c1) / 2, left: leftText > 0 && leftText >= (g.r2 - g.r1) / 2 } });
+  };
+
+  // Formula auditing: tracer arrows { kind: 'prec' | 'dep' | 'err', from: { si, r1, c1, r2, c2 }, to: { si, r, c } }
+  const [arrows, setArrows] = useState([]);
+  useEffect(() => { setArrows([]); }, [ver]); // like Excel, editing the sheet removes tracer arrows
+  const rawAt = (a, r, c) => book.sheets[a]?.data[r]?.[c] ?? '';
+  const isFormula = (raw) => typeof raw === 'string' && raw.length > 1 && raw[0] === '=';
+  const tracePrecedents = (cell = { si, r: act.r, c: act.c }, kind = 'prec') => {
+    setMenu(null);
+    const mine = arrows.filter((a) => a.kind === kind);
+    const tracedKeys = new Set(mine.map((a) => `${a.to.si}:${a.to.r}:${a.to.c}`));
+    let targets = [cell];
+    if (tracedKeys.has(`${cell.si}:${cell.r}:${cell.c}`)) {
+      // Clicking again traces the next level: the formulas inside the precedents already shown.
+      targets = [];
+      for (const a of mine) {
+        if (a.from.si < 0) continue;
+        for (let r = a.from.r1; r <= Math.min(a.from.r2, a.from.r1 + 200); r++) for (let c = a.from.c1; c <= Math.min(a.from.c2, a.from.c1 + 50); c++) {
+          if (isFormula(rawAt(a.from.si, r, c)) && !tracedKeys.has(`${a.from.si}:${r}:${c}`)) targets.push({ si: a.from.si, r, c });
+        }
+      }
+    }
+    const add = [];
+    for (const t of targets) for (const g of formulaRefs(book, t.si, rawAt(t.si, t.r, t.c))) add.push({ kind, from: g, to: t });
+    if (!add.length) {
+      toast(isFormula(rawAt(cell.si, cell.r, cell.c)) ? 'There are no more precedents to trace.' : 'The active cell doesn’t contain a formula that refers to other cells.', { type: 'info' });
+      return;
+    }
+    setArrows((cur) => [...cur, ...add]);
+    focusGrid();
+  };
+  const traceDependents = () => {
+    setMenu(null);
+    const mine = arrows.filter((a) => a.kind === 'dep');
+    const tracedFrom = new Set(mine.map((a) => `${a.from.si}:${a.from.r1}:${a.from.c1}`));
+    const start = { si, r: act.r, c: act.c };
+    const sources = tracedFrom.has(`${si}:${act.r}:${act.c}`) ? mine.map((a) => a.to).filter((t) => !tracedFrom.has(`${t.si}:${t.r}:${t.c}`)) : [start];
+    const add = [];
+    for (const src of sources) for (const d of dependentsOf(book, src.si, src.r, src.c)) add.push({ kind: 'dep', from: { si: src.si, r1: src.r, c1: src.c, r2: src.r, c2: src.c }, to: d });
+    if (!add.length) { toast(mine.length ? 'There are no more dependents to trace.' : 'No formulas refer to the active cell.', { type: 'info' }); return; }
+    setArrows((cur) => [...cur, ...add]);
+    focusGrid();
+  };
+  const removeArrows = (kind) => { setMenu(null); setArrows((cur) => (kind ? cur.filter((a) => a.kind !== kind && !(kind === 'prec' && a.kind === 'err')) : [])); focusGrid(); };
+  const goCell = (t) => { if (t.si !== si) switchSheet(t.si); setTimeout(() => select({ r: t.r, c: t.c }), 0); };
+  const openErrorCheck = () => {
+    setMenu(null);
+    const items = errorCells(engine, s, si).map((x) => ({ ...x, cell: cellName(x.r, x.c) }));
+    let index = items.findIndex((x) => x.r > act.r || (x.r === act.r && x.c >= act.c));
+    if (index < 0) index = 0;
+    if (items[index]) select({ r: items[index].r, c: items[index].c });
+    setXd({ type: 'errors', items, index });
+  };
+  const openEvaluate = (cell = { r: act.r, c: act.c }) => {
+    setMenu(null);
+    const raw = getRaw(s, cell.r, cell.c);
+    if (!isFormula(raw)) { toast('Select a cell with a formula to evaluate it.', { type: 'info' }); return; }
+    setXd({ type: 'evaluate', cell: `${s.name}!${cellName(cell.r, cell.c)}`, steps: evaluationSteps(engine, si, cell.r, cell.c, raw) });
+  };
+  const circularCells = useMemo(() => (tab === 'formulas' ? errorCells(engine, s, si).filter((x) => x.code === '#CIRC!') : []), [tab, engine, s, si]);
+
+  // Watch Window (this session): cells whose values you want to keep an eye on.
+  const [watches, setWatches] = useState([]);
+  const [watchOpen, setWatchOpen] = useState(false);
+  const [watchSel, setWatchSel] = useState(null);
+  const addWatch = () => {
+    const g = clampRange(s, sel);
+    const add = [];
+    for (let r = g.r1; r <= g.r2 && add.length < 50; r++) for (let c = g.c1; c <= g.c2 && add.length < 50; c++) {
+      if (!watches.some((w) => w.si === si && w.r === r && w.c === c)) add.push({ si, r, c, id: `${si}:${r}:${c}` });
+    }
+    setWatches((cur) => [...cur, ...add]);
+    setWatchOpen(true);
+  };
+
+  // Calculation
+  const calcMode = book.calc === 'manual' ? 'manual' : 'auto';
+  const [calcVer, setCalcVer] = useState(ver);
+  /** Calculate Now (F9): recalculate every formula and remember the results (used while calculation is Manual). */
+  const calcNow = () => {
+    setMenu(null);
+    snapRef.current = formulaSnapshot(bookRef.current);
+    setCalcVer(ver);
+    setCalcTick((t) => t + 1);
+  };
+  const setCalcMode = (m) => {
+    setMenu(null);
+    mutate((_, b) => { if (m === 'manual') b.calc = 'manual'; else delete b.calc; });
+    if (m === 'manual') { calcNow(); setCalcVer(ver + 1); } else { snapRef.current = null; setCalcTick((t) => t + 1); }
+  };
+  const needsCalc = calcMode === 'manual' && calcVer !== ver;
+
+  /* ----- Data tab ----- */
+  /** "A1:C9" or "Sheet2!$A$1:$C$9" → { si, r1, c1, r2, c2 } (si = this sheet when not given). */
+  const parseRef = (text) => {
+    const tx = String(text || '').trim().replace(/^=/, '');
+    const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec(tx);
+    const sheetIdx = m ? book.sheets.findIndex((x) => x.name.toUpperCase() === (m[1] || m[2]).replace(/''/g, "'").toUpperCase()) : si;
+    const g = parseRangeName((m ? m[3] : tx).replace(/\$/g, ''));
+    return g && sheetIdx >= 0 ? { si: sheetIdx, ...g } : null;
+  };
+  const regionOrSel = () => (sel.r1 !== sel.r2 || sel.c1 !== sel.c2 ? clampRange(s, sel) : currentRegion(s, act.r, act.c));
+  /** Does the range start with a header row? (All text, and the next row has numbers, or the first row is bold.) */
+  const guessHeader = (g) => {
+    if (g.r2 <= g.r1) return false;
+    const first = span(g.c1, g.c2).map((c) => engine.value(si, g.r1, c));
+    const next = span(g.c1, g.c2).map((c) => engine.value(si, g.r1 + 1, c));
+    return first.every((v) => typeof v === 'string' && v) && (next.some((v) => typeof v !== 'string') || !!effFmt(s, g.r1, g.c1).b);
+  };
+  const headerCols = (g) => span(g.c1, g.c2).map((c) => ({ c, letter: colName(c), head: textOf(engine, s, si, g.r1, c) || `Column ${colName(c)}`, numeric: typeof engine.value(si, g.r1 + 1, c) === 'number' }));
+
+  // Get & Transform: imports. Queries remember where data came from (web ones can be refreshed).
+  const csvInput = useRef(null); const xlsxInput = useRef(null); const jsonInput = useRef(null);
+  const queries = book.queries || [];
+  const freshName = (b, base) => {
+    const clean = String(base || 'Query').replace(/[\\/?*[\]:]/g, ' ').replace(/\.[^.]+$/, '').trim().slice(0, 28) || 'Query';
+    const taken = new Set(b.sheets.map((x) => x.name.toUpperCase()));
+    if (!taken.has(clean.toUpperCase())) return clean;
+    for (let i = 2; ; i++) if (!taken.has(`${clean} ${i}`.toUpperCase())) return `${clean} ${i}`;
+  };
+  /** Write imported rows to a new sheet (as a table) or at the active cell, and remember the query. */
+  const loadRows = ({ rows, dest, source, query }) => {
+    setXd(null);
+    const width = Math.max(1, ...rows.map((r) => r.length));
+    let target;
+    mutate((sh, b) => {
+      let ts = sh; let r0 = act.r; let c0 = act.c;
+      if (dest === 'new') {
+        ts = newSheet(freshName(b, source));
+        b.sheets.splice(si + 1, 0, ts); r0 = 0; c0 = 0;
+      }
+      rows.forEach((row, i) => row.forEach((v, j) => setRaw(ts, r0 + i, c0 + j, v == null ? '' : String(v))));
+      if (dest === 'new' && rows.length > 1) {
+        patchFmt(ts, { r1: 0, c1: 0, r2: 0, c2: width - 1 }, { b: true, fill: '#DDEBF7', bd: { b: 'thin' } });
+        ts.filter = { r1: 0, c1: 0, r2: rows.length - 1, c2: width - 1, hide: {} };
+        for (let j = 0; j < width; j++) ts.colW[j] = Math.min(260, Math.max(DEFAULT_COL_W, 12 + 7 * Math.max(...rows.slice(0, 200).map((r) => String(r[j] ?? '').length))));
+      }
+      target = { sheet: ts.name, r: r0, c: c0, rows: rows.length, cols: width };
+      if (query) b.queries = [{ id: `q${Date.now().toString(36)}`, ...query, target, at: Date.now() }, ...(b.queries || []).filter((q) => !(query.url && q.url === query.url))].slice(0, 20);
+    });
+    if (dest === 'new') switchSheet(si + 1);
+    toast(`Loaded ${rows.length} rows from ${source}`, { type: 'success' });
+  };
+  const readFile = (input, kind) => async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      if (kind === 'xlsx') {
+        const wb = await xlsxToBook(file);
+        const pickSheet = (i) => setXd({ type: 'import', source: `${file.name}${wb.sheets.length > 1 ? ` · ${wb.sheets[i].name}` : ''}`, rows: valuesOf(wb, i), query: { kind: 'file', name: file.name } });
+        if (wb.sheets.length > 1) {
+          setDialog({
+            title: 'Navigator', fields: [{ name: 'sheet', label: 'Choose the sheet to import', value: '0', options: wb.sheets.map((x, i) => [String(i), x.name]) }],
+            onOk: ({ sheet }) => { setDialog(null); pickSheet(Number(sheet)); },
+          });
+        } else pickSheet(0);
+        return;
+      }
+      if (file.size > 25 * 1024 * 1024) { toast('That file is larger than 25 MB.', { type: 'warning' }); return; }
+      const text = await file.text();
+      if (kind === 'json') setXd({ type: 'import', source: file.name, rows: rowsFromJson(JSON.parse(text)), query: { kind: 'file', name: file.name } });
+      else setXd({ type: 'import', source: file.name, text, query: { kind: 'file', name: file.name } });
+    } catch (err) { toast(err?.message ? `Couldn’t read ${file.name}: ${err.message}` : `Couldn’t read ${file.name}`, { type: 'error' }); }
+  };
+  /** Download a web address as JSON or delimited text. */
+  const fetchWeb = async (url) => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 20000);
+    try {
+      const res = await fetch(url, { signal: ctl.signal });
+      if (!res.ok) throw new Error(`the server answered ${res.status}`);
+      const text = await res.text();
+      const looksJson = /json/i.test(res.headers.get('content-type') || '') || /^\s*[[{]/.test(text);
+      return looksJson ? { rows: rowsFromJson(JSON.parse(text)) } : { text };
+    } finally { clearTimeout(timer); }
+  };
+  const fromWeb = () => {
+    setMenu(null);
+    setDialog({
+      title: 'From Web', fields: [{ name: 'url', label: 'URL (a CSV, text or JSON file)', value: 'https://' }], okLabel: 'Load',
+      onOk: async ({ url }) => {
+        const u = url.trim();
+        if (!/^https?:\/\/\S+$/i.test(u)) { toast('Enter a web address starting with https://', { type: 'warning' }); return; }
+        setDialog(null);
+        toast('Downloading…', { type: 'info' });
+        try {
+          const got = await fetchWeb(u);
+          setXd({ type: 'import', source: u.replace(/^https?:\/\//, '').slice(0, 60), ...got, query: { kind: 'web', name: u.replace(/^https?:\/\//, '').split(/[?#]/)[0].slice(0, 60), url: u } });
+        } catch (err) {
+          toast(`Couldn’t load that address (${err?.name === 'AbortError' ? 'it took too long' : err?.message || 'blocked'}). Some sites don’t allow other websites to read their data; download the file and use From Text/CSV instead.`, { type: 'error', duration: 9000 });
+        }
+      },
+    });
+  };
+  /** Refresh All: download web queries again into the same place, then recalculate. */
+  const refreshAll = async (only) => {
+    setMenu(null);
+    const list = queries.filter((q) => q.kind === 'web' && (!only || q.id === only));
+    let ok = 0; let failed = 0;
+    for (const q of list) {
+      try {
+        const got = await fetchWeb(q.url);
+        const rows = got.rows || parseDelimited(got.text, q.delimiter || 'auto').rows;
+        const width = Math.max(1, ...rows.map((r) => r.length));
+        mutate((_, b) => {
+          const ts = b.sheets.find((x) => x.name === q.target?.sheet);
+          if (!ts) return;
+          for (let r = 0; r < (q.target.rows || 0); r++) for (let c = 0; c < (q.target.cols || 0); c++) setRaw(ts, q.target.r + r, q.target.c + c, '');
+          rows.forEach((row, i) => row.forEach((v, j) => setRaw(ts, q.target.r + i, q.target.c + j, v == null ? '' : String(v))));
+          b.queries = (b.queries || []).map((x) => (x.id === q.id ? { ...x, at: Date.now(), target: { ...x.target, rows: rows.length, cols: width } } : x));
+        });
+        ok++;
+      } catch { failed++; }
+    }
+    calcNow();
+    toast(list.length ? `Refreshed ${ok} of ${list.length} web ${list.length === 1 ? 'query' : 'queries'}${failed ? ` (${failed} couldn’t be reached)` : ''}` : 'Recalculated. There are no web queries to refresh; file imports need the file loaded again.', { type: failed ? 'warning' : 'success' });
+  };
+  const [queriesOpen, setQueriesOpen] = useState(false);
+
+  // Sort & Filter
+  const openSort = () => {
+    setMenu(null);
+    const g0 = regionOrSel();
+    if (g0.r2 <= g0.r1) { toast('Select the data to sort first.', { type: 'info' }); return; }
+    setXd({ type: 'sort', g: g0, header: guessHeader(g0), columns: headerCols(g0) });
+  };
+  const doSort = ({ levels, header }) => {
+    const g = header ? { ...xd.g, r1: xd.g.r1 + 1 } : xd.g;
+    setXd(null);
+    if (protectBlocks('sort')) return;
+    if (g.r2 <= g.r1) return;
+    mutate((sh) => sortRows(sh, engine, si, g, levels.map((l) => ({ c: l.c, desc: l.desc }))));
+    focusGrid();
+  };
+  const clearFilter = () => { setMenu(null); mutate((sh) => { if (sh.filter) sh.filter.hide = {}; delete sh.advFilter; }); };
+  const reapplyFilter = () => { setMenu(null); setCalcTick((x) => x + 1); toast('Filter reapplied to the current data', { type: 'info' }); };
+  const openAdvanced = () => { setMenu(null); setXd({ type: 'advanced', list: absRef(regionOrSel()) }); };
+  const doAdvanced = (v) => {
+    const list = parseRef(v.list); const crit = v.crit.trim() ? parseRef(v.crit) : null;
+    if (!list || list.si !== si || (v.crit.trim() && !crit)) { toast('Enter ranges on this sheet, like $A$1:$D$20.', { type: 'warning' }); return; }
+    setXd(null);
+    let rows = crit ? advancedMatches(engine, si, list, crit, crit.si) : span(list.r1 + 1, list.r2);
+    if (v.unique) {
+      const seen = new Set();
+      rows = rows.filter((r) => { const k = span(list.c1, list.c2).map((c) => textOf(engine, s, si, r, c)).join('\u0001'); if (seen.has(k)) return false; seen.add(k); return true; });
+    }
+    if (v.copy) {
+      const to = parseRef(v.to);
+      if (!to) { toast('Enter where to copy, like $K$1.', { type: 'warning' }); return; }
+      mutate((_, b) => {
+        const ts = b.sheets[to.si];
+        [list.r1, ...rows].forEach((r, i) => span(list.c1, list.c2).forEach((c, j) => setRaw(ts, to.r1 + i, to.c1 + j, getRaw(s, r, c))));
+      });
+      toast(`${rows.length} matching row${rows.length === 1 ? '' : 's'} copied`, { type: 'success' });
+    } else {
+      mutate((sh) => { sh.advFilter = { list: { r1: list.r1, c1: list.c1, r2: list.r2, c2: list.c2 }, crit: crit && crit.si === si ? { r1: crit.r1, c1: crit.c1, r2: crit.r2, c2: crit.c2 } : null, unique: !!v.unique }; });
+      toast(`Showing ${rows.length} of ${list.r2 - list.r1} rows. Data → Clear shows them all again.`, { type: 'info' });
+    }
+    focusGrid();
+  };
+
+  // Data Tools
+  const openTextToColumns = () => {
+    setMenu(null);
+    const g = clampRange(s, sel);
+    if (g.c1 !== g.c2) { toast('Text to Columns works on one column at a time. Select cells in a single column.', { type: 'info' }); return; }
+    const g2 = g.r1 === g.r2 ? currentRegion(s, act.r, act.c) : g;
+    const rows = span(g2.r1, g2.r2);
+    setXd({ type: 'ttc', rows, c: g.c1, sample: rows.map((r) => textOf(engine, s, si, r, g.c1)), dest: cellName(g2.r1, g.c1) });
+  };
+  const doTextToColumns = ({ split, dest }) => {
+    const d = parseRef(dest);
+    if (!d) { toast('Enter a destination cell like B2.', { type: 'warning' }); return; }
+    const { rows, sample } = xd;
+    setXd(null);
+    mutate((sh) => { rows.forEach((r, i) => split(sample[i]).forEach((part, j) => setRaw(sh, d.r1 + (r - rows[0]), d.c1 + j, part))); });
+    focusGrid();
+  };
+  /** Flash Fill (Ctrl+E): learn from the examples typed in this column and fill the rest of the block. */
+  const flashFillNow = () => {
+    setMenu(null);
+    if (readOnly) return;
+    const g = currentRegion(s, act.r, act.c);
+    const c = act.c;
+    const sourcesOf = (r) => span(g.c1, g.c2).filter((cc) => cc !== c).map((cc) => textOf(engine, s, si, r, cc)).filter((x) => x !== '');
+    const all = span(g.r1, g.r2).filter((r) => sourcesOf(r).length);
+    const examples = all.filter((r) => getRaw(s, r, c) !== '').map((r) => ({ r, sources: sourcesOf(r), out: textOf(engine, s, si, r, c) }));
+    const targets = all.filter((r) => getRaw(s, r, c) === '' && r > (examples[0]?.r ?? Infinity));
+    if (!examples.length) { toast('Type an example of what you want in the first cell of this column, then use Flash Fill (Ctrl+E).', { type: 'info' }); return; }
+    if (!targets.length) { toast('There are no empty cells below your examples to fill.', { type: 'info' }); return; }
+    // A header row is not an example: drop the first one if the pattern only works without it.
+    let filled = flashFill(examples, targets.map(sourcesOf));
+    if (!filled && examples.length > 1) filled = flashFill(examples.slice(1), targets.map(sourcesOf));
+    if (!filled || filled.every((x) => x == null)) { toast('Flash Fill couldn’t recognize a pattern. Type one or two more examples, then try again.', { type: 'warning', duration: 6000 }); return; }
+    mutate((sh) => { targets.forEach((r, i) => { if (filled[i] != null) setRaw(sh, r, c, filled[i]); }); });
+    toast(`Flash Fill changed ${filled.filter((x) => x != null).length} cells`, { type: 'success' });
+  };
+  const openRemoveDup = () => {
+    setMenu(null);
+    const g = regionOrSel();
+    setXd({ type: 'dups', g, header: guessHeader(g), columns: headerCols(g) });
+  };
+  const doRemoveDup = ({ cols, header }) => {
+    const g = xd.g;
+    setXd(null);
+    const start = header ? g.r1 + 1 : g.r1;
+    let removed = 0; let kept = 0;
+    mutate((sh) => {
+      const seen = new Set(); const keepRows = [];
+      for (let r = start; r <= g.r2; r++) {
+        const k = cols.map((c) => textOf(engine, s, si, r, c).toLowerCase()).join('\u0001');
+        if (seen.has(k)) { removed++; continue; }
+        seen.add(k); keepRows.push(copyBlock(sh, { r1: r, r2: r, c1: g.c1, c2: g.c2 })[0]);
+      }
+      kept = keepRows.length;
+      for (let r = start; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) { setRaw(sh, r, c, ''); delete sh.fmt[key(r, c)]; }
+      keepRows.forEach((row, i) => row.forEach((cell, j) => { setRaw(sh, start + i, g.c1 + j, cell.raw); if (cell.fmt) sh.fmt[key(start + i, g.c1 + j)] = cell.fmt; }));
+    });
+    toast(removed ? `${removed} duplicate value${removed === 1 ? '' : 's'} found and removed; ${kept} unique values remain.` : 'No duplicate values found.', { type: removed ? 'success' : 'info' });
+  };
+  // Data Validation
+  const actRule = ruleAt(s, act.r, act.c);
+  const openValidation = () => { setMenu(null); setXd({ type: 'validation', rule: actRule || {} }); };
+  const saveValidation = (rule) => {
+    const g = sel.r1 === sel.r2 && sel.c1 === sel.c2 ? { r1: act.r, c1: act.c, r2: act.r, c2: act.c } : clampRange(s, sel, 0);
+    const overlap = (v) => !(v.range.r2 < g.r1 || v.range.r1 > g.r2 || v.range.c2 < g.c1 || v.range.c1 > g.c2);
+    mutate((sh) => {
+      sh.validation = (sh.validation || []).filter((v) => !overlap(v));
+      if (rule && rule.type !== 'any') sh.validation.push({ ...rule, range: g });
+    });
+    setXd(null); focusGrid();
+  };
+  const [circles, setCircles] = useState(null); // cells circled by Circle Invalid Data
+  const invalidCells = () => {
+    const out = [];
+    for (const v of s.validation || []) {
+      const g = clampRange(s, v.range);
+      for (let r = g.r1; r <= g.r2 && out.length < 500; r++) for (let c = g.c1; c <= g.c2; c++) {
+        if (getRaw(s, r, c) === '') continue;
+        if (!validates(v, engine.value(si, r, c), book, si)) out.push({ r, c });
+      }
+    }
+    return out;
+  };
+  const [valAlert, setValAlert] = useState(null); // { rule, edit, dr, dc }
+  const [dvOpen, setDvOpen] = useState(false); // in-cell dropdown list
+  useEffect(() => { setDvOpen(false); }, [act.r, act.c, si]);
+
+  // Consolidate, Goal Seek, Forecast Sheet
+  const doConsolidate = ({ fn, refs, top, left }) => {
+    const gs = refs.map(parseRef);
+    if (gs.some((g) => !g)) { toast('One of the references isn’t valid. Use ranges like Sheet1!$A$1:$C$10.', { type: 'warning' }); return; }
+    setXd(null);
+    const out = consolidate(engine, gs, fn, { top, left });
+    mutate((sh) => { out.forEach((row, i) => row.forEach((v, j) => setRaw(sh, act.r + i, act.c + j, v))); });
+    toast(`Consolidated ${gs.length} range${gs.length === 1 ? '' : 's'}`, { type: 'success' });
+  };
+  const doGoalSeek = ({ set, to, change }) => {
+    const a = parseRef(set); const b = parseRef(change);
+    if (!a || !b || a.si !== si || b.si !== si) { toast('Use single cells on this sheet, like B4.', { type: 'warning' }); return; }
+    if (!isFormula(getRaw(s, a.r1, a.c1))) { toast('“Set cell” must contain a formula.', { type: 'warning' }); return; }
+    if (isFormula(getRaw(s, b.r1, b.c1))) { toast('“By changing cell” must contain a value, not a formula.', { type: 'warning' }); return; }
+    setXd(null);
+    const res = goalSeek(cloneBook(bookRef.current), si, { r: a.r1, c: a.c1 }, { r: b.r1, c: b.c1 }, Number(to));
+    if (!res.ok) { toast(`Goal Seek couldn’t find a value of ${cellName(b.r1, b.c1)} that makes ${cellName(a.r1, a.c1)} equal ${to}.`, { type: 'warning', duration: 7000 }); return; }
+    mutate((sh) => setRaw(sh, b.r1, b.c1, String(res.value)));
+    select({ r: b.r1, c: b.c1 });
+    toast(`Goal Seek found a solution: ${cellName(b.r1, b.c1)} = ${res.value}. Ctrl+Z puts the old value back.`, { type: 'success', duration: 7000 });
+  };
+  const openForecast = () => {
+    setMenu(null);
+    const g = regionOrSel();
+    const valueCol = g.c2; const timeCol = g.c2 > g.c1 ? g.c1 : null;
+    const head = typeof engine.value(si, g.r1, valueCol) === 'string';
+    const vals = span(g.r1 + (head ? 1 : 0), g.r2).map((r) => engine.value(si, r, valueCol));
+    if (vals.filter((v) => typeof v === 'number').length < 3) { toast('Select a timeline and a column of at least 3 numbers (or just the numbers) to forecast.', { type: 'info', duration: 6000 }); return; }
+    setXd({ type: 'forecast', g, head, timeCol, valueCol, count: vals.length });
+  };
+  const doForecast = ({ ahead, conf, kind }) => {
+    const { g, head, timeCol, valueCol } = xd;
+    setXd(null);
+    const rows = span(g.r1 + (head ? 1 : 0), g.r2);
+    const values = rows.map((r) => engine.value(si, r, valueCol)).map((v) => (typeof v === 'number' ? v : 0));
+    const times = rows.map((r, i) => (timeCol == null ? i + 1 : engine.value(si, r, timeCol)));
+    const f = linearForecast(values, ahead, conf);
+    const step = typeof times[0] === 'number' && typeof times[times.length - 1] === 'number' && times.length > 1 ? (times[times.length - 1] - times[0]) / (times.length - 1) : 1;
+    const nextTime = (k) => (typeof times[times.length - 1] === 'number' ? times[times.length - 1] + step * k : `+${k}`);
+    const num = (x) => String(Number(x.toPrecision(10)));
+    const valHead = head ? textOf(engine, s, si, g.r1, valueCol) : 'Values';
+    const timeHead = 'Timeline';
+    const out = [[timeHead, valHead, `Forecast(${valHead})`, 'Lower Confidence Bound', 'Upper Confidence Bound']];
+    rows.forEach((r, i) => {
+      const last = i === rows.length - 1;
+      out.push([String(timeCol == null ? i + 1 : getRaw(s, r, timeCol)), num(values[i]), last ? num(values[i]) : '', last ? num(values[i]) : '', last ? num(values[i]) : '']);
+    });
+    for (let k = 1; k <= ahead; k++) out.push([String(nextTime(k)), '', num(f.forecast[k - 1]), num(f.lower[k - 1]), num(f.upper[k - 1])]);
+    const at = si + 1;
+    const timeFmt = timeCol != null ? effFmt(s, rows[0], timeCol) : null;
+    mutate((_, b) => {
+      const ts = newSheet(freshName(b, 'Forecast Sheet'));
+      out.forEach((row, i) => row.forEach((v, j) => setRaw(ts, i, j, v)));
+      patchFmt(ts, { r1: 0, c1: 0, r2: 0, c2: 4 }, { b: true, fill: '#DDEBF7', bd: { b: 'thin' } });
+      patchFmt(ts, { r1: 1, c1: 1, r2: out.length - 1, c2: 4 }, { nf: 'number', dp: 2, sep: true });
+      if (timeFmt?.nf) patchFmt(ts, { r1: 1, c1: 0, r2: out.length - 1, c2: 0 }, { nf: timeFmt.nf });
+      ts.colW = { 0: 110, 1: 110, 2: 140, 3: 170, 4: 170 };
+      ts.objects = [{ id: `o${Date.now().toString(36)}`, type: 'chart', kind, range: { r1: 0, c1: 0, r2: out.length - 1, c2: 4 }, title: `Forecast of ${valHead}`, x: 5 * 140 + 220, y: 20, w: 520, h: 320 }];
+      b.sheets.splice(at, 0, ts);
+    });
+    switchSheet(at);
+    toast(`Forecast sheet created: ${ahead} periods ahead with a ${Math.round(conf * 100)}% confidence band`, { type: 'success' });
+  };
+
+  // Outline: Group / Ungroup / Subtotal / Show & Hide Detail
+  const groupAxis = (axis, add) => {
+    setMenu(null);
+    const rows = axis === 'rows';
+    const g = clampRange(s, sel, 0);
+    const from = rows ? g.r1 : g.c1; const to = rows ? Math.min(g.r2, nRows - 1) : Math.min(g.c2, nCols - 1);
+    mutate((sh) => {
+      const ol = { rows: [], cols: [], ...(sh.outline || {}) };
+      let list = [...(ol[axis] || [])];
+      if (add) {
+        const level = 1 + list.filter((x) => x.from <= from && x.to >= to).length;
+        if (level > 7) { toast('Outlines can be up to 7 levels deep.', { type: 'warning' }); return; }
+        if (!list.some((x) => x.from === from && x.to === to)) list.push({ from, to, level });
+      } else {
+        // Remove the deepest group around the selection (or groups inside it).
+        const inside = list.filter((x) => x.from >= from && x.to <= to);
+        const around = list.filter((x) => x.from <= from && x.to >= to).sort((a, b) => b.level - a.level)[0];
+        const drop = inside.length ? inside : around ? [around] : [];
+        if (!drop.length) { toast('There’s no group here to ungroup.', { type: 'info' }); return; }
+        list = list.filter((x) => !drop.includes(x));
+      }
+      // Levels follow nesting.
+      list = list.map((x) => ({ ...x, level: 1 + list.filter((y) => y !== x && y.from <= x.from && y.to >= x.to && !(y.from === x.from && y.to === x.to)).length }));
+      ol[axis] = list;
+      sh.outline = ol;
+    });
+  };
+  const groupDialog = (add) => {
+    if (isFullRow(sel)) { groupAxis('rows', add); return; }
+    if (isFullCol(sel)) { groupAxis('cols', add); return; }
+    setMenu(null);
+    setDialog({ title: add ? 'Group' : 'Ungroup', fields: [{ name: 'axis', label: add ? 'Group' : 'Ungroup', value: 'rows', options: [['rows', 'Rows'], ['cols', 'Columns']] }], onOk: ({ axis }) => { setDialog(null); groupAxis(axis, add); focusGrid(); } });
+  };
+  const setCollapsed = (axis, grp, collapsed) => mutate((sh) => {
+    sh.outline = { ...sh.outline, [axis]: (sh.outline?.[axis] || []).map((x) => (x.from === grp.from && x.to === grp.to ? { ...x, collapsed } : x)) };
+  });
+  /** Show / Hide Detail: the innermost group around the active row (or column). */
+  const detail = (show) => {
+    setMenu(null);
+    for (const axis of ['rows', 'cols']) {
+      const at = axis === 'rows' ? act.r : act.c;
+      const list = (s.outline?.[axis] || []).filter((x) => (show ? x.collapsed && (x.to + 1 === at || (at >= x.from && at <= x.to + 1)) : at >= x.from && at <= x.to)).sort((a, b) => b.level - a.level);
+      if (list[0]) { setCollapsed(axis, list[0], !show); return; }
+    }
+    toast(show ? 'There’s no hidden detail here. Select the row below a collapsed group.' : 'The active cell isn’t inside a group.', { type: 'info' });
+  };
+  const showLevel = (axis, n) => mutate((sh) => { sh.outline = { ...sh.outline, [axis]: (sh.outline?.[axis] || []).map((x) => ({ ...x, collapsed: x.level >= n || undefined })) }; });
+  const clearOutline = () => { setMenu(null); mutate((sh) => { sh.outline = { rows: [], cols: [] }; }); };
+  const openSubtotal = () => {
+    setMenu(null);
+    const g = currentRegion(s, act.r, act.c);
+    if (g.r2 <= g.r1) { toast('Select a list with a header row and data.', { type: 'info' }); return; }
+    setXd({ type: 'subtotal', g, columns: headerCols(g) });
+  };
+  const isSubtotalRow = (sh, r, g) => span(g.c1, g.c2).some((c) => /^=\s*SUBTOTAL\s*\(/i.test(String(sh.data[r]?.[c] ?? '')));
+  const removeSubtotals = (g0) => {
+    let g = { ...g0 };
+    mutate((sh, b) => {
+      for (let r = g.r2; r > g.r1; r--) if (isSubtotalRow(sh, r, g)) { shiftAxis(b, si, 'row', r, -1); g = { ...g, r2: g.r2 - 1 }; }
+      sh.outline = { ...(sh.outline || {}), rows: [] };
+    });
+    return g;
+  };
+  const doSubtotal = ({ by, fn, cols, replace }) => {
+    let g = xd.g;
+    setXd(null);
+    if (replace) g = removeSubtotals(g);
+    const label = { 9: 'Total', 2: 'Count', 1: 'Average', 4: 'Max', 5: 'Min', 6: 'Product' }[fn];
+    mutate((sh, b) => {
+      // Group boundaries (the list must be sorted by the "at each change in" column).
+      const eng = new Engine(b); // rows may have just moved (Replace current subtotals)
+      const starts = [];
+      let prev = null;
+      for (let r = g.r1 + 1; r <= g.r2; r++) { const v = textOf(eng, sh, si, r, by); if (r === g.r1 + 1 || v !== prev) starts.push({ r, v }); prev = v; }
+      const groups = starts.map((st, i) => ({ from: st.r, to: (starts[i + 1]?.r ?? g.r2 + 1) - 1, v: st.v }));
+      // Insert a subtotal row after each group, bottom-up so earlier rows don't move.
+      const placed = [];
+      for (let i = groups.length - 1; i >= 0; i--) {
+        const gr = groups[i];
+        const at = gr.to + 1;
+        shiftAxis(b, si, 'row', at, 1);
+        placed.unshift({ ...gr, at });
+      }
+      // After inserting, each group shifted down by the rows inserted above it.
+      let shiftBy = 0;
+      const ol = [];
+      placed.forEach((gr) => {
+        const from = gr.from + shiftBy; const to = gr.to + shiftBy; const at = gr.at + shiftBy;
+        setRaw(sh, at, by, `${gr.v} ${label}`);
+        patchFmt(sh, { r1: at, c1: g.c1, r2: at, c2: g.c2 }, { b: true });
+        for (const c of cols) setRaw(sh, at, c, `=SUBTOTAL(${fn},${colName(c)}${from + 1}:${colName(c)}${to + 1})`);
+        ol.push({ from, to, level: 2 });
+        shiftBy += 1;
+      });
+      const last = g.r2 + placed.length;
+      const grand = last + 1;
+      shiftAxis(b, si, 'row', grand, 1);
+      setRaw(sh, grand, by, `Grand ${label}`);
+      patchFmt(sh, { r1: grand, c1: g.c1, r2: grand, c2: g.c2 }, { b: true, bd: { t: 'thin' } });
+      for (const c of cols) setRaw(sh, grand, c, `=SUBTOTAL(${fn},${colName(c)}${g.r1 + 2}:${colName(c)}${last + 1})`);
+      sh.outline = { ...(sh.outline || {}), rows: [{ from: g.r1 + 1, to: last, level: 1 }, ...ol] };
+    });
+    toast('Subtotals added. Use the 1 2 3 buttons at the top left to show totals only, or all detail.', { type: 'success', duration: 6000 });
+  };
+
+  /* ----- Page Layout ----- */
+  const theme = themeOf(book);
+  const setTheme = (patch) => { setMenu(null); mutate((_, b) => { b.theme = { ...(b.theme || {}), ...patch }; }); };
+  const ps = pageSetup(s);
+  const setPrint = (patch) => { setMenu(null); mutate((sh) => { sh.print = { ...(sh.print || {}), ...patch }; }); };
+  const setPrintArea = (on) => {
+    const g = sel.r1 === sel.r2 && sel.c1 === sel.c2 ? currentRegion(s, act.r, act.c) : clampRange(s, sel);
+    setPrint({ area: on ? g : undefined });
+    if (on) toast(`Print area set to ${rangeName(g)}`, { type: 'success' });
+  };
+  /** Breaks → Insert Page Break: a new page starts above the active row and left of the active column. */
+  const pageBreak = (kind) => {
+    const rb = new Set(ps.rowBreaks); const cb = new Set(ps.colBreaks);
+    if (kind === 'insert') { if (act.r > 0) rb.add(act.r); if (act.c > 0) cb.add(act.c); if (!act.r && !act.c) { toast('Select a cell below or to the right of where the new page should start.', { type: 'info' }); setMenu(null); return; } }
+    if (kind === 'remove') { rb.delete(act.r); cb.delete(act.c); }
+    if (kind === 'reset') { rb.clear(); cb.clear(); }
+    setPrint({ rowBreaks: [...rb].sort((a, b) => a - b), colBreaks: [...cb].sort((a, b) => a - b) });
+  };
+  const bgInput = useRef(null);
+  const onBackground = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try { const img = await readImageFile(file); mutate((sh) => { sh.bg = img.src; }); } catch (err) { toast(err.message, { type: 'error' }); }
+  };
+  const printTitles = () => {
+    setMenu(null);
+    const cur = ps.titles ? `$${ps.titles.r1 + 1}:$${ps.titles.r2 + 1}` : '';
+    setDialog({
+      title: 'Print Titles',
+      fields: [{ name: 'rows', label: 'Rows to repeat at top (e.g. $1:$1)', value: cur || `$${act.r + 1}:$${act.r + 1}` }],
+      onOk: ({ rows }) => {
+        const t = rows.trim();
+        if (!t) { setPrint({ titles: undefined }); setDialog(null); focusGrid(); return; }
+        const m = /^\$?(\d+)(?::\$?(\d+))?$/.exec(t);
+        if (!m) { toast('Enter rows like $1:$1 or $1:$2', { type: 'warning' }); return; }
+        const a = Number(m[1]) - 1; const b = Number(m[2] || m[1]) - 1;
+        setPrint({ titles: { r1: Math.min(a, b), r2: Math.max(a, b) } });
+        setDialog(null); focusGrid();
+        toast('These rows print at the top of every page', { type: 'success' });
+      },
+    });
+  };
+  const customMargins = () => {
+    setMenu(null);
+    setDialog({
+      title: 'Custom Margins (inches)',
+      fields: ['t', 'b', 'l', 'r'].map((k) => ({ name: k, label: { t: 'Top', b: 'Bottom', l: 'Left', r: 'Right' }[k], value: String(ps.m[k]), type: 'number' })),
+      onOk: (v) => {
+        const m = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, Math.max(0, Math.min(5, Number(x) || 0))]));
+        setPrint({ margins: m }); setDialog(null); focusGrid();
+      },
+    });
+  };
+  // Arrange: works on every selected object.
+  const selList = objects.filter((o) => selIds.includes(o.id));
+  /** Move the selected objects one step forward (+1) or back (-1) in the stacking order, keeping their own order. */
+  const stepObjects = (ids, dir) => mutate((sh) => {
+    const list = [...(sh.objects || [])];
+    const order = dir > 0 ? [...list.keys()].reverse() : [...list.keys()];
+    for (const i of order) {
+      if (!ids.includes(list[i].id)) continue;
+      const j = i + dir;
+      if (j < 0 || j >= list.length || ids.includes(list[j].id)) continue;
+      [list[i], list[j]] = [list[j], list[i]];
+    }
+    sh.objects = list;
+  });
+  const toEdge = (ids, front) => mutate((sh) => {
+    const list = sh.objects || [];
+    const moving = list.filter((x) => ids.includes(x.id)); const rest = list.filter((x) => !ids.includes(x.id));
+    sh.objects = front ? [...rest, ...moving] : [...moving, ...rest];
+  });
+  const [selPane, setSelPane] = useState(false);
+  const [snapGrid, setSnapGrid] = useState(false);
+  const snapTo = (arr, n, v) => { const i = idxAt(arr, v, n - 1); return Math.abs(arr[i] - v) <= Math.abs(arr[i + 1] - v) ? arr[i] : arr[i + 1]; };
+  const snapX = (x) => snapTo(colLeft, nCols, x); const snapY = (y) => snapTo(rowTop, nRows, y);
+  const needObj = () => toast('Select a chart, picture or shape first.', { type: 'info' });
+  /** Arrange commands act on the selection (at least `min` objects); otherwise they say what's needed. */
+  const arr = (fn, min = 1) => () => {
+    setMenu(null);
+    if (selList.length < min) { if (!selList.length) needObj(); else toast(`Select at least ${min} objects (Shift+click to add more).`, { type: 'info' }); return; }
+    fn(selList); focusGrid();
+  };
+  const patchEach = (list, fn) => mutate((sh) => { sh.objects = (sh.objects || []).map((q) => (list.some((x) => x.id === q.id) ? { ...q, ...fn(q) } : q)); });
+  const rotateObject = (kind) => arr((list) => patchEach(list, (o) => (kind === 'right' ? { rot: ((o.rot || 0) + 90) % 360 || undefined } : kind === 'left' ? { rot: ((o.rot || 0) + 270) % 360 || undefined } : kind === 'flipH' ? { flipH: !o.flipH || undefined } : { flipV: !o.flipV || undefined })))();
+  /** Align the selected objects with each other (as Excel does), or space them evenly. */
+  const alignObjects = (kind) => arr((list) => {
+    const L = Math.min(...list.map((o) => o.x)); const R = Math.max(...list.map((o) => o.x + o.w));
+    const T = Math.min(...list.map((o) => o.y)); const B = Math.max(...list.map((o) => o.y + o.h));
+    if (kind === 'distH' || kind === 'distV') {
+      const h = kind === 'distH';
+      const sorted = [...list].sort((a, b) => (h ? a.x - b.x : a.y - b.y));
+      const total = sorted.reduce((n, o) => n + (h ? o.w : o.h), 0);
+      const gap = ((h ? R - L : B - T) - total) / (sorted.length - 1);
+      let at = h ? L : T;
+      const pos = {};
+      for (const o of sorted) { pos[o.id] = Math.round(at); at += (h ? o.w : o.h) + gap; }
+      patchEach(list, (o) => (h ? { x: pos[o.id] } : { y: pos[o.id] }));
+      return;
+    }
+    patchEach(list, (o) => ({
+      left: { x: L }, center: { x: Math.round((L + R) / 2 - o.w / 2) }, right: { x: R - o.w },
+      top: { y: T }, middle: { y: Math.round((T + B) / 2 - o.h / 2) }, bottom: { y: B - o.h },
+    }[kind]));
+  }, kind === 'distH' || kind === 'distV' ? 3 : 2)();
+  const groupObjects = () => arr((list) => {
+    const g = `g${Date.now().toString(36)}`;
+    patchEach(list, () => ({ group: g }));
+    toast(`${list.length} objects grouped`, { type: 'success' });
+  }, 2)();
+  const ungroupObjects = () => arr((list) => {
+    if (!list.some((o) => o.group)) { toast('The selection isn’t grouped.', { type: 'info' }); return; }
+    patchEach(list, () => ({ group: undefined }));
+  })();
+  const canGroup = selList.length >= 2 && !(selList.every((o) => o.group && o.group === selList[0].group));
+  const canUngroup = selList.some((o) => o.group);
+  const objLabel = (o) => o.name || `${{ chart: 'Chart', image: 'Picture', shape: 'Shape', icon: 'Graphic', text: 'TextBox', wordart: 'WordArt' }[o.type] || 'Object'} ${objects.filter((x) => x.type === o.type).indexOf(o) + 1}`;
+  const revealObject = (o) => {
+    const el = scroller.current;
+    if (el) { el.scrollLeft = Math.max(0, o.x - frW - 40) * zoom; el.scrollTop = Math.max(0, o.y - frH - 40) * zoom; }
+  };
+  /** Dashed page-break lines: automatic ones from paper size, margins and scale, plus manual breaks. */
+  const breakLines = useMemo(() => {
+    const show = tab === 'layout' || ps.rowBreaks.length || ps.colBreaks.length;
+    if (!show || readOnly) return null;
+    const area = ps.area || { r1: 0, c1: 0, r2: Math.max(0, used.rows - 1), c2: Math.max(0, used.cols - 1) };
+    if (!used.rows && !ps.area) return { cols: [], rows: [], manCols: ps.colBreaks, manRows: ps.rowBreaks };
+    const k = ps.fitW || ps.fitH ? 0 : ps.scale / 100;
+    const cols = k ? autoBreaks((c) => (hiddenC.has(c) ? 0 : colLeft[c + 1] - colLeft[c]), area.c1, Math.min(area.c2, nCols - 1), ps.areaW / k, ps.colBreaks) : [];
+    const rows = k ? autoBreaks((r) => (hidden.has(r) ? 0 : rowTop[r + 1] - rowTop[r]), area.r1, Math.min(area.r2, nRows - 1), ps.areaH / k, ps.rowBreaks) : [];
+    return { cols: [...cols, ...(area.c2 + 1 < nCols ? [area.c2 + 1] : [])], rows: [...rows, ...(area.r2 + 1 < nRows ? [area.r2 + 1] : [])], manCols: ps.colBreaks, manRows: ps.rowBreaks };
+  }, [tab, ps.rowBreaks, ps.colBreaks, ps.area, ps.scale, ps.fitW, ps.fitH, ps.areaW, ps.areaH, used.rows, used.cols, colLeft, rowTop, nCols, nRows, hidden, hiddenC, readOnly]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ----- Ribbon ----- */
   const cfRule = (type, title, fields) => () => {
@@ -1264,6 +2612,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const freeze = (kind) => {
     setMenu(null);
     if (scroller.current) { scroller.current.scrollTop = 0; scroller.current.scrollLeft = 0; }
+    setSplit(null);
     mutate((sh) => { sh.freeze = kind === 'none' ? { r: 0, c: 0 } : kind === 'row' ? { r: 1, c: 0 } : kind === 'col' ? { r: 0, c: 1 } : { r: act.r, c: act.c }; });
   };
   const frozen = (s.freeze?.r || 0) + (s.freeze?.c || 0) > 0;
@@ -1277,8 +2626,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     } catch (e) { toast(e?.message || 'Could not create the file', { type: 'error' }); }
   };
 
-  const fnMenu = (group, id) => (
-    <Drop id={id} {...P} big icon={FunctionSquare} label={group}>
+  const fnMenu = (group, id, icon = FunctionSquare, className = '') => (
+    <Drop id={id} {...P} big icon={icon} label={group} className={className}>
       <div className="sx-fn-list">{FUNCTION_GROUPS[group].map((fn) => <MenuItem key={fn} label={fn} onClick={() => insertFunction(fn)} />)}</div>
     </Drop>
   );
@@ -1496,9 +2845,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     </>
   );
 
+  const shapeGroups = [...new Set(SHAPES.map((x) => x.group))];
   const insertTab = (
     <>
       <Group label="Tables">
+        <Drop id="pivot" {...P} big icon={Table2} label="PivotTable" tip="Summarize data with a PivotTable">
+          <MenuItem icon={Table} label="From Table/Range" onClick={openPivot} />
+        </Drop>
         <Drop id="table2" {...P} big icon={Table} label="Table">
           <div className="sx-table-styles">
             {TABLE_STYLES.map((t) => (
@@ -1509,16 +2862,271 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           </div>
         </Drop>
       </Group>
-      <Group label="Cells">
-        <Btn big icon={Rows3} label="Rows" tip="Insert sheet rows above" onClick={() => insertAxis('row')} />
-        <Btn big icon={Columns3} label="Columns" tip="Insert sheet columns to the left" onClick={() => insertAxis('col')} />
-        <Btn big icon={Plus} label="Sheet" tip="Insert a new sheet" onClick={addSheet} />
+      <Group label="Illustrations">
+        <Btn big icon={ImageIcon} label="Pictures" tip="Insert a picture from this device" onClick={() => picInput.current?.click()} />
+        <Drop id="shapes" {...P} big icon={Shapes} label="Shapes" wide>
+          <div className="sx-gallery">
+            {shapeGroups.map((g) => (
+              <div key={g}>
+                <div className="wd-pal-title">{g}</div>
+                <div className="sx-shape-grid">
+                  {SHAPES.filter((x) => x.group === g && !x.hidden).map((x) => (
+                    <button key={x.id} type="button" className="sx-shape-btn" onMouseDown={keep} onClick={() => insertShape(x.id)} aria-label={x.label} data-tip={x.label}>
+                      <svg width="22" height="22" viewBox="-2 -2 24 24" aria-hidden="true"><path d={x.d(20, 20)} fill={x.line ? 'none' : 'currentColor'} fillOpacity="0.18" stroke="currentColor" strokeWidth="1.4" /></svg>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Drop>
+        <Drop id="icons" {...P} big icon={Smile} label="Icons" wide>
+          <div className="sx-icon-grid">
+            {Object.entries(ICONS).map(([n, I]) => (
+              <button key={n} type="button" className="sx-shape-btn" onMouseDown={keep} onClick={() => insertIcon(n)} aria-label={n} data-tip={n}><I size={20} /></button>
+            ))}
+          </div>
+        </Drop>
       </Group>
-      <Group label="Values">
-        <Btn big icon={CalendarDays} label="Today" tip="Insert today's date (Ctrl+;)" onClick={() => { const t = new Date(); mutate((sh) => writeCell(sh, act.r, act.c, `${t.getMonth() + 1}/${t.getDate()}/${t.getFullYear()}`)); }} />
-        <Btn big icon={Clock} label="Time" tip="Insert the current time" onClick={() => { const t = new Date(); mutate((sh) => writeCell(sh, act.r, act.c, `${t.getHours()}:${String(t.getMinutes()).padStart(2, '0')}`)); }} />
-        <Drop id="fnall" {...P} big icon={FunctionSquare} label="Function">
-          <div className="sx-fn-list">{FUNCTION_NAMES.filter((n) => Object.values(FUNCTION_GROUPS).flat().includes(n)).map((fn) => <MenuItem key={fn} label={fn} onClick={() => insertFunction(fn)} />)}</div>
+      <Group label="Charts">
+        <Btn big icon={ChartColumn} label="Recommended Charts" className="sx-wrap-label" tip="Insert the chart that best fits the selected data" onClick={() => insertChart('recommended')} />
+        <div className="wd-rows">
+          <div className="wd-row">
+            <Drop id="ch-col" {...P} icon={ChartColumn} label="Insert Column or Bar Chart">
+              <MenuItem icon={ChartColumn} label="Clustered Column" onClick={() => insertChart('column')} />
+              <MenuItem icon={ChartBar} label="Clustered Bar" onClick={() => insertChart('bar')} />
+            </Drop>
+            <Drop id="ch-line" {...P} icon={ChartLine} label="Insert Line or Area Chart">
+              <MenuItem icon={ChartLine} label="Line" onClick={() => insertChart('line')} />
+              <MenuItem icon={ChartArea} label="Area" onClick={() => insertChart('area')} />
+            </Drop>
+          </div>
+          <div className="wd-row">
+            <Drop id="ch-pie" {...P} icon={ChartPie} label="Insert Pie or Doughnut Chart">
+              <MenuItem icon={ChartPie} label="Pie" onClick={() => insertChart('pie')} />
+              <MenuItem icon={ChartPie} label="Doughnut" onClick={() => insertChart('doughnut')} />
+            </Drop>
+            <Drop id="ch-sc" {...P} icon={ChartScatter} label="Insert Scatter Chart">
+              <MenuItem icon={ChartScatter} label="Scatter" onClick={() => insertChart('scatter')} />
+            </Drop>
+          </div>
+        </div>
+      </Group>
+      <Group label="Sparklines">
+        <Btn big icon={ChartLine} label="Line" tip="Insert a line sparkline in a cell" onClick={() => sparkDialog('line')} />
+        <Btn big icon={ChartColumn} label="Column" tip="Insert a column sparkline in a cell" onClick={() => sparkDialog('column')} />
+        <Btn big icon={ChartNoAxesColumn} label="Win/Loss" tip="Insert a win/loss sparkline in a cell" onClick={() => sparkDialog('winloss')} />
+      </Group>
+      <Group label="Filters">
+        <Btn big icon={Filter} label="Filter" tip="Filter (Ctrl+Shift+L)" active={!!s.filter} onClick={toggleFilter} />
+      </Group>
+      <Group label="Links">
+        <Btn big icon={Link2} label="Link" tip="Insert a link (web page or email)" onClick={linkDialog} />
+      </Group>
+      <Group label="Comments">
+        <Btn big icon={MessageSquarePlus} label="Comment" tip="New Comment (Ctrl+Alt+M)" onClick={() => newComment()} />
+      </Group>
+      <Group label="Text">
+        <Drop id="text" {...P} big icon={Type} label="Text">
+          <MenuItem icon={TextCursorInput} label="Text Box" onClick={insertTextBox} />
+          <MenuItem icon={PanelBottom} label="Header & Footer" onClick={headerFooter} />
+          <MenuItem icon={WholeWord} label="WordArt" onClick={insertWordArt} />
+        </Drop>
+      </Group>
+      <Group label="Symbols">
+        <Btn big icon={Omega} label="Symbol" tip="Insert a symbol" onClick={() => { setMenu(null); setXd({ type: 'symbol' }); }} />
+      </Group>
+    </>
+  );
+  // Rows / columns / sheets are on Home → Cells, functions on the Formulas tab; dates and times live here for search.
+  const insertToday = () => { const t = new Date(); mutate((sh) => writeCell(sh, act.r, act.c, `${t.getMonth() + 1}/${t.getDate()}/${t.getFullYear()}`)); };
+  const insertNow = () => { const t = new Date(); mutate((sh) => writeCell(sh, act.r, act.c, `${t.getHours()}:${String(t.getMinutes()).padStart(2, '0')}`)); };
+
+  const toolBtn = (id, Icon, label, tip) => (
+    <button type="button" className={`wd-btn big sx-draw-tool ${drawTool === id ? 'on' : ''}`} onMouseDown={keep} onClick={() => pickTool(id)} aria-pressed={drawTool === id} aria-label={label} data-tip={tip || label}>
+      <Icon size={26} strokeWidth={1.5} />
+    </button>
+  );
+  const drawTab = (
+    <>
+      <Group label="Undo">
+        <div className="wd-col">
+          <Btn icon={Undo2} label="Undo" tip="Undo (Ctrl+Z)" onClick={undo} disabled={!hist.undo} />
+          <Btn icon={Redo2} label="Redo" tip="Redo (Ctrl+Y)" onClick={redo} disabled={!hist.redo} />
+        </div>
+      </Group>
+      <Group label="Drawing Tools" className="sx-draw-group">
+        {toolBtn(null, MousePointer2, 'Select', 'Select (Esc): work with cells and objects')}
+        {toolBtn('lasso', Lasso, 'Lasso Select', 'Lasso Select: circle ink to move or delete it')}
+        {toolBtn('eraser', Eraser, 'Eraser', 'Eraser: drag over strokes to remove them')}
+        {pens.map((p) => {
+          const id = `pen-${p.id}`;
+          const on = drawTool === p.id;
+          return (
+            <div key={p.id} className="wd-drop" data-menu={id}>
+              <button type="button" className={`sx-pen ${on ? 'on' : ''}`} onMouseDown={keep} aria-pressed={on} aria-haspopup={on ? 'true' : undefined} aria-expanded={on ? menu === id : undefined}
+                aria-label={`${KIND_LABEL[p.kind]}, ${p.color}, ${p.size} pt${on ? ' (click for thickness and colour)' : ''}`} data-tip={on ? 'Thickness and colour' : `${KIND_LABEL[p.kind]}`}
+                onClick={() => (on ? setMenu(menu === id ? null : id) : pickTool(p.id))}>
+                <PenIcon kind={p.kind} color={p.color} />
+                <span className="sx-pen-size" style={{ width: Math.min(18, Math.max(3, p.size)), height: Math.min(18, Math.max(3, p.size)), background: p.color }} />
+              </button>
+              {menu === id && (
+                <div className="wd-pop sx-pen-pop" role="menu">
+                  <div className="wd-pal-title">Thickness</div>
+                  <div className="sx-pen-sizes">
+                    {PEN_SIZES[p.kind].map((n) => (
+                      <button key={n} type="button" className={`sx-pen-sizebtn ${p.size === n ? 'on' : ''}`} onMouseDown={keep} onClick={() => updatePen(p.id, { size: n })} aria-label={`${n} pt`} aria-pressed={p.size === n}>
+                        <span style={{ width: Math.min(22, n + 2), height: Math.min(22, n + 2), background: p.color, opacity: p.kind === 'highlighter' ? 0.6 : 1 }} />
+                      </button>
+                    ))}
+                  </div>
+                  <div className="wd-pal-title">Colors</div>
+                  <div className="sx-pen-colors">
+                    {PEN_COLORS.map((c) => <button key={c} type="button" className={`wd-color ${p.color.toUpperCase() === c ? 'on' : ''}`} style={{ background: c }} onMouseDown={keep} onClick={() => updatePen(p.id, { color: c })} aria-label={c} />)}
+                  </div>
+                  <label className="wd-menu-item wd-custom-color"><span className="wd-chip rainbow" /> More Colors…<input type="color" value={p.color} onChange={(e) => updatePen(p.id, { color: e.target.value })} aria-label="Pick a custom colour" /></label>
+                  {p.custom && <MenuItem icon={Trash2} label="Remove pen" onClick={() => { setMenu(null); setPens(pens.filter((x) => x.id !== p.id)); setDrawTool(null); }} />}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        <Drop id="addpen" {...P} big icon={Plus} label="Add" tip="Add a pen, pencil or highlighter">
+          <MenuItem icon={PenLine} label="Pen" onClick={() => addPen('pen')} />
+          <MenuItem icon={Pencil} label="Pencil" onClick={() => addPen('pencil')} />
+          <MenuItem icon={Highlighter} label="Highlighter" onClick={() => addPen('highlighter')} />
+        </Drop>
+      </Group>
+      <Group label="Convert">
+        <Btn big icon={Shapes} label="Ink to Shape" className="sx-wrap-label" tip="While on, drawn circles, rectangles, triangles and lines become shapes" active={inkToShape}
+          onClick={() => { setInkToShape(!inkToShape); if (!inkToShape && !activePen) pickTool(pens[0]?.id || null); }} />
+      </Group>
+      <Group label="Replay">
+        <Btn big icon={CirclePlay} label="Ink Replay" tip={ink.length ? 'Replay the drawing stroke by stroke' : 'Draw something first'} disabled={!ink.length} onClick={startReplay} />
+      </Group>
+      <Group label="Help">
+        <Btn big icon={CircleHelp} label="Ink Help" onClick={inkHelp} />
+      </Group>
+    </>
+  );
+
+  const fitOptions = [[0, 'Automatic'], [1, '1 page'], [2, '2 pages'], [3, '3 pages'], [4, '4 pages'], [5, '5 pages']];
+  const layoutTab = (
+    <>
+      <Group label="Themes" className="sx-pl">
+        <Drop id="themes" {...P} big icon={PaletteIcon} label="Themes">
+          {Object.entries(THEMES).map(([n, t]) => (
+            <button key={n} type="button" role="menuitem" className={`wd-menu-item sx-theme-item ${theme.name === n ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTheme({ name: n, ...t })}>
+              <span className="sx-theme-swatch">{COLOR_SETS[t.colors].slice(0, 4).map((c) => <span key={c} style={{ background: c }} />)}</span>
+              <span className="wd-mi-text"><span style={{ fontFamily: `'${FONT_SETS[t.font]}'` }}>{n}</span><small>{FONT_SETS[t.font]} · {EFFECTS[t.effects]} effects</small></span>
+            </button>
+          ))}
+        </Drop>
+        <div className="wd-col sx-theme-col">
+          <Drop id="tcolors" {...P} icon={Droplets} label="Colors" showLabel>
+            {Object.entries(COLOR_SETS).map(([n, cs]) => (
+              <button key={n} type="button" role="menuitem" className={`wd-menu-item sx-theme-item ${theme.colorSet === n ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTheme({ colors: n, name: 'Custom' })}>
+                <span className="sx-theme-swatch">{cs.map((c) => <span key={c} style={{ background: c }} />)}</span><span className="wd-mi-text"><span>{n}</span></span>
+              </button>
+            ))}
+          </Drop>
+          <Drop id="tfonts" {...P} icon={Type} label="Fonts" showLabel>
+            {Object.entries(FONT_SETS).map(([n, f]) => <MenuItem key={n} label={n} detail={f} active={theme.fontSet === n} style={{ fontFamily: `'${f}'` }} onClick={() => setTheme({ font: n, name: 'Custom' })} />)}
+          </Drop>
+          <Drop id="teffects" {...P} icon={Sparkles} label="Effects" showLabel>
+            {Object.entries(EFFECTS).map(([k, l]) => <MenuItem key={k} label={l} detail={k === 'none' ? 'Flat objects' : 'Shadows on charts, pictures and shapes'} active={theme.effects === k} onClick={() => setTheme({ effects: k, name: 'Custom' })} />)}
+          </Drop>
+        </div>
+      </Group>
+      <Group label="Page Setup" className="sx-pl">
+        <Drop id="margins" {...P} big icon={SquareDashed} label="Margins">
+          {Object.entries(MARGINS).map(([k, m]) => <MenuItem key={k} label={m.label} detail={`Top ${m.t}" · Bottom ${m.b}" · Left ${m.l}" · Right ${m.r}"`} active={ps.marginKey === k} onClick={() => setPrint({ margins: k })} />)}
+          <div className="wd-sep" />
+          <MenuItem label="Custom Margins…" active={ps.marginKey === 'custom'} onClick={customMargins} />
+        </Drop>
+        <Drop id="orient" {...P} big icon={ps.landscape ? RectangleHorizontal : RectangleVertical} label="Orientation">
+          <MenuItem icon={RectangleVertical} label="Portrait" active={!ps.landscape} onClick={() => setPrint({ orient: undefined })} />
+          <MenuItem icon={RectangleHorizontal} label="Landscape" active={ps.landscape} onClick={() => setPrint({ orient: 'landscape' })} />
+        </Drop>
+        <Drop id="psize" {...P} big icon={FileText} label="Size">
+          {Object.entries(PAPER).map(([k, p]) => <MenuItem key={k} label={p.label} detail={p.note} active={ps.size === k} onClick={() => setPrint({ size: k })} />)}
+        </Drop>
+        <Drop id="parea" {...P} big icon={Printer} label="Print Area">
+          <MenuItem label="Set Print Area" onClick={() => setPrintArea(true)} />
+          <MenuItem label="Clear Print Area" onClick={() => setPrintArea(false)} />
+          {ps.area && <div className="sx-menu-note">Current: {rangeName(ps.area)}</div>}
+        </Drop>
+        <Drop id="breaks" {...P} big icon={SeparatorHorizontal} label="Breaks">
+          <MenuItem label="Insert Page Break" onClick={() => pageBreak('insert')} />
+          <MenuItem label="Remove Page Break" onClick={() => pageBreak('remove')} />
+          <MenuItem label="Reset All Page Breaks" onClick={() => pageBreak('reset')} />
+        </Drop>
+        {s.bg
+          ? <Btn big icon={ImageOff} label="Delete Background" className="sx-wrap-label" onClick={() => mutate((sh) => { delete sh.bg; })} />
+          : <Btn big icon={ImagePlus} label="Background" tip="Show a picture behind the cells (on screen only, as in Excel)" onClick={() => bgInput.current?.click()} />}
+        <Btn big icon={TableProperties} label="Print Titles" tip="Rows to repeat at the top of every printed page" active={!!ps.titles} onClick={printTitles} />
+      </Group>
+      <Group label="Scale to Fit" className="sx-pl">
+        <div className="wd-rows sx-fit">
+          <label className="sx-fit-row"><MoveHorizontal size={15} aria-hidden="true" /> Width:
+            <select className="select" value={ps.fitW} onChange={(e) => setPrint({ fitW: Number(e.target.value) || undefined })}>{fitOptions.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+          </label>
+          <label className="sx-fit-row"><MoveVertical size={15} aria-hidden="true" /> Height:
+            <select className="select" value={ps.fitH} onChange={(e) => setPrint({ fitH: Number(e.target.value) || undefined })}>{fitOptions.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+          </label>
+          <label className="sx-fit-row"><Scaling size={15} aria-hidden="true" /> Scale:
+            <span className="sx-fit-pct"><input className="input" type="number" min="10" max="400" step="5" value={ps.scale} disabled={!!(ps.fitW || ps.fitH)} title={ps.fitW || ps.fitH ? 'Set Width and Height to Automatic to use a scale' : undefined}
+              onChange={(e) => { const n = Math.round(Number(e.target.value)); if (n >= 10 && n <= 400) setPrint({ scale: n === 100 ? undefined : n }); }} />
+            %</span>
+          </label>
+        </div>
+      </Group>
+      <Group label="Sheet Options" className="sx-pl">
+        <div className="sx-sheetopts">
+          <div className="sx-so-col"><div className="sx-so-head">Gridlines</div>
+            <label className="sx-check"><input type="checkbox" checked={s.grid !== false} onChange={() => mutate((sh) => { sh.grid = sh.grid === false; })} /> View</label>
+            <label className="sx-check"><input type="checkbox" checked={!!ps.gridlines} onChange={(e) => setPrint({ gridlines: e.target.checked || undefined })} /> Print</label>
+          </div>
+          <div className="sx-so-col"><div className="sx-so-head">Headings</div>
+            <label className="sx-check"><input type="checkbox" checked={headings} onChange={() => setHeadings(!headings)} /> View</label>
+            <label className="sx-check"><input type="checkbox" checked={!!ps.headings} onChange={(e) => setPrint({ headings: e.target.checked || undefined })} /> Print</label>
+          </div>
+        </div>
+      </Group>
+      <Group label="Arrange" className="sx-pl">
+        <Drop id="fwd" {...P} big icon={BringToFront} label="Bring Forward" className="sx-wrap-drop">
+          <MenuItem icon={ArrowUp} label="Bring Forward" onClick={arr((l) => stepObjects(l.map((o) => o.id), 1))} />
+          <MenuItem icon={BringToFront} label="Bring to Front" onClick={arr((l) => toEdge(l.map((o) => o.id), true))} />
+        </Drop>
+        <Drop id="bwd" {...P} big icon={SendToBack} label="Send Backward" className="sx-wrap-drop">
+          <MenuItem icon={ArrowDown} label="Send Backward" onClick={arr((l) => stepObjects(l.map((o) => o.id), -1))} />
+          <MenuItem icon={SendToBack} label="Send to Back" onClick={arr((l) => toEdge(l.map((o) => o.id), false))} />
+        </Drop>
+        <Btn big icon={PanelRight} label="Selection Pane" className="sx-wrap-drop" active={selPane} tip="List the charts, pictures and shapes on this sheet" onClick={() => setSelPane(!selPane)} />
+        <Drop id="align" {...P} big icon={AlignStartVertical} label="Align" tip="Align objects (select two or more with Shift+click)">
+          <MenuItem icon={AlignStartVertical} label="Align Left" onClick={() => alignObjects('left')} />
+          <MenuItem icon={AlignCenterVertical} label="Align Center" onClick={() => alignObjects('center')} />
+          <MenuItem icon={AlignEndVertical} label="Align Right" onClick={() => alignObjects('right')} />
+          <div className="wd-sep" />
+          <MenuItem icon={AlignStartHorizontal} label="Align Top" onClick={() => alignObjects('top')} />
+          <MenuItem icon={AlignCenterHorizontal} label="Align Middle" onClick={() => alignObjects('middle')} />
+          <MenuItem icon={AlignEndHorizontal} label="Align Bottom" onClick={() => alignObjects('bottom')} />
+          <div className="wd-sep" />
+          <MenuItem icon={AlignHorizontalDistributeCenter} label="Distribute Horizontally" onClick={() => alignObjects('distH')} />
+          <MenuItem icon={AlignVerticalDistributeCenter} label="Distribute Vertically" onClick={() => alignObjects('distV')} />
+          <div className="wd-sep" />
+          <MenuItem icon={Magnet} label="Snap to Grid" active={snapGrid} onClick={() => { setMenu(null); setSnapGrid(!snapGrid); toast(snapGrid ? 'Snap to Grid is off' : 'Snap to Grid is on: objects stick to cell borders while you drag', { type: 'info' }); }} />
+          <MenuItem icon={Grid2x2} label="Align to Nearest Cell" onClick={arr((l) => patchEach(l, (o) => ({ x: snapX(o.x), y: snapY(o.y) })))} />
+        </Drop>
+        <Drop id="group" {...P} big icon={GroupIcon} label="Group" tip="Group objects so they move together (select two or more with Shift+click)">
+          <MenuItem icon={GroupIcon} label="Group" onClick={groupObjects} />
+          <MenuItem icon={Ungroup} label="Ungroup" onClick={ungroupObjects} />
+        </Drop>
+        <Drop id="rotate" {...P} big icon={RotateCw} label="Rotate">
+          <MenuItem icon={RotateCw} label="Rotate Right 90°" onClick={() => rotateObject('right')} />
+          <MenuItem icon={RotateCcw} label="Rotate Left 90°" onClick={() => rotateObject('left')} />
+          <MenuItem icon={FlipVertical2} label="Flip Vertical" onClick={() => rotateObject('flipV')} />
+          <MenuItem icon={FlipHorizontal2} label="Flip Horizontal" onClick={() => rotateObject('flipH')} />
         </Drop>
       </Group>
     </>
@@ -1526,52 +3134,686 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
 
   const formulasTab = (
     <>
-      <Group label="Function Library">
-        <Drop id="fsum" {...P} big icon={Sigma} label="AutoSum" main={() => autoSum('SUM')}>
-          {[['SUM', 'Sum'], ['AVERAGE', 'Average'], ['COUNT', 'Count Numbers'], ['MAX', 'Max'], ['MIN', 'Min']].map(([fn, l]) => <MenuItem key={fn} label={l} onClick={() => { setMenu(null); autoSum(fn); }} />)}
+      <Group label="Function Library" className="sx-pl sx-fx">
+        <Btn big icon={SquareFunction} label="Insert Function" tip="Insert Function (Shift+F3)" onClick={() => { setMenu(null); setXd({ type: 'insertFn' }); }} />
+        <Drop id="fsum" {...P} big icon={Sigma} label="AutoSum">
+          {[['SUM', 'Sum'], ['AVERAGE', 'Average'], ['COUNT', 'Count Numbers'], ['MAX', 'Max'], ['MIN', 'Min']].map(([fn, l]) => <MenuItem key={fn} label={l} onClick={() => sumWith(fn)} />)}
+          <div className="wd-sep" />
+          <MenuItem label="More Functions…" onClick={() => { setMenu(null); setXd({ type: 'insertFn' }); }} />
         </Drop>
-        {Object.keys(FUNCTION_GROUPS).map((g, i) => <div key={g}>{fnMenu(g, `fg${i}`)}</div>)}
+        <Drop id="frecent" {...P} big icon={History} label="Recently Used">
+          {recentFns.length ? recentFns.map((fn) => <MenuItem key={fn} label={fn} onClick={() => insertFunction(fn)} />) : <div className="sx-menu-note">Functions you use will appear here.</div>}
+          <div className="wd-sep" />
+          <MenuItem label="Insert Function…" onClick={() => { setMenu(null); setXd({ type: 'insertFn' }); }} />
+        </Drop>
+        {fnMenu('Financial', 'fg-fin', Landmark)}
+        {fnMenu('Logical', 'fg-log', ToggleLeft)}
+        {fnMenu('Text', 'fg-txt', Type)}
+        {fnMenu('Date & Time', 'fg-date', CalendarClock)}
+        {fnMenu('Lookup & Reference', 'fg-look', SearchCode, 'sx-fx-wide')}
+        {fnMenu('Math & Trig', 'fg-math', Pi)}
+        <Drop id="fg-more" {...P} big icon={Ellipsis} label="More Functions">
+          {['Statistical', 'Information'].map((g) => (
+            <div key={g}>
+              <div className="sx-menu-head">{g}</div>
+              <div className="sx-fn-list">{FUNCTION_GROUPS[g].map((fn) => <MenuItem key={fn} label={fn} onClick={() => insertFunction(fn)} />)}</div>
+            </div>
+          ))}
+        </Drop>
       </Group>
-      <Group label="Formula Auditing">
-        <Btn big icon={Eye} label="Show Formulas" active={showFormulas} onClick={() => setShowFormulas(!showFormulas)} />
+      <Group label="Defined Names" className="sx-pl">
+        <Btn big icon={Tags} label="Name Manager" tip="Name Manager (Ctrl+F3): create, edit and delete names" onClick={() => { setMenu(null); setXd({ type: 'names' }); }} />
+        <div className="wd-col sx-theme-col">
+          <Btn icon={Tag} label="Define Name" showLabel tip="Name the selected cells" onClick={() => defineName()} />
+          <Drop id="usename" {...P} icon={TextCursorInput} label="Use in Formula" showLabel>
+            {Object.keys(names).length ? Object.keys(names).sort().map((k) => <MenuItem key={k} label={names[k].name} detail={`=${names[k].ref}`} onClick={() => insertName(names[k].name)} />)
+              : <div className="sx-menu-note">No names yet. Use Define Name first.</div>}
+          </Drop>
+          <Btn icon={TableProperties} label="Create from Selection" showLabel tip="Name ranges using their row or column labels" onClick={openCreateNames} />
+        </div>
+      </Group>
+      <Group label="Formula Auditing" className="sx-pl">
+        <div className="wd-col sx-theme-col">
+          <Btn icon={CornerDownRight} label="Trace Precedents" showLabel tip="Show arrows from the cells this formula uses (click again for the next level)" onClick={() => tracePrecedents()} />
+          <Btn icon={CornerUpRight} label="Trace Dependents" showLabel tip="Show arrows to the formulas that use this cell (click again for the next level)" onClick={traceDependents} />
+          <Drop id="rmarrows" {...P} icon={Eraser} label="Remove Arrows" showLabel>
+            <MenuItem label="Remove Arrows" onClick={() => removeArrows()} />
+            <MenuItem label="Remove Precedent Arrows" onClick={() => removeArrows('prec')} />
+            <MenuItem label="Remove Dependent Arrows" onClick={() => removeArrows('dep')} />
+          </Drop>
+        </div>
+        <div className="wd-col sx-theme-col">
+          <Btn icon={Eye} label="Show Formulas" showLabel active={showFormulas} tip="Show Formulas (Ctrl+`)" onClick={() => setShowFormulas(!showFormulas)} />
+          <Drop id="errcheck" {...P} icon={TriangleAlert} label="Error Checking" showLabel>
+            <MenuItem icon={TriangleAlert} label="Error Checking…" onClick={openErrorCheck} />
+            <MenuItem icon={CornerDownRight} label="Trace Error" onClick={() => { if (!isErr(engine.value(si, act.r, act.c))) { setMenu(null); toast('The active cell doesn’t contain an error.', { type: 'info' }); return; } tracePrecedents({ si, r: act.r, c: act.c }, 'err'); }} />
+            <div className="sx-menu-head">Circular References</div>
+            {circularCells.length ? circularCells.map((x) => <MenuItem key={`${x.r}:${x.c}`} label={`${s.name}!${cellName(x.r, x.c)}`} onClick={() => { setMenu(null); select({ r: x.r, c: x.c }); }} />)
+              : <div className="sx-menu-note">None on this sheet</div>}
+          </Drop>
+          <Btn icon={ListTree} label="Evaluate Formula" showLabel tip="Work through the formula one step at a time" onClick={() => openEvaluate()} />
+        </div>
+        <Btn big icon={Glasses} label="Watch Window" active={watchOpen} tip="Keep an eye on cell values while you work elsewhere" onClick={() => setWatchOpen(!watchOpen)} />
+      </Group>
+      <Group label="Calculation" className="sx-pl">
+        <Drop id="calcopt" {...P} big icon={Calculator} label="Calculation Options">
+          <MenuItem label="Automatic" active={calcMode === 'auto'} detail="Formulas update as you type" onClick={() => setCalcMode('auto')} />
+          <MenuItem label="Manual" active={calcMode === 'manual'} detail="Formulas update when you press F9" onClick={() => setCalcMode('manual')} />
+        </Drop>
+        <div className="wd-col">
+          <Btn icon={RefreshCw} label="Calculate Now" tip="Calculate Now (F9): the whole workbook" onClick={calcNow} />
+          <Btn icon={SheetIcon} label="Calculate Sheet" tip="Calculate Sheet (Shift+F9)" onClick={calcNow} />
+        </div>
       </Group>
     </>
   );
 
   const dataTab = (
     <>
-      <Group label="Sort & Filter">
-        <Btn big icon={ArrowDownAZ} label="Sort A to Z" onClick={() => sort(false)} />
-        <Btn big icon={ArrowUpAZ} label="Sort Z to A" onClick={() => sort(true)} />
-        <Btn big icon={Filter} label="Filter" active={!!s.filter} onClick={toggleFilter} />
-        <Btn big icon={FilterX} label="Clear" disabled={!s.filter} onClick={() => mutate((sh) => { if (sh.filter) sh.filter.hide = {}; })} />
+      <Group label="Get & Transform Data" className="sx-pl">
+        <Drop id="getdata" {...P} big icon={Database} label="Get Data">
+          <div className="sx-menu-head">From File</div>
+          <MenuItem icon={FileText} label="From Text/CSV" onClick={() => { setMenu(null); csvInput.current?.click(); }} />
+          <MenuItem icon={FileSpreadsheet} label="From Excel Workbook" onClick={() => { setMenu(null); xlsxInput.current?.click(); }} />
+          <MenuItem icon={FileJson} label="From JSON" onClick={() => { setMenu(null); jsonInput.current?.click(); }} />
+          <div className="sx-menu-head">From Other Sources</div>
+          <MenuItem icon={Globe} label="From Web" onClick={fromWeb} />
+        </Drop>
+        <div className="wd-col sx-theme-col">
+          <Btn icon={FileText} label="From Text/CSV" showLabel onClick={() => csvInput.current?.click()} />
+          <Btn icon={Globe} label="From Web" showLabel onClick={fromWeb} />
+          <Btn icon={FileSpreadsheet} label="From Workbook" showLabel onClick={() => xlsxInput.current?.click()} />
+        </div>
+        <div className="wd-col sx-theme-col">
+          <Drop id="recentsrc" {...P} icon={History} label="Recent Sources" showLabel>
+            {queries.length ? queries.slice(0, 8).map((q) => (
+              <MenuItem key={q.id} icon={q.kind === 'web' ? Globe : FileText} label={q.name} detail={q.kind === 'web' ? 'Load again' : 'Imported file (load it again to update)'}
+                onClick={() => (q.kind === 'web' ? refreshAll(q.id) : (setMenu(null), toast('Choose the file again with From Text/CSV, From Workbook or From JSON.', { type: 'info' })))} />
+            )) : <div className="sx-menu-note">Nothing imported yet</div>}
+          </Drop>
+          <Btn icon={Cable} label="Existing Connections" showLabel onClick={() => setQueriesOpen(true)} />
+        </div>
       </Group>
-      <Group label="Data Tools">
-        <Btn big icon={ListX} label="Remove Duplicates" onClick={removeDuplicates} />
+      <Group label="Queries & Connections" className="sx-pl">
+        <Btn big icon={RefreshCw} label="Refresh All" tip="Download web queries again and recalculate (Ctrl+Alt+F5)" onClick={() => refreshAll()} />
+        <Btn big icon={Plug} label="Queries & Connections" className="sx-wrap-drop" active={queriesOpen} onClick={() => setQueriesOpen(!queriesOpen)} />
+      </Group>
+      <Group label="Sort & Filter" className="sx-pl">
+        <div className="wd-col">
+          <Btn icon={ArrowDownAZ} label="Sort A to Z" onClick={() => sort(false)} />
+          <Btn icon={ArrowUpAZ} label="Sort Z to A" onClick={() => sort(true)} />
+        </div>
+        <Btn big icon={ArrowUpDown} label="Sort" tip="Sort by several columns" onClick={openSort} />
+        <Btn big icon={Filter} label="Filter" active={!!s.filter} tip="Filter (Ctrl+Shift+L)" onClick={toggleFilter} />
+        <div className="wd-col sx-theme-col">
+          <Btn icon={FilterX} label="Clear" showLabel disabled={!s.filter && !s.advFilter} onClick={clearFilter} />
+          <Btn icon={ListRestart} label="Reapply" showLabel disabled={!s.filter && !s.advFilter} onClick={reapplyFilter} />
+          <Btn icon={ListFilter} label="Advanced" showLabel onClick={openAdvanced} />
+        </div>
+      </Group>
+      <Group label="Data Tools" className="sx-pl">
+        <Btn big icon={Columns2} label="Text to Columns" className="sx-wrap-drop" onClick={openTextToColumns} />
+        <div className="wd-col sx-theme-col">
+          <Btn icon={Zap} label="Flash Fill" showLabel tip="Flash Fill (Ctrl+E): fill a column from your examples" onClick={flashFillNow} />
+          <Btn icon={ListX} label="Remove Duplicates" showLabel onClick={openRemoveDup} />
+          <Drop id="dv" {...P} icon={ShieldCheck} label="Data Validation" showLabel>
+            <MenuItem icon={ShieldCheck} label="Data Validation…" onClick={openValidation} />
+            <MenuItem icon={Circle} label="Circle Invalid Data" onClick={() => { setMenu(null); const c = invalidCells(); setCircles(c); toast(c.length ? `${c.length} cell${c.length === 1 ? '' : 's'} with invalid data circled` : 'No invalid data found.', { type: 'info' }); }} />
+            <MenuItem icon={CircleOff} label="Clear Validation Circles" onClick={() => { setMenu(null); setCircles(null); }} />
+          </Drop>
+        </div>
+        <div className="wd-col sx-theme-col">
+          <Btn icon={Combine} label="Consolidate" showLabel tip="Combine ranges by position or label" onClick={() => { setMenu(null); setXd({ type: 'consolidate', initialRef: `${qSheet(s.name)}!${absRef(regionOrSel())}` }); }} />
+        </div>
+      </Group>
+      <Group label="Forecast" className="sx-pl">
+        <Drop id="whatif" {...P} big icon={Target} label="What-If Analysis" className="sx-wrap-drop">
+          <MenuItem icon={Target} label="Goal Seek…" onClick={() => { setMenu(null); setXd({ type: 'goalseek', setCell: cellName(act.r, act.c) }); }} />
+        </Drop>
+        <Btn big icon={TrendingUp} label="Forecast Sheet" className="sx-wrap-drop" tip="Project a trend from a timeline and values" onClick={openForecast} />
+      </Group>
+      <Group label="Outline" className="sx-pl">
+        <Drop id="olgroup" {...P} big icon={GroupIcon} label="Group">
+          <MenuItem label="Group…" detail="Alt+Shift+→" onClick={() => groupDialog(true)} />
+        </Drop>
+        <Drop id="olungroup" {...P} big icon={Ungroup} label="Ungroup">
+          <MenuItem label="Ungroup…" detail="Alt+Shift+←" onClick={() => groupDialog(false)} />
+          <MenuItem label="Clear Outline" onClick={clearOutline} />
+        </Drop>
+        <Btn big icon={Sigma} label="Subtotal" onClick={openSubtotal} />
+        <div className="wd-col sx-theme-col">
+          <Btn icon={SquarePlus} label="Show Detail" showLabel onClick={() => detail(true)} />
+          <Btn icon={SquareMinus} label="Hide Detail" showLabel onClick={() => detail(false)} />
+        </div>
       </Group>
     </>
   );
 
-  const viewTab = (
+  /* ----- Review ----- */
+  const comments = s.comments || {};
+  const actKey = key(act.r, act.c);
+  const selHas = (field) => Object.keys(s[field] || {}).some((k) => { const [r, c] = k.split(',').map(Number); return inRange(sel, r, c); });
+  // Comments (threaded, with replies) — New Comment opens a card next to the cell.
+  const newComment = () => { setMenu(null); setCtxMenu(null); setSelIds([]); setEditObj(null); if (edit) commitEdit(); setCCard({ r: act.r, c: act.c }); };
+  const postComment = (r, c, text) => mutate((sh) => {
+    if (!sh.comments) sh.comments = {};
+    const k = key(r, c);
+    const t = sh.comments[k] ? { ...sh.comments[k], thread: [...sh.comments[k].thread] } : { id: commentId(), thread: [] };
+    t.thread.push({ id: commentId(), author, text, at: Date.now() });
+    sh.comments[k] = t;
+  });
+  const resolveComment = (r, c) => mutate((sh) => { const k = key(r, c); const t = sh.comments?.[k]; if (t) sh.comments[k] = { ...t, resolved: t.resolved ? undefined : true }; });
+  const deleteComment = (r, c) => { mutate((sh) => { if (sh.comments) delete sh.comments[key(r, c)]; }); setCCard((x) => (x && x.r === r && x.c === c ? null : x)); };
+  const deletePost = (r, c, id) => mutate((sh) => { const k = key(r, c); const t = sh.comments?.[k]; if (t) sh.comments[k] = { ...t, thread: t.thread.filter((p) => p.id !== id) }; });
+  const deleteSelComments = () => {
+    setMenu(null);
+    mutate((sh) => { for (const k of Object.keys(sh.comments || {})) { const [r, c] = k.split(',').map(Number); if (inRange(sel, r, c)) delete sh.comments[k]; } });
+    setCCard(null); focusGrid();
+  };
+  const stepComment = (dir) => {
+    setMenu(null);
+    const n = stepAnnotated(annotatedCells(s, 'comments'), act.r, act.c, dir);
+    if (!n) { toast('There are no comments on this sheet.', { type: 'info' }); return; }
+    select(n); setCCard({ r: n.r, c: n.c });
+  };
+  // Notes (the yellow sticky notes): Previous / Next, Show/Hide, Show All, Convert to Comments.
+  const stepNote = (dir) => {
+    setMenu(null);
+    const n = stepAnnotated(annotatedCells(s, 'notes'), act.r, act.c, dir);
+    if (!n) { toast('There are no notes on this sheet.', { type: 'info' }); return; }
+    select(n); setNotePin(n); focusGrid();
+  };
+  const toggleNoteShown = () => {
+    setMenu(null); setCtxMenu(null);
+    if (!s.notes?.[actKey]) { toast('The selected cell has no note.', { type: 'info' }); return; }
+    mutate((sh) => { sh.notesShown = { ...(sh.notesShown || {}) }; if (sh.notesShown[actKey]) delete sh.notesShown[actKey]; else sh.notesShown[actKey] = true; });
+    focusGrid();
+  };
+  const convertNotes = () => {
+    setMenu(null);
+    if (!Object.keys(s.notes || {}).length) { toast('There are no notes on this sheet to convert.', { type: 'info' }); return; }
+    setXd({ type: 'confirm', title: 'Convert All Notes', okLabel: 'Convert all notes',
+      message: 'Convert every note on this sheet to a comment? You can reply to comments and resolve them, but they can’t be turned back into notes.',
+      onOk: () => { let n = 0; mutate((sh) => { n = notesToComments(sh, author); }); setXd(null); setAllNotes(false); toast(`${n} note${n === 1 ? '' : 's'} converted to comments`, { type: 'success' }); focusGrid(); } });
+  };
+  // Shown notes: hovered, stepped to (Previous / Next Note), Show/Hide Note, or Show All Notes.
+  const shownNotes = useMemo(() => {
+    const set = new Map();
+    const add = (r, c) => { if (s.notes?.[key(r, c)]) set.set(key(r, c), { r, c }); };
+    if (allNotes) for (const x of annotatedCells(s, 'notes').slice(0, 300)) add(x.r, x.c);
+    for (const k of Object.keys(s.notesShown || {})) { const [r, c] = k.split(',').map(Number); add(r, c); }
+    if (notePin) add(notePin.r, notePin.c);
+    if (noteHover) add(noteHover.r, noteHover.c);
+    return [...set.values()];
+  }, [s, ver, allNotes, notePin, noteHover]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (notePin && (notePin.r !== act.r || notePin.c !== act.c)) setNotePin(null);
+    if (cCard && (cCard.r !== act.r || cCard.c !== act.c)) setCCard(null);
+  }, [act]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Protection.
+  const blockedEdit = (r, c) => {
+    const er = editRangeAt(s, r, c);
+    if (er && er.hash && isLocked(s, r, c)) { setXd({ type: 'password', mode: 'range', er, title: 'Unlock Range', note: `A cell you are trying to change (${cellName(r, c)}) is in “${er.title}” and needs a password.` }); return; }
+    setProtAlert('sheet');
+  };
+  /** Ribbon / menu commands that Protect Sheet lets you allow (insert / delete rows and columns, sort). */
+  const protectBlocks = (op) => { if (!s.protect || s.protect.allow?.[op]) return false; setProtAlert('sheet'); return true; };
+  const protectSheetToggle = () => {
+    setMenu(null);
+    if (!s.protect) { setXd({ type: 'protectSheet' }); return; }
+    if (!s.protect.hash) { mutate((sh) => { delete sh.protect; }, { force: true }); toast(`“${s.name}” is no longer protected`, { type: 'info' }); return; }
+    setXd({ type: 'password', mode: 'sheet', title: 'Unprotect Sheet' });
+  };
+  const doProtectSheet = async ({ password, allow }) => {
+    const hash = password ? await hashSecret(password) : null;
+    mutate((sh) => { sh.protect = { hash, allow }; }, { force: true });
+    setXd(null); setOpenRanges(new Set()); focusGrid();
+    toast(`“${s.name}” is protected. Locked cells can’t be changed until you unprotect it.`, { type: 'success' });
+  };
+  const protectBookToggle = () => {
+    setMenu(null);
+    if (!book.protect) { setXd({ type: 'protectBook' }); return; }
+    if (!book.protect.hash) { mutate((_, b) => { delete b.protect; }, { force: true }); toast('The workbook structure is no longer protected', { type: 'info' }); return; }
+    setXd({ type: 'password', mode: 'book', title: 'Unprotect Workbook' });
+  };
+  const doProtectBook = async ({ password }) => {
+    const hash = password ? await hashSecret(password) : null;
+    mutate((_, b) => { b.protect = { structure: true, hash }; }, { force: true });
+    setXd(null); focusGrid();
+    toast('Workbook structure protected: sheets can’t be added, deleted, renamed or moved', { type: 'success' });
+  };
+  const checkPassword = async (pw) => {
+    const x = xd;
+    if (x.mode === 'sheet') {
+      if (!(await verifySecret(pw, s.protect?.hash))) return false;
+      mutate((sh) => { delete sh.protect; }, { force: true }); toast(`“${s.name}” is no longer protected`, { type: 'info' });
+    } else if (x.mode === 'book') {
+      if (!(await verifySecret(pw, book.protect?.hash))) return false;
+      mutate((_, b) => { delete b.protect; }, { force: true }); toast('The workbook structure is no longer protected', { type: 'info' });
+    } else {
+      if (!(await verifySecret(pw, x.er.hash))) return false;
+      setOpenRanges((cur) => new Set([...cur, x.er.id])); toast(`“${x.er.title}” unlocked — you can edit it until you close the file`, { type: 'success' });
+    }
+    setXd(null); focusGrid();
+    return true;
+  };
+  const saveEditRanges = async (list, pwds, thenProtect) => {
+    const out = [];
+    for (const x of list) {
+      let hash = x.hash || null;
+      if (x.id in pwds) hash = pwds[x.id] ? await hashSecret(pwds[x.id]) : null;
+      out.push({ id: x.id, title: x.title, range: x.range, hash });
+    }
+    mutate((sh) => { sh.editRanges = out; });
+    if (thenProtect) setXd({ type: 'protectSheet' }); else { setXd(null); focusGrid(); }
+  };
+
+  // Proofing: Spelling (F7), Thesaurus (Shift+F7), Workbook Statistics; Language: Translate.
+  const dictRef = useRef(null);
+  const customRef = useRef(new Set());
+  const ignoreAllRef = useRef(new Set());
+  const loadDict = async () => {
+    if (!dictRef.current) { const m = await import('./words'); dictRef.current = { ...m.loadDictionary(), synonyms: m.synonyms }; }
+    return dictRef.current;
+  };
+  const known = (w) => { const lw = w.toLowerCase(); return ignoreAllRef.current.has(lw) || customRef.current.has(lw) || isKnown(w, dictRef.current.dict); };
+  const spellFrom = (st) => {
+    const sh = bookRef.current.sheets[live.current.si];
+    let hit = nextMisspelling(sh, st.area, st.at, known);
+    if (hit && st.wrapped && (hit.r > st.origin.r || (hit.r === st.origin.r && hit.c >= st.origin.c))) hit = null;
+    if (!hit && !st.wrapped && (st.origin.r > st.area.r1 || st.origin.c > st.area.c1)) { spellFrom({ ...st, wrapped: true, at: { r: st.area.r1, c: st.area.c1 } }); return; }
+    if (!hit) { setSpell(null); toast('Spell check complete. You’re good to go!', { type: 'success' }); focusGrid(); return; }
+    select({ r: hit.r, c: hit.c });
+    setSpell({ ...st, hit, context: getRaw(sh, hit.r, hit.c), suggestions: suggest(hit.word, dictRef.current.dict, dictRef.current.rank) });
+  };
+  const startSpelling = async () => {
+    setMenu(null); setCtxMenu(null);
+    if (edit) commitEdit();
+    await loadDict();
+    try { customRef.current = new Set(JSON.parse(localStorage.getItem('sx-dictionary') || '[]')); } catch { customRef.current = new Set(); }
+    const multi = sel.r1 !== sel.r2 || sel.c1 !== sel.c2;
+    const area = multi ? clampRange(s, sel) : { r1: 0, c1: 0, r2: MAX_ROWS - 1, c2: MAX_COLS - 1 };
+    const origin = multi ? { r: area.r1, c: area.c1 } : { r: act.r, c: act.c };
+    spellFrom({ area, origin, at: origin, wrapped: false });
+  };
+  const spellNext = (extra = 0) => spellFrom({ ...spell, at: { r: spell.hit.r, c: spell.hit.c, from: spell.hit.start + Math.max(1, extra) } });
+  const spellChange = (to, all) => {
+    const { hit } = spell;
+    const ok = mutate((sh) => {
+      if (all) {
+        const g = clampRange(sh, spell.area);
+        for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) {
+          const raw = getRaw(sh, r, c);
+          if (raw && raw[0] !== '=') { const n = replaceWord(raw, hit.word, to); if (n !== raw) setRaw(sh, r, c, n); }
+        }
+      } else {
+        const raw = getRaw(sh, hit.r, hit.c);
+        setRaw(sh, hit.r, hit.c, raw.slice(0, hit.start) + to + raw.slice(hit.start + hit.word.length));
+      }
+    });
+    if (ok === false) { setSpell(null); return; }
+    spellNext(to.length);
+  };
+  const addToDictionary = () => {
+    customRef.current.add(spell.hit.word.toLowerCase());
+    try { localStorage.setItem('sx-dictionary', JSON.stringify([...customRef.current].slice(-2000))); } catch { /* storage blocked: kept for this session */ }
+    spellNext();
+  };
+  const firstWord = () => (wordsIn(getRaw(s, act.r, act.c)[0] === '=' ? '' : textOf(engine, s, si, act.r, act.c))[0]?.word || '');
+  const insertSynonym = (w, orig) => {
+    const raw = getRaw(s, act.r, act.c);
+    if (raw[0] === '=') { toast('The selected cell has a formula. Select a cell with text to replace a word.', { type: 'info' }); return; }
+    // Replace the looked-up word in the cell (first match, keeping its capitals), or fill an empty cell.
+    const re = orig ? new RegExp(`(^|[^A-Za-z])(${orig.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})(?=$|[^A-Za-z])`, 'i') : null;
+    const next = raw && re?.test(raw) ? raw.replace(re, (m, pre, found) => pre + matchCase(found, w)) : w;
+    mutate((sh) => setRaw(sh, act.r, act.c, next));
+  };
+  const translate = () => {
+    const g = clampRange(s, sel);
+    const parts = [];
+    for (let r = g.r1; r <= g.r2 && parts.length < 50; r++) for (let c = g.c1; c <= g.c2 && parts.length < 50; c++) { const t = textOf(engine, s, si, r, c); if (t && /[A-Za-zÀ-￿]/.test(t)) parts.push(t); }
+    if (!parts.length) { toast('Select cells with text to translate.', { type: 'info' }); return; }
+    window.open(`https://www.bing.com/translator?text=${encodeURIComponent(parts.join('\n').slice(0, 1000))}`, '_blank', 'noopener,noreferrer');
+  };
+
+  // Accessibility, Performance and Changes panes.
+  const a11yIssues = useMemo(() => (rPane === 'a11y' ? accessibilityIssues(book) : []), [rPane, ver, a11yTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  const perfIssues = useMemo(() => (rPane === 'perf' ? performanceIssues(book) : []), [rPane, ver]); // eslint-disable-line react-hooks/exhaustive-deps
+  const goIssue = (x) => {
+    if (x.si !== si) switchSheet(x.si);
+    setTimeout(() => {
+      if (x.objId) { const o = (bookRef.current.sheets[x.si].objects || []).find((y) => y.id === x.objId); if (o) { setSelIds([o.id]); revealObject(o); } }
+      else if (x.r != null) select({ r: x.r, c: x.c });
+    }, 0);
+  };
+  const fixIssue = (x, action, value) => {
+    if (action === 'rename') { if (x.si !== si) switchSheet(x.si); setRenaming(x.si); return; }
+    if (action === 'link') { goIssue(x); setTimeout(() => linkDialog(), 0); return; }
+    mutate((_, b) => {
+      const sh = b.sheets[x.si];
+      if (action === 'alt' || action === 'decorative') { const o = (sh.objects || []).find((y) => y.id === x.objId); if (o) { if (action === 'alt') o.alt = value; else o.decorative = true; } }
+      if (action === 'unmerge') sh.merges = sh.merges.filter((m) => !(m.r1 === x.range.r1 && m.c1 === x.range.c1));
+      if (action === 'contrast') {
+        const f = effFmt(sh, x.r, x.c);
+        const fill = f.fill || '#FFFFFF';
+        patchFmt(sh, { r1: x.r, c1: x.c, r2: x.r, c2: x.c }, { color: contrast('#000000', fill) >= contrast('#FFFFFF', fill) ? undefined : '#FFFFFF' });
+      }
+    });
+  };
+  const cleanSheets = (list) => {
+    let n = 0;
+    const ok = mutate((_, b) => { for (const i of list) n += cleanEmptyFormatted(b.sheets[i]); });
+    if (ok !== false) toast(`Removed formatting from ${n.toLocaleString()} empty cell${n === 1 ? '' : 's'}`, { type: 'success' });
+  };
+  const goChange = (x) => {
+    const i = book.sheets.findIndex((y) => y.name === x.sheet);
+    if (i < 0) { toast('That sheet no longer exists.', { type: 'info' }); return; }
+    if (i !== si) switchSheet(i);
+    setTimeout(() => (x.range ? select({ r: x.range.r1, c: x.range.c1 }, { r: x.range.r2, c: x.range.c2 }) : select({ r: x.r, c: x.c })), 0);
+  };
+  const changeInSel = (x) => (x.range ? !(x.range.r2 < sel.r1 || x.range.r1 > sel.r2 || x.range.c2 < sel.c1 || x.range.c1 > sel.c2) : inRange(sel, x.r, x.c));
+  const togglePane = (p) => { setMenu(null); setRPane((cur) => (cur === p ? null : p)); };
+
+  const reviewTab = (
     <>
-      <Group label="Window">
-        <Drop id="freeze" {...P} big icon={Snowflake} label="Freeze Panes">
-          <MenuItem label={frozen ? 'Unfreeze Panes' : 'Freeze Panes'} detail={frozen ? 'Unlock all rows and columns to scroll through the entire worksheet' : 'Keep rows above and columns left of the selection visible'} onClick={() => freeze(frozen ? 'none' : 'sel')} />
-          <MenuItem label="Freeze Top Row" onClick={() => freeze('row')} />
-          <MenuItem label="Freeze First Column" onClick={() => freeze('col')} />
+      <Group label="Proofing" className="sx-pl">
+        <Btn big icon={SpellCheck} label="Spelling" tip="Spelling (F7)" onClick={startSpelling} />
+        <div className="wd-col sx-theme-col">
+          <Btn icon={BookA} label="Thesaurus" showLabel tip="Thesaurus (Shift+F7)" active={rPane === 'thesaurus'} onClick={() => togglePane('thesaurus')} />
+          <Btn icon={ChartNoAxesColumn} label="Workbook Statistics" showLabel onClick={() => { setMenu(null); setXd({ type: 'stats', stats: workbookStats(book, si) }); }} />
+        </div>
+      </Group>
+      <Group label="Performance" className="sx-pl">
+        <Btn big icon={Gauge} label="Check Performance" className="sx-wrap-drop" active={rPane === 'perf'} onClick={() => togglePane('perf')} />
+      </Group>
+      <Group label="Accessibility" className="sx-pl">
+        <Btn big icon={Accessibility} label="Check Accessibility" className="sx-wrap-drop" active={rPane === 'a11y'} onClick={() => { setA11yTick((t) => t + 1); togglePane('a11y'); }} />
+      </Group>
+      <Group label="Language" className="sx-pl">
+        <Btn big icon={Languages} label="Translate" tip="Translate the selected text in a new tab (Bing Translator)" onClick={translate} />
+      </Group>
+      <Group label="Changes" className="sx-pl">
+        <Btn big icon={History} label="Show Changes" className="sx-wrap-drop" active={rPane === 'changes'} onClick={() => togglePane('changes')} />
+      </Group>
+      <Group label="Comments" className="sx-pl">
+        <Btn big icon={MessageSquarePlus} label="New Comment" className="sx-wrap-drop" tip="New Comment (Ctrl+Alt+M)" onClick={() => newComment()} />
+        <div className="wd-col sx-theme-col">
+          <Btn icon={MessageSquareX} label="Delete" showLabel disabled={!selHas('comments')} onClick={deleteSelComments} />
+          <Btn icon={ChevronLeft} label="Previous" showLabel tip="Previous Comment" disabled={!Object.keys(comments).length} onClick={() => stepComment(-1)} />
+          <Btn icon={ChevronRight} label="Next" showLabel tip="Next Comment" disabled={!Object.keys(comments).length} onClick={() => stepComment(1)} />
+        </div>
+        <Btn big icon={MessagesSquare} label="Show Comments" className="sx-wrap-drop" active={rPane === 'comments'} onClick={() => togglePane('comments')} />
+      </Group>
+      <Group label="Notes" className="sx-pl">
+        <Drop id="notes" {...P} big icon={StickyNote} label="Notes">
+          <MenuItem icon={StickyNote} label={s.notes?.[actKey] ? 'Edit Note' : 'New Note'} detail="Shift+F2" onClick={noteDialog} />
+          <MenuItem icon={ArrowLeft} label="Previous Note" onClick={() => stepNote(-1)} />
+          <MenuItem icon={ArrowRight} label="Next Note" onClick={() => stepNote(1)} />
+          <MenuItem icon={Eye} label="Show/Hide Note" onClick={toggleNoteShown} />
+          <MenuItem icon={allNotes ? Check : Eye} label="Show All Notes" onClick={() => { setMenu(null); setAllNotes((x) => !x); }} />
+          <div className="wd-sep" />
+          <MenuItem icon={MessageSquare} label="Convert to Comments" onClick={convertNotes} />
         </Drop>
       </Group>
+      <Group label="Protect" className="sx-pl">
+        <Btn big icon={s.protect ? LockOpen : Lock} label={s.protect ? 'Unprotect Sheet' : 'Protect Sheet'} className="sx-wrap-drop" active={!!s.protect} onClick={protectSheetToggle} />
+        <Btn big icon={BookLock} label={book.protect ? 'Unprotect Workbook' : 'Protect Workbook'} className="sx-wrap-drop" active={!!book.protect} onClick={protectBookToggle} />
+        <Btn big icon={SquarePen} label="Allow Edit Ranges" className="sx-wrap-drop" onClick={() => { setMenu(null); setXd({ type: 'editRanges' }); }} />
+      </Group>
+      <Group label="Ink" className="sx-pl">
+        <Btn big icon={PenOff} label="Hide Ink" active={hideInk} tip={hideInk ? 'Show ink' : 'Hide ink'} disabled={!ink.length && !hideInk} onClick={() => setHideInk(!hideInk)} />
+      </Group>
+    </>
+  );
+
+  /* ----- View ----- */
+  const changeView = (m) => { setMenu(null); if (edit) commitEdit(); setViewMode(m); if (m === 'pagelayout') setSplit(null); };
+  // Pages for Page Layout / Page Break Preview: the print area (or the used range) split as it prints.
+  const printKey = JSON.stringify(s.print || {});
+  const pgArea = useMemo(() => {
+    if (ps.area) return { r1: ps.area.r1, c1: ps.area.c1, r2: Math.min(ps.area.r2, nRows - 1), c2: Math.min(ps.area.c2, nCols - 1) };
+    if (!used.rows) {
+      const k = ps.scale / 100;
+      return { r1: 0, c1: 0, r2: Math.max(0, idxAt(rowTop, ps.areaH / k, nRows - 1) - 1), c2: Math.max(0, idxAt(colLeft, ps.areaW / k, nCols - 1) - 1) };
+    }
+    return { r1: 0, c1: 0, r2: used.rows - 1, c2: Math.max(0, used.cols - 1) };
+  }, [printKey, used.rows, used.cols, rowTop, colLeft, nRows, nCols]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pgLayout = useMemo(() => (viewMode === 'normal' ? null : paginate({
+    area: pgArea, ps,
+    colSize: (c) => (hiddenC.has(c) ? 0 : colLeft[c + 1] - colLeft[c]),
+    rowSize: (r) => (hidden.has(r) ? 0 : rowTop[r + 1] - rowTop[r]),
+  })), [viewMode, pgArea, printKey, colLeft, rowTop, hidden, hiddenC]); // eslint-disable-line react-hooks/exhaustive-deps
+  const actPage = pgLayout?.pages.find((p) => act.r >= p.r1 && act.r <= p.r2 && act.c >= p.c1 && act.c <= p.c2)?.n || 1;
+
+  // Page Break Preview: drag the blue lines to move page breaks or the edges of the print area.
+  const [pbDrag, setPbDrag] = useState(null); // { kind: 'col' | 'row' | 'c1' | 'c2' | 'r1' | 'r2', from, to }
+  const pbDown = (e, kind, from) => {
+    if (readOnly || e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const axis = kind === 'col' || kind === 'c1' || kind === 'c2' ? 'col' : 'row';
+    const boundary = (ev) => {
+      const h = hit(ev.clientX, ev.clientY);
+      if (axis === 'col') { const c = h.c; return h.cx - colLeft[c] > (colLeft[c + 1] - colLeft[c]) / 2 ? c + 1 : c; }
+      const r = h.r; return h.cy - rowTop[r] > (rowTop[r + 1] - rowTop[r]) / 2 ? r + 1 : r;
+    };
+    let to = from;
+    const move = (ev) => { to = boundary(ev); setPbDrag({ kind, from, to }); };
+    const up = () => {
+      window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up);
+      setPbDrag(null);
+      if (to === from) return;
+      const A = pgArea;
+      if (kind === 'col' || kind === 'row') {
+        const lo = kind === 'col' ? A.c1 : A.r1; const hi = kind === 'col' ? A.c2 : A.r2;
+        const list = (kind === 'col' ? ps.colBreaks : ps.rowBreaks).filter((x) => x !== from);
+        if (to > lo && to <= hi) list.push(to);
+        setPrint({ [kind === 'col' ? 'colBreaks' : 'rowBreaks']: [...new Set(list)].sort((a, b) => a - b) });
+      } else {
+        const g = { ...A };
+        if (kind === 'c2') g.c2 = Math.max(g.c1, to - 1); else if (kind === 'r2') g.r2 = Math.max(g.r1, to - 1);
+        else if (kind === 'c1') g.c1 = Math.min(g.c2, to); else g.r1 = Math.min(g.r2, to);
+        setPrint({ area: g });
+        toast(`Print area set to ${rangeName(g)}`, { type: 'info' });
+      }
+    };
+    window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
+  };
+  const pbNode = (p) => {
+    if (!pgLayout) return null;
+    const A = pgArea;
+    const x = (c) => colX(c) - p.bx; const y = (r) => rowY(r) - p.by;
+    const ax = x(A.c1); const ay = y(A.r1); const aw = colX(A.c2 + 1) - colX(A.c1); const ah = rowY(A.r2 + 1) - rowY(A.r1);
+    const ed = !readOnly;
+    return (
+      <>
+        <div className="sx-pbp-area" style={{ left: ax, top: ay, width: aw, height: ah }} />
+        {pgLayout.pages.map((pg) => {
+          const h = rowY(pg.r2 + 1) - rowY(pg.r1); const w = colX(pg.c2 + 1) - colX(pg.c1);
+          return <div key={`pg${pg.n}`} className="sx-pbp-label" style={{ left: x(pg.c1), top: y(pg.r1), width: w, height: h, fontSize: Math.max(14, Math.min(64, Math.min(w, h) / 5)) }}>Page {pg.n}</div>;
+        })}
+        {pgLayout.cols.slice(1).map(([c]) => <div key={`bc${c}`} className={`sx-pbp-line v ${ps.colBreaks.includes(c) ? 'man' : ''} ${ed ? 'drag' : ''}`} style={{ left: x(c) - 2, top: ay, height: ah }} onMouseDown={(e) => pbDown(e, 'col', c)} title="Drag to move this page break" />)}
+        {pgLayout.rows.slice(1).map(([r]) => <div key={`br${r}`} className={`sx-pbp-line h ${ps.rowBreaks.includes(r) ? 'man' : ''} ${ed ? 'drag' : ''}`} style={{ top: y(r) - 2, left: ax, width: aw }} onMouseDown={(e) => pbDown(e, 'row', r)} title="Drag to move this page break" />)}
+        {ed && (
+          <>
+            <div className="sx-pbp-edge v" style={{ left: ax + aw - 3, top: ay, height: ah }} onMouseDown={(e) => pbDown(e, 'c2', A.c2 + 1)} title="Drag to change the print area" />
+            <div className="sx-pbp-edge v" style={{ left: ax - 3, top: ay, height: ah }} onMouseDown={(e) => pbDown(e, 'c1', A.c1)} title="Drag to change the print area" />
+            <div className="sx-pbp-edge h" style={{ top: ay + ah - 3, left: ax, width: aw }} onMouseDown={(e) => pbDown(e, 'r2', A.r2 + 1)} title="Drag to change the print area" />
+            <div className="sx-pbp-edge h" style={{ top: ay - 3, left: ax, width: aw }} onMouseDown={(e) => pbDown(e, 'r1', A.r1)} title="Drag to change the print area" />
+          </>
+        )}
+        {pbDrag && (pbDrag.kind === 'col' || pbDrag.kind[0] === 'c'
+          ? <div className="sx-pbp-ghost v" style={{ left: x(pbDrag.to) - 1, top: 0, height: p.h }} />
+          : <div className="sx-pbp-ghost h" style={{ top: y(pbDrag.to) - 1, left: 0, width: p.w }} />)}
+      </>
+    );
+  };
+
+  // Page Layout: cell clicks, keys and the selection drawn on each page.
+  const plRef = useRef(null);
+  const plCell = (pg, x, y) => ({ r: idxAt(rowTop, rowTop[pg.r1] + y, nRows - 1), c: idxAt(colLeft, colLeft[pg.c1] + x, nCols - 1) });
+  const plDown = (pg, x, y, e) => {
+    const p = plCell(pg, x, y);
+    if (edit) commitEdit();
+    if (e.shiftKey) setFoc(p); else select(p);
+    setTimeout(() => plRef.current?.focus({ preventScroll: true }), 0);
+  };
+  const plDouble = (pg, x, y) => { if (readOnly) return; select(plCell(pg, x, y)); if (!formulaBar) setFormulaBar(true); setTimeout(() => barInput.current?.focus(), 30); };
+  const plKey = (e) => {
+    if (e.target !== e.currentTarget) return;
+    const k = e.key;
+    if (!readOnly && !e.ctrlKey && !e.metaKey && !e.altKey && (k.length === 1 || k === 'F2')) {
+      e.preventDefault();
+      // Keys typed before the formula bar has focus add to the entry instead of starting it again.
+      if (edit) { if (k.length === 1) setEdit((x) => x && { ...x, text: x.text + k }); return; }
+      if (!formulaBar) setFormulaBar(true);
+      barInput.current?.focus({ preventScroll: true }); // first: its focus handler would otherwise replace the entry
+      startEdit(k === 'F2' ? undefined : k, k === 'F2' ? 'edit' : 'enter', true);
+      setTimeout(() => { const el = barInput.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 0);
+      return;
+    }
+    onGridKey(e);
+  };
+  const plRects = (pg) => {
+    const out = [];
+    const bx = colLeft[pg.c1]; const by = rowTop[pg.r1];
+    const meets = (g) => !(g.r2 < pg.r1 || g.r1 > pg.r2 || g.c2 < pg.c1 || g.c1 > pg.c2);
+    const rect = (g0) => {
+      const g = { r1: Math.max(g0.r1, pg.r1), c1: Math.max(g0.c1, pg.c1), r2: Math.min(g0.r2, pg.r2), c2: Math.min(g0.c2, pg.c2) };
+      return { left: colLeft[g.c1] - bx, top: rowTop[g.r1] - by, width: colLeft[g.c2 + 1] - colLeft[g.c1], height: rowTop[g.r2 + 1] - rowTop[g.r1] };
+    };
+    const multi = sel.r1 !== sel.r2 || sel.c1 !== sel.c2;
+    if (multi && meets(sel)) out.push({ key: 'sel', cls: 'sx-sel', style: rect(sel) });
+    const am = mergeAt(act.r, act.c) || { r1: act.r, c1: act.c, r2: act.r, c2: act.c };
+    if (meets(am)) out.push({ key: 'act', cls: `sx-act ${multi ? 'in-range' : ''}`, style: rect(am) });
+    return out;
+  };
+  const plNode = () => (
+    <PageLayoutView layout={pgLayout} ps={ps} zoom={zoom} ruler={ruler} headings={headings} grid={s.grid !== false} colLeft={colLeft} rowTop={rowTop} colName={colName}
+      header={s.print?.header || ''} footer={s.print?.footer || ''} readOnly={readOnly}
+      onHeader={(t) => setPrint({ header: t || undefined })} onFooter={(t) => setPrint({ footer: t || undefined })}
+      renderCells={(pg) => renderPane({ rows: [pg.r1, pg.r2], cols: [pg.c1, pg.c2], bx: colLeft[pg.c1], by: rowTop[pg.r1] })}
+      renderObjects={(pg) => objectsNode({ bx: colLeft[pg.c1], by: rowTop[pg.r1] })}
+      rects={plRects} onCellDown={plDown} onCellDouble={plDouble} onKeyDown={plKey} activePage={actPage} viewRef={plRef} />
+  );
+
+  // Zoom.
+  const zoomToSelection = () => {
+    setMenu(null);
+    const g = clampRange(s, sel);
+    const w = colLeft[Math.min(g.c2, nCols - 1) + 1] - colLeft[g.c1];
+    const h = rowTop[Math.min(g.r2, nRows - 1) + 1] - rowTop[g.r1];
+    const z = zoomToFit(w, h, view.w, view.h, hw + frW, hh + frH);
+    setZoom(z);
+    setTimeout(() => { const el = scroller.current; if (el) { el.scrollLeft = Math.max(0, colLeft[g.c1] - frW) * z; el.scrollTop = Math.max(0, rowTop[g.r1] - frH) * z; } }, 30);
+  };
+  const zoomOk = (v) => { setXd(null); if (v === 'fit') zoomToSelection(); else setZoom(v); focusGrid(); };
+
+  // Window: New Window, Split.
+  const newWindow = () => {
+    setMenu(null);
+    window.open(window.location.href, '_blank', 'noopener,noreferrer');
+    toast('Opened in a new tab. It shows the last saved version, so save first to see your latest changes there.', { type: 'info', duration: 6000 });
+  };
+  const toggleSplit = () => {
+    setMenu(null);
+    if (split) { setSplit(null); focusGrid(); return; }
+    if (frozen) mutate((sh) => { sh.freeze = { r: 0, c: 0 }; });
+    if (scroller.current) { scroller.current.scrollTop = 0; scroller.current.scrollLeft = 0; }
+    // At the active cell, like Excel; from A1 (or off screen), through the middle of the window.
+    const midR = idxAt(rowTop, (vh - hh) / 2, nRows - 1); const midC = idxAt(colLeft, (vw - hw) / 2, nCols - 1);
+    const onScreen = rowTop[act.r] < (vh - hh) * 0.85 && colLeft[act.c] < (vw - hw) * 0.85;
+    const r = act.r === 0 && act.c === 0 ? midR : onScreen ? act.r : midR;
+    const c = act.r === 0 && act.c === 0 ? midC : onScreen ? act.c : midC;
+    setSplit({ r, c }); setSplitOff({ x: 0, y: 0 });
+    focusGrid();
+  };
+  const splitDrag = (axis) => (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const rect = viewRef.current.getBoundingClientRect();
+    const z = zoom;
+    const move = (ev) => {
+      if (axis === 'row') {
+        const y = Math.max(0, Math.min((ev.clientY - rect.top) / z - hh, vh - hh - 24));
+        let r = idxAt(rowTop, y, nRows - 1); if (y - rowTop[r] > (rowTop[r + 1] - rowTop[r]) / 2) r++;
+        setSplit((sp) => sp && { ...sp, r: y < 6 ? 0 : r });
+      } else {
+        const x = Math.max(0, Math.min((ev.clientX - rect.left) / z - hw, vw - hw - 24));
+        let c = idxAt(colLeft, x, nCols - 1); if (x - colLeft[c] > (colLeft[c + 1] - colLeft[c]) / 2) c++;
+        setSplit((sp) => sp && { ...sp, c: x < 6 ? 0 : c });
+      }
+    };
+    const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); setSplit((sp) => (sp && (sp.r || sp.c) ? sp : null)); focusGrid(); };
+    window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
+  };
+
+  // Custom Views.
+  const customViews = book.views || [];
+  const addView = ({ name: vn, print, hidden: hid }) => {
+    const v = captureView(s, { zoom, viewMode, act, foc, showFormulas, headings, formulaBar }, { name: vn, print, hidden: hid });
+    mutate((_, b) => { b.views = [...(b.views || []), v]; });
+    setXd(null); focusGrid();
+    toast(`View “${vn}” added`, { type: 'success' });
+  };
+  const showView = (id) => {
+    const v = customViews.find((x) => x.id === id);
+    const i = v ? book.sheets.findIndex((x) => x.name === v.sheet) : -1;
+    if (i < 0) { toast('The sheet in this view no longer exists.', { type: 'warning' }); return; }
+    setXd(null);
+    mutate((_, b) => applyViewToSheet(b.sheets[i], v));
+    if (i !== si) switchSheet(i);
+    setZoom(v.zoom || 1); setViewMode(v.viewMode || 'normal'); setShowFormulas(!!v.showFormulas); setHeadings(v.headings !== false); setFormulaBar(v.formulaBar !== false);
+    setSplit(null);
+    if (v.act) { setAct(v.act); setFoc(v.foc || v.act); setTimeout(() => reveal(v.act.r, v.act.c), 50); }
+    focusGrid();
+  };
+  const deleteView = (id) => mutate((_, b) => { b.views = (b.views || []).filter((x) => x.id !== id); });
+
+  // Navigation pane.
+  const nameSheetOf = (n) => { const m = /^(?:'((?:[^']|'')+)'|([^!]+))!/.exec(String(n.ref || '').replace(/^=/, '')); return m ? (m[1] ? m[1].replace(/''/g, "'") : m[2]) : null; };
+  const navGo = (i, x) => {
+    if (i !== si) switchSheet(i);
+    setTimeout(() => {
+      if (x.range) select({ r: x.range.r1, c: x.range.c1 }, { r: x.range.r2, c: x.range.c2 });
+      else if (x.objId) { const o = (bookRef.current.sheets[i].objects || []).find((y) => y.id === x.objId); if (o) { setSelIds([o.id]); revealObject(o); } }
+      else if (x.name) goName(x.name);
+    }, 0);
+  };
+
+  const viewTab = (
+    <>
+      <Group label="Workbook Views" className="sx-pl">
+        <Btn big icon={Grid3x3} label="Normal" active={viewMode === 'normal'} onClick={() => changeView('normal')} />
+        <Btn big icon={SeparatorHorizontal} label="Page Break Preview" className="sx-wrap-drop" active={viewMode === 'pbreak'} onClick={() => changeView('pbreak')} />
+        <Btn big icon={PanelsTopLeft} label="Page Layout" className="sx-wrap-drop" active={viewMode === 'pagelayout'} onClick={() => changeView('pagelayout')} />
+        <Btn big icon={LayoutGrid} label="Custom Views" className="sx-wrap-drop" onClick={() => { setMenu(null); setXd({ type: 'views' }); }} />
+      </Group>
       <Group label="Show">
-        <div className="wd-col wide sx-checks">
+        <div className="wd-col sx-checks">
+          <label className={viewMode === 'pagelayout' ? '' : 'off'}><input type="checkbox" checked={ruler} disabled={viewMode !== 'pagelayout'} onChange={() => setRuler(!ruler)} /> Ruler</label>
           <label><input type="checkbox" checked={s.grid !== false} onChange={() => mutate((sh) => { sh.grid = sh.grid === false; })} disabled={readOnly} /> Gridlines</label>
+        </div>
+        <div className="wd-col sx-checks">
           <label><input type="checkbox" checked={formulaBar} onChange={() => setFormulaBar(!formulaBar)} /> Formula Bar</label>
           <label><input type="checkbox" checked={headings} onChange={() => setHeadings(!headings)} /> Headings</label>
         </div>
+        <Btn big icon={Compass} label="Navigation" active={navOpen} tip="List the sheets and their tables, charts, pictures and named ranges" onClick={() => setNavOpen(!navOpen)} />
       </Group>
-      <Group label="Zoom">
-        <Btn big icon={ZoomOut} label="Zoom Out" onClick={() => setZoom((z) => Math.max(0.25, Math.round((z - 0.1) * 10) / 10))} />
-        <Btn big icon={ZoomIn} label="Zoom In" onClick={() => setZoom((z) => Math.min(4, Math.round((z + 0.1) * 10) / 10))} />
-        <Btn big icon={Search} label="100%" onClick={() => setZoom(1)} />
+      <Group label="Zoom" className="sx-pl">
+        <Btn big icon={ZoomIn} label="Zoom" tip="Choose a magnification" onClick={() => { setMenu(null); setXd({ type: 'zoom' }); }} />
+        <Btn big icon={Search} label="100%" tip="Zoom to 100%" onClick={() => setZoom(1)} />
+        <Btn big icon={Scan} label="Zoom to Selection" className="sx-wrap-drop" disabled={viewMode === 'pagelayout'} onClick={zoomToSelection} />
+      </Group>
+      <Group label="Window" className="sx-pl">
+        <Btn big icon={AppWindow} label="New Window" className="sx-wrap-drop" tip="Open this workbook in another browser tab" onClick={newWindow} />
+        <Drop id="freeze" {...P} big icon={Snowflake} label="Freeze Panes" className="sx-wrap-drop">
+          <MenuItem label={frozen ? 'Unfreeze Panes' : 'Freeze Panes'} detail={frozen ? 'Unlock all rows and columns to scroll through the entire worksheet' : 'Keep rows above and columns left of the selection visible'} onClick={() => freeze(frozen ? 'none' : 'sel')} />
+          <MenuItem label="Freeze Top Row" detail="Keep the top row visible while scrolling through the rest of the worksheet" onClick={() => freeze('row')} />
+          <MenuItem label="Freeze First Column" detail="Keep the first column visible while scrolling through the rest of the worksheet" onClick={() => freeze('col')} />
+        </Drop>
+        <div className="wd-col sx-theme-col">
+          <Btn icon={SquareSplitHorizontal} label="Split" showLabel active={!!split} disabled={viewMode === 'pagelayout'} tip="Split the window into panes that scroll separately" onClick={toggleSplit} />
+        </div>
       </Group>
     </>
   );
@@ -1580,16 +3822,332 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const filterNode = () => {
     if (!filterPop || !s.filter) return null;
     return <FilterPopover key={`${filterPop.c}`} pop={filterPop} sheet={s} engine={engine} si={si} onClose={() => { setFilterPop(null); focusGrid(); }}
-      onSort={(desc) => { setFilterPop(null); const g = { ...s.filter, r1: s.filter.r1 + 1, r2: Math.max(s.filter.r2, used.rows - 1) }; mutate((sh) => sortRows(sh, engine, si, g, filterPop.c, desc)); focusGrid(); }}
+      onSort={(desc) => { setFilterPop(null); if (protectBlocks('sort')) return; const g = { ...s.filter, r1: s.filter.r1 + 1, r2: Math.max(s.filter.r2, used.rows - 1) }; mutate((sh) => sortRows(sh, engine, si, g, filterPop.c, desc)); focusGrid(); }}
       onApply={(hiddenVals) => { setFilterPop(null); mutate((sh) => { const h = { ...(sh.filter.hide || {}) }; if (hiddenVals.length) h[filterPop.c] = hiddenVals; else delete h[filterPop.c]; sh.filter = { ...sh.filter, hide: h }; }); focusGrid(); }} />;
   };
 
-  const tabs = readOnly ? [] : [['home', 'Home'], ['insert', 'Insert'], ['formulas', 'Formulas'], ['data', 'Data'], ['view', 'View']];
+  /* ----- Right-click menus ----- */
+  const painterOn = () => { if (painter) { setPainter(null); return; } const g = clampRange(s, sel); setPainter({ block: copyBlock(s, g).map((row) => row.map((x) => x.fmt)) }); setCtxMenu(null); toast('Select the cells to apply the formatting to (Esc to cancel)', { type: 'info' }); focusGrid(); };
+  /** The cell / row / column menu: Excel's order, plus everything else reachable by "Search the menus". */
+  const cellCommands = () => {
+    const z = ctxMenu?.zone;
+    const ck0 = key(act.r, act.c);
+    const note = s.notes?.[ck0]; const link = s.links?.[ck0]; const spark = s.sparks?.[ck0]; const comment = s.comments?.[ck0];
+    if (readOnly) return [{ label: 'Copy', icon: Copy, detail: 'Ctrl+C', run: () => copyCut(false) }, link && { label: 'Open Hyperlink', icon: ExternalLink, run: () => openLink(act.r, act.c) }].filter(Boolean);
+    return [
+      { label: 'Cut', icon: Scissors, detail: 'Ctrl+X', run: () => copyCut(true) },
+      { label: 'Copy', icon: Copy, detail: 'Ctrl+C', run: () => copyCut(false) },
+      { paste: true },
+      { label: 'Paste Special…', icon: ClipboardPaste, run: () => setXd({ type: 'paste' }) },
+      { sep: true },
+      z === 'row' ? { label: 'Insert', icon: Rows3, run: () => insertAxis('row') } : z === 'col' ? { label: 'Insert', icon: Columns3, run: () => insertAxis('col') } : { label: 'Insert…', icon: Plus, run: () => cellDialog('insert') },
+      z === 'row' ? { label: 'Delete', icon: Trash2, run: () => deleteAxis('row') } : z === 'col' ? { label: 'Delete', icon: Trash2, run: () => deleteAxis('col') } : { label: 'Delete…', icon: Trash2, run: () => cellDialog('delete') },
+      { label: 'Clear Contents', icon: Eraser, run: () => clearSel('contents') },
+      { sep: true },
+      { label: 'Sort A to Z', icon: ArrowDownAZ, run: () => sort(false) },
+      { label: 'Sort Z to A', icon: ArrowUpAZ, run: () => sort(true) },
+      { label: s.filter ? 'Remove Filter' : 'Filter', icon: Filter, run: toggleFilter },
+      { sep: true },
+      { label: comment ? 'Reply to Comment' : 'New Comment', icon: comment ? MessageSquare : MessageSquarePlus, detail: 'Ctrl+Alt+M', run: newComment },
+      comment && { label: 'Delete Comment', icon: MessageSquareX, run: () => deleteComment(act.r, act.c) },
+      { label: note ? 'Edit Note' : 'New Note', icon: StickyNote, detail: 'Shift+F2', run: noteDialog },
+      note && { label: 'Delete Note', icon: Trash2, run: () => saveNote(act.r, act.c, '') },
+      note && { label: s.notesShown?.[ck0] ? 'Hide Note' : 'Show/Hide Note', icon: Eye, run: toggleNoteShown },
+      { label: link ? 'Edit Link…' : 'Link…', icon: Link2, detail: 'Ctrl+K', run: linkDialog },
+      link && { label: 'Open Hyperlink', icon: ExternalLink, run: () => openLink(act.r, act.c) },
+      link && { label: 'Remove Hyperlink', icon: Unlink, run: removeLink },
+      spark && { label: 'Clear Sparklines', icon: Eraser, run: clearSparks },
+      { sep: true },
+      { label: 'Format Cells…', icon: Settings2, detail: 'Ctrl+1', run: () => openFormat() },
+      z === 'col' && { label: 'Column Width…', icon: MoveHorizontal, run: () => sizeDialog('col') },
+      z === 'row' && { label: 'Row Height…', icon: MoveVertical, run: () => sizeDialog('row') },
+      (z === 'col' || z === 'row') && { label: 'Hide', icon: Eye, run: () => hideAxis(z, true) },
+      (z === 'col' || z === 'row') && { label: 'Unhide', icon: Eye, run: () => hideAxis(z, false) },
+    ].filter(Boolean);
+  };
+  const searchCommands = () => [
+    { label: 'Bold', icon: Bold, detail: 'Ctrl+B', run: () => toggle('b') }, { label: 'Italic', icon: Italic, detail: 'Ctrl+I', run: () => toggle('i') },
+    { label: 'Underline', icon: Underline, detail: 'Ctrl+U', run: () => toggle('u') }, { label: 'Wrap Text', icon: WrapText, run: () => toggle('wrap') },
+    { label: 'Merge & Center', icon: TableCellsMerge, run: () => merge('center') }, { label: 'AutoSum', icon: Sigma, detail: 'Alt+=', run: () => autoSum() },
+    { label: 'Recommended Charts', icon: ChartColumn, run: () => insertChart('recommended') },
+    ...Object.entries(CHART_KINDS).map(([k, l]) => ({ label: `Insert ${l} Chart`, icon: k === 'pie' || k === 'doughnut' ? ChartPie : k === 'line' ? ChartLine : k === 'area' ? ChartArea : k === 'scatter' ? ChartScatter : k === 'bar' ? ChartBar : ChartColumn, run: () => insertChart(k) })),
+    { label: 'Insert Picture', icon: ImageIcon, run: () => picInput.current?.click() }, { label: 'Insert Text Box', icon: TextCursorInput, run: insertTextBox },
+    { label: 'Insert WordArt', icon: WholeWord, run: insertWordArt }, { label: 'Insert Symbol', icon: Omega, run: () => setXd({ type: 'symbol' }) },
+    { label: 'PivotTable', icon: Table2, run: openPivot }, ...Object.entries(SPARK_KINDS).map(([k, l]) => ({ label: `${l} Sparkline`, icon: ChartLine, run: () => sparkDialog(k) })),
+    { label: 'Header & Footer', icon: PanelBottom, run: headerFooter },
+    { label: 'Insert Today’s Date', icon: CalendarDays, detail: 'Ctrl+;', run: insertToday }, { label: 'Insert Current Time', icon: Clock, run: insertNow },
+    { label: 'Insert Sheet', icon: Plus, run: addSheet }, { label: 'Freeze Panes', icon: Snowflake, run: () => freeze('cell') },
+    { label: 'Unfreeze Panes', icon: Snowflake, run: () => freeze('none') }, { label: 'Insert Sheet Rows', icon: Rows3, run: () => insertAxis('row') },
+    { label: 'Insert Sheet Columns', icon: Columns3, run: () => insertAxis('col') }, { label: 'Delete Sheet Rows', icon: Trash2, run: () => deleteAxis('row') },
+    { label: 'Delete Sheet Columns', icon: Trash2, run: () => deleteAxis('col') }, { label: 'Clear All', icon: Eraser, run: () => clearSel('all') },
+    { label: 'Clear Formats', icon: Eraser, run: () => clearSel('formats') }, { label: 'Find', icon: Search, detail: 'Ctrl+F', run: () => openFind(false) },
+    { label: 'Replace', icon: Replace, detail: 'Ctrl+H', run: () => openFind(true) }, { label: 'Remove Duplicates', icon: ListX, run: removeDuplicates },
+    { label: 'Format Painter', icon: Paintbrush, run: painterOn }, { label: 'Paste Values', icon: Hash, run: () => pasteFromMenu('values') },
+    { label: 'Paste Formatting', icon: Paintbrush, run: () => pasteFromMenu('formats') }, { label: 'Transpose', icon: RotateCcw, run: () => pasteFromMenu('transpose') },
+  ];
+  const ctxRef = useRef(null);
+  const miniRef = useRef(null);
+  // Keep the menu (and the mini toolbar above it) inside the window.
+  useLayoutEffect(() => {
+    const el = ctxRef.current;
+    if (!el) return;
+    el.style.maxHeight = `${window.innerHeight - 16}px`;
+    const r = el.getBoundingClientRect();
+    let top = r.top;
+    if (r.bottom > window.innerHeight - 8) { top = Math.max(8, window.innerHeight - 8 - r.height); el.style.top = `${top}px`; }
+    if (r.right > window.innerWidth - 8) el.style.left = `${Math.max(8, window.innerWidth - 8 - r.width)}px`;
+    const mini = miniRef.current;
+    if (mini) {
+      const mh = mini.offsetHeight;
+      mini.style.left = el.style.left;
+      mini.style.top = `${top - mh - 6 >= 8 ? top - mh - 6 : Math.min(window.innerHeight - mh - 8, top + el.offsetHeight + 6)}px`;
+    }
+  }, [ctxMenu, ctxSearch]);
+  // Run a menu command, then give the keyboard back to the grid unless the command opened a dialog.
+  const runCmd = (fn) => { setCtxMenu(null); setCtxSearch(''); fn(); setTimeout(() => { if (!document.querySelector('.sx-dialog')) focusGrid(); }, 0); };
+  const renderCtx = () => {
+    if (!ctxMenu) return null;
+    const pos = { left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 250)), top: ctxMenu.y };
+    if (ctxMenu.zone === 'obj') {
+      const o = objects.find((x) => x.id === ctxMenu.id);
+      if (!o) return null;
+      return (
+        <div className="sx-ctx" ref={ctxRef} style={pos} role="menu" onMouseDown={(e) => e.stopPropagation()}>
+          {textual(o) && <MenuItem icon={Pencil} label="Edit Text" onClick={() => { setCtxMenu(null); startObjText(o); }} />}
+          {o.type === 'chart' && (
+            <>
+              <MenuItem icon={Type} label="Edit Chart Title…" onClick={() => {
+                setCtxMenu(null);
+                setDialog({ title: 'Chart Title', fields: [{ name: 't', label: 'Title', value: o.title || '' }], onOk: ({ t }) => { updateObject(o.id, { title: t }); setDialog(null); focusGrid(); } });
+              }} />
+              <MenuItem icon={Table} label="Select Data…" onClick={() => {
+                setCtxMenu(null);
+                setDialog({ title: 'Select Data', fields: [{ name: 'g', label: 'Chart data range', value: rangeName(o.range) }], onOk: ({ g }) => { const r = parseRangeName(g.trim()); if (!r) { toast('Enter a range like A1:D8', { type: 'warning' }); return; } updateObject(o.id, { range: r }); setDialog(null); focusGrid(); } });
+              }} />
+              <div className="sx-ctx-label">Change Chart Type</div>
+              {Object.entries(CHART_KINDS).map(([k, l]) => <MenuItem key={k} label={l} active={o.kind === k} onClick={() => { setCtxMenu(null); updateObject(o.id, { kind: k }); focusGrid(); }} />)}
+            </>
+          )}
+          {(o.type === 'shape' || o.type === 'icon' || o.type === 'text' || o.type === 'wordart') && (
+            <>
+              <div className="sx-ctx-label">{o.type === 'wordart' ? 'Text Color' : 'Fill'}</div>
+              <div className="sx-obj-swatches">
+                {OBJ_COLORS.map((c) => <button key={c} type="button" className="wd-color" style={{ background: c }} aria-label={c} onClick={() => { setCtxMenu(null); updateObject(o.id, o.type === 'wordart' ? { color: c } : { fill: c }); focusGrid(); }} />)}
+              </div>
+            </>
+          )}
+          <div className="wd-sep" />
+          <MenuItem icon={BringToFront} label="Bring to Front" onClick={() => { setCtxMenu(null); toEdge(selIds, true); focusGrid(); }} />
+          <MenuItem icon={SendToBack} label="Send to Back" onClick={() => { setCtxMenu(null); toEdge(selIds, false); focusGrid(); }} />
+          {canGroup && <MenuItem icon={GroupIcon} label="Group" onClick={() => { setCtxMenu(null); groupObjects(); }} />}
+          {canUngroup && <MenuItem icon={Ungroup} label="Ungroup" onClick={() => { setCtxMenu(null); ungroupObjects(); }} />}
+          <div className="wd-sep" />
+          <MenuItem icon={Trash2} label={selIds.length > 1 ? `Delete ${selIds.length} objects` : 'Delete'} detail="Del" onClick={() => { setCtxMenu(null); deleteObjects(selIds.length ? selIds : [o.id]); }} />
+        </div>
+      );
+    }
+    const items = cellCommands();
+    const q = ctxSearch.trim().toLowerCase();
+    const found = q ? (() => {
+      const seen = new Set();
+      return [...items, ...searchCommands()].filter((x) => x.label && x.label.toLowerCase().includes(q) && !seen.has(x.label) && seen.add(x.label)).slice(0, 12);
+    })() : null;
+    return (
+      <>
+        {!readOnly && (
+          <div className="sx-mini" ref={miniRef} role="toolbar" aria-label="Formatting" style={{ left: pos.left, top: Math.max(8, ctxMenu.y - 82) }} onMouseDown={(e) => e.stopPropagation()}>
+            <div className="wd-row">
+              <Combo id="m-font" {...P} label="Font" value={af.font || DEFAULT_FONT} options={FONTS} width={108} onPick={(v) => fmtSel({ font: v === DEFAULT_FONT ? undefined : v })} render={(f) => <span style={{ fontFamily: FONT_STACK(f) }}>{f}</span>} />
+              <Combo id="m-size" {...P} label="Font size" value={af.size || DEFAULT_SIZE} options={SIZES} width={54} onPick={(v) => { const n = Number(v); if (n >= 1 && n <= 409) fmtSel({ size: n === DEFAULT_SIZE ? undefined : n }); }} />
+              <Btn icon={AArrowUp} label="Increase Font Size" onClick={() => growFont(1)} />
+              <Btn icon={AArrowDown} label="Decrease Font Size" onClick={() => growFont(-1)} />
+              <Btn icon={Percent} label="Percent Style" onClick={() => setNumber('percent', 0)} />
+              <Btn label="Comma Style" className="sx-comma-btn" onClick={() => { mutate((sh) => { patchFmt(sh, sel, { nf: 'number', dp: 2, sep: true }); widenFor(sh, sel); }); }}><span aria-hidden="true">,</span></Btn>
+              <Btn icon={WrapText} label="Wrap Text" active={!!af.wrap} onClick={() => toggle('wrap')} />
+            </div>
+            <div className="wd-row">
+              <Btn icon={Bold} label="Bold" tip="Bold (Ctrl+B)" active={!!af.b} onClick={() => toggle('b')} />
+              <Btn icon={Italic} label="Italic" tip="Italic (Ctrl+I)" active={!!af.i} onClick={() => toggle('i')} />
+              <Btn icon={AlignCenter} label="Center" active={af.ha === 'center'} onClick={() => fmtSel({ ha: af.ha === 'center' ? undefined : 'center' })} />
+              <Drop id="m-fill" {...P} icon={PaintBucket} label="Fill Color" swatch={fillColor} main={() => fmtSel({ fill: fillColor })}>
+                <Palette none noneLabel="No Fill" onPick={(c) => { setMenu(null); if (c) setFillColor(c); fmtSel({ fill: c || undefined }); }} />
+              </Drop>
+              <Drop id="m-color" {...P} icon={Baseline} label="Font Color" swatch={fontColor} main={() => fmtSel({ color: fontColor })}>
+                <Palette automatic="#000000" onPick={(c) => { setMenu(null); if (c !== '#000000') setFontColor(c); fmtSel({ color: c === '#000000' ? undefined : c }); }} />
+              </Drop>
+              <Drop id="m-bord" {...P} icon={Grid3x3} label="Borders">
+                {BORDERS.map(([k, l]) => <MenuItem key={k} icon={k === 'none' ? X : k === 'all' ? Grid3x3 : Square} label={l} onClick={() => { setMenu(null); setBorders(k); }} />)}
+              </Drop>
+              <Btn icon={ArrowLeftFromLine} label="Increase Decimal" onClick={() => changeDecimals(1)} />
+              <Btn icon={ArrowRightFromLine} label="Decrease Decimal" onClick={() => changeDecimals(-1)} />
+              <Btn icon={Paintbrush} label="Format Painter" active={!!painter} onClick={painterOn} />
+            </div>
+          </div>
+        )}
+        <div className="sx-ctx" ref={ctxRef} style={pos} role="menu" aria-label="Cell menu" onMouseDown={(e) => e.stopPropagation()}>
+          <div className="sx-ctx-search">
+            <Search size={14} aria-hidden="true" />
+            <input value={ctxSearch} placeholder="Search the menus" aria-label="Search the menus" onChange={(e) => setCtxSearch(e.target.value)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Escape') { e.preventDefault(); setCtxMenu(null); setCtxSearch(''); focusGrid(); }
+                if (e.key === 'Enter' && found?.[0]) { e.preventDefault(); runCmd(found[0].run); }
+              }} />
+          </div>
+          {found ? (found.length ? found.map((x) => <MenuItem key={x.label} icon={x.icon} label={x.label} detail={x.detail} onClick={() => runCmd(x.run)} />) : <div className="sx-ctx-empty">No commands match “{ctxSearch}”</div>)
+            : items.map((x, i) => {
+              if (x.sep) return <div key={`s${i}`} className="wd-sep" />;
+              if (x.paste) {
+                return (
+                  <div key="paste" className="sx-ctx-paste">
+                    <div className="sx-ctx-label">Paste Options:</div>
+                    <div className="sx-ctx-paste-row">
+                      <button type="button" className="sx-paste-btn" onClick={() => runCmd(() => pasteFromMenu('all'))} aria-label="Paste" data-tip="Paste (Ctrl+V)"><ClipboardPaste size={18} /></button>
+                      <button type="button" className="sx-paste-btn" onClick={() => runCmd(() => pasteFromMenu('values'))} aria-label="Paste Values" data-tip="Values"><Hash size={18} /></button>
+                      <button type="button" className="sx-paste-btn" onClick={() => runCmd(() => pasteFromMenu('formats'))} aria-label="Paste Formatting" data-tip="Formatting"><Paintbrush size={18} /></button>
+                      <button type="button" className="sx-paste-btn" onClick={() => runCmd(() => pasteFromMenu('transpose'))} aria-label="Transpose" data-tip="Transpose"><RotateCcw size={18} /></button>
+                    </div>
+                  </div>
+                );
+              }
+              return <MenuItem key={x.label} icon={x.icon} label={x.label} detail={x.detail} onClick={() => runCmd(x.run)} />;
+            })}
+        </div>
+      </>
+    );
+  };
+
+  /** Data → Group: the outline margins with level buttons and +/− buttons (rows on the left, columns on top). */
+  const outlineNode = () => {
+    const rowsOl = s.outline?.rows || []; const colsOl = s.outline?.cols || [];
+    if (!rowsOl.length && !colsOl.length) return null;
+    const out = [];
+    const btn = (k, x, y, label, onClick, tip) => (
+      <button key={k} type="button" className="sx-ol-btn" style={{ left: x, top: y }} onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }} onClick={onClick} aria-label={tip} data-tip={tip}>{label}</button>
+    );
+    if (rowsOl.length) {
+      for (let n = 1; n <= rowLevels + 1; n++) out.push(btn(`rl${n}`, 6 + (n - 1) * 14, Math.max(2, olH + 3), n, () => showLevel('rows', n), `Show row level ${n}`));
+      for (const g of rowsOl) {
+        const x = 9 + (g.level - 1) * 14;
+        const pa = paneOf(g.from, 0); const pb = paneOf(Math.min(g.to + 1, nRows - 1), 0);
+        const y1 = pa.y + rowY(g.from) - pa.by; const yEnd = pb.y + rowY(Math.min(g.to + 1, nRows - 1)) - pb.by;
+        if (yEnd < hh - 20 || y1 > vh) continue;
+        if (!g.collapsed) out.push(<div key={`rg${g.from}-${g.to}`} className="sx-ol-line v" style={{ left: x + 3, top: Math.max(hh, y1 + 3), height: Math.max(0, yEnd - Math.max(hh, y1 + 3) + 2) }} />);
+        if (yEnd >= hh - 2) out.push(btn(`rb${g.from}-${g.to}`, x - 3, yEnd + 3, g.collapsed ? '+' : '−', () => setCollapsed('rows', g, !g.collapsed), g.collapsed ? 'Show detail' : 'Hide detail'));
+      }
+    }
+    if (colsOl.length) {
+      for (let n = 1; n <= colLevels + 1; n++) out.push(btn(`cl${n}`, Math.max(2, olW + 3), 4 + (n - 1) * 14, n, () => showLevel('cols', n), `Show column level ${n}`));
+      for (const g of colsOl) {
+        const y = 7 + (g.level - 1) * 14;
+        const pa = paneOf(0, g.from); const pb = paneOf(0, Math.min(g.to + 1, nCols - 1));
+        const x1 = pa.x + colX(g.from) - pa.bx; const xEnd = pb.x + colX(Math.min(g.to + 1, nCols - 1)) - pb.bx;
+        if (xEnd < hw - 20 || x1 > vw) continue;
+        if (!g.collapsed) out.push(<div key={`cg${g.from}-${g.to}`} className="sx-ol-line h" style={{ top: y + 3, left: Math.max(hw, x1 + 3), width: Math.max(0, xEnd - Math.max(hw, x1 + 3) + 2) }} />);
+        if (xEnd >= hw - 2) out.push(btn(`cb${g.from}-${g.to}`, xEnd + 3, y - 3, g.collapsed ? '+' : '−', () => setCollapsed('cols', g, !g.collapsed), g.collapsed ? 'Show detail' : 'Hide detail'));
+      }
+    }
+    return (
+      <>
+        {olW > 0 && <div className="sx-ol-gutter v" style={{ width: olW, height: vh }} />}
+        {olH > 0 && <div className="sx-ol-gutter h" style={{ height: olH, width: vw }} />}
+        {out}
+      </>
+    );
+  };
+  /** Data Validation on screen: the list arrow and list, the input message, and Circle Invalid Data. */
+  const validationNode = () => {
+    const out = [];
+    const rect = (r, c) => { const p = paneOf(r, c); return { x: p.x + colX(c) - p.bx, y: p.y + rowY(r) - p.by, w: colW(c), h: rowHt(r) }; };
+    if (actRule && !edit && !readOnly) {
+      const b = rect(act.r, act.c);
+      if (actRule.type === 'list' && actRule.dropdown !== false) {
+        out.push(<button key="dvb" type="button" className="sx-dv-btn" style={{ left: b.x + b.w + 1, top: b.y + b.h - 18 }} aria-label="Show list" aria-expanded={dvOpen}
+          onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }} onClick={() => setDvOpen(!dvOpen)}><ChevronDown size={12} /></button>);
+        if (dvOpen) {
+          const items = listItems(actRule, book, si, engine);
+          out.push(
+            <div key="dvl" className="sx-dv-list" role="listbox" aria-label="Choose a value" style={{ left: b.x, top: b.y + b.h + 1, minWidth: Math.max(b.w + 18, 120) }} onMouseDown={(e) => e.stopPropagation()}>
+              {items.map((it) => <button key={it} type="button" role="option" aria-selected={textOf(engine, s, si, act.r, act.c) === it} onMouseDown={(e) => e.preventDefault()} onClick={() => { setDvOpen(false); mutate((sh) => writeCell(sh, act.r, act.c, it)); focusGrid(); }}>{it}</button>)}
+              {!items.length && <div className="sx-fc-hint">The list is empty</div>}
+            </div>,
+          );
+        }
+      }
+      if (actRule.showInput !== false && (actRule.inputTitle || actRule.inputMsg) && !dvOpen) {
+        out.push(<div key="dvm" className="sx-dv-msg" role="note" style={{ left: b.x + Math.min(b.w, 40), top: b.y + b.h + 6 }}>{actRule.inputTitle && <strong>{actRule.inputTitle}</strong>}{actRule.inputMsg && <span>{actRule.inputMsg}</span>}</div>);
+      }
+    }
+    if (circles) {
+      for (const cl of circles) {
+        if (validates(ruleAt(s, cl.r, cl.c), engine.value(si, cl.r, cl.c), book, si) || getRaw(s, cl.r, cl.c) === '') continue; // fixed since
+        const b = rect(cl.r, cl.c);
+        out.push(<div key={`ci${cl.r}:${cl.c}`} className="sx-dv-circle" style={{ left: b.x - 4, top: b.y - 3, width: b.w + 8, height: b.h + 6 }} />);
+      }
+    }
+    return out;
+  };
+
+  /** Tracer arrows (Formulas → Trace Precedents / Dependents / Error) in the main pane. */
+  const arrowsNode = (p) => {
+    if (!arrows.length) return null;
+    const cx = (c) => colX(c) + colW(c) / 2; const cy = (r) => rowY(r) + rowHt(r) / 2;
+    const parts = [];
+    arrows.forEach((a, i) => {
+      const color = a.kind === 'err' ? '#C00000' : '#2F5BD8';
+      const marker = a.kind === 'err' ? 'url(#sx-arrow-err)' : 'url(#sx-arrow)';
+      const fromHere = a.from.si === si; const toHere = a.to.si === si;
+      if (fromHere && toHere) {
+        const multi = a.from.r1 !== a.from.r2 || a.from.c1 !== a.from.c2;
+        const r2 = Math.min(a.from.r2, nRows - 1); const c2 = Math.min(a.from.c2, nCols - 1);
+        if (multi) parts.push(<rect key={`b${i}`} x={colX(a.from.c1)} y={rowY(a.from.r1)} width={colX(c2 + 1) - colX(a.from.c1)} height={rowY(r2 + 1) - rowY(a.from.r1)} fill="none" stroke={color} strokeWidth="1.5" />);
+        const x1 = cx(a.from.c1); const y1 = cy(a.from.r1); const x2 = cx(a.to.c); const y2 = cy(a.to.r);
+        parts.push(<g key={`a${i}`}><circle cx={x1} cy={y1} r="3" fill={color} /><line x1={x1} y1={y1} x2={x2} y2={y2} stroke={color} strokeWidth="1.5" markerEnd={marker} /></g>);
+      } else if (toHere || fromHere) {
+        // The other end is on another sheet: a small worksheet icon with a dashed line, as in Excel.
+        const x2 = toHere ? cx(a.to.c) : cx(a.from.c1); const y2 = toHere ? cy(a.to.r) : cy(a.from.r1);
+        const ix = toHere ? x2 - 70 : x2 + 50; const iy = toHere ? y2 - 34 : y2 + 24;
+        parts.push(
+          <g key={`x${i}`}>
+            <line x1={toHere ? ix + 8 : x2} y1={toHere ? iy + 6 : y2} x2={toHere ? x2 : ix + 8} y2={toHere ? y2 : iy + 6} stroke="#222" strokeWidth="1.3" strokeDasharray="4 3" markerEnd="url(#sx-arrow-ext)" />
+            <rect x={ix} y={iy} width="16" height="12" fill="#fff" stroke="#222" strokeWidth="1" />
+            <path d={`M ${ix} ${iy + 4} H ${ix + 16} M ${ix} ${iy + 8} H ${ix + 16} M ${ix + 6} ${iy} V ${iy + 12}`} stroke="#222" strokeWidth="0.8" />
+          </g>,
+        );
+      }
+    });
+    return (
+      <svg className="sx-arrows" width={p.w} height={p.h} aria-hidden="true">
+        <defs>
+          <marker id="sx-arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,1 L9,5 L0,9 Z" fill="#2F5BD8" /></marker>
+          <marker id="sx-arrow-err" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,1 L9,5 L0,9 Z" fill="#C00000" /></marker>
+          <marker id="sx-arrow-ext" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,1 L9,5 L0,9 Z" fill="#222" /></marker>
+        </defs>
+        <g transform={`translate(${-p.bx},${-p.by})`}>{parts}</g>
+      </svg>
+    );
+  };
+
+  /** Floating objects in the main pane, plus the selected one's toolbar. */
+  const objectsNode = (p) => objects.filter((o) => !o.hidden).map((o) => {
+    const g = objPreview?.[o.id] ? { ...o, ...objPreview[o.id] } : o;
+    const shown = editObj === o.id ? { ...g, text: objText } : g;
+    return (
+      <SheetObject key={o.id} obj={shown} left={g.x - p.bx} top={g.y - p.by} data={o.type === 'chart' ? chartData(engine, s, si, o.range) : null} colors={theme.colors}
+        selected={selIds.includes(o.id)} handles={selIds.length === 1} readOnly={readOnly} editing={editObj === o.id}
+        onDown={(e, mode) => objDown(e, o, mode)}
+        onDouble={(e) => { e.stopPropagation(); if (!readOnly && textual(o)) startObjText(o); }}
+        onContext={(e) => { e.preventDefault(); e.stopPropagation(); }}
+        onText={setObjText} onTextDone={finishObjText} />
+    );
+  });
+
+  const tabs = readOnly ? [] : [['home', 'Home'], ['insert', 'Insert'], ['draw', 'Draw'], ['layout', 'Page Layout'], ['formulas', 'Formulas'], ['data', 'Data'], ['review', 'Review'], ['view', 'View']];
   const totalW = colLeft[nCols];
   const totalH = rowTop[nRows];
 
   return (
-    <div className={`sx-editor-root wd-editor ${readOnly ? 'readonly' : ''}`} ref={rootRef} onContextMenu={(e) => { if (e.target.closest('.sx-view')) e.preventDefault(); }}>
+    <div className={`sx-editor-root wd-editor ${readOnly ? 'readonly' : ''}`} ref={rootRef} style={{ '--sx-font': `'${theme.font}'` }} onContextMenu={(e) => { if (e.target.closest('.sx-view')) e.preventDefault(); }}>
       {!readOnly && (
         <>
           <div className="wd-tabs">
@@ -1615,8 +4173,11 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           <div className="wd-ribbon sx-ribbon" ref={ribbonRef} role="toolbar" aria-label={`${tab} tools`}>
             {tab === 'home' && home}
             {tab === 'insert' && insertTab}
+            {tab === 'draw' && drawTab}
+            {tab === 'layout' && layoutTab}
             {tab === 'formulas' && formulasTab}
             {tab === 'data' && dataTab}
+            {tab === 'review' && reviewTab}
             {tab === 'view' && viewTab}
           </div>
         </>
@@ -1634,7 +4195,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
             <button type="button" className="sx-fx-btn fx" disabled={readOnly} onMouseDown={keep} onClick={() => { if (!edit) startEdit('=', 'edit'); }} aria-label="Insert Function" data-tip="Insert Function" />
           </div>
           <textarea ref={barInput} className="sx-formula" aria-label="Formula Bar" value={barText} readOnly={readOnly} spellCheck={false} rows={1}
-            onFocus={() => { if (!readOnly && !edit) { const raw = getRaw(s, act.r, act.c); setEdit({ r: act.r, c: act.c, text: editText(raw, af), mode: 'edit', bar: true }); } else if (edit && !edit.bar) setEdit({ ...edit, bar: true, mode: 'edit' }); }}
+            onFocus={(e) => { if (!readOnly && !edit && !cellEditable(s, act.r, act.c, openRanges)) { e.target.blur(); blockedEdit(act.r, act.c); return; } if (!readOnly && !edit) { const raw = getRaw(s, act.r, act.c); setEdit({ r: act.r, c: act.c, text: editText(raw, af), mode: 'edit', bar: true }); } else if (edit && !edit.bar) setEdit({ ...edit, bar: true, mode: 'edit' }); }}
             onChange={(e) => { pointRef.current = null; setEdit({ ...(edit || { r: act.r, c: act.c, mode: 'edit' }), text: e.target.value, bar: true }); }}
             onKeyDown={(e) => onEditKey(e, true)} />
         </div>
@@ -1668,33 +4229,174 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
             </div>
           </div>
         )}
-        <div className={`sx-scroll ${painter ? 'painting' : ''}`} ref={scroller} onScroll={onScroll}>
-          <div className="sx-view" ref={viewRef} style={{ width: view.w, height: view.h }} onMouseDown={onMouseDown} onDoubleClick={onDoubleClick}>
-            <div className={`sx-zoom ${s.grid === false ? 'nogrid' : ''}`} style={{ zoom, width: vw, height: vh }}>
+        {viewMode === 'pagelayout' ? plNode() : (
+        <div className={`sx-scroll ${viewMode === 'pbreak' ? 'pbreak' : ''} ${painter ? 'painting' : ''} ${drawTool === 'eraser' ? 'erasing' : drawTool === 'lasso' ? 'lassoing' : drawTool ? 'inking' : ''}`} ref={scroller} onScroll={onScroll}>
+          <div className="sx-view" ref={viewRef} style={{ width: view.w, height: view.h }} onMouseDown={onMouseDown} onDoubleClick={onDoubleClick}
+            onMouseMove={onViewMove} onMouseLeave={() => { if (noteHover) setNoteHover(null); if (cHover) setCHover(null); }}>
+            <div className={`sx-zoom ${s.grid === false ? 'nogrid' : ''} fx-${theme.effects}`} style={{ zoom, width: vw, height: vh }}>
               {panes.map((p) => (
                 <div key={p.key} className={`sx-pane sx-pane-${p.key}`} style={{ left: p.x, top: p.y, width: p.w, height: p.h }}>
+                  {p.key === 'main' && s.bg && <div className="sx-bg" style={{ left: -p.bx, top: -p.by, width: totalW, height: totalH, backgroundImage: `url(${s.bg})` }} />}
                   {renderPane(p)}
                   {overlays(p)}
+                  {p.key === 'main' && viewMode === 'pbreak' && pbNode(p)}
+                  {p.key === 'main' && breakLines && viewMode !== 'pbreak' && (
+                    <>
+                      {breakLines.cols.map((c) => <div key={`bc${c}`} className={`sx-pb v ${breakLines.manCols.includes(c) ? 'man' : ''}`} style={{ left: colX(c) - p.bx, height: p.h }} />)}
+                      {breakLines.manCols.filter((c) => !breakLines.cols.includes(c)).map((c) => <div key={`mc${c}`} className="sx-pb v man" style={{ left: colX(c) - p.bx, height: p.h }} />)}
+                      {breakLines.rows.map((r) => <div key={`br${r}`} className={`sx-pb h ${breakLines.manRows.includes(r) ? 'man' : ''}`} style={{ top: rowY(r) - p.by, width: p.w }} />)}
+                      {breakLines.manRows.filter((r) => !breakLines.rows.includes(r)).map((r) => <div key={`mr${r}`} className="sx-pb h man" style={{ top: rowY(r) - p.by, width: p.w }} />)}
+                    </>
+                  )}
+                  {p.key === 'main' && objectsNode(p)}
+                  {p.key === 'main' && !hideInk && (ink.length > 0 || liveInk) && (
+                    <InkLayer strokes={ink} live={liveInk?.points ? liveInk : null} lasso={liveInk?.lasso} selected={inkSel} move={inkMove} erasing={inkErase} replay={replay} bx={p.bx} by={p.by} w={p.w} h={p.h} />
+                  )}
+                  {p.key === 'main' && arrowsNode(p)}
                 </div>
               ))}
-              {fr.r > 0 && <div className="sx-freeze-h" style={{ left: hw, top: hh + frH - 1, width: vw - hw }} />}
-              {fr.c > 0 && <div className="sx-freeze-v" style={{ left: hw + frW - 1, top: hh, height: vh - hh }} />}
+              {fr.r > 0 && (split
+                ? <div className="sx-split-bar h" role="separator" aria-orientation="horizontal" aria-label="Split bar: drag to move, drag to the edge to remove" style={{ left: 0, top: hh + frH - 3, width: vw }} onMouseDown={splitDrag('row')} />
+                : <div className="sx-freeze-h" style={{ left: hw, top: hh + frH - 1, width: vw - hw }} />)}
+              {fr.c > 0 && (split
+                ? <div className="sx-split-bar v" role="separator" aria-orientation="vertical" aria-label="Split bar: drag to move, drag to the edge to remove" style={{ left: hw + frW - 3, top: 0, height: vh }} onMouseDown={splitDrag('col')} />
+                : <div className="sx-freeze-v" style={{ left: hw + frW - 1, top: hh, height: vh - hh }} />)}
               {headings && (
                 <>
-                  {fr.c > 0 && colHeaders([0, fr.c - 1], 0, hw, frW)}
+                  {fr.c > 0 && colHeaders(leftCols, offX, hw, frW)}
                   {colHeaders(visCols, frW + sx, hw + frW, paneW)}
-                  {fr.r > 0 && rowHeaders([0, fr.r - 1], 0, hh, frH)}
+                  {fr.r > 0 && rowHeaders(topRows, offY, hh, frH)}
                   {rowHeaders(visRows, frH + sy, hh + frH, paneH)}
                   <div className="sx-corner" style={{ width: hw, height: hh }} aria-label="Select all" role="button" tabIndex={-1}><span /></div>
                 </>
               )}
               {editorNode()}
+              {outlineNode()}
+              {validationNode()}
+              {shownNotes.map((nt) => {
+                const p = paneOf(nt.r, nt.c);
+                return (
+                  <div key={`n${nt.r},${nt.c}`} className="sx-note-pop" role="tooltip" style={{ left: p.x + colX(nt.c + 1) - p.bx + 6, top: Math.max(0, p.y + rowY(nt.r) - p.by) }}>
+                    {s.notes[key(nt.r, nt.c)]}
+                  </div>
+                );
+              })}
+              {(cCard || (cHover && comments[key(cHover.r, cHover.c)])) && (() => {
+                const at = cCard || cHover;
+                const p = paneOf(at.r, at.c);
+                const k = key(at.r, at.c);
+                return (
+                  <div className={`sx-ccard ${cCard ? 'open' : ''}`} role={cCard ? 'dialog' : 'tooltip'} aria-label={`Comment on ${cellName(at.r, at.c)}`}
+                    style={{ left: p.x + colX(at.c + 1) - p.bx + 8, top: Math.max(0, p.y + rowY(at.r) - p.by) }}
+                    onMouseDown={(e) => e.stopPropagation()} onMouseMove={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setCCard(null); focusGrid(); } }}>
+                    <CommentThread cell={cellName(at.r, at.c)} thread={comments[k] || null} author={author} readOnly={readOnly || !cCard} autoFocus={!!cCard} compact={!cCard}
+                      onPost={(text) => postComment(at.r, at.c, text)} onResolve={() => resolveComment(at.r, at.c)} onDelete={() => deleteComment(at.r, at.c)}
+                      onDeletePost={(id) => deletePost(at.r, at.c, id)} onCancel={() => { setCCard(null); focusGrid(); }} />
+                  </div>
+                );
+              })()}
             </div>
-            <textarea ref={sink} className="sx-sink" aria-label={`Cell ${cellName(act.r, act.c)}${getRaw(s, act.r, act.c) ? `: ${textOf(engine, s, si, act.r, act.c)}` : ''}`} readOnly={readOnly}
+            <textarea ref={sink} className="sx-sink" readOnly={readOnly}
+              aria-label={selObj ? `${objects.find((o) => o.id === selObj)?.type || 'Object'} selected. Delete removes it, arrow keys move it.` : `Cell ${cellName(act.r, act.c)}${getRaw(s, act.r, act.c) ? `: ${textOf(engine, s, si, act.r, act.c)}` : ''}${s.links?.[key(act.r, act.c)] ? ', link' : ''}${s.notes?.[key(act.r, act.c)] ? `, note: ${s.notes[key(act.r, act.c)]}` : ''}${comments[actKey] ? `, comment thread with ${comments[actKey].thread.length} post${comments[actKey].thread.length === 1 ? '' : 's'}` : ''}`}
               value="" onChange={() => {}} onKeyDown={onGridKey} onCopy={(e) => onCopy(e)} onCut={(e) => { if (!readOnly) onCopy(e, true); }} onPaste={onPaste} />
           </div>
           <div className="sx-spacer" style={{ width: (hw + totalW) * zoom, height: (hh + totalH) * zoom, marginTop: -view.h }} />
         </div>
+        )}
+        {selPane && (
+          <aside className="sx-selpane" aria-label="Selection pane">
+            <div className="sx-selpane-head">
+              <strong>Selection</strong>
+              <button type="button" className="icon-btn sm" onClick={() => setSelPane(false)} aria-label="Close selection pane"><X size={15} /></button>
+            </div>
+            <div className="sx-selpane-tools">
+              <button type="button" className="link-btn" disabled={readOnly || !objects.length} onClick={() => mutate((sh) => { sh.objects = (sh.objects || []).map((o) => ({ ...o, hidden: undefined })); })}>Show All</button>
+              <button type="button" className="link-btn" disabled={readOnly || !objects.length} onClick={() => { setSelObj(null); mutate((sh) => { sh.objects = (sh.objects || []).map((o) => ({ ...o, hidden: true })); }); }}>Hide All</button>
+            </div>
+            {objects.length === 0 ? <p className="sx-selpane-empty">No charts, pictures or shapes on this sheet.</p> : (
+              <ul className="sx-selpane-list">
+                {[...objects].reverse().map((o) => (
+                  <li key={o.id} className={selIds.includes(o.id) ? 'on' : ''}>
+                    <button type="button" className="sx-selpane-name" title="Ctrl+click to select several" disabled={o.hidden} aria-current={selIds.includes(o.id) ? 'true' : undefined}
+                      onClick={(e) => { if (o.hidden) return; if (e.ctrlKey || e.metaKey || e.shiftKey) setSelIds((cur) => (cur.includes(o.id) ? cur.filter((x) => x !== o.id) : [...cur, o.id])); else { setSelIds(groupOf(o.id).filter((x) => x !== o.id).concat(o.id)); revealObject(o); } focusGrid(); }}>
+                      {objLabel(o)}{o.group && <span className="sx-selpane-group">Group</span>}
+                    </button>
+                    <button type="button" className="icon-btn sm" disabled={readOnly} onClick={() => { if (!o.hidden && selObj === o.id) setSelObj(null); updateObject(o.id, { hidden: !o.hidden || undefined }); }}
+                      aria-label={o.hidden ? `Show ${objLabel(o)}` : `Hide ${objLabel(o)}`} data-tip={o.hidden ? 'Show' : 'Hide'}>{o.hidden ? <EyeOff size={15} /> : <Eye size={15} />}</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="sx-selpane-hint">Top of the list is in front. Use Bring Forward / Send Backward to reorder.</p>
+          </aside>
+        )}
+        {queriesOpen && (
+          <aside className="sx-selpane" aria-label="Queries & Connections">
+            <div className="sx-selpane-head">
+              <strong>Queries &amp; Connections</strong>
+              <button type="button" className="icon-btn sm" onClick={() => setQueriesOpen(false)} aria-label="Close Queries & Connections"><X size={15} /></button>
+            </div>
+            {queries.length === 0 ? <p className="sx-selpane-empty">No queries yet. Use <strong>Get Data</strong> to import a CSV, workbook, JSON file or web address.</p> : (
+              <ul className="sx-query-list">
+                {queries.map((q) => (
+                  <li key={q.id}>
+                    <div className="sx-query-name">{q.kind === 'web' ? <Globe size={14} /> : <FileText size={14} />}<span className="truncate" title={q.url || q.name}>{q.name}</span></div>
+                    <div className="sx-fc-hint">{q.target?.rows ?? 0} rows loaded · {q.target?.sheet}{q.at ? ` · ${new Date(q.at).toLocaleString()}` : ''}</div>
+                    <div className="sx-query-actions">
+                      {q.kind === 'web' && <button type="button" className="link-btn" onClick={() => refreshAll(q.id)}>Refresh</button>}
+                      <button type="button" className="link-btn" onClick={() => { const i = book.sheets.findIndex((x) => x.name === q.target?.sheet); if (i >= 0) goCell({ si: i, r: q.target.r, c: q.target.c }); else toast('That sheet no longer exists.', { type: 'info' }); }}>Go to data</button>
+                      <button type="button" className="link-btn danger-text" onClick={() => mutate((_, b) => { b.queries = (b.queries || []).filter((x) => x.id !== q.id); })}>Delete</button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </aside>
+        )}
+        {watchOpen && (
+          <aside className="sx-selpane sx-watch" aria-label="Watch Window">
+            <div className="sx-selpane-head">
+              <strong>Watch Window</strong>
+              <button type="button" className="icon-btn sm" onClick={() => setWatchOpen(false)} aria-label="Close Watch Window"><X size={15} /></button>
+            </div>
+            <div className="sx-selpane-tools">
+              <button type="button" className="link-btn" onClick={addWatch}>Add Watch</button>
+              <button type="button" className="link-btn" disabled={!watchSel} onClick={() => { setWatches((cur) => cur.filter((w) => w.id !== watchSel)); setWatchSel(null); }}>Delete Watch</button>
+            </div>
+            {watches.length === 0 ? <p className="sx-selpane-empty">Select cells and choose <strong>Add Watch</strong> to see their values here while you work elsewhere.</p> : (
+              <div className="sx-watch-list" role="table" aria-label="Watched cells">
+                <div className="sx-watch-row head" role="row"><span role="columnheader">Cell</span><span role="columnheader">Value</span></div>
+                {watches.map((w) => {
+                  const sh = book.sheets[w.si];
+                  if (!sh) return null;
+                  const raw = sh.data[w.r]?.[w.c] ?? '';
+                  return (
+                    <button key={w.id} type="button" role="row" className={`sx-watch-row ${watchSel === w.id ? 'on' : ''}`} onClick={() => setWatchSel(w.id)} onDoubleClick={() => goCell(w)}
+                      title={raw ? `${raw}\nDouble-click to go to the cell` : 'Double-click to go to the cell'}>
+                      <span role="cell" className="truncate">{sh.name}!{cellName(w.r, w.c)}</span>
+                      <span role="cell" className="truncate">{raw === '' ? '' : textOf(engine, sh, w.si, w.r, w.c)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </aside>
+        )}
+        {navOpen && (
+          <NavigationPane book={book} si={si} itemsOf={(i) => navItems(book, i, nameSheetOf)} onSheet={(i) => switchSheet(i)} onItem={navGo} onClose={() => { setNavOpen(false); focusGrid(); }} />
+        )}
+        {rPane === 'comments' && (
+          <CommentsPane sheet={s} author={author} activeKey={cCard ? key(cCard.r, cCard.c) : actKey} readOnly={readOnly} onClose={() => setRPane(null)}
+            onGo={(r, c) => select({ r, c })} onNew={newComment} onPost={postComment} onResolve={resolveComment} onDelete={deleteComment} onDeletePost={deletePost} />
+        )}
+        {rPane === 'a11y' && (
+          <AccessibilityPane issues={a11yIssues} onGo={goIssue} onFix={fixIssue} onRecheck={() => setA11yTick((x) => x + 1)} onClose={() => setRPane(null)}
+            objName={(x) => { const o = (book.sheets[x.si]?.objects || []).find((y) => y.id === x.objId); return o?.name ? `${o.name} (${x.sheet})` : x.label; }} />
+        )}
+        {rPane === 'perf' && <PerformancePane issues={perfIssues} onClean={(i) => cleanSheets([i])} onCleanAll={() => cleanSheets(perfIssues.map((x) => x.si))} onClose={() => setRPane(null)} />}
+        {rPane === 'changes' && <ChangesPane changes={book.changes} sheetName={s.name} selText={rangeName(clampRange(s, sel))} inSel={changeInSel} onGo={goChange} onClose={() => setRPane(null)} />}
+        {rPane === 'thesaurus' && <ThesaurusPane initial={firstWord()} lookup={async (w) => (await loadDict()).synonyms(w)} onInsert={insertSynonym} onClose={() => setRPane(null)} />}
       </div>
 
       <div className="sx-bottom">
@@ -1711,46 +4413,27 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           {!readOnly && <button type="button" className="sx-tab-add" onClick={addSheet} aria-label="New sheet" data-tip="New sheet"><Plus size={15} /></button>}
         </div>
         <div className="sx-status" role="status" aria-live="off">
+          {needsCalc && <button type="button" className="sx-calc-btn" onClick={calcNow} data-tip="Calculation is Manual: press F9 to update formulas">Calculate</button>}
           {stats && stats.nums > 0 && <span>Average: {fmtStat(stats.avg)}</span>}
           {stats && <span>Count: {stats.count}</span>}
           {stats && stats.nums > 0 && <span>Sum: {fmtStat(stats.sum)}</span>}
           {readOnly && <span className="sx-ro">Read-only</span>}
-          <button type="button" className="wd-status-btn" onClick={() => setZoom((z) => Math.max(0.25, Math.round((z - 0.1) * 10) / 10))} aria-label="Zoom out">−</button>
-          <input type="range" className="wd-zoom" min="25" max="400" step="5" value={Math.round(zoom * 100)} onChange={(e) => setZoom(Number(e.target.value) / 100)} aria-label="Zoom" />
+          {!readOnly && s.protect && <button type="button" className="sx-ro sx-prot-badge" onClick={protectSheetToggle} data-tip="This sheet is protected. Click to unprotect it."><Lock size={12} aria-hidden="true" /> Protected</button>}
+          <div className="sx-viewbtns" role="group" aria-label="Views">
+            {[['normal', Grid3x3, 'Normal'], ['pagelayout', PanelsTopLeft, 'Page Layout'], ['pbreak', SeparatorHorizontal, 'Page Break Preview']].map(([m, Icon, l]) => (
+              <button key={m} type="button" className={`wd-status-btn ${viewMode === m ? 'on' : ''}`} aria-pressed={viewMode === m} aria-label={l} data-tip={l} onClick={() => changeView(m)}><Icon size={14} /></button>
+            ))}
+          </div>
+          <button type="button" className="wd-status-btn" onClick={() => setZoom((z) => Math.max(0.1, Math.round((z - 0.1) * 10) / 10))} aria-label="Zoom out">−</button>
+          <input type="range" className="wd-zoom" min="10" max="400" step="5" value={Math.round(zoom * 100)} onChange={(e) => setZoom(Number(e.target.value) / 100)} aria-label="Zoom" />
           <button type="button" className="wd-status-btn" onClick={() => setZoom((z) => Math.min(4, Math.round((z + 0.1) * 10) / 10))} aria-label="Zoom in">+</button>
           <button type="button" className="wd-status-btn wd-zoom-val" onClick={() => setZoom(1)} aria-label={`Zoom ${Math.round(zoom * 100)}%, reset to 100%`}>{Math.round(zoom * 100)}%</button>
         </div>
       </div>
 
-      {ctxMenu && (
-        <div className="sx-ctx" style={{ left: Math.min(ctxMenu.x, window.innerWidth - 230), top: Math.min(ctxMenu.y, window.innerHeight - 380) }} role="menu" onMouseDown={(e) => e.stopPropagation()}>
-          {!readOnly && <MenuItem icon={Scissors} label="Cut" detail="Ctrl+X" onClick={() => copyCut(true)} />}
-          <MenuItem icon={Copy} label="Copy" detail="Ctrl+C" onClick={() => copyCut(false)} />
-          {!readOnly && (
-            <>
-              <MenuItem icon={ClipboardPaste} label="Paste" detail="Ctrl+V" onClick={() => pasteFromMenu('all')} />
-              <MenuItem icon={Hash} label="Paste Values" onClick={() => pasteFromMenu('values')} />
-              <div className="wd-sep" />
-              {ctxMenu.zone !== 'row' && <MenuItem icon={Columns3} label="Insert Columns" onClick={() => { setCtxMenu(null); insertAxis('col'); focusGrid(); }} />}
-              {ctxMenu.zone !== 'col' && <MenuItem icon={Rows3} label="Insert Rows" onClick={() => { setCtxMenu(null); insertAxis('row'); focusGrid(); }} />}
-              {ctxMenu.zone !== 'row' && <MenuItem icon={Trash2} label="Delete Columns" onClick={() => { setCtxMenu(null); deleteAxis('col'); focusGrid(); }} />}
-              {ctxMenu.zone !== 'col' && <MenuItem icon={Trash2} label="Delete Rows" onClick={() => { setCtxMenu(null); deleteAxis('row'); focusGrid(); }} />}
-              <MenuItem icon={Eraser} label="Clear Contents" onClick={() => { setCtxMenu(null); clearSel('contents'); focusGrid(); }} />
-              <div className="wd-sep" />
-              <MenuItem icon={ArrowDownAZ} label="Sort A to Z" onClick={() => { setCtxMenu(null); sort(false); focusGrid(); }} />
-              <MenuItem icon={ArrowUpAZ} label="Sort Z to A" onClick={() => { setCtxMenu(null); sort(true); focusGrid(); }} />
-              <MenuItem icon={Filter} label={s.filter ? 'Remove Filter' : 'Filter'} onClick={() => { setCtxMenu(null); toggleFilter(); focusGrid(); }} />
-              {ctxMenu.zone === 'col' && <MenuItem icon={MoveHorizontal} label="Column Width…" onClick={() => { setCtxMenu(null); sizeDialog('col'); }} />}
-              {ctxMenu.zone === 'row' && <MenuItem icon={MoveVertical} label="Row Height…" onClick={() => { setCtxMenu(null); sizeDialog('row'); }} />}
-              {ctxMenu.zone === 'col' && <MenuItem label="Hide" onClick={() => { setCtxMenu(null); hideAxis('col', true); }} />}
-              {ctxMenu.zone === 'row' && <MenuItem label="Hide" onClick={() => { setCtxMenu(null); hideAxis('row', true); }} />}
-              {ctxMenu.zone === 'col' && <MenuItem label="Unhide" onClick={() => { setCtxMenu(null); hideAxis('col', false); }} />}
-              {ctxMenu.zone === 'row' && <MenuItem label="Unhide" onClick={() => { setCtxMenu(null); hideAxis('row', false); }} />}
-            </>
-          )}
-        </div>
-      )}
-      {ctxMenu && <div className="sx-ctx-back" onMouseDown={() => setCtxMenu(null)} onContextMenu={(e) => { e.preventDefault(); setCtxMenu(null); }} />}
+      {renderCtx()}
+      {/* On Windows the right-click's own contextmenu event arrives after mouseup — on this backdrop — so ignore it. */}
+      {ctxMenu && <div className="sx-ctx-back" onMouseDown={() => setCtxMenu(null)} onContextMenu={(e) => { e.preventDefault(); if (Date.now() - (ctxMenu.at || 0) > 500) setCtxMenu(null); }} />}
 
       {tabMenu && (
         <>
@@ -1767,6 +4450,74 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       )}
       {filterNode()}
       {dialog && <MiniDialog {...dialog} onCancel={() => { setDialog(null); focusGrid(); }} />}
+      {xd?.type === 'format' && <FormatCellsDialog fmt={af} value={actVal} initialTab={xd.tab} onOk={applyFormatCells} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'pivot' && <PivotDialog headers={xd.headers} rangeText={rangeName(xd.g)} onOk={makePivot} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'note' && (
+        <NoteDialog cell={cellName(xd.r, xd.c)} value={s.notes?.[key(xd.r, xd.c)]} onOk={(t) => saveNote(xd.r, xd.c, t)}
+          onDelete={s.notes?.[key(xd.r, xd.c)] ? () => saveNote(xd.r, xd.c, '') : null} onCancel={() => { setXd(null); focusGrid(); }} />
+      )}
+      {xd?.type === 'paste' && <PasteSpecialDialog onOk={(m) => { setXd(null); pasteFromMenu(m); focusGrid(); }} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'symbol' && <SymbolDialog onPick={insertSymbol} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'insertFn' && <InsertFunctionDialog recent={recentFns} onPick={(fn) => { setXd(null); insertFunction(fn); }} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'names' && (
+        <NameManagerDialog names={names} valueOf={nameValue} onClose={() => { setXd(null); focusGrid(); }}
+          onNew={() => defineName('names')}
+          onEdit={(k) => setXd({ type: 'defineName', initial: names[k], editingKey: k, back: 'names' })}
+          onDelete={(k) => deleteName(k)} />
+      )}
+      {xd?.type === 'defineName' && (
+        <DefineNameDialog initial={xd.initial} existing={names} editingKey={xd.editingKey}
+          onOk={(d) => { saveName(d, xd.editingKey); if (xd.back) setXd({ type: xd.back }); else { setXd(null); focusGrid(); toast(`Name “${d.name}” defined`, { type: 'success' }); } }}
+          onCancel={() => { if (xd.back) setXd({ type: xd.back }); else { setXd(null); focusGrid(); } }} />
+      )}
+      {xd?.type === 'createNames' && <CreateNamesDialog initial={xd.initial} onOk={createNames} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'errors' && (
+        <ErrorCheckDialog items={xd.items} index={xd.index} onClose={() => { setXd(null); focusGrid(); }}
+          onGo={(i) => { const it = xd.items[i]; select({ r: it.r, c: it.c }); setXd({ ...xd, index: i }); }}
+          onEvaluate={(it) => openEvaluate({ r: it.r, c: it.c })}
+          onTrace={(it) => { setXd(null); select({ r: it.r, c: it.c }); tracePrecedents({ si, r: it.r, c: it.c }, 'err'); }} />
+      )}
+      {xd?.type === 'evaluate' && <EvaluateDialog cell={xd.cell} steps={xd.steps} onClose={() => { setXd(null); focusGrid(); }} />}
+      <input ref={picInput} type="file" accept="image/*" hidden onChange={onPicture} aria-hidden="true" tabIndex={-1} />
+      <input ref={bgInput} type="file" accept="image/*" hidden onChange={onBackground} aria-hidden="true" tabIndex={-1} />
+      <input ref={csvInput} type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" hidden onChange={readFile(csvInput, 'text')} aria-hidden="true" tabIndex={-1} />
+      <input ref={xlsxInput} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden onChange={readFile(xlsxInput, 'xlsx')} aria-hidden="true" tabIndex={-1} />
+      <input ref={jsonInput} type="file" accept=".json,application/json" hidden onChange={readFile(jsonInput, 'json')} aria-hidden="true" tabIndex={-1} />
+      {xd?.type === 'import' && <ImportDialog source={xd.source} text={xd.text} rows={xd.rows} here={cellName(act.r, act.c)} onCancel={() => { setXd(null); focusGrid(); }}
+        onLoad={({ rows, dest, delimiter }) => loadRows({ rows, dest, source: xd.source, query: xd.query && { ...xd.query, delimiter } })} />}
+      {xd?.type === 'sort' && <SortDialog columns={xd.columns} header={xd.header} onOk={doSort} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'advanced' && <AdvancedFilterDialog list={xd.list} onOk={doAdvanced} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'ttc' && <TextToColumnsDialog sample={xd.sample} dest={xd.dest} onOk={doTextToColumns} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'dups' && <RemoveDuplicatesDialog columns={xd.columns} header={xd.header} onOk={doRemoveDup} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'validation' && <ValidationDialog rule={xd.rule} onOk={saveValidation} onClear={() => saveValidation(null)} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'consolidate' && <ConsolidateDialog initialRef={xd.initialRef} onOk={doConsolidate} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'goalseek' && <GoalSeekDialog setCell={xd.setCell} onOk={doGoalSeek} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'forecast' && <ForecastDialog count={xd.count} onOk={doForecast} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'subtotal' && <SubtotalDialog columns={xd.columns} onOk={doSubtotal} onRemove={() => { const g = xd.g; setXd(null); removeSubtotals(g); }} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'protectSheet' && <ProtectSheetDialog sheetName={s.name} onOk={doProtectSheet} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'protectBook' && <ProtectWorkbookDialog onOk={doProtectBook} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'password' && <PasswordDialog title={xd.title} note={xd.note} onOk={checkPassword} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'editRanges' && (
+        <EditRangesDialog ranges={(s.editRanges || []).map((x) => ({ ...x, rangeText: rangeName(x.range) }))} sheetProtected={!!s.protect}
+          initialRef={rangeName(clampRange(s, sel))} parseRange={(text) => parseRangeName(text.trim().replace(/\$/g, ''))}
+          onSave={saveEditRanges} onCancel={() => { setXd(null); focusGrid(); }} />
+      )}
+      {xd?.type === 'stats' && <StatsDialog stats={xd.stats} sheetName={s.name} onClose={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'confirm' && <ConfirmDialog title={xd.title} message={xd.message} okLabel={xd.okLabel} onOk={xd.onOk} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {spell && (
+        <SpellingDialog hit={spell.hit} context={spell.context} suggestions={spell.suggestions}
+          onIgnore={() => spellNext()} onIgnoreAll={() => { ignoreAllRef.current.add(spell.hit.word.toLowerCase()); spellNext(); }} onAdd={addToDictionary}
+          onChange={(to) => spellChange(to, false)} onChangeAll={(to) => spellChange(to, true)} onCancel={() => { setSpell(null); focusGrid(); }} />
+      )}
+      {xd?.type === 'zoom' && <ZoomDialog zoom={zoom} onOk={zoomOk} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {xd?.type === 'views' && <CustomViewsDialog views={customViews} onShow={showView} onAdd={addView} onDelete={deleteView} onCancel={() => { setXd(null); focusGrid(); }} />}
+      {protAlert && <ProtectedAlert kind={protAlert} onClose={() => { setProtAlert(null); focusGrid(); }} />}
+      {valAlert && (
+        <ValidationAlert rule={valAlert.rule} message={`The value doesn’t match the rule for this cell: ${describeRule(valAlert.rule)}.`}
+          onRetry={() => { setValAlert(null); setTimeout(() => (edit?.bar ? barInput : cellInput).current?.focus(), 0); }}
+          onCancel={() => { setValAlert(null); cancelEdit(); }}
+          onAccept={() => { const { dr, dc } = valAlert; setValAlert(null); commitEdit(dr, dc, { force: true }); }} />
+      )}
     </div>
   );
 }

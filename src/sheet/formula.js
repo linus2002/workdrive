@@ -176,7 +176,8 @@ export function parse(src) {
 }
 
 const astCache = new Map();
-function parsed(src) {
+/** Parse a formula (without the leading =), cached; null when it doesn't parse. */
+export function parsed(src) {
   let a = astCache.get(src);
   if (a === undefined) {
     try { a = parse(src); } catch { a = null; }
@@ -358,7 +359,15 @@ export class Engine {
       case 'range': return this.rangeValues(n, si);
       case 'name': {
         if (n.v === 'TRUE' || n.v === 'FALSE') return n.v === 'TRUE';
-        return ERR.name;
+        // Defined names (Formulas → Name Manager): book.names[UPPER] = { name, ref } — a reference or a formula.
+        const def = this.book.names?.[n.v];
+        if (!def) return ERR.name;
+        const k = `name:${n.v}`;
+        if (this.busy.has(k)) return ERR.circ;
+        const ast = parsed(String(def.ref).replace(/^=/, ''));
+        if (!ast) return ERR.name;
+        this.busy.add(k);
+        try { return this.eval(ast, si); } finally { this.busy.delete(k); }
       }
       case 'un': { const v = toNum(scalar(this.eval(n.a, si))); return n.op === '-' ? -v : v; }
       case 'pct': return toNum(scalar(this.eval(n.a, si))) / 100;
@@ -430,7 +439,8 @@ function nums(args) {
 const grid = (a) => (a && typeof a === 'object' && a.rows ? a.rows : [[a]]);
 
 /** COUNTIF-style criteria: 5, ">5", "<>x", "a*", "=". */
-function matcher(crit) {
+/** A criteria test as COUNTIF uses it: 5, ">5", "<>x", "a*", "=" (also used by Advanced Filter and validation). */
+export function matcher(crit) {
   if (isErr(crit)) throw crit;
   if (typeof crit === 'number' || typeof crit === 'boolean') return (v) => v === crit || (typeof v === 'string' && literal(v) === crit);
   const s = String(crit ?? '');
@@ -462,6 +472,38 @@ function lookupIndex(needle, list, mode) {
     if (mode === 1 ? compare(v, needle, '<=') : compare(v, needle, '>=')) best = i; else if (mode === 1) break;
   }
   return best;
+}
+
+/* Financial helpers (Excel's sign convention: money paid out is negative). */
+function pmt(r, k, p, f, t) {
+  if (r === 0) return -(p + f) / k;
+  const x = (1 + r) ** k;
+  return -(r * (p * x + f)) / ((1 + r * t) * (x - 1));
+}
+function fvOf(r, k, m, v, t) {
+  if (r === 0) return -(v + m * k);
+  const x = (1 + r) ** k;
+  return -(v * x + (m * (1 + r * t) * (x - 1)) / r);
+}
+/** Interest part of payment number `per` (1-based), as Excel's IPMT. */
+function ipmt(r, per, k, v, f, t) {
+  if (per < 1 || per > k) throw ERR.num;
+  const p = pmt(r, k, v, f, t);
+  if (t === 1) return per === 1 ? 0 : (fvOf(r, per - 2, p, v, 1) - p) * r;
+  return fvOf(r, per - 1, p, v, 0) * r;
+}
+/** Newton's method for RATE / IRR: the root of g near `x`, or #NUM! if it doesn't converge. */
+function newton(g, x) {
+  let r = x;
+  for (let i = 0; i < 100; i++) {
+    const y = g(r);
+    const d = (g(r + 1e-7) - y) / 1e-7;
+    if (!d || !Number.isFinite(d)) break;
+    const nr = r - y / d;
+    if (Math.abs(nr - r) < 1e-10) return nr;
+    r = nr;
+  }
+  return Math.abs(g(r)) < 1e-6 ? r : ERR.num;
 }
 
 const fns = {
@@ -606,12 +648,38 @@ const fns = {
   CHOOSE: (k, ...a) => a[toNum(k) - 1] ?? ERR.value,
   ROWS: (r) => grid(r).length,
   COLUMNS: (r) => grid(r)[0]?.length || 0,
-  PMT: (rate, n, pv, fv, type) => {
-    const r = toNum(rate); const k = toNum(n); const p = toNum(pv); const f = toNum(fv ?? 0); const t = toNum(type ?? 0);
-    if (r === 0) return -(p + f) / k;
+  PMT: (rate, n, pv, fv, type) => pmt(toNum(rate), toNum(n), toNum(pv), toNum(fv ?? 0), toNum(type ?? 0)),
+  FV: (rate, n, p, pv, type) => fvOf(toNum(rate), toNum(n), toNum(p ?? 0), toNum(pv ?? 0), toNum(type ?? 0)),
+  PV: (rate, n, p, fv, type) => {
+    const r = toNum(rate); const k = toNum(n); const m = toNum(p); const f = toNum(fv ?? 0); const t = toNum(type ?? 0);
+    if (r === 0) return -(f + m * k);
     const x = (1 + r) ** k;
-    return -(r * (p * x + f)) / ((1 + r * t) * (x - 1));
+    return -(f + (m * (1 + r * t) * (x - 1)) / r) / x;
   },
+  NPER: (rate, p, pv, fv, type) => {
+    const r = toNum(rate); const m = toNum(p); const v = toNum(pv); const f = toNum(fv ?? 0); const t = toNum(type ?? 0);
+    if (r === 0) return m === 0 ? ERR.num : -(v + f) / m;
+    const a = m * (1 + r * t) - f * r; const b = v * r + m * (1 + r * t);
+    if (b === 0 || a / b <= 0) return ERR.num;
+    return Math.log(a / b) / Math.log(1 + r);
+  },
+  RATE: (n, p, pv, fv, type, guess) => {
+    const k = toNum(n); const m = toNum(p); const v = toNum(pv); const f = toNum(fv ?? 0); const t = toNum(type ?? 0);
+    const g = (x) => (Math.abs(x) < 1e-12 ? v + m * k + f : v * (1 + x) ** k + m * (1 + x * t) * (((1 + x) ** k - 1) / x) + f);
+    return newton(g, toNum(guess ?? 0.1));
+  },
+  NPV: (rate, ...a) => { const r = toNum(rate); return nums(a).reduce((s, x, i) => s + x / (1 + r) ** (i + 1), 0); },
+  IRR: (vals, guess) => {
+    const cf = nums([vals]);
+    if (!cf.some((x) => x > 0) || !cf.some((x) => x < 0)) return ERR.num;
+    return newton((x) => cf.reduce((s, c, i) => s + c / (1 + x) ** i, 0), toNum(guess ?? 0.1));
+  },
+  IPMT: (rate, per, n, pv, fv, type) => ipmt(toNum(rate), toNum(per), toNum(n), toNum(pv), toNum(fv ?? 0), toNum(type ?? 0)),
+  PPMT: (rate, per, n, pv, fv, type) => {
+    const r = toNum(rate); const k = toNum(n); const v = toNum(pv); const f = toNum(fv ?? 0); const t = toNum(type ?? 0);
+    return pmt(r, k, v, f, t) - ipmt(r, toNum(per), k, v, f, t);
+  },
+  SLN: (cost, salvage, life) => { const l = toNum(life); if (l === 0) return ERR.div0; return (toNum(cost) - toNum(salvage)) / l; },
 };
 
 // Functions that need unevaluated arguments (short-circuit / error trapping / references).
@@ -624,6 +692,32 @@ const lazy = {
   IFERROR: (args, ev) => { try { const v = scalar(ev(args[0])); return isErr(v) ? ev(args[1]) : v; } catch { return ev(args[1]); } },
   IFNA: (args, ev) => { const v = scalar(ev(args[0])); return v === ERR.na ? ev(args[1]) : v; },
   IFS: (args, ev) => { for (let i = 0; i + 1 < args.length; i += 2) if (toBool(scalar(ev(args[i])))) return ev(args[i + 1]); return ERR.na; },
+  // SUBTOTAL(function_num, ref1, …): 1 AVERAGE, 2 COUNT, 3 COUNTA, 4 MAX, 5 MIN, 6 PRODUCT, 7 STDEV, 9 SUM;
+  // 101–109 also skip hidden rows. Other SUBTOTAL cells in the ranges are left out, so grand totals don't double count.
+  SUBTOTAL: (args, ev, eng, si) => {
+    const code = toNum(scalar(ev(args[0])));
+    const skipHidden = code > 100;
+    const name = { 1: 'AVERAGE', 2: 'COUNT', 3: 'COUNTA', 4: 'MAX', 5: 'MIN', 6: 'PRODUCT', 7: 'STDEV', 9: 'SUM' }[skipHidden ? code - 100 : code];
+    if (!name || !fns[name]) return ERR.value;
+    const vals = [];
+    for (const a of args.slice(1)) {
+      if (a && (a.t === 'range' || a.t === 'ref')) {
+        const s2 = eng.sheetOf(a.sheet, si);
+        const g = a.t === 'ref' ? { r1: a.r, c1: a.c, r2: a.r, c2: a.c } : a;
+        const u = eng.used(s2);
+        const hiddenRows = skipHidden ? new Set(eng.book.sheets[s2]?.hiddenRows || []) : null;
+        for (let r = g.r1; r <= Math.min(g.r2, Math.max(u.rows - 1, g.r1)); r++) {
+          if (hiddenRows?.has(r)) continue;
+          for (let c = g.c1; c <= Math.min(g.c2, Math.max(u.cols - 1, g.c1)); c++) {
+            const rawCell = eng.raw(s2, r, c);
+            if (typeof rawCell === 'string' && /^=\s*SUBTOTAL\s*\(/i.test(rawCell)) continue;
+            vals.push(eng.value(s2, r, c));
+          }
+        }
+      } else vals.push(scalar(ev(a)));
+    }
+    return fns[name]({ rows: [vals] });
+  },
   ROW: (args, ev, eng) => (args[0] ? args[0].r ?? args[0].r1 : eng.cur?.r ?? 0) + 1,
   COLUMN: (args, ev, eng) => (args[0] ? args[0].c ?? args[0].c1 : eng.cur?.c ?? 0) + 1,
 };
@@ -635,14 +729,14 @@ export const FUNCS = {
 
 /** Function names grouped like Excel's Formulas tab (also used for autocomplete hints). */
 export const FUNCTION_GROUPS = {
-  'Math & Trig': ['SUM', 'SUMIF', 'SUMIFS', 'SUMPRODUCT', 'PRODUCT', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'INT', 'TRUNC', 'ABS', 'SQRT', 'POWER', 'MOD', 'CEILING', 'FLOOR', 'EXP', 'LN', 'LOG', 'LOG10', 'PI', 'RAND', 'RANDBETWEEN', 'SIGN'],
+  'Math & Trig': ['SUBTOTAL', 'SUM', 'SUMIF', 'SUMIFS', 'SUMPRODUCT', 'PRODUCT', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'INT', 'TRUNC', 'ABS', 'SQRT', 'POWER', 'MOD', 'CEILING', 'FLOOR', 'EXP', 'LN', 'LOG', 'LOG10', 'PI', 'RAND', 'RANDBETWEEN', 'SIGN'],
   Statistical: ['AVERAGE', 'AVERAGEIF', 'COUNT', 'COUNTA', 'COUNTBLANK', 'COUNTIF', 'COUNTIFS', 'MAX', 'MIN', 'MEDIAN', 'STDEV', 'LARGE', 'SMALL', 'RANK'],
   Logical: ['IF', 'IFS', 'IFERROR', 'IFNA', 'AND', 'OR', 'NOT'],
   Text: ['CONCAT', 'CONCATENATE', 'TEXTJOIN', 'LEFT', 'RIGHT', 'MID', 'LEN', 'UPPER', 'LOWER', 'PROPER', 'TRIM', 'SUBSTITUTE', 'FIND', 'SEARCH', 'REPT', 'TEXT', 'VALUE', 'EXACT'],
   'Date & Time': ['TODAY', 'NOW', 'DATE', 'TIME', 'YEAR', 'MONTH', 'DAY', 'HOUR', 'MINUTE', 'WEEKDAY', 'EDATE', 'EOMONTH', 'DAYS', 'NETWORKDAYS'],
   'Lookup & Reference': ['VLOOKUP', 'HLOOKUP', 'XLOOKUP', 'INDEX', 'MATCH', 'CHOOSE', 'ROWS', 'COLUMNS'],
   Information: ['ISBLANK', 'ISNUMBER', 'ISTEXT', 'ISERROR', 'ISNA', 'NA'],
-  Financial: ['PMT'],
+  Financial: ['FV', 'IPMT', 'IRR', 'NPER', 'NPV', 'PMT', 'PPMT', 'PV', 'RATE', 'SLN'],
 };
 export const FUNCTION_NAMES = Object.keys(FUNCS).sort();
 

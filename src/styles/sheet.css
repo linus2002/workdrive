@@ -29,7 +29,7 @@
 .sx-pane { position: absolute; overflow: hidden; }
 .sx-cell {
   position: absolute; display: flex; box-sizing: border-box; padding: 0 3px; overflow: hidden; white-space: nowrap; color: var(--sx-text);
-  font: 11pt/1.2 'Aptos Narrow', Aptos, Calibri, 'Segoe UI', Arial, sans-serif; box-shadow: inset -1px -1px 0 var(--sx-grid); cursor: cell;
+  font: 11pt/1.2 var(--sx-font, 'Aptos Narrow'), Aptos, Calibri, 'Segoe UI', Arial, sans-serif; box-shadow: inset -1px -1px 0 var(--sx-grid); cursor: cell;
 }
 .nogrid .sx-cell, .sx-cell.filled { box-shadow: none; }
 .sx-text { flex: 1; min-width: 0; overflow: hidden; }
