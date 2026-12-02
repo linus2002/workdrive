@@ -27,11 +27,19 @@ export function Btn({ icon: Icon, label, tip, onClick, active, disabled, big, sh
   );
 }
 
-export function Group({ label, children, className = '' }) {
+/** A ribbon group; `launcher` adds Office's small "more options" button beside the label (opens the full dialog). */
+export function Group({ label, children, className = '', launcher, launcherTip }) {
   return (
     <div className={`wd-group ${className}`} role="group" aria-label={label}>
       <div className="wd-group-body">{children}</div>
-      <div className="wd-group-label">{label}</div>
+      <div className="wd-group-label">
+        {label}
+        {launcher && (
+          <button type="button" className="wd-launcher" onMouseDown={keep} onClick={launcher} aria-label={launcherTip || `${label} settings`} data-tip={launcherTip || `${label} settings`}>
+            <svg width="9" height="9" viewBox="0 0 9 9" aria-hidden="true"><path d="M1 1h4M1 1v4M3 3l5 5M8 4.5V8H4.5" fill="none" stroke="currentColor" strokeWidth="1.1" /></svg>
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -163,7 +171,8 @@ export function useRibbonFit(ref, dep) {
     const el = ref.current;
     if (!el) return undefined;
     const fit = () => {
-      for (const level of ['0', '1', '2', '3']) {
+      // 'h' hides the captions of columns marked .shrink only (low-priority buttons), before all captions go at '1'.
+      for (const level of ['0', 'h', '1', '2', '3']) {
         el.dataset.fit = level;
         if (el.scrollWidth <= el.clientWidth + 1) break;
       }
