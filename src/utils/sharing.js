@@ -1,5 +1,5 @@
 // Helpers for shared links and file requests.
-import { hasSecret } from '../data/storage/secrets';
+import { hasSecret } from '../data/storage/secrets.js';
 
 /** Effective state of an item's shared link at this moment. */
 /**

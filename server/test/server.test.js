@@ -1,0 +1,259 @@
+// Server tests: sign-in, permissions, concurrent edits, file bytes, share links and persistence.
+// Run with `npm run test:server` (node:test, no browser needed).
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startServer, addUser, client, newItem } from './helpers.js';
+import { hashValue } from '../../src/data/sync/core.js';
+
+const patch = (c, id, before, set) => ({ c, id, op: 'patch', set, unset: [], base: Object.fromEntries(Object.keys(set).map((k) => [k, hashValue(before[k])])) });
+
+describe('accounts and sign-in', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.close());
+
+  test('first-run setup creates an admin once', async () => {
+    const c = client(s.base);
+    assert.equal((await c.get('/api/health')).data.setup, true);
+    const r = await c.post('/api/setup', { name: 'Ada Admin', email: 'ada@example.com', password: 'correct horse' });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.user.role, 'Admin');
+    assert.equal((await c.get('/api/me')).status, 200);
+    const again = await client(s.base).post('/api/setup', { name: 'Eve', email: 'eve@example.com', password: 'whatever123' });
+    assert.equal(again.status, 409);
+  });
+
+  test('wrong password is refused, right one sets an HttpOnly SameSite=Lax cookie', async () => {
+    const c = client(s.base);
+    assert.equal((await c.login('ada@example.com', 'nope nope')).status, 401);
+    assert.equal((await c.get('/api/me')).status, 401);
+    const r = await c.login('ada@example.com', 'correct horse');
+    assert.equal(r.status, 200);
+    const cookie = r.headers.getSetCookie()[0];
+    assert.match(cookie, /HttpOnly/);
+    assert.match(cookie, /SameSite=Lax/);
+    assert.doesNotMatch(cookie, /correct horse/);
+    assert.equal((await c.get('/api/me')).data.user.email, 'ada@example.com');
+    await c.post('/api/auth/logout');
+    assert.equal((await c.get('/api/me')).status, 401);
+  });
+
+  test('repeated failures are rate limited', async () => {
+    const c = client(s.base);
+    let last;
+    for (let i = 0; i < 10; i++) last = await c.login('ada@example.com', `wrong-${i}-pass`);
+    assert.equal(last.status, 429);
+  });
+
+  test('requests without the app header are refused (CSRF guard)', async () => {
+    const r = await fetch(`${s.base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(r.status, 403);
+  });
+
+  test('only admins create accounts; admin password reset signs the user out', async () => {
+    const admin = client(s.base);
+    // the rate limit above is per email and per address; use a fresh server account for this test
+    await addUser(s.app, { name: 'Root', email: 'root@example.com', role: 'Admin' });
+    assert.equal((await admin.login('root@example.com')).status, 200);
+    const r = await admin.post('/api/admin/users', { name: 'Bob', email: 'bob@example.com', password: 'bobs-password', role: 'Member' });
+    assert.equal(r.status, 200);
+    const bob = client(s.base);
+    assert.equal((await bob.login('bob@example.com', 'bobs-password')).status, 200);
+    assert.equal((await bob.post('/api/admin/users', { name: 'X', email: 'x@example.com', password: 'xxxxxxxxx' })).status, 403);
+    assert.equal((await admin.post(`/api/admin/users/${r.data.user.id}/password`, { password: 'new-password-1' })).status, 200);
+    assert.equal((await bob.get('/api/me')).status, 401);
+    assert.equal((await bob.login('bob@example.com', 'new-password-1')).status, 200);
+  });
+});
+
+describe('shared workspace', () => {
+  let s; let A; let B; let C; let aId; let bId;
+  before(async () => {
+    s = await startServer();
+    aId = await addUser(s.app, { name: 'Alice', email: 'alice@example.com' });
+    bId = await addUser(s.app, { name: 'Bob', email: 'bob@example.com' });
+    await addUser(s.app, { name: 'Carol', email: 'carol@example.com' });
+    A = client(s.base); B = client(s.base); C = client(s.base);
+    await A.login('alice@example.com'); await B.login('bob@example.com'); await C.login('carol@example.com');
+  });
+  after(() => s.close());
+
+  test('a private file is invisible to others, its bytes too (403/404), and they cannot change it', async () => {
+    const it = newItem({ name: 'secret.txt', mime: 'text/plain' });
+    const r = await A.ops([{ c: 'items', id: it.id, op: 'put', v: it }]);
+    assert.deepEqual(r.data.rejected, []);
+    assert.equal(r.data.changes[0].v.ownerId, aId, 'the server decides the owner');
+    assert.equal((await A.put(`/api/files/${it.id}`, new TextEncoder().encode('top secret'), 'text/plain')).status, 200);
+    assert.equal((await A.get(`/api/files/${it.id}`)).data.toString(), 'top secret');
+    assert.ok(!(await B.state()).items[it.id]);
+    assert.ok([403, 404].includes((await B.get(`/api/files/${it.id}`)).status));
+    assert.equal((await B.put(`/api/files/${it.id}`, new TextEncoder().encode('overwritten'))).status, 403);
+    const view = (await A.state()).items[it.id];
+    const r2 = await B.ops([patch('items', it.id, view, { name: 'hacked.txt' })]);
+    assert.equal(r2.data.rejected.length, 1);
+    assert.equal((await A.state()).items[it.id].name, 'secret.txt');
+  });
+
+  test('sharing: B sees it in Shared with me, gets a notification and can read the bytes; viewers cannot edit', async () => {
+    const it = newItem({ name: 'plan.txt', mime: 'text/plain' });
+    await A.ops([{ c: 'items', id: it.id, op: 'put', v: it }]);
+    await A.put(`/api/files/${it.id}`, new TextEncoder().encode('the plan'), 'text/plain');
+    const view = (await A.state()).items[it.id];
+    const r = await A.ops([patch('items', it.id, view, { sharedWith: [{ userId: bId, role: 'viewer', sharedAt: Date.now(), sharedBy: aId }] })]);
+    assert.deepEqual(r.data.rejected, []);
+    const bs = await B.state();
+    assert.equal(bs.items[it.id].name, 'plan.txt');
+    assert.equal(bs.items[it.id].space, 'user', 'shown outside B’s own folders');
+    assert.ok(bs.notifications.some((n) => n.type === 'share' && n.text.includes('plan.txt') && n.userId === bId));
+    assert.ok(!(await A.state()).notifications.some((n) => n.text.includes('plan.txt')), 'notifications are personal');
+    assert.equal((await B.get(`/api/files/${it.id}`)).data.toString(), 'the plan');
+    const rb = await B.ops([patch('items', it.id, bs.items[it.id], { name: 'renamed.txt' })]);
+    assert.equal(rb.data.rejected.length, 1, 'a viewer cannot rename');
+    // favourites are personal
+    await B.ops([patch('items', it.id, bs.items[it.id], { favorite: true })]);
+    assert.equal((await B.state()).items[it.id].favorite, true);
+    assert.equal((await A.state()).items[it.id].favorite, false);
+    assert.ok(!(await C.state()).items[it.id]);
+  });
+
+  test('concurrent edits to different items and different fields are both kept; a stale same-field edit is refused', async () => {
+    const f1 = newItem({ name: 'one.txt', content: 'v1' });
+    const folder = newItem({ name: 'Team stuff', type: 'folder' });
+    await A.ops([{ c: 'items', id: folder.id, op: 'put', v: folder }, { c: 'items', id: f1.id, op: 'put', v: { ...f1, parentId: folder.id } }]);
+    const fv = (await A.state()).items[folder.id];
+    await A.ops([patch('items', folder.id, fv, { sharedWith: [{ userId: bId, role: 'editor' }] })]);
+    const f2 = newItem({ name: 'two.txt', content: 'v1', parentId: folder.id, space: 'user' });
+    assert.deepEqual((await B.ops([{ c: 'items', id: f2.id, op: 'put', v: f2 }])).data.rejected, [], 'an editor can add files to a shared folder');
+    const aView = await A.state(); const bView = await B.state();
+    // Same moment: A edits one.txt, B edits two.txt; then A renames two.txt while B changes its content.
+    const [ra, rb] = await Promise.all([
+      A.ops([patch('items', f1.id, aView.items[f1.id], { content: 'alice was here' })]),
+      B.ops([patch('items', f2.id, bView.items[f2.id], { content: 'bob was here' })]),
+    ]);
+    assert.deepEqual(ra.data.rejected, []); assert.deepEqual(rb.data.rejected, []);
+    const [rc, rd] = await Promise.all([
+      A.ops([patch('items', f2.id, aView.items[f2.id], { name: 'two (renamed).txt' })]),
+      B.ops([patch('items', f2.id, bView.items[f2.id], { description: 'notes' })]),
+    ]);
+    assert.deepEqual(rc.data.rejected, []); assert.deepEqual(rd.data.rejected, []);
+    const now = (await A.state()).items;
+    assert.equal(now[f1.id].content, 'alice was here');
+    assert.equal(now[f2.id].content, 'bob was here');
+    assert.equal(now[f2.id].name, 'two (renamed).txt');
+    assert.equal(now[f2.id].description, 'notes');
+    assert.equal(now[f2.id].ownerId, bId);
+    // A's view of B's file inside A's folder: still in A's folders.
+    assert.equal(now[f2.id].space, 'my');
+    // B edits content from an old copy (A changed it since): refused, nothing overwritten.
+    const stale = await B.ops([patch('items', f1.id, bView.items[f1.id], { content: 'stale overwrite' })]);
+    assert.equal(stale.data.rejected.length, 1);
+    assert.equal((await A.state()).items[f1.id].content, 'alice was here');
+    assert.equal(stale.data.changes[0].v.content, 'alice was here', 'the current value comes back so the browser can catch up');
+  });
+
+  test('live updates reach other signed-in users over server-sent events', async () => {
+    const ctl = new AbortController();
+    const res = await fetch(`${s.base}/api/events`, { headers: { cookie: [...B.jar].map(([k, v]) => `${k}=${v}`).join('; ') }, signal: ctl.signal });
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    const next = async (event) => {
+      for (;;) {
+        const i = buf.indexOf('\n\n');
+        if (i >= 0) {
+          const block = buf.slice(0, i); buf = buf.slice(i + 2);
+          if (block.startsWith(`event: ${event}`)) return JSON.parse(block.split('\ndata: ')[1]);
+          continue;
+        }
+        const { value } = await reader.read();
+        buf += dec.decode(value, { stream: true });
+      }
+    };
+    const snap = await next('snapshot');
+    assert.ok(snap.state.items);
+    const it = newItem({ name: 'live.txt' });
+    await A.ops([{ c: 'items', id: it.id, op: 'put', v: { ...it, sharedWith: [{ userId: bId, role: 'viewer' }] } }]);
+    const d = await next('delta');
+    assert.ok(d.changes.some((ch) => ch.c === 'items' && ch.v?.name === 'live.txt'));
+    ctl.abort();
+  });
+
+  test('share links: random token, anonymous access, password, expiry and download limit', async () => {
+    const it = newItem({ name: 'brochure.txt', mime: 'text/plain' });
+    await A.ops([{ c: 'items', id: it.id, op: 'put', v: it }]);
+    await A.put(`/api/files/${it.id}`, new TextEncoder().encode('brochure bytes'), 'text/plain');
+    let view = (await A.state()).items[it.id];
+    await A.ops([patch('items', it.id, view, { link: { enabled: true, access: 'anyone', role: 'viewer', expires: null, password: false, allowDownload: true, maxDownloads: 1, downloads: 0 } })]);
+    view = (await A.state()).items[it.id];
+    const token = view.link.token;
+    assert.match(token, /^[A-Za-z0-9_-]{20,}$/);
+    assert.notEqual(token, it.id);
+    const anon = client(s.base);
+    assert.equal((await anon.get(`/api/links/${it.id}`)).status, 404, 'the item id is not a link');
+    const l = await anon.get(`/api/links/${token}`);
+    assert.equal(l.data.allowed, true);
+    assert.equal(l.data.state.items[it.id].name, 'brochure.txt');
+    assert.deepEqual(l.data.state.items[it.id].sharedWith, []);
+    assert.equal((await anon.get(`/api/links/${token}/files/${it.id}`)).data.toString(), 'brochure bytes');
+    assert.equal((await anon.get(`/api/files/${it.id}`)).status, 401, 'no access outside the link');
+    assert.equal((await anon.post(`/api/links/${token}/log`, { event: 'downloaded', fileId: it.id })).status, 200);
+    assert.equal((await anon.post(`/api/links/${token}/log`, { event: 'downloaded', fileId: it.id })).status, 403, 'download limit');
+    assert.ok((await A.state()).items[it.id].linkLog.some((e) => e.event === 'downloaded'));
+
+    // Password: digest made like the browser does (PBKDF2), checked by the server.
+    const { hashSecret } = await import('../../src/data/storage/secrets.js');
+    view = (await A.state()).items[it.id];
+    assert.ok(!view.link.secretHash);
+    await A.ops([patch('items', it.id, view, { link: { ...view.link, password: true, secretHash: await hashSecret('open sesame'), maxDownloads: null } })]);
+    view = (await A.state()).items[it.id];
+    assert.deepEqual(view.link.secretHash, { alg: 'hidden' }, 'the digest never leaves the server');
+    const anon2 = client(s.base);
+    const locked = await anon2.get(`/api/links/${token}`);
+    assert.equal(locked.data.allowed, false);
+    assert.equal(locked.data.state.items[it.id].content, undefined);
+    assert.equal((await anon2.get(`/api/links/${token}/files/${it.id}`)).status, 404);
+    assert.equal((await anon2.post(`/api/links/${token}/unlock`, { password: 'wrong' })).status, 401);
+    assert.equal((await anon2.post(`/api/links/${token}/unlock`, { password: 'open sesame' })).status, 200);
+    assert.equal((await anon2.get(`/api/links/${token}`)).data.allowed, true);
+    // Changing other link options keeps the password (the browser only has the placeholder).
+    await A.ops([patch('items', it.id, view, { link: { ...view.link, watermark: true } })]);
+    assert.equal((await anon2.get(`/api/links/${token}`)).data.allowed, true);
+
+    // Expired and disabled links stop working.
+    view = (await A.state()).items[it.id];
+    await A.ops([patch('items', it.id, view, { link: { ...view.link, expires: Date.now() - 1000 } })]);
+    assert.equal((await anon2.get(`/api/links/${token}`)).data.allowed, false);
+    view = (await A.state()).items[it.id];
+    await A.ops([patch('items', it.id, view, { link: { ...view.link, expires: null, enabled: false } })]);
+    assert.equal((await anon2.get(`/api/links/${token}`)).data.allowed, false);
+    assert.equal((await anon2.get(`/api/links/${token}/files/${it.id}`)).status, 404);
+  });
+
+  test('organization-only links need a signed-in member', async () => {
+    const it = newItem({ name: 'org-only.txt' });
+    await A.ops([{ c: 'items', id: it.id, op: 'put', v: { ...it, link: { enabled: true, access: 'org', role: 'viewer' } } }]);
+    const token = (await A.state()).items[it.id].link.token;
+    assert.equal((await client(s.base).get(`/api/links/${token}`)).data.allowed, false);
+    assert.equal((await C.get(`/api/links/${token}`)).data.allowed, true);
+  });
+});
+
+describe('persistence', () => {
+  test('data and file bytes survive a restart', async () => {
+    let s = await startServer();
+    const dir = s.dataDir;
+    await addUser(s.app, { name: 'Alice', email: 'alice@example.com' });
+    let A = client(s.base);
+    await A.login('alice@example.com');
+    const it = newItem({ name: 'keep me.txt', mime: 'text/plain' });
+    await A.ops([{ c: 'items', id: it.id, op: 'put', v: it }]);
+    await A.put(`/api/files/${it.id}`, new TextEncoder().encode('still here'), 'text/plain');
+    await s.close();
+    s = await startServer(dir);
+    A = client(s.base);
+    assert.equal((await A.login('alice@example.com')).status, 200);
+    assert.equal((await A.state()).items[it.id].name, 'keep me.txt');
+    assert.equal((await A.get(`/api/files/${it.id}`)).data.toString(), 'still here');
+    await s.close();
+  });
+});

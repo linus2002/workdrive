@@ -3,7 +3,12 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
-  server: { port: 5173 },
+  server: {
+    port: Number(process.env.VITE_PORT || 5173),
+    // The WorkDrive server (npm run server / npm run dev:full). When it isn't running, the app falls back to
+    // the browser-only demo (see src/data/storage/mode.js).
+    proxy: { '/api': { target: process.env.API_URL || 'http://localhost:8787', changeOrigin: false } },
+  },
   build: {
     // .vite/manifest.json lists every chunk; the service worker (public/sw.js) precaches them all at install.
     manifest: true,

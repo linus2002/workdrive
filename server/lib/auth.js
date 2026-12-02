@@ -1,0 +1,134 @@
+/**
+ * Accounts and sign-in: scrypt password hashes, cookie sessions, and a simple login rate limit.
+ * The cookie holds a random token; the database only keeps its SHA-256, so a copy of the database
+ * can't be used to sign in.
+ */
+import crypto from 'node:crypto';
+import { promisify } from 'node:util';
+
+const scrypt = promisify(crypto.scrypt);
+const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 };
+export const MIN_PASSWORD = 8;
+export const COOKIE = 'wd_session';
+const DAY = 86400000;
+const REMEMBER_MS = 30 * DAY; // "Keep me signed in"
+const SESSION_MS = DAY; // otherwise: a day without activity, and the cookie ends with the browser
+
+export async function hashPassword(plain) {
+  const salt = crypto.randomBytes(16);
+  const hash = await scrypt(String(plain), salt, SCRYPT.keylen, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p, maxmem: 64 * 1024 * 1024 });
+  return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString('base64')}$${hash.toString('base64')}`;
+}
+
+export async function verifyPassword(plain, stored) {
+  if (!stored || typeof stored !== 'string') return false;
+  const [alg, n, r, p, salt, hash] = stored.split('$');
+  if (alg !== 'scrypt' || !salt || !hash) return false;
+  const want = Buffer.from(hash, 'base64');
+  const got = await scrypt(String(plain), Buffer.from(salt, 'base64'), want.length, { N: Number(n), r: Number(r), p: Number(p), maxmem: 64 * 1024 * 1024 });
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+
+/** Check a password against nothing, taking as long as a real check (no "which emails exist" timing hint). */
+let dummyHash = null;
+export async function burnTime(plain) {
+  dummyHash ||= await hashPassword('not-a-real-password');
+  await verifyPassword(plain, dummyHash);
+}
+
+export const passwordProblem = (pw) => (typeof pw !== 'string' || pw.length < MIN_PASSWORD ? `Password must be at least ${MIN_PASSWORD} characters` : pw.length > 200 ? 'Password is too long' : null);
+
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+export const randomToken = (bytes = 32) => crypto.randomBytes(bytes).toString('base64url');
+export const newId = (prefix) => `${prefix}_${crypto.randomBytes(9).toString('base64url')}`;
+
+export function parseCookies(header) {
+  const out = {};
+  for (const part of String(header || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    const k = part.slice(0, i).trim();
+    if (!k) continue;
+    try { out[k] = decodeURIComponent(part.slice(i + 1).trim()); } catch { out[k] = part.slice(i + 1).trim(); }
+  }
+  return out;
+}
+
+export function cookieHeader(name, value, { maxAge = null, secure = false, path = '/' } = {}) {
+  let c = `${name}=${encodeURIComponent(value)}; Path=${path}; HttpOnly; SameSite=Lax`;
+  if (maxAge != null) c += `; Max-Age=${Math.floor(maxAge / 1000)}`;
+  if (secure) c += '; Secure';
+  return c;
+}
+
+/** Short device label from a User-Agent ("Edge on Windows"). */
+export function deviceOf(ua = '') {
+  const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  const os = /Windows/.test(ua) ? 'Windows' : /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : '';
+  return os ? `${browser} on ${os}` : browser;
+}
+
+export function createSessions(db) {
+  return {
+    /** New session for userId. Returns { token, session }. */
+    create(userId, { remember = true, device = '', ip = '' } = {}) {
+      const token = randomToken();
+      const now = Date.now();
+      const session = { tokenHash: sha256(token), id: newId('ss'), userId, createdAt: now, expiresAt: now + (remember ? REMEMBER_MS : SESSION_MS), device, ip, remember };
+      db.insertSession(session);
+      return { token, session };
+    },
+    /** The live session for a cookie token (sliding expiry), or null. */
+    resolve(token) {
+      if (!token || typeof token !== 'string' || token.length > 200) return null;
+      const h = sha256(token);
+      const s = db.sessionByToken(h);
+      const now = Date.now();
+      if (!s || s.ended_at || s.expires_at < now) return null;
+      // Refresh at most once a minute.
+      if (now - s.last_seen > 60000) db.touchSession(h, now, now + (s.remember ? REMEMBER_MS : SESSION_MS));
+      return s;
+    },
+    end: (id, by) => db.endSession(id, by),
+    endAllFor: (userId, by) => db.endUserSessions(userId, by),
+    maxAge: (remember) => (remember ? REMEMBER_MS : null),
+  };
+}
+
+/**
+ * Failed sign-ins: at most `max` failures per email and per IP address in `windowMs`. A success clears the
+ * email's count. In memory only (restarting the server resets it), which is fine for one server.
+ */
+export function createRateLimiter({ max = 8, windowMs = 15 * 60000 } = {}) {
+  const fails = new Map(); // key -> [timestamps]
+  const recent = (k) => (fails.get(k) || []).filter((t) => Date.now() - t < windowMs);
+  return {
+    /** null when allowed, otherwise seconds until the next try. */
+    check(...keys) {
+      for (const k of keys) {
+        const r = recent(k);
+        if (r.length >= max) return Math.ceil((r[0] + windowMs - Date.now()) / 1000);
+      }
+      return null;
+    },
+    fail(...keys) { for (const k of keys) { const r = recent(k); r.push(Date.now()); fails.set(k, r); } },
+    clear(k) { fails.delete(k); },
+  };
+}
+
+/** HMAC of a value with the installation's secret (signs share-link unlock cookies). */
+export const sign = (secret, value) => crypto.createHmac('sha256', secret).update(value).digest('base64url');
+export const safeEqual = (a, b) => {
+  const x = Buffer.from(String(a)); const y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+};
+
+/** Check a share-link password digest made in the browser (PBKDF2-SHA256, see src/data/storage/secrets.js). */
+export async function verifyLinkSecret(plain, stored) {
+  if (!stored) return false;
+  if (typeof stored === 'string') return safeEqual(String(plain), stored);
+  if (stored.alg !== 'pbkdf2-sha256' || !stored.salt || !stored.hash) return false;
+  const want = Buffer.from(stored.hash, 'base64');
+  const got = await promisify(crypto.pbkdf2)(String(plain), Buffer.from(stored.salt, 'base64'), stored.iter || 150000, want.length, 'sha256');
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
