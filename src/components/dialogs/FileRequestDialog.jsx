@@ -32,7 +32,7 @@ export default function FileRequestDialog({ folderId, onClose }) {
   const [busy, setBusy] = useState(false);
 
   const err = !state.org.policies.fileRequests ? t('File requests are turned off by your administrator')
-    : !folder ? t('Choose a folder') : !title.trim() ? t('Give the request a title') : usePwd && pwd.length < 4 ? t('Password must be at least 4 characters') : pastDateError(expires);
+    : !folder ? t('Choose a folder') : !title.trim() ? t('Give the request a title') : usePwd && pwd.length < 4 ? t('Password must be at least 4 characters') : pastDateError(expires) && t(pastDateError(expires));
 
   const copy = async (url) => {
     try { await navigator.clipboard.writeText(url); toast(t('Upload link copied'), { type: 'success' }); } catch { toast(url, { type: 'info', duration: 8000 }); }
@@ -91,7 +91,7 @@ export default function FileRequestDialog({ folderId, onClose }) {
         <div className="form-grid">
           <label className="field"><span className="field-label">{t('Closes on')}</span>
             <input className="input" type="date" value={expires} min={toDateInput(Date.now())} onChange={(e) => setExpires(e.target.value)} aria-invalid={!!pastDateError(expires) || undefined} />
-            {pastDateError(expires) && <span className="field-error">{pastDateError(expires)}</span>}
+            {pastDateError(expires) && <span className="field-error">{t(pastDateError(expires))}</span>}
           </label>
           <div className="field"><span className="field-label">{t('Ask for name and email')}</span><Switch checked={requireIdentity} onChange={setRequireIdentity} label={t('Ask for name and email')} /></div>
         </div>

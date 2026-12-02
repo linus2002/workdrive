@@ -33,6 +33,7 @@ const newSession = (userId) => ({ id: uid('ss'), userId, device: deviceLabel(), 
 // It is browser-only today; a server-backed stateStore/fileStore can replace it without touching screens.
 import { stateStore, fileStore, requestPersistence, hashSecret, isServerMode, bootInfo, serverApi, fileUrl } from '../data/storage';
 import { clearBootState } from '../data/storage/mode';
+import { t as tr } from '../i18n/core.js';
 import { diffState, applyChanges, getEntity, mergeEntity, rebase } from '../data/sync/core';
 
 const SESSION_KEY = 'workvault-drive:session';
@@ -605,8 +606,8 @@ export function DriveStoreProvider({ children }) {
   const writePending = useRef(false);
   useEffect(() => {
     const onError = (err) => setBlobError(server
-      ? `A file couldn’t be saved on the server${err?.message ? `: ${err.message}` : ''}. Try uploading it again.`
-      : 'Some uploaded files couldn’t be saved in this browser (storage is full or blocked). They will be lost when the page is reloaded.');
+      ? (err?.message ? tr('A file couldn’t be saved on the server: {error}. Try uploading it again.', { error: err.message }) : tr('A file couldn’t be saved on the server. Try uploading it again.'))
+      : tr('Some uploaded files couldn’t be saved in this browser (storage is full or blocked). They will be lost when the page is reloaded.'));
     blobErrorListeners.add(onError);
     return () => { blobErrorListeners.delete(onError); };
   }, [server]);
@@ -710,8 +711,8 @@ export function DriveStoreProvider({ children }) {
       const r = stateStore.save(state.tabSignedOut ? { ...state, signedOut: false, tabSignedOut: undefined } : state);
       if (r.ok) lastSaved.current = state;
       if (r.slim) moveEmbeddedToFileStore(state);
-      setPersistError(!r.ok ? 'Browser storage is full. Changes will not persist.'
-        : r.trimmed ? 'Browser storage is nearly full: older activity history was shortened to fit.' : null);
+      setPersistError(!r.ok ? tr('Browser storage is full. Changes will not persist.')
+        : r.trimmed ? tr('Browser storage is nearly full: older activity history was shortened to fit.') : null);
     };
     persistNow.current = write;
     writePending.current = true;
@@ -795,21 +796,21 @@ export function DriveStoreProvider({ children }) {
     try {
       const r = await serverApi.ops(ops);
       takeChanges(normalizeChanges(r.changes), sent);
-      setSyncError(r.rejected?.length ? `Some changes couldn’t be saved: ${r.rejected[0].reason}` : null);
+      setSyncError(r.rejected?.length ? tr('Some changes couldn’t be saved: {reason}', { reason: tr(String(r.rejected[0].reason)) }) : null);
       sy.retry = 0;
     } catch (e) {
       if (e.status === 401 || e.status === 403) {
         // Signed out elsewhere, or the account was deactivated.
-        if (e.status === 401 || /not active/i.test(e.message)) { endLocal('revoked'); return; }
+        if (e.status === 401 || /not active/i.test(e.serverMessage || e.message)) { endLocal('revoked'); return; }
       }
       if (e.status >= 400 && e.status < 500 && e.status !== 429) {
         // The server refused the whole batch: start again from what it has.
-        setSyncError(`Your last change couldn’t be saved: ${e.message}`);
+        setSyncError(tr('Your last change couldn’t be saved: {error}', { error: e.message }));
         serverApi.state().then((d) => takeSnapshot(d.state, d.me)).catch(() => {});
       } else {
         sy.retry++;
         again = Math.min(30000, 1000 * 2 ** sy.retry);
-        setSyncError('Can’t reach the WorkDrive server. Your changes will be saved when the connection is back.');
+        setSyncError(tr('Can’t reach the WorkDrive server. Your changes will be saved when the connection is back.'));
       }
     } finally {
       sy.inFlight = false;
@@ -1030,7 +1031,7 @@ export function DriveStoreProvider({ children }) {
         pendingFolders.clear();
         setState(next);
         setBlobsVersion((v) => v + 1);
-        setPersistError(r.slim ? 'Some uploaded file contents are too large to keep after reload.' : null);
+        setPersistError(r.slim ? tr('Some uploaded file contents are too large to keep after reload.') : null);
       },
 
       createFolder(name, parentId, space) {
@@ -2356,13 +2357,13 @@ export function DriveStoreProvider({ children }) {
       },
       /** Server mode: try a share-link password. Resolves to '' when right, otherwise the error to show. */
       async unlockLink(token, password) {
-        try { await serverApi.unlockLink(token, password); } catch (e) { return e.message || 'That password is not correct.'; }
+        try { await serverApi.unlockLink(token, password); } catch (e) { return e.message || tr('That password is not correct.'); }
         await o.openLink(token);
         return '';
       },
       /** Server mode: record a download through a link (the server counts it and enforces the limit). '' = go ahead. */
       async linkDownload(token, fileId, via = null) {
-        try { await serverApi.logLink(token, { event: 'downloaded', fileId, via }); return ''; } catch (e) { return e.message || 'This file can’t be downloaded right now.'; }
+        try { await serverApi.logLink(token, { event: 'downloaded', fileId, via }); return ''; } catch (e) { return e.message || tr('This file can’t be downloaded right now.'); }
       },
       signIn({ remember = true } = {}) {
         try { sessionStorage.setItem(SESSION_KEY, '1'); sessionStorage.removeItem(SIGNOUT_REASON_KEY); } catch { /* storage unavailable */ }

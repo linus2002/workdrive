@@ -21,6 +21,7 @@ describe('accounts and sign-in', () => {
     assert.equal((await c.get('/api/me')).status, 200);
     const again = await client(s.base).post('/api/setup', { name: 'Eve', email: 'eve@example.com', password: 'whatever123' });
     assert.equal(again.status, 409);
+    assert.equal((await c.get('/api/state')).data.state.org.domain, 'example.com', 'the org domain comes from the first admin');
   });
 
   test('wrong password is refused, right one sets an HttpOnly SameSite=Lax cookie', async () => {
@@ -255,5 +256,32 @@ describe('persistence', () => {
     assert.equal((await A.state()).items[it.id].name, 'keep me.txt');
     assert.equal((await A.get(`/api/files/${it.id}`)).data.toString(), 'still here');
     await s.close();
+  });
+});
+
+describe('presentation media', () => {
+  let s; let A; let B; let C; let bId;
+  before(async () => {
+    s = await startServer();
+    await addUser(s.app, { name: 'Alice', email: 'alice@example.com' });
+    bId = await addUser(s.app, { name: 'Bob', email: 'bob@example.com' });
+    await addUser(s.app, { name: 'Carol', email: 'carol@example.com' });
+    A = client(s.base); B = client(s.base); C = client(s.base);
+    await A.login('alice@example.com'); await B.login('bob@example.com'); await C.login('carol@example.com');
+  });
+  after(() => s.close());
+
+  test('media is readable by people who can open a deck that uses it, and can never be replaced', async () => {
+    const id = 'abcdef0123456789';
+    assert.equal((await A.put(`/api/media/${id}`, new TextEncoder().encode('video bytes'), 'video/mp4')).status, 200);
+    assert.equal((await A.get(`/api/media/${id}`)).data.toString(), 'video bytes', 'the uploader can read it back');
+    assert.equal((await B.get(`/api/media/${id}`)).status, 404, 'nobody else can before a deck they see uses it');
+    const deck = newItem({ name: 'Pitch.pptx', sharedWith: [{ userId: bId, role: 'viewer' }] });
+    deck.deck = { slides: [{ shapes: [{ type: 'video', src: `wdmedia:${id}` }] }] };
+    await A.ops([{ c: 'items', id: deck.id, op: 'put', v: deck }]);
+    assert.equal((await B.get(`/api/media/${id}`)).data.toString(), 'video bytes', 'a viewer of the deck can read it');
+    assert.equal((await C.get(`/api/media/${id}`)).status, 404, 'someone without access to the deck cannot');
+    await C.put(`/api/media/${id}`, new TextEncoder().encode('replaced'), 'video/mp4');
+    assert.equal((await B.get(`/api/media/${id}`)).data.toString(), 'video bytes', 'a second upload does not replace it');
   });
 });

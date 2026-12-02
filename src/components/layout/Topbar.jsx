@@ -13,6 +13,7 @@ import { formatDate, formatDateTime, formatSize } from '../../utils/format';
 import { Avatar, MenuList, usePopover, ProgressBar, EmptyState, FileGlyph } from '../common';
 import SearchBar from './SearchBar';
 import { useT } from '../../i18n';
+import { notificationBody } from '../../notifications/text';
 
 export function CreateNewMenu({ label: labelProp, className = '' }) {
   const { openDialog, cwd, toast } = useUI();
@@ -157,7 +158,7 @@ function NotificationsPanel() {
                       <button className="notif-main" onClick={() => { api.markNotification(n.id); pop.setOpen(false); if (n.link) navigate(n.link); }}>
                         {actor ? <Avatar user={actor} size={28} /> : <span className="notif-sys"><Icon size={14} /></span>}
                         <span className="notif-body">
-                          <span>{actor && <strong>{actor.name} </strong>}{n.text}</span>
+                          <span>{actor && <strong>{actor.name} </strong>}{notificationBody(n.text)}</span>
                           <span className="notif-meta"><Icon size={12} /> <time dateTime={new Date(n.at).toISOString()} title={formatDateTime(n.at)}>{formatDate(n.at)}</time></span>
                         </span>
                       </button>

@@ -319,10 +319,10 @@ export const myUsage = (state) => usageBySpace(state).get('my') || 0;
 export function quotaError(state, space, bytes) {
   if (!bytes) return null;
   if (space === 'my') {
-    if (myUsage(state) + bytes > state.org.userQuota) return 'Not enough storage space in My Folders';
+    if (myUsage(state) + bytes > state.org.userQuota) return t('Not enough storage space in My Folders');
   } else if (space && space.startsWith('t')) {
-    const t = state.teams.find((x) => x.id === space);
-    if (t?.quota && teamUsage(state, space) + bytes > t.quota) return `Not enough storage space in ${t.name}`;
+    const team = state.teams.find((x) => x.id === space);
+    if (team?.quota && teamUsage(state, space) + bytes > team.quota) return t('Not enough storage space in {name}', { name: team.name });
   }
   return null;
 }

@@ -85,6 +85,25 @@ export class Workspace {
   reloadUsers() {
     this.userRows = new Map(this.db.users().map((u) => [u.id, u]));
     this.usersArr = null;
+    this.adoptDomain();
+  }
+
+  /**
+   * The organization's email domain decides who is a colleague and who is "outside" (guest rules, external
+   * sharing policy). A new workspace starts with the sample org's domain: until an admin sets one, take it from
+   * the first admin's email so colleagues at the company's own domain aren't treated as outsiders.
+   */
+  adoptDomain() {
+    if (!this.org || this.org.domainSetByAdmin) return;
+    const users = [...this.userRows.values()];
+    const domainOf = (e) => String(e || '').split('@')[1]?.toLowerCase() || '';
+    const cur = String(this.org.domain || '').toLowerCase();
+    if (!users.length || users.some((u) => domainOf(u.email) === cur)) return;
+    const admin = users.filter((u) => u.role === 'Admin').sort((a, b) => (a.created_at || a.createdAt || 0) - (b.created_at || b.createdAt || 0))[0] || users[0];
+    const d = domainOf(admin.email);
+    if (!d || d === cur) return;
+    this.org = { ...this.org, domain: d };
+    this.db.putEntity('org', 'org', 0, this.org);
   }
 
   // ---- Read side ----
@@ -459,6 +478,7 @@ export class Workspace {
     this.checkBase({ ...op, set, unset }, this.org);
     const next = { ...this.org, ...set };
     for (const f of unset) delete next[f];
+    if ('domain' in set) next.domainSetByAdmin = true;
     this.org = next;
     ctx.dirty.add(entityKey('org', 'org'));
   }

@@ -5,7 +5,14 @@ const EOCD_SIG = 0x06054b50;
 const CEN_SIG = 0x02014b50;
 const LOC_SIG = 0x04034b50;
 
-export class ZipError extends Error {}
+/** .template + .vars let the app show the message translated: t(e.template, e.vars). */
+export class ZipError extends Error {
+  constructor(template, vars = {}) {
+    super(template.replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined ? String(vars[k]) : m)));
+    this.template = template;
+    this.vars = vars;
+  }
+}
 
 const utf8 = new TextDecoder('utf-8');
 const cp437ish = new TextDecoder('latin1');
@@ -60,7 +67,7 @@ export async function readZip(blob, { maxEntries = 2000, maxBytes = 300 * 1024 *
   const bytes = new Uint8Array(await blob.arrayBuffer());
   const view = new DataView(bytes.buffer);
   const all = readZipIndex(bytes);
-  if (all.length > maxEntries) throw new ZipError(`The archive has ${all.length} entries; the limit is ${maxEntries}.`);
+  if (all.length > maxEntries) throw new ZipError('The archive has {n} entries; the limit is {max}.', { n: all.length, max: maxEntries });
   const index = only ? all.filter((e) => !e.dir && only(e.path)) : all;
   const total = index.reduce((s, e) => s + e.size, 0);
   if (total > maxBytes) throw new ZipError('The archive is too large to extract in the browser.');
@@ -74,7 +81,7 @@ export async function readZip(blob, { maxEntries = 2000, maxBytes = 300 * 1024 *
     let data;
     if (e.method === 0) data = raw.slice();
     else if (e.method === 8) data = await inflateRaw(raw);
-    else throw new ZipError(`Compression method ${e.method} is not supported.`);
+    else throw new ZipError('Compression method {method} is not supported.', { method: e.method });
     out.push({ path: e.path, dir: false, data, date: e.date });
   }
   return out;

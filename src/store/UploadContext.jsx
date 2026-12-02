@@ -4,6 +4,7 @@ import { useUI } from './UIContext';
 import { uid, splitName, formatSize } from '../utils/format';
 import { getFileType } from '../utils/fileTypes';
 import { quotaError } from './selectors';
+import { t as tr } from '../i18n/core.js';
 
 export const MAX_FILE_SIZE = 250 * 1024 * 1024; // per-file upload limit for the prototype
 // File bytes are kept in IndexedDB; only short text is also kept inline (see INLINE_TEXT_MAX).
@@ -56,7 +57,7 @@ export function findUploadConflicts(state, files, parentId, space) {
     const canReplace = existing.type === 'file' && !lockedOther;
     out.push({
       index, name: file.name, path: rel || file.name, existingId: existing.id, canReplace,
-      reason: existing.type !== 'file' ? 'A folder with this name exists' : lockedOther ? 'Locked by another user' : null,
+      reason: existing.type !== 'file' ? tr('A folder with this name exists') : lockedOther ? tr('Locked by another user') : null,
     });
   });
   return out;
@@ -89,7 +90,7 @@ export function UploadProvider({ children }) {
       const target = stateRef.current.items[entry.replaceId];
       const ok = target && !target.trashed && api.uploadVersion(entry.replaceId, file, { content: extras.content ?? null, dataUrl: extras.dataUrl ?? null }, 'Replaced by upload');
       if (ok) patch(entry.id, { status: 'done', progress: 100, itemId: entry.replaceId, finalName: `${target.name} · new version` });
-      else patch(entry.id, { status: 'error', progress: 0, error: 'Could not replace (locked, removed, or not enough storage)', retryable: true });
+      else patch(entry.id, { status: 'error', progress: 0, error: tr('Could not replace (locked, removed, or not enough storage)'), retryable: true });
       return;
     }
     const opts = { name: file.name, size: file.size, parentId, space, mime: file.type, uploaded: true, ...extras };
@@ -144,14 +145,14 @@ export function UploadProvider({ children }) {
       }
       const replaceId = decision === 'replace' ? opts.replaceIds?.[index] : null;
       let error = null;
-      if (file.size > MAX_FILE_SIZE) error = `Exceeds ${formatSize(MAX_FILE_SIZE)} file limit`;
-      else if (quotaError(stateRef.current, space, claimed + file.size)) error = 'Not enough storage space';
-      else if (file.size === 0 && !file.type && !splitName(file.name)[1]) error = 'Empty or unsupported item';
+      if (file.size > MAX_FILE_SIZE) error = tr('Exceeds {size} file limit', { size: formatSize(MAX_FILE_SIZE) });
+      else if (quotaError(stateRef.current, space, claimed + file.size)) error = tr('Not enough storage space');
+      else if (file.size === 0 && !file.type && !splitName(file.name)[1]) error = tr('Empty or unsupported item');
       if (!error) claimed += file.size;
       entries.push({ id: uid('up'), file, name: file.name, size: file.size, parentId: pid, space, replaceId, status: error ? 'error' : 'queued', progress: 0, error, retryable: !error });
     }
     if (!entries.length) {
-      if (emptyDirs.length) toast(`Created ${emptyDirs.length} folder${emptyDirs.length === 1 ? '' : 's'}`, { type: 'success' });
+      if (emptyDirs.length) toast(tr('{n, plural, one {Created # folder} other {Created # folders}}', { n: emptyDirs.length }), { type: 'success' });
       return;
     }
     setQueue((q) => [...entries, ...q.filter((x) => x.status !== 'done' || Date.now() - (x.doneAt || 0) < 1e9)]);
@@ -161,7 +162,7 @@ export function UploadProvider({ children }) {
     entries.filter((e) => !e.error).forEach((e, i) => { starts.current[e.id] = setTimeout(() => run(e), i * 150); });
     const ok = entries.filter((e) => !e.error).length;
     const bad = entries.length - ok;
-    if (bad && !ok) toast(`${bad} file${bad > 1 ? 's' : ''} could not be uploaded`, { type: 'error' });
+    if (bad && !ok) toast(tr('{n, plural, one {# file could not be uploaded} other {# files could not be uploaded}}', { n: bad }), { type: 'error' });
   }, [api, run, toast, openDialog]);
 
   const cancel = useCallback((id) => {

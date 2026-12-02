@@ -39,7 +39,7 @@ export function TaskDialog({ itemId, taskId, onClose }) {
   if (!item) return null;
   const assignee = people.find((p) => p.id === assigneeId);
   // An overdue task can keep its date; a newly picked date can't be in the past.
-  const dueErr = due !== toDateInput(existing?.due) ? pastDateError(due) : null;
+  const dueErr = due !== toDateInput(existing?.due) && pastDateError(due) ? t(pastDateError(due)) : null;
   const err = !title.trim() ? t('Describe the task') : dueErr;
 
   const submit = (e) => {
@@ -107,7 +107,7 @@ export function ApprovalDialog({ itemId, onClose }) {
   const pending = (state.approvals || []).find((a) => a.itemId === itemId && a.status === 'pending');
   const shown = people.filter((p) => !picked.includes(p.id) && (!q || p.name.toLowerCase().includes(q.toLowerCase()) || p.email.toLowerCase().includes(q.toLowerCase())));
   const noAccess = picked.map((id) => people.find((p) => p.id === id)).filter((p) => p && !p.hasAccess);
-  const err = pending ? t('This file already has a pending approval') : !picked.length ? t('Choose at least one approver') : pastDateError(due);
+  const err = pending ? t('This file already has a pending approval') : !picked.length ? t('Choose at least one approver') : pastDateError(due) && t(pastDateError(due));
 
   const submit = () => {
     if (err) return;
@@ -153,7 +153,7 @@ export function ApprovalDialog({ itemId, onClose }) {
           </div>
         )}
         <div className="form-grid">
-          <label className="field"><span className="field-label">{t('Respond by')}</span><input className="input" type="date" value={due} min={toDateInput(Date.now())} onChange={(e) => setDue(e.target.value)} aria-invalid={!!pastDateError(due) || undefined} />{pastDateError(due) && <span className="field-error">{pastDateError(due)}</span>}</label>
+          <label className="field"><span className="field-label">{t('Respond by')}</span><input className="input" type="date" value={due} min={toDateInput(Date.now())} onChange={(e) => setDue(e.target.value)} aria-invalid={!!pastDateError(due) || undefined} />{pastDateError(due) && <span className="field-error">{t(pastDateError(due))}</span>}</label>
           <label className="check-row self-end"><input type="checkbox" className="cb" checked={applyLabel} onChange={(e) => setApplyLabel(e.target.checked)} /> {t('Add the “Approved” label when approved')}</label>
         </div>
         <label className="field"><span className="field-label">{t('Message')} <span className="muted">{t('(optional)')}</span></span>

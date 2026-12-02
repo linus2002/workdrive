@@ -368,7 +368,7 @@ export function ArchiveViewer({ item, onExtract }) {
     fileBlob(item)
       .then((b) => b.arrayBuffer())
       .then((buf) => { if (alive) setEntries(readZipIndex(buf).filter((e) => !e.dir && safeZipPath(e.path)).map((e) => ({ name: e.path, size: e.size }))); })
-      .catch((e) => { if (alive) { setError(e instanceof ZipError ? e.message : t('Could not read this archive.')); setEntries([]); } });
+      .catch((e) => { if (alive) { setError(e instanceof ZipError ? t(e.template, e.vars) : t('Could not read this archive.')); setEntries([]); } });
     return () => { alive = false; };
   }, [item.id, item.version]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!entries) return <div className="viewer-center"><span className="muted">{t('Reading archive…')}</span></div>;

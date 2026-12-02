@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { useDrive } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
 import { isServerMode } from '../data/storage/mode';
+import { t } from '../i18n';
+import { notificationBody } from './text';
 
 // The first teammate action comes soon after opening the app, later ones every minute or two.
 const FIRST = [15_000, 30_000];
@@ -22,7 +24,8 @@ function claim() {
 
 export const notificationText = (state, n) => {
   const actor = state.users.find((u) => u.id === n.actorId);
-  return actor ? `${actor.name} ${n.text}` : n.text;
+  const body = notificationBody(n.text);
+  return actor ? `${actor.name} ${body}` : body;
 };
 
 /**
@@ -68,7 +71,7 @@ export default function useLiveNotifications() {
     const visible = document.visibilityState === 'visible';
 
     if (visible && p.popups !== false) {
-      for (const n of fresh.slice(0, 3)) show(notificationText(s, n), { type: 'info', action: n.link ? { label: 'View', onClick: () => open(n) } : null });
+      for (const n of fresh.slice(0, 3)) show(notificationText(s, n), { type: 'info', action: n.link ? { label: t('Open'), onClick: () => open(n) } : null });
     }
     if (p.desktop && !(visible && document.hasFocus()) && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       for (const n of fresh.slice(0, 3)) {

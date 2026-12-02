@@ -8,6 +8,27 @@
 //   useMediaSrc(src)      → the same as a hook that re-renders once a ref has been loaded
 //   mediaBytes(src)       → Promise<{ data: Uint8Array, mime }> for export (data: URLs and refs)
 import { useEffect, useState } from 'react';
+import { isServerMode } from '../data/storage/mode.js';
+
+// Server mode: the bytes also go to the WorkDrive server (PUT /api/media/<id>) so everyone who can open the deck
+// sees them; this browser's IndexedDB is then only a cache. Visitors on a share link read through the link.
+const linkToken = () => (typeof location !== 'undefined' ? /^\/link\/([^/?#]+)/.exec(location.pathname)?.[1] : null);
+const serverUrl = (id) => {
+  const tok = linkToken();
+  return tok ? `/api/links/${encodeURIComponent(tok)}/media/${encodeURIComponent(id)}` : `/api/media/${encodeURIComponent(id)}`;
+};
+async function upload(id, blob) {
+  let r;
+  try {
+    r = await fetch(`/api/media/${encodeURIComponent(id)}`, { method: 'PUT', credentials: 'same-origin', headers: { 'x-workdrive': '1', 'content-type': blob.type || 'application/octet-stream' }, body: blob });
+  } catch { throw new Error('Can’t reach the WorkDrive server to store this media file.'); }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `The media file could not be stored (${r.status}).`);
+}
+async function download(id) {
+  const r = await fetch(serverUrl(id), { credentials: 'same-origin' }).catch(() => null);
+  return r && r.ok ? r.blob() : null;
+}
+const cacheLocally = (id, blob) => tx('readwrite', (s) => s.put(blob, id)).catch(() => {}); // best effort
 
 export const MEDIA_PREFIX = 'wdmedia:';
 export const isMediaRef = (s) => typeof s === 'string' && s.startsWith(MEDIA_PREFIX) && /^wdmedia:[\w-]{4,80}$/.test(s);
@@ -75,7 +96,10 @@ export async function holdMedia(blob, id) {
 export async function putMedia(blob) {
   const id = await hashOf(blob);
   const e = remember(id, blob, false);
-  if (!e.stored) { await tx('readwrite', (s) => s.put(blob, id)); e.stored = true; }
+  if (!e.stored) {
+    if (isServerMode()) { await upload(id, blob); cacheLocally(id, blob); } else await tx('readwrite', (s) => s.put(blob, id));
+    e.stored = true;
+  }
   return MEDIA_PREFIX + id;
 }
 /** Store a held reference (no-op when already stored or not in memory). */
@@ -83,7 +107,7 @@ export async function persistMedia(ref) {
   if (!isMediaRef(ref)) return;
   const e = mem.get(idOf(ref));
   if (!e || e.stored) return;
-  await tx('readwrite', (s) => s.put(e.blob, idOf(ref)));
+  if (isServerMode()) { await upload(idOf(ref), e.blob); cacheLocally(idOf(ref), e.blob); } else await tx('readwrite', (s) => s.put(e.blob, idOf(ref)));
   e.stored = true;
 }
 /** Is this reference only in memory (not yet stored)? */
@@ -92,7 +116,9 @@ export const isHeld = (ref) => !!(isMediaRef(ref) && mem.get(idOf(ref)) && !mem.
 async function load(id) {
   if (mem.has(id)) return mem.get(id);
   if (!waiting.has(id)) {
-    waiting.set(id, tx('readonly', (s) => s.get(id)).then((blob) => {
+    const local = tx('readonly', (s) => s.get(id)).catch(() => null);
+    const fetched = isServerMode() ? local.then((b) => b || download(id).then((d) => { if (d) cacheLocally(id, d); return d; })) : local;
+    waiting.set(id, fetched.then((blob) => {
       waiting.delete(id);
       if (!blob) return null;
       const e = remember(id, blob, true);

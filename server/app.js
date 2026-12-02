@@ -440,6 +440,49 @@ export function createApp(config = {}) {
     streamBlob(req, res, p.key, { download: dl, name: it?.name });
   });
 
+  // ---- presentation media (pictures, video, audio, original .pptx packages) ----
+  // Decks keep large media out of their JSON as "wdmedia:<content id>" references; the bytes live here, shared
+  // by everyone who can open a deck that uses them. A media file never changes once stored (content-addressed),
+  // so a second upload of the same id is ignored and nobody can replace someone else's media.
+  const MEDIA_RE = /^[\w-]{4,80}$/;
+  const mediaKey = (id) => `media_${id}`;
+  const recentMedia = new Map(); // id → user id: lets the uploader read it back before their deck is saved
+  const usesMedia = (items, ref) => items.some((it) => it && (it.deck || it.versions) && JSON.stringify(it).includes(ref));
+
+  route('PUT', '/api/media/:id', async (req, res, p) => {
+    const { user } = requireUser(req);
+    if (!MEDIA_RE.test(p.id)) throw new HttpError(400, 'Invalid media id');
+    const key = mediaKey(p.id);
+    if (db.blob(key) && files.exists(key)) { req.resume(); recentMedia.set(p.id, user.id); send(res, 200, { ok: true, existed: true }); return; }
+    let r;
+    try { r = await files.write(key, req, maxUpload); } catch (e) {
+      if (e.code === 'TOO_LARGE') throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`);
+      throw e;
+    }
+    const mime = String(req.headers['content-type'] || 'application/octet-stream').slice(0, 200);
+    db.putBlob({ key, itemId: '~media', size: r.size, mime, etag: r.etag, uploader: user.id });
+    recentMedia.set(p.id, user.id);
+    if (recentMedia.size > 5000) recentMedia.delete(recentMedia.keys().next().value);
+    send(res, 200, { ok: true, size: r.size });
+  });
+
+  route('GET', '/api/media/:id', (req, res, p) => {
+    const { user } = requireUser(req);
+    if (!MEDIA_RE.test(p.id)) throw new HttpError(404, 'Not found');
+    const ref = `wdmedia:${p.id}`;
+    const vis = ws.visibleItems(user.id);
+    const ok = recentMedia.get(p.id) === user.id || usesMedia([...vis].map((id) => ws.items[id]), ref);
+    if (!ok) throw new HttpError(404, 'Not found');
+    streamBlob(req, res, mediaKey(p.id));
+  });
+
+  route('GET', '/api/links/:token/media/:id', (req, res, p) => {
+    const la = linkAccess(req, p.token);
+    if (!la || !la.allowed || !MEDIA_RE.test(p.id)) throw new HttpError(404, 'Not found');
+    if (!usesMedia(linkItems(la.it).map((id) => ws.items[id]), `wdmedia:${p.id}`)) throw new HttpError(404, 'Not found');
+    streamBlob(req, res, mediaKey(p.id));
+  });
+
   // ---- share links (work without an account where the link allows it) ----
   route('GET', '/api/links/:token', (req, res, p) => {
     const la = linkAccess(req, p.token);

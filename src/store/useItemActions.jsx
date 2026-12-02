@@ -211,7 +211,7 @@ export function useItemActions() {
       toast(t('{n, plural, one {Extracted # file into "{name}"} other {Extracted # files into "{name}"}}', { n: files.length, name: folder.name }), { type: 'success', action: { label: t('Open'), onClick: () => navigate(folderRoute(folder)) } });
     } catch (err) {
       ui.dismissToast(tid);
-      toast(err instanceof ZipError ? err.message : t('Could not extract this archive'), { type: 'error' });
+      toast(err instanceof ZipError ? t(err.template, err.vars) : t('Could not extract this archive'), { type: 'error' });
     }
   }, [api, navigate, toast, ui, t]);
 

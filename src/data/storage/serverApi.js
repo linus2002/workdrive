@@ -3,17 +3,34 @@
  * the `x-workdrive` header the server requires on changes (a cross-site page can't add it).
  * Failed calls throw an Error with .status and the server's message.
  */
+import { t } from '../../i18n/core.js';
+
 const HEADERS = { 'x-workdrive': '1' };
+
+/** The server answers in English; show its message in the current language (unknown messages stay as they are). */
+function translateServerError(msg) {
+  let m = msg.match(/^Too many sign-in attempts\. Try again in (\d+) minute\(s\)\.$/);
+  if (m) return t('{n, plural, one {Too many sign-in attempts. Try again in # minute.} other {Too many sign-in attempts. Try again in # minutes.}}', { n: Number(m[1]) });
+  m = msg.match(/^Too many wrong passwords\. Try again in (\d+) minute\(s\)\.$/);
+  if (m) return t('{n, plural, one {Too many wrong passwords. Try again in # minute.} other {Too many wrong passwords. Try again in # minutes.}}', { n: Number(m[1]) });
+  m = msg.match(/^Files can be at most (\d+) MB$/);
+  if (m) return t('Files can be at most {n} MB', { n: m[1] });
+  return t(msg);
+}
 
 async function call(method, url, body) {
   const init = { method, credentials: 'same-origin', headers: { ...HEADERS } };
   if (body !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body); }
   let r;
   try { r = await fetch(url, init); } catch {
-    const e = new Error('Can’t reach the WorkDrive server. Check your connection.'); e.status = 0; throw e;
+    const e = new Error(t('Can’t reach the WorkDrive server. Check your connection.')); e.status = 0; throw e;
   }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(data.error || `Request failed (${r.status})`); e.status = r.status; e.data = data; throw e; }
+  if (!r.ok) {
+    // .serverMessage keeps the server's English text for code that checks it; .message is for people.
+    const e = new Error(data.error ? translateServerError(String(data.error)) : t('Request failed ({status})', { status: r.status }));
+    e.status = r.status; e.data = data; e.serverMessage = data.error || ''; throw e;
+  }
   return data;
 }
 

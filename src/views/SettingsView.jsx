@@ -117,12 +117,12 @@ function Preferences() {
       <SettingRow title={t('Collapse sidebar')} desc={t('Show only icons in the navigation sidebar.')}>
         <Switch checked={s.sidebarCollapsed} onChange={(v) => api.updateSettings({ sidebarCollapsed: v })} label={t('Collapse sidebar')} />
       </SettingRow>
-      {!isServerMode() && <SettingRow title="Reset demo data" desc={holds ? `Not available while ${holds} legal hold${holds === 1 ? ' is' : 's are'} active (Admin Console → Data retention).` : 'Restore the original sample files, teams and settings.'}>
+      {!isServerMode() && <SettingRow title={t('Reset demo data')} desc={holds ? t('{n, plural, one {Not available while # legal hold is active (Admin Console → Data retention).} other {Not available while # legal holds are active (Admin Console → Data retention).}}', { n: holds }) : t('Restore the original sample files, teams and settings.')}>
         <button className="btn btn-danger-outline" disabled={!!holds} onClick={() => openDialog('confirm', {
-          title: 'Reset demo data?', message: 'All files, teams and settings go back to the original samples. Your changes will be lost.',
-          confirmLabel: 'Reset demo data', danger: true,
-          onConfirm: () => { if (api.reset()) toast('Demo data restored', { type: 'success' }); else toast('Release active legal holds before resetting', { type: 'error' }); },
-        })}><RotateCcw size={15} /> Reset</button>
+          title: t('Reset demo data?'), message: t('All files, teams and settings go back to the original samples. Your changes will be lost.'),
+          confirmLabel: t('Reset demo data'), danger: true,
+          onConfirm: () => { if (api.reset()) toast(t('Demo data restored'), { type: 'success' }); else toast(t('Release active legal holds before resetting'), { type: 'error' }); },
+        })}><RotateCcw size={15} /> {t('Reset')}</button>
       </SettingRow>}
     </Section>
   );
@@ -154,10 +154,10 @@ function Notifications() {
         <SettingRow title={t('Pop-up alerts')} desc={t('Show a short message in the corner when something new arrives.')}><Switch checked={n.popups !== false} onChange={set('popups')} label={t('Pop-up alerts')} /></SettingRow>
         <SettingRow title={t('Weekly digest')} desc={t('A summary of activity in your team folders every Monday.')}><Switch checked={n.weeklyDigest} onChange={set('weeklyDigest')} label={t('Weekly digest')} /></SettingRow>
       </Section>
-      {!isServerMode() && <Section title="Live activity" desc="Teammates comment, share, upload and assign tasks on your workspace every minute or two, and you're notified as it happens (demo).">
-        <SettingRow title="Live teammate activity"><Switch checked={n.live === true} onChange={set('live')} label="Live teammate activity" /></SettingRow>
-        <SettingRow title="Try it now" desc="Have a teammate do something right away.">
-          <button className="btn btn-secondary btn-sm" onClick={() => api.simulateActivity()}>Simulate activity</button>
+      {!isServerMode() && <Section title={t('Live activity')} desc={t('Teammates comment, share, upload and assign tasks on your workspace every minute or two, and you\'re notified as it happens (demo).')}>
+        <SettingRow title={t('Live teammate activity')}><Switch checked={n.live === true} onChange={set('live')} label={t('Live teammate activity')} /></SettingRow>
+        <SettingRow title={t('Try it now')} desc={t('Have a teammate do something right away.')}>
+          <button className="btn btn-secondary btn-sm" onClick={() => api.simulateActivity()}>{t('Simulate activity')}</button>
         </SettingRow>
       </Section>}
       <Section title={t('Activity')} desc={t('Pick which events notify you.')}>
@@ -238,7 +238,7 @@ function Security() {
       // The server checks the current password, saves the new one and signs out your other devices.
       try { await changeOwnPassword(state, pw.cur, pw.next); } catch (err) { setPwBusy(false); setPwError(err.message); return; }
       setPwBusy(false); setPwError('');
-      toast('Password changed. Your other devices were signed out.', { type: 'success' });
+      toast(t('Password changed. Your other devices were signed out.'), { type: 'success' });
       setPw({ cur: '', next: '', confirm: '' });
       return;
     }

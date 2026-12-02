@@ -941,7 +941,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     let alive = true;
     (async () => {
       const failed = await persistDeckMedia(deckRef.current);
-      if (failed && alive) toast(`${failed} media file${failed === 1 ? '' : 's'} of this presentation couldn’t be stored in this browser (its storage may be full). Saving keeps the slides, but those files may be missing later.`, { type: 'error', duration: 9000 });
+      if (failed && alive) toast(`${failed} media file${failed === 1 ? '' : 's'} of this presentation couldn’t be stored (storage may be full, or the server can’t be reached). Saving keeps the slides, but those files may be missing later.`, { type: 'error', duration: 9000 });
       // older decks: media embedded as data: URLs move to the media store (keeps saves small)
       const big = [];
       const visit = (s) => { if ((s.kind === 'media' || s.kind === 'image') && /^data:/.test(s.src || '') && s.src.length > 200000) big.push(s); };
@@ -959,7 +959,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   /** Keep a file's bytes in the media store; resolves to its reference (or rejects with a message to show). */
   const storeMedia = async (blob) => {
-    try { return await putMedia(blob); } catch (err) { throw new Error(`This file couldn’t be stored in this browser (${err?.message || 'storage is full or blocked'}). It was not added.`); }
+    try { return await putMedia(blob); } catch (err) { throw new Error(`This file couldn’t be stored (${err?.message || 'storage is full or blocked'}). It was not added.`); }
   };
   /** A data: URL (pictures made here) moved to the media store; kept as is when it can't be stored. */
   const storeDataUrl = async (src) => {

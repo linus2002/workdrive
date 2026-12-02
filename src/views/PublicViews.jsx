@@ -156,6 +156,7 @@ export function PublicLinkView() {
   const { id: param } = useParams(); // the link's token (older demo links: the item id)
   const loc = useLocation();
   const { state, api } = useDrive();
+  const t = useT();
   // Server mode: ask the server what this link shows (works without an account when the link allows it).
   const server = isServerMode();
   const [linkInfo, setLinkInfo] = useState(null); // { itemId, allowed } | 'missing'
@@ -225,7 +226,7 @@ export function PublicLinkView() {
     try { ok = await verifySecret(pwd, storedSecret(status.link)); } catch { /* treated as wrong */ }
     if (ok) { setUnlocked(true); setPwdError(''); return; }
     if (!previewOnly) api.logLinkAccess(id, { ...visitor, via, event: 'password-failed' });
-    setPwdError('That password is not correct.');
+    setPwdError(t('That password is not correct.'));
   };
 
   const download = async (file) => {
@@ -234,14 +235,14 @@ export function PublicLinkView() {
     if (!st.ok || !st.canDownload) {
       if (st.limitReached) {
         if (!previewOnly) api.logLinkAccess(id, { ...visitor, via, event: 'blocked-limit', file: file.name });
-        ui.toast('The download limit for this link has been reached', { type: 'error' });
+        ui.toast(t('The download limit for this link has been reached'), { type: 'error' });
       }
       return;
     }
     // Re-check data protection at the moment of download.
     if (st.link.access === 'anyone' && !hasAccess) {
-      if (!indexStatus().loaded || scanPending(fresh, fresh.items[id])) { ui.toast('Still checking this file. Try again in a moment.', { type: 'info' }); return; }
-      if (checkShare(fresh, fresh.items[id], 'public').decision === 'block') { ui.toast('This file can’t be downloaded: it contains sensitive information.', { type: 'error' }); return; }
+      if (!indexStatus().loaded || scanPending(fresh, fresh.items[id])) { ui.toast(t('Still checking this file. Try again in a moment.'), { type: 'info' }); return; }
+      if (checkShare(fresh, fresh.items[id], 'public').decision === 'block') { ui.toast(t('This file can’t be downloaded: it contains sensitive information.'), { type: 'error' }); return; }
     }
     if (server && !previewOnly && !hasAccess) {
       // The server counts the download and refuses it when the link's limit is reached.
@@ -252,57 +253,62 @@ export function PublicLinkView() {
     try {
       blob = (await fileBlob(file)) || new Blob([`${file.name}\n\nSample file in the prototype.`], { type: 'text/plain' });
     } catch {
-      ui.toast('This file’s contents aren’t available right now.', { type: 'error' });
+      ui.toast(t('This file’s contents aren’t available right now.'), { type: 'error' });
       return;
     }
     saveBlob(blob, blob.type === 'text/plain' && !file.name.endsWith('.txt') && getFileType(file.ext).category !== 'text' ? `${file.name}.txt` : file.name);
     if (!previewOnly) api.logLinkAccess(id, { ...visitor, via, event: 'downloaded', file: file.name });
-    ui.toast(previewOnly ? `Downloading "${file.name}" (preview: not counted)` : `Downloading "${file.name}"`, { type: 'success' });
+    ui.toast(previewOnly ? t('Downloading "{name}" (preview: not counted)', { name: file.name }) : t('Downloading "{name}"', { name: file.name }), { type: 'success' });
   };
 
   const owner = alive ? state.users.find((u) => u.id === item.ownerId) : null;
   const right = signedIn && !state.signedOut ? (
-    <span className="public-who muted small" title={asGuest ? undefined : `Signed in as ${signedIn.name}`}>
-      {asGuest ? <><span className="public-who-long">Previewing as an outside visitor</span><span className="public-who-short">Visitor preview</span></>
-        : <><span className="public-who-long">Signed in as </span><span className="public-who-name">{signedIn.name}</span></>}
+    <span className="public-who muted small" title={asGuest ? undefined : t('Signed in as {name}', { name: signedIn.name })}>
+      {asGuest ? <><span className="public-who-long">{t('Previewing as an outside visitor')}</span><span className="public-who-short">{t('Visitor preview')}</span></>
+        : <><span className="public-who-long">{t('Signed in as')} </span><span className="public-who-name">{signedIn.name}</span></>}
     </span>
-  ) : <Link className="btn btn-secondary btn-sm" to={`/login?next=${encodeURIComponent(loc.pathname)}`}><LogIn size={14} /> Sign in</Link>;
+  ) : <Link className="btn btn-secondary btn-sm" to={`/login?next=${encodeURIComponent(loc.pathname)}`}><LogIn size={14} /> {t('Sign in')}</Link>;
+  const ownerName = owner?.name || t('the owner');
 
   if (server && !linkInfo) {
-    return <PublicShell right={right}><Gate icon={Loader2} title="Checking…" text="Getting this link ready." /></PublicShell>;
+    return <PublicShell right={right}><Gate icon={Loader2} title={t('Checking…')} text={t('Getting this link ready.')} /></PublicShell>;
   }
   if (!alive || status.reason === 'off') {
-    return <PublicShell right={right}><Gate icon={Link2Off} title="This link is no longer available" text="The item may have been deleted, or the owner turned off link sharing." /></PublicShell>;
+    return <PublicShell right={right}><Gate icon={Link2Off} title={t('This link is no longer available')} text={t('The item may have been deleted, or the owner turned off link sharing.')} /></PublicShell>;
   }
   if (status.reason === 'public-off') {
-    return <PublicShell right={right}><Gate icon={Lock} title="Public links are turned off by the organization" text={`${state.org.name} no longer allows “Anyone with the link” sharing. Ask ${owner?.name || 'the owner'} to share it with you directly.`} /></PublicShell>;
+    return <PublicShell right={right}><Gate icon={Lock} title={t('Public links are turned off by the organization')} text={t('{org} no longer allows “Anyone with the link” sharing. Ask {owner} to share it with you directly.', { org: state.org.name, owner: ownerName })} /></PublicShell>;
   }
   if (status.reason === 'needs-password') {
-    return <PublicShell right={right}><Gate icon={KeyRound} title="This link isn’t ready yet" text={`${owner?.name || 'The owner'} still needs to finish setting it up. Try again later.`} /></PublicShell>;
+    return <PublicShell right={right}><Gate icon={KeyRound} title={t('This link isn’t ready yet')} text={owner?.name ? t('{owner} still needs to finish setting it up. Try again later.', { owner: owner.name }) : t('The owner still needs to finish setting it up. Try again later.')} /></PublicShell>;
   }
   if (dlpPending) {
-    return <PublicShell right={right}><Gate icon={Loader2} title="Checking…" text="Getting this link ready." /></PublicShell>;
+    return <PublicShell right={right}><Gate icon={Loader2} title={t('Checking…')} text={t('Getting this link ready.')} /></PublicShell>;
   }
   if (status.reason === 'expired') {
-    return <PublicShell right={right}><Gate icon={Clock} title="This link has expired" text={`It stopped working on ${formatDate(status.link.expires)}. Ask ${owner?.name || 'the owner'} for a new link.`} /></PublicShell>;
+    return <PublicShell right={right}><Gate icon={Clock} title={t('This link has expired')} text={t('It stopped working on {date}. Ask {owner} for a new link.', { date: formatDate(status.link.expires), owner: ownerName })} /></PublicShell>;
   }
   if (dlpBlocked) {
-    return <PublicShell right={right}><Gate icon={ShieldAlert} tone="warn" title="This file can't be shared publicly" text={`${state.org.name}'s data protection policy blocks public access to files that contain sensitive information. Ask ${owner?.name || 'the owner'} to share it with you directly.`} /></PublicShell>;
+    return <PublicShell right={right}><Gate icon={ShieldAlert} tone="warn" title={t('This file can\'t be shared publicly')} text={t('{org}\'s data protection policy blocks public access to files that contain sensitive information. Ask {owner} to share it with you directly.', { org: state.org.name, owner: ownerName })} /></PublicShell>;
   }
   if (needsSignIn) {
     return (
       <PublicShell right={right}>
-        <Gate icon={LogIn} title={`Sign in to ${state.org.name}`} text={status.link.access === 'org' ? `This link only works for people at ${state.org.name}.` : 'This link only works for people it was shared with.'}>
-          <Link className="btn btn-primary" to={`/login?next=${encodeURIComponent(`/link/${param}`)}`}>Sign in</Link>
+        <Gate icon={LogIn} title={t('Sign in to {org}', { org: state.org.name })} text={status.link.access === 'org' ? t('This link only works for people at {org}.', { org: state.org.name }) : t('This link only works for people it was shared with.')}>
+          <Link className="btn btn-primary" to={`/login?next=${encodeURIComponent(`/link/${param}`)}`}>{t('Sign in')}</Link>
         </Gate>
       </PublicShell>
     );
   }
   if (notInOrg) {
-    return <PublicShell right={right}><Gate icon={ShieldAlert} title="You need permission" text={`This link only works for people at ${state.org.name}. Ask ${owner?.name || 'the owner'} to share it with ${me.email} directly.`} /></PublicShell>;
+    return <PublicShell right={right}><Gate icon={ShieldAlert} title={t('You need permission')} text={t('This link only works for people at {org}. Ask {owner} to share it with {email} directly.', { org: state.org.name, owner: ownerName, email: me.email })} /></PublicShell>;
   }
   if (noPermission) {
-    return <PublicShell right={right}><Gate icon={ShieldAlert} title="You need permission" text={`${owner?.name || 'The owner'} hasn't shared this ${item.type} with ${me.email}.`} /></PublicShell>;
+    const who = owner?.name;
+    const text = item.type === 'folder'
+      ? (who ? t('{owner} hasn\'t shared this folder with {email}.', { owner: who, email: me.email }) : t('The owner hasn\'t shared this folder with {email}.', { email: me.email }))
+      : (who ? t('{owner} hasn\'t shared this file with {email}.', { owner: who, email: me.email }) : t('The owner hasn\'t shared this file with {email}.', { email: me.email }));
+    return <PublicShell right={right}><Gate icon={ShieldAlert} title={t('You need permission')} text={text} /></PublicShell>;
   }
   if (needsPassword) {
     return <PublicShell right={right}><PasswordGate onSubmit={tryPassword} error={pwdError} what={item.type} /></PublicShell>;
@@ -316,32 +322,32 @@ export function PublicLinkView() {
     ? Object.values(state.items).filter((c) => c.parentId === folderId && !c.trashed && c.type !== 'shortcut').sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'folder' ? -1 : 1))
     : [];
   const viewing = isFolder ? (openId ? state.items[openId] : null) : item;
-  const wm = status.watermark ? `${me ? me.email : `Shared link · ${visitor.ip}`} · ${new Date().toLocaleDateString()}` : null;
+  const wm = status.watermark ? `${me ? me.email : `${t('Shared link')} · ${visitor.ip}`} · ${new Date().toLocaleDateString()}` : null;
   const protect = !status.canDownload ? { onContextMenu: (e) => e.preventDefault(), onCopy: (e) => e.preventDefault() } : {};
 
-  const downloadInfo = status.link.allowDownload === false ? 'View only' : status.limitReached ? 'Download limit reached' : status.remaining != null ? `${status.remaining} download${status.remaining === 1 ? '' : 's'} left` : null;
+  const downloadInfo = status.link.allowDownload === false ? t('View only') : status.limitReached ? t('Download limit reached') : status.remaining != null ? t('{n, plural, one {# download left} other {# downloads left}}', { n: status.remaining }) : null;
 
   return (
     <PublicShell wide right={right}>
       {!hasAccess && <Welcome kind="link" sender={owner?.name} file={item.name} />}
       <div className="public-head">
         {viewing && isFolder ? (
-          <button className="icon-btn" onClick={() => setOpenId(null)} aria-label="Back to folder"><ArrowLeft size={18} /></button>
+          <button className="icon-btn" onClick={() => setOpenId(null)} aria-label={t('Back to folder')}><ArrowLeft size={18} /></button>
         ) : <FileIcon item={item} size={34} />}
         <div className="min0 grow">
           <h1 className="truncate">{viewing ? viewing.name : item.name}</h1>
           <div className="muted small truncate">
-            Shared by {owner?.name || 'someone'}{viewing && !isFolder ? ` · ${formatSize(item.size)} · Updated ${formatDate(item.modifiedAt)}` : ''}
+            {t('Shared by {name}', { name: owner?.name || t('someone') })}{viewing && !isFolder ? ` · ${formatSize(item.size)} · ${t('Updated {date}', { date: formatDate(item.modifiedAt) })}` : ''}
           </div>
         </div>
         {downloadInfo && <span className={`pill ${status.canDownload ? 'pill-gray' : 'pill-amber'}`}>{status.canDownload ? <Download size={12} /> : <Eye size={12} />} {downloadInfo}</span>}
-        {viewing && status.canDownload && <button className="btn btn-primary" onClick={() => download(viewing)}><Download size={15} /> Download</button>}
-        {hasAccess && <Link className="btn btn-secondary" to={isFolder ? folderRoute(item) : `${parentRoute(state, item)}?preview=${item.id}`}><ExternalLink size={15} /> Open in WorkDrive</Link>}
+        {viewing && status.canDownload && <button className="btn btn-primary" onClick={() => download(viewing)}><Download size={15} /> {t('Download')}</button>}
+        {hasAccess && <Link className="btn btn-secondary" to={isFolder ? folderRoute(item) : `${parentRoute(state, item)}?preview=${item.id}`}><ExternalLink size={15} /> {t('Open in WorkDrive')}</Link>}
       </div>
 
       {isFolder && !viewing && (
         <div className="public-folder">
-          <nav className="breadcrumbs" aria-label="Folder path">
+          <nav className="breadcrumbs" aria-label={t('Folder path')}>
             <button className="crumb" onClick={() => setPath([])}>{item.name}</button>
             {path.map((pid, i) => (
               <span key={pid} className="crumb-wrap"><ChevronRight size={14} className="crumb-sep" /><button className="crumb" onClick={() => setPath(path.slice(0, i + 1))}>{state.items[pid]?.name}</button></span>
@@ -353,12 +359,12 @@ export function PublicLinkView() {
                 <button className="public-row" onClick={() => (c.type === 'folder' ? setPath([...path, c.id]) : setOpenId(c.id))}>
                   {c.type === 'folder' ? <Folder size={22} className="muted" /> : <FileIcon item={c} size={24} />}
                   <span className="grow truncate">{c.name}</span>
-                  <span className="muted small">{c.type === 'folder' ? 'Folder' : formatSize(c.size)}</span>
+                  <span className="muted small">{c.type === 'folder' ? t('Folder') : formatSize(c.size)}</span>
                 </button>
-                {c.type === 'file' && status.canDownload && <button className="icon-btn" onClick={() => download(c)} aria-label={`Download ${c.name}`} data-tip="Download"><Download size={16} /></button>}
+                {c.type === 'file' && status.canDownload && <button className="icon-btn" onClick={() => download(c)} aria-label={t('Download {name}', { name: c.name })} data-tip={t('Download')}><Download size={16} /></button>}
               </li>
             ))}
-            {!children.length && <li className="muted pad">This folder is empty.</li>}
+            {!children.length && <li className="muted pad">{t('This folder is empty.')}</li>}
           </ul>
         </div>
       )}
@@ -369,7 +375,7 @@ export function PublicLinkView() {
           {wm && <Watermark text={wm} />}
         </div>
       )}
-      {wm && <p className="muted small center-text"><Lock size={12} /> This file is watermarked with {me ? 'your email address' : 'your connection details'}.</p>}
+      {wm && <p className="muted small center-text"><Lock size={12} /> {me ? t('This file is watermarked with your email address.') : t('This file is watermarked with your connection details.')}</p>}
     </PublicShell>
   );
 }

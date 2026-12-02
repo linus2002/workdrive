@@ -306,7 +306,7 @@ export default function LoginView() {
           <DriveIllustration label={t('Files stored in a WorkDrive folder')} />
           <h2>{withNodes(t('Join {brand} WorkDrive'), { brand: <span className="login-accent">Bishnoi One</span> })}</h2>
           <div className="login-stats">
-            <div><strong>100 GB</strong><span>{t('Max team storage')}</span></div>
+            <div><strong>3</strong><span>{t('Built-in editors (docs, sheets, slides)')}</span></div>
             <div><strong>20+</strong><span>{t('Previewable file types')}</span></div>
             <div><strong>{t('6 Roles')}</strong><span>{t('Access levels')}</span></div>
           </div>
