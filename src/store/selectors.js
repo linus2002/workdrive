@@ -1,5 +1,5 @@
 // Pure helpers that derive information from store state.
-import { t } from '../i18n';
+import { t } from '../i18n/core.js';
 
 export const itemList = (state) => Object.values(state.items);
 
@@ -184,6 +184,8 @@ export function accessOf(state, item) {
     return teamRoleOf(state, item.space, me) || 'none';
   }
   if (item.ownerId === me && item.space === 'my') return 'owner';
+  // Something a collaborator added inside one of your folders is still in your folders: you own it too.
+  if (item.space === 'my' && item.parentId && ancestors(state.items, item.id)[0]?.ownerId === me) return 'owner';
   const share = effectiveShares(state.items, item.id).find((s) => s.userId === me);
   return share ? share.role : item.ownerId === me ? 'owner' : 'none';
 }

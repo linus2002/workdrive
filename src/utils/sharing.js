@@ -1,5 +1,5 @@
 // Helpers for shared links and file requests.
-import { hasSecret } from '../data/storage/secrets';
+import { hasSecret } from '../data/storage/secrets.js';
 
 /** Effective state of an item's shared link at this moment. */
 /**
@@ -34,6 +34,8 @@ export function requestStatus(req, now = Date.now(), state = null) {
 
 export const requestUrl = (id) => `${window.location.origin}/request/${id}`;
 export const linkUrl = (id) => `${window.location.origin}/link/${id}`;
+/** Address of an item's share link: its random token (older demo links used the item id). */
+export const linkPath = (item) => `/link/${item?.link?.token || item?.id}`;
 
 /** "Chrome on Windows"-style label for the current browser. */
 export function deviceLabel(ua = navigator.userAgent) {

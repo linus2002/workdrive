@@ -43,7 +43,7 @@ export default [
   },
   {
     // Config files, scripts and tests run in Node.
-    files: ['*.config.js', 'tests/**/*.{js,jsx,mjs}'],
+    files: ['*.config.js', 'tests/**/*.{js,jsx,mjs}', 'server/**/*.js'],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },
 ];

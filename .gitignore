@@ -13,3 +13,6 @@ tests/e2e/shots
 .env
 .env.*
 *.log
+
+# Server data (database + uploaded files). Back this folder up; never commit it.
+/data/

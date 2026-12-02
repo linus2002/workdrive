@@ -21,10 +21,19 @@ function rememberSessionId(id, remember) {
   } catch { /* storage unavailable */ }
 }
 let pendingSid = null;
+/** Random, unguessable id for a share link's address (/link/<token>). */
+export function newLinkToken() {
+  const b = crypto.getRandomValues(new Uint8Array(18));
+  let bin = '';
+  for (const x of b) bin += String.fromCharCode(x);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
 const newSession = (userId) => ({ id: uid('ss'), userId, device: deviceLabel(), location: 'This browser', ip: sessionIp(), startedAt: Date.now(), lastActive: Date.now(), endedAt: null, endedBy: null });
 // All saved data (workspace state + file bytes) is read and written through the data access layer.
 // It is browser-only today; a server-backed stateStore/fileStore can replace it without touching screens.
-import { stateStore, fileStore, requestPersistence, hashSecret } from '../data/storage';
+import { stateStore, fileStore, requestPersistence, hashSecret, isServerMode, bootInfo, serverApi, fileUrl } from '../data/storage';
+import { clearBootState } from '../data/storage/mode';
+import { diffState, applyChanges, getEntity, mergeEntity, rebase } from '../data/sync/core';
 
 const SESSION_KEY = 'workvault-drive:session';
 const NOTIF_MAX = 200;
@@ -38,7 +47,8 @@ export const DEFAULT_SETTINGS = {
   sidebarCollapsed: false,
   showDetailsPanel: false,
   confirmDelete: true,
-  notifications: { email: true, desktop: false, shares: true, comments: true, uploads: true, teamChanges: true, weeklyDigest: false, live: true, popups: true },
+  // live: simulated teammate activity (browser-only demo). Off unless turned on in Settings; never in server mode.
+  notifications: { email: true, desktop: false, shares: true, comments: true, uploads: true, teamChanges: true, weeklyDigest: false, live: false, popups: true },
   security: { twoFactor: true, loginAlerts: true },
   pinned: [], // item ids pinned to the sidebar
   activitySeenAt: 0, // last time the Activity page was opened ("new since your last visit")
@@ -71,6 +81,32 @@ function seedState() {
     remember: true,
   };
 }
+
+// ---- Server mode (see src/data/storage/mode.js): no sample data; the server holds the workspace ----
+
+/** Settings as the app expects them: saved values over the defaults. Simulated teammates never run here. */
+const serverSettings = (saved) => ({
+  ...DEFAULT_SETTINGS, ...(saved || {}),
+  notifications: { ...DEFAULT_SETTINGS.notifications, ...(saved?.notifications || {}), live: false },
+});
+
+/** An empty, signed-out workspace (server mode before signing in). */
+export function blankState() {
+  return {
+    version: 1, seedVersion: SEED_VERSION, signRequests: [], sessions: [], fileRequests: [], tasks: [], approvals: [],
+    meId: null, users: [], teams: [], items: {}, notifications: [], audit: [], journal: [],
+    org: JSON.parse(JSON.stringify({ ...ORG, legalHolds: [] })), settings: serverSettings({}), recentSearches: [],
+    signedOut: true, remember: true,
+  };
+}
+
+/** The app state for a workspace snapshot from the server. */
+function fromServer(snap, me) {
+  return { ...blankState(), ...snap, settings: serverSettings(snap.settings), recentSearches: snap.recentSearches || [], meId: me.id, signedOut: false, remember: true };
+}
+
+/** Server changes in the app's shape (the server sends saved settings without the defaults). */
+const normalizeChanges = (changes) => (changes || []).map((ch) => (ch.c === 'prefs' && ch.v ? { ...ch, v: { ...ch.v, settings: serverSettings(ch.v.settings) } } : ch));
 
 /** The newest state format this build understands (seedVersion after all migrations). */
 export const SEED_VERSION = 15;
@@ -322,20 +358,95 @@ export function portableState(s) {
   return rest;
 }
 
-/** Uploaded file bytes, keyed by item id. Backed by IndexedDB so real files survive reloads. */
-export const blobRegistry = new Map();
+/** Files up to this size are fetched from the server as soon as something shows them; larger ones stream from their URL. */
+const AUTO_FETCH_MAX = 25 * 1024 * 1024;
+const itemIdOf = (key) => String(key).split('@')[0];
+
+/**
+ * Uploaded file bytes, keyed by blob key: { blob, url }.
+ * Browser mode: a plain Map, filled from IndexedDB at start-up.
+ * Server mode (`remote` set by the store): bytes stay on the server until needed. get() returns the entry when
+ * the bytes are here; otherwise, if the server stores bytes for the key, a stand-in { blob: null, url } whose url
+ * is the server address (so images, video and PDFs show straight away) and, for files that aren't huge, starts
+ * downloading them (screens re-render when they arrive, see blobsVersion). has() only counts bytes that are here.
+ */
+class BlobRegistry extends Map {
+  remote = null; // { stored(key) -> etag|null, sizeOf(key), urlFor(key), onLoaded() }
+  loading = new Map();
+  stubs = new Map();
+  /** The entry if the bytes are in this browser (never fetches). */
+  peek(key) { return super.get(key); }
+  get(key) {
+    const e = super.get(key);
+    if (e || !this.remote) return e;
+    const etag = this.remote.stored(key);
+    if (!etag) return undefined;
+    if ((this.remote.sizeOf(key) || 0) <= AUTO_FETCH_MAX) this.load(key).catch(() => {});
+    let stub = this.stubs.get(key);
+    if (!stub || stub.etag !== etag) { stub = { blob: null, url: this.remote.urlFor(key), remote: true, etag }; this.stubs.set(key, stub); }
+    return stub;
+  }
+  /** Bytes exist for this key, here or on the server. */
+  known(key) { return super.has(key) || !!this.remote?.stored(key); }
+  /** Fetch the bytes from the server (once at a time per key). Resolves to the entry, or undefined. */
+  load(key) {
+    const have = super.get(key);
+    if (have || !this.remote || !this.remote.stored(key)) return Promise.resolve(have);
+    if (!this.loading.has(key)) {
+      const etag = this.remote.stored(key);
+      const p = fetch(this.remote.urlFor(key), { credentials: 'same-origin' })
+        .then((r) => (r.ok ? r.blob() : undefined))
+        .then((blob) => {
+          if (!blob || this.remote?.stored(key) !== etag) return super.get(key);
+          if (!super.has(key)) { super.set(key, { blob, url: URL.createObjectURL(blob), etag }); this.remote?.onLoaded(); }
+          return super.get(key);
+        })
+        .finally(() => this.loading.delete(key));
+      this.loading.set(key, p);
+    }
+    return this.loading.get(key);
+  }
+  /** Forget loaded bytes whose server copy changed (someone uploaded a new version). Returns how many. */
+  dropStale() {
+    if (!this.remote) return 0;
+    let n = 0;
+    for (const [key, e] of [...super.entries()]) {
+      if (!e.etag || this.remote.stored(key) === e.etag) continue; // no etag: uploaded from this browser
+      super.delete(key);
+      if (![...super.values()].includes(e)) URL.revokeObjectURL(e.url);
+      n++;
+    }
+    return n;
+  }
+}
+export const blobRegistry = new BlobRegistry();
+
+/** The bytes of a blob key, downloading them from the server if needed (undefined when there are none). */
+export async function loadBlob(key) {
+  const e = blobRegistry.peek(key);
+  if (e) return e;
+  return blobRegistry.load(key);
+}
 
 /**
  * Writing file bytes to IndexedDB failed (quota, private mode, blocked storage). The store shows a warning,
  * because those files only live in memory and are gone after a reload.
  */
 const blobErrorListeners = new Set();
-function reportBlobWriteError() { blobErrorListeners.forEach((fn) => fn()); }
-function storeBlob(id, blob) { return fileStore.put(id, blob).catch(reportBlobWriteError); }
+function reportBlobWriteError(err) { blobErrorListeners.forEach((fn) => fn(err)); }
+function storeBlob(id, blob) { return fileStore.put(id, blob).catch((e) => reportBlobWriteError(e)); }
+
+/** Copy the bytes of one blob key to another (here and in the file store; on the server without re-uploading). */
+function copyBlob(from, to) {
+  const e = blobRegistry.peek(from);
+  if (e) blobRegistry.set(to, e);
+  if (isServerMode()) return fileStore.copy(from, to).catch((err) => reportBlobWriteError(err));
+  return e ? storeBlob(to, e.blob) : Promise.resolve();
+}
 
 /** Register an uploaded file's bytes (in memory + IndexedDB). */
 export function registerBlob(id, blob) {
-  const prev = blobRegistry.get(id);
+  const prev = blobRegistry.peek(id);
   blobRegistry.set(id, { blob, url: URL.createObjectURL(blob) });
   // Copies share a registry entry; only revoke the old URL when nothing else still points at it.
   if (prev?.url && ![...blobRegistry.values()].includes(prev)) URL.revokeObjectURL(prev.url);
@@ -441,8 +552,12 @@ export const versionKey = (id, no) => `${id}@v${no}`;
 const MAX_VERSIONS = 25;
 
 function unregisterBlob(id) {
-  const prev = blobRegistry.get(id);
-  if (!prev) return;
+  const prev = blobRegistry.peek(id);
+  if (!prev) {
+    // Server mode: the bytes may only be on the server.
+    if (isServerMode() && blobRegistry.known(id)) fileStore.delete(id).catch(() => {});
+    return;
+  }
   // Copies share the same entry; only revoke when no other id still uses it.
   blobRegistry.delete(id);
   if (![...blobRegistry.values()].includes(prev)) URL.revokeObjectURL(prev.url);
@@ -451,7 +566,7 @@ function unregisterBlob(id) {
 
 /** Replace a registry entry with bytes read back from IndexedDB (revoking the old URL if nothing shares it). */
 function replaceRegistered(id, blob) {
-  const prev = blobRegistry.get(id);
+  const prev = blobRegistry.peek(id);
   blobRegistry.set(id, { blob, url: URL.createObjectURL(blob) });
   if (prev?.url && ![...blobRegistry.values()].includes(prev)) URL.revokeObjectURL(prev.url);
 }
@@ -460,10 +575,28 @@ const ORPHAN_GRACE_MS = 15000;
 
 const StoreCtx = createContext(null);
 
+/** Server mode: the workspace the server sent at start-up (src/main.jsx), or a signed-out blank one. */
+function serverInitialState() {
+  const b = bootInfo();
+  if (!b.state || !b.me) return blankState();
+  rememberSessionId(b.sessionId, true);
+  const st = fromServer(b.state, b.me);
+  clearBootState();
+  return st;
+}
+
 export function DriveStoreProvider({ children }) {
-  const [state, setState] = useState(loadState);
+  const server = isServerMode();
+  const initial = useRef(null);
+  if (!initial.current) initial.current = server ? serverInitialState() : loadState();
+  const [state, setState] = useState(initial.current);
   const stateRef = useRef(state);
   stateRef.current = state;
+  // Server mode: the state as the server last confirmed it. Local changes are what differs from it (diffState).
+  const baseRef = useRef(server && !initial.current.signedOut ? initial.current : null);
+  // Items opened through a share link that aren't otherwise visible: itemId -> link token (for their bytes).
+  const linkTokens = useRef(new Map());
+  const lastLink = useRef(null);
   const [persistError, setPersistError] = useState(null);
   const [blobError, setBlobError] = useState(null);
   const [blobsVersion, setBlobsVersion] = useState(0);
@@ -471,13 +604,30 @@ export function DriveStoreProvider({ children }) {
   const lastSaved = useRef(state);
   const writePending = useRef(false);
   useEffect(() => {
-    const onError = () => setBlobError('Some uploaded files couldn’t be saved in this browser (storage is full or blocked). They will be lost when the page is reloaded.');
+    const onError = (err) => setBlobError(server
+      ? `A file couldn’t be saved on the server${err?.message ? `: ${err.message}` : ''}. Try uploading it again.`
+      : 'Some uploaded files couldn’t be saved in this browser (storage is full or blocked). They will be lost when the page is reloaded.');
     blobErrorListeners.add(onError);
     return () => { blobErrorListeners.delete(onError); };
-  }, []);
+  }, [server]);
 
   // Restore uploaded file bytes from IndexedDB, then re-render so viewers pick them up.
   useEffect(() => {
+    if (server) {
+      // Bytes stay on the server; the registry fetches them when a screen needs them.
+      blobRegistry.remote = {
+        stored: (key) => stateRef.current.items[itemIdOf(key)]?._bytes?.[key] || null,
+        sizeOf: (key) => {
+          const it = stateRef.current.items[itemIdOf(key)];
+          const no = Number(String(key).split('@v')[1]);
+          return no ? it?.versions?.find((v) => v.no === no)?.size : it?.size;
+        },
+        urlFor: (key) => fileUrl(key, linkTokens.current.get(itemIdOf(key)) || null),
+        onLoaded: () => setBlobsVersion((v) => v + 1),
+      };
+      markBlobsReady();
+      return () => { blobRegistry.remote = null; };
+    }
     let alive = true;
     fileStore.loadAll().then((entries) => {
       if (!alive) return;
@@ -503,12 +653,12 @@ export function DriveStoreProvider({ children }) {
       }
     }).catch(() => markBlobsReady());
     return () => { alive = false; };
-  }, []);
+  }, [server]);
 
   // Several tabs share one saved workspace. When another tab saves, adopt its state (instead of later
   // overwriting it with ours) and pick up any file bytes it uploaded.
   const fromOtherTab = useRef(null);
-  useEffect(() => stateStore.subscribe((saved) => {
+  useEffect(() => (server ? undefined : stateStore.subscribe((saved) => {
     let next;
     try { next = hydrate(saved); } catch { return; }
     const mine = stateRef.current;
@@ -536,17 +686,18 @@ export function DriveStoreProvider({ children }) {
       }
       if (changed) setBlobsVersion((v) => v + 1);
     }).catch(() => {});
-  }), []);
+  })), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Persist (debounced), with a synchronous flush when the page is hidden/unloaded
   const persistNow = useRef(null);
   useEffect(() => {
-    const flush = () => persistNow.current?.();
+    const flush = () => (server ? flushOnExit() : persistNow.current?.());
     window.addEventListener('pagehide', flush);
     window.addEventListener('beforeunload', flush);
     return () => { window.removeEventListener('pagehide', flush); window.removeEventListener('beforeunload', flush); };
-  }, []);
+  }, [server]);
   useEffect(() => {
+    if (server) return undefined; // the server mode sync below saves changes
     // State that just arrived from another tab is already saved; writing it back would echo between tabs.
     if (state === fromOtherTab.current) { persistNow.current = null; writePending.current = false; return undefined; }
     let done = false;
@@ -566,7 +717,7 @@ export function DriveStoreProvider({ children }) {
     writePending.current = true;
     const t = setTimeout(write, 250);
     return () => clearTimeout(t);
-  }, [state]);
+  }, [state, server]);
 
   /**
    * A slim save drops embedded data: URLs (small uploads, some old versions) from the saved state. Make sure
@@ -580,6 +731,146 @@ export function DriveStoreProvider({ children }) {
         if (v.dataUrl && !blobRegistry.has(key)) { const b = dataUrlToBlob(v.dataUrl); if (b) registerBlob(key, b); }
       }
     }
+  };
+
+  // ---- Server mode: send local changes as operations, take in everyone else's (src/data/sync/core.js) ----
+  const [syncError, setSyncError] = useState(null);
+  const sync = useRef({ inFlight: false, retry: 0 });
+
+  /**
+   * Put server changes into the local state. Entities nobody touched here take the server's value; ones with
+   * local changes not yet confirmed keep those fields (merged field by field). `sent`: the state a just-confirmed
+   * request was made from — entities unchanged since then simply adopt what the server says.
+   */
+  const takeChanges = useCallback((changes, sent = null) => {
+    const oldBase = baseRef.current;
+    if (!oldBase || !changes.length) return;
+    const newBase = applyChanges(oldBase, changes);
+    baseRef.current = newBase;
+    setState((cur) => {
+      if (cur.signedOut) return cur;
+      const fix = [];
+      for (const ch of changes) {
+        const o = getEntity(cur, ch.c, ch.id);
+        const t = getEntity(newBase, ch.c, ch.id);
+        const v = sent && o === getEntity(sent, ch.c, ch.id) ? t : mergeEntity(getEntity(oldBase, ch.c, ch.id), o, t);
+        if (v !== o) fix.push({ c: ch.c, id: ch.id, v: v ?? null, pos: ch.pos });
+      }
+      return fix.length ? applyChanges(cur, fix) : cur;
+    });
+  }, []);
+
+  /** Signed out here (sign-out, session ended elsewhere, account deactivated): forget the workspace. */
+  const endLocal = useCallback((reason = '') => {
+    baseRef.current = null;
+    rememberSessionId(null);
+    try { sessionStorage.removeItem(SESSION_KEY); if (reason) sessionStorage.setItem(SIGNOUT_REASON_KEY, reason); } catch { /* storage unavailable */ }
+    blobRegistry.forEach((v) => URL.revokeObjectURL(v.url));
+    blobRegistry.clear();
+    blobRegistry.stubs.clear();
+    linkTokens.current.clear();
+    lastLink.current = null;
+    setState(blankState());
+  }, []);
+
+  /** A full workspace from the server (sign-in, or the live connection (re)opening). */
+  const takeSnapshot = useCallback((snap, me) => {
+    const next = fromServer(snap, me);
+    const oldBase = baseRef.current;
+    baseRef.current = next;
+    setState((cur) => (!oldBase || cur.signedOut || cur === oldBase ? next : { ...rebase(oldBase, cur, next, me.id), signedOut: false }));
+    if (lastLink.current) mergeLink(lastLink.current); // eslint-disable-line no-use-before-define
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const flushRef = useRef(null);
+  flushRef.current = async () => {
+    const sy = sync.current;
+    if (!server || sy.inFlight || !baseRef.current) return;
+    const sent = stateRef.current;
+    if (sent.signedOut) return;
+    const ops = diffState(baseRef.current, sent, sent.meId);
+    if (!ops.length) return;
+    sy.inFlight = true;
+    let again = 0;
+    try {
+      const r = await serverApi.ops(ops);
+      takeChanges(normalizeChanges(r.changes), sent);
+      setSyncError(r.rejected?.length ? `Some changes couldn’t be saved: ${r.rejected[0].reason}` : null);
+      sy.retry = 0;
+    } catch (e) {
+      if (e.status === 401 || e.status === 403) {
+        // Signed out elsewhere, or the account was deactivated.
+        if (e.status === 401 || /not active/i.test(e.message)) { endLocal('revoked'); return; }
+      }
+      if (e.status >= 400 && e.status < 500 && e.status !== 429) {
+        // The server refused the whole batch: start again from what it has.
+        setSyncError(`Your last change couldn’t be saved: ${e.message}`);
+        serverApi.state().then((d) => takeSnapshot(d.state, d.me)).catch(() => {});
+      } else {
+        sy.retry++;
+        again = Math.min(30000, 1000 * 2 ** sy.retry);
+        setSyncError('Can’t reach the WorkDrive server. Your changes will be saved when the connection is back.');
+      }
+    } finally {
+      sy.inFlight = false;
+    }
+    if (again) setTimeout(() => flushRef.current(), again);
+    else if (baseRef.current && stateRef.current !== sent) setTimeout(() => flushRef.current(), 0);
+  };
+  // Send changes shortly after they happen (several quick changes go in one request).
+  useEffect(() => {
+    if (!server || state.signedOut || !baseRef.current) return undefined;
+    const t = setTimeout(() => flushRef.current(), 120);
+    return () => clearTimeout(t);
+  }, [state, server]);
+  /** Leaving the page: send what's left (best effort; small changes only). */
+  const flushOnExit = () => {
+    const base = baseRef.current; const cur = stateRef.current;
+    if (!base || cur.signedOut) return;
+    const ops = diffState(base, cur, cur.meId);
+    if (!ops.length) return;
+    const body = JSON.stringify({ ops });
+    if (body.length > 60000) return;
+    try { fetch('/api/ops', { method: 'POST', keepalive: true, credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-workdrive': '1' }, body }); } catch { /* leaving anyway */ }
+  };
+
+  // Live updates: a server-sent event stream with the full workspace first, then changes as they happen.
+  useEffect(() => {
+    if (!server || state.signedOut || typeof EventSource === 'undefined') return undefined;
+    let es = null; let closed = false; let timer = null;
+    const open = () => {
+      es = new EventSource('/api/events');
+      es.addEventListener('snapshot', (e) => { const d = JSON.parse(e.data); takeSnapshot(d.state, d.me); setSyncError(null); });
+      es.addEventListener('delta', (e) => takeChanges(normalizeChanges(JSON.parse(e.data).changes)));
+      es.addEventListener('signout', () => { closed = true; es.close(); endLocal('revoked'); });
+      es.onerror = () => {
+        if (closed || es.readyState !== 2) return; // 2 = CLOSED; otherwise the browser reconnects by itself
+        serverApi.me().then(() => { timer = setTimeout(open, 3000); }, (err) => { if (err.status === 401) endLocal('revoked'); else timer = setTimeout(open, 5000); });
+      };
+    };
+    open();
+    return () => { closed = true; clearTimeout(timer); es?.close(); };
+  }, [server, state.signedOut, takeChanges, takeSnapshot, endLocal]);
+
+  // Someone else replaced a file's bytes: drop the copy loaded here so the new one is fetched.
+  useEffect(() => { if (server && blobRegistry.dropStale()) setBlobsVersion((v) => v + 1); }, [server, state.items]);
+
+  /** Show items from a share link (and their owner) next to whatever this user already has. */
+  const mergeLink = (r) => {
+    const add = (st) => {
+      if (!st) return st;
+      const items = { ...st.items };
+      let n = 0;
+      for (const [id, it] of Object.entries(r.state.items || {})) {
+        if (st.items[id] && !linkTokens.current.has(id)) continue; // already theirs to see
+        items[id] = it; linkTokens.current.set(id, r.token); n++;
+      }
+      const users = [...st.users];
+      for (const u of r.state.users || []) if (!users.some((x) => x.id === u.id)) users.push(u);
+      return { ...st, items: n ? items : st.items, users, org: st.signedOut ? r.state.org : st.org };
+    };
+    if (baseRef.current) baseRef.current = add(baseRef.current);
+    setState((cur) => add(cur));
   };
 
   // Every state change goes through here; item changes are recorded in the change journal (see journalChanges).
@@ -643,12 +934,13 @@ export function DriveStoreProvider({ children }) {
     /** Capture an item's current contents as a version entry, moving its bytes (if any) to the version's blob key. */
     const snapshotVersion = (it) => {
       const no = it.version || 1;
-      const reg = blobRegistry.get(it.id);
-      if (reg) registerBlob(versionKey(it.id, no), reg.blob);
+      const reg = blobRegistry.peek(it.id);
+      const has = isServerMode() ? blobRegistry.known(it.id) : !!reg;
+      if (isServerMode()) { if (has) copyBlob(it.id, versionKey(it.id, no)); } else if (reg) registerBlob(versionKey(it.id, no), reg.blob);
       return {
         id: uid('v'), no, at: it.modifiedAt, by: it.modifiedBy || it.ownerId, size: it.size, note: it.versionNote || '',
-        content: it.content ?? null, html: it.html || null, book: it.book || null, deck: it.deck || null, sheet: it.sheet || null, slides: it.slides || null, dataUrl: reg ? null : (it.dataUrl || null), mime: it.mime || null,
-        hasBlob: !!reg,
+        content: it.content ?? null, html: it.html || null, book: it.book || null, deck: it.deck || null, sheet: it.sheet || null, slides: it.slides || null, dataUrl: has ? null : (it.dataUrl || null), mime: it.mime || null,
+        hasBlob: has,
       };
     };
 
@@ -701,7 +993,7 @@ export function DriveStoreProvider({ children }) {
       get,
       /** Back to the sample workspace. Refused (returns false) while a legal hold is active: it would wipe held files. */
       reset() {
-        if (activeHolds(get()).length) return false;
+        if (isServerMode() || activeHolds(get()).length) return false; // no sample workspace on the server
         stateStore.clear();
         blobRegistry.forEach((v) => URL.revokeObjectURL(v.url));
         blobRegistry.clear();
@@ -717,6 +1009,7 @@ export function DriveStoreProvider({ children }) {
        * This tab stays signed in. Throws if the file store or state can't be written.
        */
       async replaceWorkspace(saved, files) {
+        if (isServerMode()) throw new Error('restoring a backup into the shared server workspace isn’t available yet. Ask your administrator to restore the server’s data folder instead');
         const cur = get();
         if (activeHolds(cur).length) throw new Error('this workspace has active legal holds. Release them first, since replacing it would delete held files');
         const next = { ...hydrate(saved), signedOut: cur.signedOut, remember: cur.remember };
@@ -927,6 +1220,7 @@ export function DriveStoreProvider({ children }) {
         const copyBytes = () => {
           let n = 0;
           for (const p of plan) {
+            if (isServerMode()) { if (blobRegistry.known(p.srcId) && !blobRegistry.known(p.copyId)) { copyBlob(p.srcId, p.copyId); n++; } continue; }
             if (blobRegistry.has(p.srcId) && !blobRegistry.has(p.copyId)) { blobRegistry.set(p.copyId, blobRegistry.get(p.srcId)); storeBlob(p.copyId, blobRegistry.get(p.srcId).blob); n++; }
           }
           return n;
@@ -1111,6 +1405,7 @@ export function DriveStoreProvider({ children }) {
       },
       /** Make sure this browser has a live session record (e.g. data saved before sessions existed). */
       ensureCurrentSession() {
+        if (isServerMode()) return; // the server created this session when you signed in
         const s = get();
         const sid = currentSessionId();
         // pendingSid: an id created moments ago whose state update hasn't rendered yet (effects can run twice).
@@ -1136,7 +1431,8 @@ export function DriveStoreProvider({ children }) {
       },
 
       setLink(id, rawLink) {
-        const normalized = normalizeLink(rawLink);
+        // Links are addressed by a random token, never the item id (which can be guessed).
+        const normalized = rawLink ? normalizeLink({ ...rawLink, token: rawLink.token || get().items[id]?.link?.token || newLinkToken() }) : normalizeLink(rawLink);
         update((s) => {
           const prev = s.items[id]?.link;
           const had = prev?.enabled;
@@ -1261,7 +1557,7 @@ export function DriveStoreProvider({ children }) {
         if (!it || lockedByOther(get(), it)) return false;
         const snap = snapshotVersion(it);
         // The edited body becomes the source of truth; the previous bytes (if any) move to the version.
-        if (blobRegistry.has(id)) unregisterBlob(id);
+        if (blobRegistry.known(id)) unregisterBlob(id);
         commitVersion(id, snap, patch, 'New version', note || 'Edited', note || 'Edited');
         return true;
       },
@@ -1285,8 +1581,7 @@ export function DriveStoreProvider({ children }) {
         const v = it?.versions?.find((x) => x.id === versionId);
         if (!it || !v || lockedByOther(get(), it)) return false;
         const snap = snapshotVersion(it);
-        const old = blobRegistry.get(versionKey(id, v.no));
-        if (old) registerBlob(id, old.blob); else unregisterBlob(id);
+        if (blobRegistry.known(versionKey(id, v.no))) copyBlob(versionKey(id, v.no), id); else unregisterBlob(id);
         commitVersion(id, snap, { size: v.size, mime: v.mime ?? it.mime, content: v.content, html: v.html ?? null, book: v.book ?? null, deck: v.deck ?? null, sheet: v.sheet, slides: v.slides, dataUrl: v.dataUrl }, 'Version restored', `Restored version ${v.no}`, `Restored from version ${v.no}`);
         return true;
       },
@@ -1531,6 +1826,12 @@ export function DriveStoreProvider({ children }) {
        * who: { name, email } for signed-in visitors, null for anonymous ones.
        */
       logLinkAccess(id, { event, who = null, device = '', ip = '', file = null, via = null }) {
+        if (isServerMode()) {
+          // The server records visits (with the visitor's real address) and counts downloads.
+          const token = get().items[id]?.link?.token;
+          if (token && event !== 'downloaded' && event !== 'password-failed') serverApi.logLink(token, { event, via }).catch(() => {});
+          return;
+        }
         update((s) => {
           const it = s.items[id];
           if (!it) return s;
@@ -1849,6 +2150,8 @@ export function DriveStoreProvider({ children }) {
 
       // ---- Users / org ----
       addUser(u) {
+        // Server mode: accounts (with a password) are created by an admin, see serverApi.createUser.
+        if (isServerMode()) throw new Error('Ask an admin to add this person in Admin Console → Users');
         const id = uid('u');
         const colors = ['#1686D9', '#D946EF', '#0EA5A4', '#EA7A1A', '#16A34A', '#6366F1', '#E5484D'];
         update((s) => log({ ...s, users: [...s.users, { id, status: 'invited', joined: Date.now(), color: colors[s.users.length % colors.length], title: '', dept: '', ...u }] }, 'User invited', u.name, `Role: ${u.role}`));
@@ -2002,6 +2305,7 @@ export function DriveStoreProvider({ children }) {
       },
       /** A teammate does something on the workspace (comment, share, upload, task) and you're notified. */
       simulateActivity() {
+        if (isServerMode()) return; // demo only: real teammates are real on the server
         update((s) => {
           if (s.signedOut) return s;
           const r = simulateEvent(s);
@@ -2032,6 +2336,34 @@ export function DriveStoreProvider({ children }) {
       setSignedOut(v) {
         update((s) => ({ ...s, signedOut: v }));
       },
+      /** Server mode: signed in (LoginView got { user, sessionId }); load the workspace. */
+      async serverSignIn({ sessionId, remember = true }) {
+        rememberSessionId(sessionId, remember);
+        try { sessionStorage.setItem(SESSION_KEY, '1'); sessionStorage.removeItem(SIGNOUT_REASON_KEY); } catch { /* storage unavailable */ }
+        const d = await serverApi.state();
+        const next = fromServer(d.state, d.me);
+        baseRef.current = next;
+        setState(next);
+      },
+      /** Server mode: open a share link (token). Resolves to { itemId, allowed } or null when the link doesn't work. */
+      async openLink(token) {
+        try {
+          const r = await serverApi.openLink(token);
+          lastLink.current = { ...r, token };
+          mergeLink(lastLink.current);
+          return { itemId: r.itemId, allowed: r.allowed };
+        } catch { return null; }
+      },
+      /** Server mode: try a share-link password. Resolves to '' when right, otherwise the error to show. */
+      async unlockLink(token, password) {
+        try { await serverApi.unlockLink(token, password); } catch (e) { return e.message || 'That password is not correct.'; }
+        await o.openLink(token);
+        return '';
+      },
+      /** Server mode: record a download through a link (the server counts it and enforces the limit). '' = go ahead. */
+      async linkDownload(token, fileId, via = null) {
+        try { await serverApi.logLink(token, { event: 'downloaded', fileId, via }); return ''; } catch (e) { return e.message || 'This file can’t be downloaded right now.'; }
+      },
       signIn({ remember = true } = {}) {
         try { sessionStorage.setItem(SESSION_KEY, '1'); sessionStorage.removeItem(SIGNOUT_REASON_KEY); } catch { /* storage unavailable */ }
         const ss = newSession(get().meId); // decided outside the reducer (it may run twice in development)
@@ -2040,6 +2372,14 @@ export function DriveStoreProvider({ children }) {
       },
       /** reason: '' (user clicked Sign out) | 'idle' | 'revoked' — shown on the sign-in page. */
       signOut(reason = '') {
+        if (isServerMode()) {
+          // Send any unsaved change first, then end the session on the server.
+          const base = baseRef.current; const cur = get();
+          const ops = base && !cur.signedOut ? diffState(base, cur, cur.meId) : [];
+          (ops.length ? serverApi.ops(ops).catch(() => {}) : Promise.resolve()).then(() => serverApi.logout()).catch(() => {});
+          endLocal(reason);
+          return;
+        }
         const sid = currentSessionId();
         try { sessionStorage.removeItem(SESSION_KEY); if (reason) sessionStorage.setItem(SIGNOUT_REASON_KEY, reason); } catch { /* storage unavailable */ }
         rememberSessionId(null);
@@ -2054,7 +2394,7 @@ export function DriveStoreProvider({ children }) {
       },
     };
     return o;
-  }, [update]);
+  }, [update, endLocal]);
 
   // Trash retention runs on start-up and every 30 minutes while the app is open.
   useEffect(() => {
@@ -2073,7 +2413,7 @@ export function DriveStoreProvider({ children }) {
     else if (mySession.endedAt && revokedRef.current !== mySession.id) { revokedRef.current = mySession.id; api.signOut('revoked'); }
   }, [state.signedOut, mySession, api]);
 
-  const shownError = persistError || blobError;
+  const shownError = persistError || blobError || syncError;
   const value = useMemo(() => ({ state, api, persistError: shownError, blobsVersion }), [state, api, shownError, blobsVersion]);
   return <StoreCtx.Provider value={value}>{children}</StoreCtx.Provider>;
 }

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Palette, Upload, Trash2, RotateCcw, ExternalLink, FileText, Download, Inbox, UploadCloud, AlertTriangle, Eye } from 'lucide-react';
 import { useDrive } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
-import { linkStatus, requestStatus } from '../utils/sharing';
+import { linkStatus, requestStatus, linkPath } from '../utils/sharing';
 import { Switch, Modal } from '../components/common';
 import { Section, SettingRow } from '../views/SettingsView';
 import { PublicShell, Welcome } from '../views/PublicViews';
@@ -212,7 +212,7 @@ export default function BrandingTab() {
         <Modal title={t('Preview public pages')} subtitle={dirty ? t('Showing your unsaved changes') : t('Showing the saved branding')} onClose={() => setPreviewOpen(false)} width={860} icon={<Palette size={18} />}
           footer={<>
             <div className="branding-live-links">
-              {sample && <a className="link-btn" href={`/link/${sample.id}?as=guest`} target="_blank" rel="noreferrer"><Eye size={13} /> {t('Open a real shared link')}</a>}
+              {sample && <a className="link-btn" href={`${linkPath(sample)}?as=guest`} target="_blank" rel="noreferrer"><Eye size={13} /> {t('Open a real shared link')}</a>}
               {sampleReq && <a className="link-btn" href={`/request/${sampleReq.id}`} target="_blank" rel="noreferrer"><ExternalLink size={13} /> {t('Open a real file request')}</a>}
               {dirty && <span className="muted small">{t('Save first to see changes on real pages.')}</span>}
             </div>

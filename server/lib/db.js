@@ -1,0 +1,128 @@
+/**
+ * Every SQL statement the server runs lives in this file, so moving from SQLite to Postgres later means
+ * re-implementing this one module (same method names and return shapes).
+ *
+ * Tables
+ *   meta      key/value settings of the installation (cookie signing key, schema version)
+ *   users     accounts: email, name, role, status, scrypt password hash, other profile fields as JSON
+ *   sessions  sign-in sessions (only a SHA-256 of the cookie token is stored)
+ *   entities  the shared workspace, one row per entity: (coll, id) -> JSON, plus a sort key for lists
+ *   prefs     each user's private settings + recent searches (JSON)
+ *   blobs     file bytes kept on disk: which item they belong to, size, type, who uploaded them
+ */
+import { DatabaseSync } from 'node:sqlite';
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL, role TEXT NOT NULL,
+  status TEXT NOT NULL, password_hash TEXT, profile TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL, expires_at INTEGER NOT NULL, ended_at INTEGER, ended_by TEXT, device TEXT, ip TEXT, remember INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+CREATE TABLE IF NOT EXISTS entities (
+  coll TEXT NOT NULL, id TEXT NOT NULL, ord REAL NOT NULL DEFAULT 0, data TEXT NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY (coll, id)
+);
+CREATE TABLE IF NOT EXISTS prefs (user_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS blobs (
+  key TEXT PRIMARY KEY, item_id TEXT NOT NULL, size INTEGER NOT NULL, mime TEXT, etag TEXT NOT NULL,
+  uploader TEXT, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS blobs_item ON blobs(item_id);
+`;
+
+const json = (s, fallback = null) => { try { return s == null ? fallback : JSON.parse(s); } catch { return fallback; } };
+
+export function openDb(file) {
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  db.exec(SCHEMA);
+  const q = (sql) => db.prepare(sql);
+  const st = {
+    metaGet: q('SELECT value FROM meta WHERE key = ?'),
+    metaSet: q('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'),
+
+    userAll: q('SELECT * FROM users ORDER BY created_at, id'),
+    userById: q('SELECT * FROM users WHERE id = ?'),
+    userByEmail: q('SELECT * FROM users WHERE email = ? COLLATE NOCASE'),
+    userCount: q('SELECT COUNT(*) AS n FROM users'),
+    userInsert: q('INSERT INTO users (id, email, name, role, status, password_hash, profile, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    userUpdate: q('UPDATE users SET email = ?, name = ?, role = ?, status = ?, profile = ?, updated_at = ? WHERE id = ?'),
+    userSetPassword: q('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?'),
+    userDelete: q('DELETE FROM users WHERE id = ?'),
+
+    sessionInsert: q('INSERT INTO sessions (token_hash, id, user_id, created_at, last_seen, expires_at, device, ip, remember) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    sessionByToken: q('SELECT * FROM sessions WHERE token_hash = ?'),
+    sessionById: q('SELECT * FROM sessions WHERE id = ?'),
+    sessionTouch: q('UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?'),
+    sessionEnd: q('UPDATE sessions SET ended_at = ?, ended_by = ? WHERE id = ? AND ended_at IS NULL'),
+    sessionEndUser: q('UPDATE sessions SET ended_at = ?, ended_by = ? WHERE user_id = ? AND ended_at IS NULL'),
+    sessionRecent: q('SELECT * FROM sessions WHERE ended_at IS NULL OR ended_at > ? ORDER BY last_seen DESC LIMIT 500'),
+    sessionPrune: q('DELETE FROM sessions WHERE (ended_at IS NOT NULL AND ended_at < ?) OR expires_at < ?'),
+    sessionDeleteUser: q('DELETE FROM sessions WHERE user_id = ?'),
+
+    entityAll: q('SELECT coll, id, ord, data FROM entities ORDER BY coll, ord, id'),
+    entityUpsert: q('INSERT INTO entities (coll, id, ord, data, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(coll, id) DO UPDATE SET ord = excluded.ord, data = excluded.data, updated_at = excluded.updated_at'),
+    entityDelete: q('DELETE FROM entities WHERE coll = ? AND id = ?'),
+
+    prefsGet: q('SELECT data FROM prefs WHERE user_id = ?'),
+    prefsSet: q('INSERT INTO prefs (user_id, data) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET data = excluded.data'),
+    prefsDelete: q('DELETE FROM prefs WHERE user_id = ?'),
+
+    blobGet: q('SELECT * FROM blobs WHERE key = ?'),
+    blobPut: q('INSERT INTO blobs (key, item_id, size, mime, etag, uploader, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET item_id = excluded.item_id, size = excluded.size, mime = excluded.mime, etag = excluded.etag, uploader = excluded.uploader, created_at = excluded.created_at'),
+    blobDelete: q('DELETE FROM blobs WHERE key = ?'),
+    blobsOfItem: q('SELECT * FROM blobs WHERE item_id = ?'),
+    blobAll: q('SELECT key, item_id, size, etag, uploader, created_at FROM blobs'),
+  };
+
+  const userRow = (r) => (r ? { ...r, profile: json(r.profile, {}) } : null);
+
+  return {
+    raw: db,
+    close: () => db.close(),
+    /** Run fn inside one transaction (all or nothing). */
+    tx(fn) {
+      db.exec('BEGIN IMMEDIATE');
+      try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
+    },
+
+    metaGet: (key) => st.metaGet.get(key)?.value ?? null,
+    metaSet: (key, value) => st.metaSet.run(key, String(value)),
+
+    users: () => st.userAll.all().map(userRow),
+    userById: (id) => userRow(st.userById.get(id)),
+    userByEmail: (email) => userRow(st.userByEmail.get(String(email || '').trim())),
+    userCount: () => st.userCount.get().n,
+    insertUser: (u) => st.userInsert.run(u.id, u.email, u.name, u.role, u.status, u.passwordHash || null, JSON.stringify(u.profile || {}), u.createdAt, u.createdAt),
+    updateUser: (u) => st.userUpdate.run(u.email, u.name, u.role, u.status, JSON.stringify(u.profile || {}), Date.now(), u.id),
+    setPassword: (id, hash) => st.userSetPassword.run(hash, Date.now(), id),
+    deleteUser: (id) => { st.sessionDeleteUser.run(id); st.prefsDelete.run(id); st.userDelete.run(id); },
+
+    insertSession: (s) => st.sessionInsert.run(s.tokenHash, s.id, s.userId, s.createdAt, s.createdAt, s.expiresAt, s.device || '', s.ip || '', s.remember ? 1 : 0),
+    sessionByToken: (h) => st.sessionByToken.get(h) || null,
+    sessionById: (id) => st.sessionById.get(id) || null,
+    touchSession: (h, at, expiresAt) => st.sessionTouch.run(at, expiresAt, h),
+    endSession: (id, by) => st.sessionEnd.run(Date.now(), by || null, id).changes,
+    endUserSessions: (userId, by) => st.sessionEndUser.run(Date.now(), by || null, userId).changes,
+    recentSessions: (since) => st.sessionRecent.all(since),
+    pruneSessions: (before) => st.sessionPrune.run(before, Date.now()),
+
+    entities: () => st.entityAll.all().map((r) => ({ coll: r.coll, id: r.id, ord: r.ord, data: json(r.data) })),
+    putEntity: (coll, id, ord, data) => st.entityUpsert.run(coll, id, ord, JSON.stringify(data), Date.now()),
+    deleteEntity: (coll, id) => st.entityDelete.run(coll, id),
+
+    prefs: (userId) => json(st.prefsGet.get(userId)?.data, null),
+    setPrefs: (userId, data) => st.prefsSet.run(userId, JSON.stringify(data)),
+
+    blob: (key) => st.blobGet.get(key) || null,
+    putBlob: (b) => st.blobPut.run(b.key, b.itemId, b.size, b.mime || null, b.etag, b.uploader || null, b.createdAt || Date.now()),
+    deleteBlob: (key) => st.blobDelete.run(key),
+    blobsOfItem: (itemId) => st.blobsOfItem.all(itemId),
+    allBlobs: () => st.blobAll.all(),
+  };
+}

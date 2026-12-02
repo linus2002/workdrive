@@ -4,6 +4,7 @@ import { Eye, EyeOff, Loader2, AlertCircle, Info, ChevronDown } from 'lucide-rea
 import { useDrive, useMe, SIGNOUT_REASON_KEY } from '../store/DriveStore';
 import { checkPassword, twoFactorOn, twoFactorMissing, securityOf } from '../store/account';
 import { verifyTotp } from '../utils/totp';
+import { isServerMode, bootInfo, serverApi } from '../data/storage';
 import { useT } from '../i18n';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -142,6 +143,11 @@ export default function LoginView() {
   const [params] = useSearchParams();
   const next = safeNext(params.get('next'));
 
+  // Server mode: real accounts (email + password, checked by the server); no demo account, phone or SSO.
+  const server = isServerMode();
+  const [setup, setSetup] = useState(() => server && !!bootInfo().setup); // no accounts yet: create the first admin
+  const [name, setName] = useState('');
+  const [confirm, setConfirm] = useState('');
   const [tab, setTab] = useState('email');
   const [email, setEmail] = useState(state.remember && me ? me.email : '');
   const [password, setPassword] = useState('');
@@ -194,6 +200,7 @@ export default function LoginView() {
     if (e.email) { emailRef.current?.focus(); return; }
     if (e.password) { pwRef.current?.focus(); return; }
     setBusy(true);
+    if (server) { serverSubmit(); return; }
     // Simulated network round-trip.
     setTimeout(() => {
       const account = state.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
@@ -223,6 +230,35 @@ export default function LoginView() {
     }, 650);
   };
 
+  /** Server mode: the server checks the password (and the 2FA code when it asks for one). */
+  const serverSubmit = async (withCode = null) => {
+    try {
+      if (setup) {
+        if (!name.trim()) { setBusy(false); setErrors({ name: t('Enter your name') }); return; }
+        if (password.length < 8) { setBusy(false); setErrors({ password: t('Password must be at least {n} characters', { n: 8 }) }); pwRef.current?.focus(); return; }
+        if (password !== confirm) { setBusy(false); setErrors({ confirm: t('Passwords do not match') }); return; }
+        const r = await serverApi.setup({ name: name.trim(), email: email.trim(), password });
+        await api.serverSignIn({ sessionId: r.sessionId, remember: true });
+        navigate('/admin/users', { replace: true });
+        return;
+      }
+      const r = await serverApi.login({ email: email.trim(), password, remember, ...(withCode ? { code: withCode } : {}) });
+      if (r.needCode) {
+        setBusy(false); setStep('code'); setCode(''); setCodeError('');
+        setTimeout(() => codeRef.current?.focus(), 0);
+        return;
+      }
+      await api.serverSignIn({ sessionId: r.sessionId, remember });
+      navigate(next, { replace: true });
+    } catch (e) {
+      setBusy(false);
+      if (withCode) { setCode(''); setCodeError(e.message); codeRef.current?.focus(); return; }
+      if (e.status === 409 && setup) setSetup(false);
+      setFormError(e.message);
+      (e.status === 401 ? pwRef : emailRef).current?.focus();
+    }
+  };
+
   /** Signed in. If the organization requires 2FA and it isn't set up yet, go straight to setting it up. */
   const finishSignIn = () => {
     const mustSetUp = twoFactorMissing(state);
@@ -236,6 +272,7 @@ export default function LoginView() {
     if (codeFails >= 5) { setCodeError(t('Too many wrong codes. Wait 30 seconds and try again.')); return; }
     if (!/^\d{6}$/.test(code)) { setCodeError(t('Enter the 6-digit code')); codeRef.current?.focus(); return; }
     setBusy(true);
+    if (server) { serverSubmit(code); return; }
     const ok = await verifyTotp(securityOf(state).totpSecret, code);
     setBusy(false);
     if (ok) { finishSignIn(); return; }
@@ -279,7 +316,8 @@ export default function LoginView() {
       <main className="login-main">
         <div className="login-form-wrap">
           <div className="login-mobile-brand"><img src="/logo.png" alt="" /><span>Bishnoi One <strong>WorkDrive</strong></span></div>
-          <h1>{t('Sign in to WorkDrive')}</h1>
+          <h1>{setup ? t('Set up WorkDrive') : t('Sign in to WorkDrive')}</h1>
+          {setup && <p className="login-code-help">{t('No accounts exist yet. Create the first administrator account; you can add everyone else in Admin Console → Users.')}</p>}
 
           {step === 'code' ? (
             <form onSubmit={submitCode} noValidate className="login-code-step">
@@ -296,14 +334,14 @@ export default function LoginView() {
               <p className="login-alt"><button type="button" className="login-link" onClick={() => { setStep('password'); setPassword(''); setTimeout(() => pwRef.current?.focus(), 0); }}>{t('Back to sign in')}</button></p>
             </form>
           ) : (<>
-          <div className="login-tabs" role="tablist" aria-label={t('Sign-in method')}>
+          {!server && <div className="login-tabs" role="tablist" aria-label={t('Sign-in method')}>
             {[['email', t('Email')], ['phone', t('Phone')]].map(([k, label]) => (
               <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'active' : ''} onClick={() => switchTab(k)}>
                 {label}
                 {tab === k && <svg className="login-squiggle" viewBox="0 0 40 6" aria-hidden="true"><path d="M1 4 Q 8 0 15 3 T 29 3 T 39 2" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" /></svg>}
               </button>
             ))}
-          </div>
+          </div>}
 
           {formError && <div className="login-alert" role="alert"><AlertCircle size={16} /><span>{formError}</span></div>}
           {!formError && signoutReason && (
@@ -316,6 +354,13 @@ export default function LoginView() {
           <form onSubmit={submit} noValidate>
             {tab === 'email' ? (
               <>
+                {setup && (
+                  <div className="login-field">
+                    <input type="text" className="login-input" autoComplete="name" placeholder={t('Your full name')} aria-label={t('Full name')} value={name}
+                      onChange={(e) => { setName(e.target.value); if (errors.name) setErrors({ ...errors, name: undefined }); }} {...invalid('name')} />
+                    {errors.name && <span id="name-err" className="login-err">{errors.name}</span>}
+                  </div>
+                )}
                 <div className="login-field">
                   <input ref={emailRef} type="email" className="login-input" autoComplete="username" inputMode="email"
                     placeholder={t('Please enter your email address')} aria-label={t('Email address')} value={email}
@@ -325,7 +370,7 @@ export default function LoginView() {
                 <div className="login-field">
                   <span className="login-pw">
                     <input ref={pwRef} type={showPw ? 'text' : 'password'} className="login-input" autoComplete="current-password"
-                      placeholder={t('Please enter your password')} aria-label={t('Password')} value={password}
+                      placeholder={setup ? t('Choose a password (at least 8 characters)') : t('Please enter your password')} aria-label={t('Password')} value={password}
                       onChange={(e) => { setPassword(e.target.value); if (errors.password) setErrors({ ...errors, password: undefined }); }} {...invalid('password')} />
                     <button type="button" className="login-eye" onClick={() => setShowPw((v) => !v)} aria-label={showPw ? t('Hide password') : t('Show password')} aria-pressed={showPw}>
                       {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -333,6 +378,13 @@ export default function LoginView() {
                   </span>
                   {errors.password && <span id="password-err" className="login-err">{errors.password}</span>}
                 </div>
+                {setup && (
+                  <div className="login-field">
+                    <input type="password" className="login-input" autoComplete="new-password" placeholder={t('Confirm the password')} aria-label={t('Confirm password')} value={confirm}
+                      onChange={(e) => { setConfirm(e.target.value); if (errors.confirm) setErrors({ ...errors, confirm: undefined }); }} {...invalid('confirm')} />
+                    {errors.confirm && <span id="confirm-err" className="login-err">{errors.confirm}</span>}
+                  </div>
+                )}
               </>
             ) : (
               <div className="login-field">
@@ -372,10 +424,13 @@ export default function LoginView() {
             )}
 
             <button type="submit" className="login-submit" disabled={busy}>
-              {busy ? <><Loader2 size={16} className="spin" /> {t('Signing in…')}</> : t('Sign In')}
+              {busy ? <><Loader2 size={16} className="spin" /> {setup ? t('Creating…') : t('Signing in…')}</> : setup ? t('Create admin account') : t('Sign In')}
             </button>
           </form>
 
+          {server ? (
+            !setup && <p className="login-alt">{t('New to WorkDrive? Ask your administrator to create your account.')}</p>
+          ) : (<>
           <p className="login-alt">
             {t('New to WorkDrive?')} <button type="button" className="login-link" onClick={fillDemo}>{t('Use demo account')}</button>
           </p>
@@ -385,6 +440,7 @@ export default function LoginView() {
             <button type="button" onClick={() => sso('Apple')} aria-label={t('Sign in with {name}', { name: 'Apple' })}><AppleMark /></button>
             <button type="button" onClick={() => sso('Google')} aria-label={t('Sign in with {name}', { name: 'Google' })}><GoogleMark /></button>
           </div>
+          </>)}
           </>)}
         </div>
       </main>

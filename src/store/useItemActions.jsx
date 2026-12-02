@@ -6,7 +6,8 @@ import {
   Tag, Palette, ListPlus, Pin, PinOff, Inbox, CornerUpRight, FileArchive, CheckSquare, BadgeCheck, ShieldAlert, GitCompare, PenTool,
 } from 'lucide-react';
 import { signWaitingForMe } from '../signatures/signing';
-import { useDrive, blobRegistry, registerBlob, blobsReady } from './DriveStore';
+import { useDrive, blobRegistry, registerBlob, blobsReady, loadBlob, newLinkToken } from './DriveStore';
+import { linkPath } from '../utils/sharing';
 import { useUI } from './UIContext';
 import { accessOf, canEdit, folderRoute, parentRoute, liveDescendantIds, ancestors, isTrashedDeep, lockedByOther, lockedInside, canForceUnlock, openCommentCount, isPinned, shortcutTarget, uniqueName, canCommentAccess, blocksPermanentDelete, canManage, canDownload, quotaError, shareActive } from './selectors';
 import { getFileType, MIME, genThumb } from '../utils/fileTypes';
@@ -28,7 +29,8 @@ export async function fileBlob(item) {
     await Promise.race([blobsReady, new Promise((r) => setTimeout(r, 5000))]);
     reg = blobRegistry.get(item.id);
   }
-  if (reg) return reg.blob;
+  if (reg?.blob) return reg.blob;
+  if (reg) { const full = await loadBlob(item.id); if (full?.blob) return full.blob; } // server mode: download the bytes now
   // A real upload whose bytes are missing must not be replaced by an invented sample (e.g. for signing).
   if (item.mime && !item.dataUrl && !item.content && !item.html && !item.book && !item.deck && !item.sheet && !item.slides) {
     throw new Error('The contents of this file aren’t available in this browser.');
@@ -219,13 +221,14 @@ export function useItemActions() {
     const manage = canEdit(accessOf(s, item)) || item.ownerId === s.meId;
     let url; let msg; let action = null;
     if (live) {
-      url = `${window.location.origin}/link/${item.id}`;
+      url = `${window.location.origin}${linkPath(item)}`;
       msg = t('Link copied to clipboard');
     } else if (manage) {
       // Turn on an organization-only link (never public from here), keeping any options set before.
       const prev = item.link;
-      api.setLink(item.id, { ...(prev || { role: 'viewer', expires: null, password: false }), enabled: true, access: prev?.access === 'restricted' ? 'restricted' : 'org', expires: prev?.expires && prev.expires < Date.now() ? null : prev?.expires ?? null });
-      url = `${window.location.origin}/link/${item.id}`;
+      const token = prev?.token || newLinkToken();
+      api.setLink(item.id, { ...(prev || { role: 'viewer', expires: null, password: false }), token, enabled: true, access: prev?.access === 'restricted' ? 'restricted' : 'org', expires: prev?.expires && prev.expires < Date.now() ? null : prev?.expires ?? null });
+      url = `${window.location.origin}/link/${token}`;
       msg = t('Link sharing turned on for people at {org}. Link copied.', { org: s.org.name });
       action = { label: t('Undo'), onClick: () => api.setLink(item.id, prev ? { ...prev } : { enabled: false, access: 'org', role: 'viewer', expires: null, password: false }) };
     } else {
