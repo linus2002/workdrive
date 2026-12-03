@@ -846,11 +846,21 @@ export function DriveStoreProvider({ children }) {
   useEffect(() => {
     if (!server || state.signedOut || typeof EventSource === 'undefined') return undefined;
     let es = null; let closed = false; let timer = null;
+    // The stream can die without the browser noticing (a proxy keeps the connection open after the server
+    // restarted): the server pings every 20 s, and no word for 45 s — or the server saying it doesn't know this
+    // connection — opens a new one.
+    let heard = Date.now();
+    const alive = () => { heard = Date.now(); };
+    const reopen = () => { if (closed) return; clearTimeout(timer); es?.close(); open(); };
+    const watchdog = setInterval(() => { if (Date.now() - heard > 45000) reopen(); }, 5000);
+    roomBus.kick = () => { if (Date.now() - heard > 2000) reopen(); };
     const open = () => {
+      heard = Date.now();
       es = new EventSource('/api/events');
-      es.addEventListener('snapshot', (e) => { const d = JSON.parse(e.data); takeSnapshot(d.state, d.me); setSyncError(null); roomBus.setConn(d.connId || null); });
-      es.addEventListener('room', (e) => roomBus.dispatch(JSON.parse(e.data))); // live co-editing (src/data/sync/room.js)
-      es.addEventListener('delta', (e) => takeChanges(normalizeChanges(JSON.parse(e.data).changes)));
+      es.addEventListener('snapshot', (e) => { alive(); const d = JSON.parse(e.data); takeSnapshot(d.state, d.me); setSyncError(null); roomBus.setConn(d.connId || null); });
+      es.addEventListener('room', (e) => { alive(); roomBus.dispatch(JSON.parse(e.data)); }); // live co-editing (src/data/sync/room.js)
+      es.addEventListener('delta', (e) => { alive(); takeChanges(normalizeChanges(JSON.parse(e.data).changes)); });
+      es.addEventListener('ping', alive);
       es.addEventListener('signout', () => { closed = true; es.close(); endLocal('revoked'); });
       es.onerror = () => {
         if (closed || es.readyState !== 2) return; // 2 = CLOSED; otherwise the browser reconnects by itself
@@ -858,7 +868,7 @@ export function DriveStoreProvider({ children }) {
       };
     };
     open();
-    return () => { closed = true; clearTimeout(timer); es?.close(); };
+    return () => { closed = true; clearTimeout(timer); clearInterval(watchdog); roomBus.kick = null; es?.close(); };
   }, [server, state.signedOut, takeChanges, takeSnapshot, endLocal]);
 
   // Someone else replaced a file's bytes: drop the copy loaded here so the new one is fetched.

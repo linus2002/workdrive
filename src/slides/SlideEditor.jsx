@@ -17,6 +17,7 @@ import { keep, Btn, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlace
 import { Group, useRibbonFold, ConfirmDialog, useScrollHints, useEditorCss } from './editorUi';
 import { useMediaSrc, mediaUrl, putMedia, persistDeckMedia } from './media';
 import { createHistory } from './history';
+import { diffDeck, applyDeckOps, MASTER } from './collab';
 import { smartArtShapes, scaleForSize, resizeGroup, dragBox, cropRotated, lineEnds, moveLineEnd } from './convert';
 import { checkPackage } from './pptxCheck';
 import { imageToDataUrl } from '../editor/images';
@@ -774,7 +775,7 @@ function printHtml(title, css, body) {
 /** Outside services used this session (Smart Lookup / Translate send text to Bing; subtitles send audio to the browser's speech service). */
 const consent = { web: false, speech: false };
 
-export default function SlideEditor({ deck: initial, onChange, name = 'Presentation', onSave, toast = () => {}, readOnly = false, author = 'You', flushRef }) {
+export default function SlideEditor({ deck: initial, onChange, name = 'Presentation', onSave, toast = () => {}, readOnly = false, author = 'You', flushRef, collab = null, peers = [] }) {
   useSlideCss();
   useEditorCss();
   const deckRef = useRef(null);
@@ -785,6 +786,13 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     importNotesRef.current = Array.isArray(initial?.importNotes) ? initial.importNotes : null;
   }
   const deck = deckRef.current;
+  // Live co-editing (server mode): each change is sent as operations (./collab.js); `lastRef` is the deck as last
+  // sent or received, `own` this person's own changes for undo (others' changes are never undone).
+  const collabRef = useRef(collab);
+  collabRef.current = collab;
+  const lastRef = useRef(null);
+  if (!lastRef.current) lastRef.current = cloneDeck(deck);
+  const own = useRef({ stack: [], i: 0 });
   const [, setVer] = useState(0);
   const [cur, setCur] = useState(0);
   const [sel, setSel] = useState([]);
@@ -882,7 +890,30 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   // Undo history: compact snapshots (unchanged slides shared, large strings kept once), capped by size (history.js).
   const syncHist = () => { const h = history.current; setHist({ undo: h.canUndo(), redo: h.canRedo() }); };
   const record = () => { if (history.current.record(deckRef.current, { cur: live.current.cur, sel: live.current.sel })) syncHist(); };
-  const changed = () => { record(); setVer((v) => v + 1); onChangeRef.current?.(deckRef.current); };
+  /** Send what changed since the last send (co-editing). `undoable`: keep it for this person's undo. */
+  const sendChanges = (undoable = true) => {
+    const co = collabRef.current;
+    if (!co || readOnly) return;
+    const before = lastRef.current;
+    const after = deckRef.current;
+    const ops = diffDeck(before, after);
+    if (!ops.length) return;
+    if (undoable) {
+      const o = own.current;
+      o.stack = o.stack.slice(0, o.i);
+      o.stack.push({ ops, inv: diffDeck(after, before), meta: { cur: live.current.cur, sel: live.current.sel } });
+      if (o.stack.length > 200) o.stack.shift();
+      o.i = o.stack.length;
+      setHist({ undo: o.i > 0, redo: false });
+    }
+    lastRef.current = cloneDeck(after);
+    co.send(ops, { slides: deckToSlides(after), size: JSON.stringify(after).length + 8192 });
+  };
+  const changed = () => {
+    if (collabRef.current) sendChanges(); else record();
+    setVer((v) => v + 1);
+    onChangeRef.current?.(deckRef.current);
+  };
   const [finalNudge, setFinalNudge] = useState(0);
   /** Marked as Final: nothing changes until Edit Anyway (the banner says so, and is pointed out again). */
   const blockedByFinal = () => { if (!deckRef.current.final) return false; setFinalNudge((n) => n + 1); return true; };
@@ -906,8 +937,62 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     onChangeRef.current?.(deckRef.current);
     syncHist();
   };
-  const undo = () => { commitText(); if (blockedByFinal()) return; restore(history.current.undo()); };
-  const redo = () => { if (blockedByFinal()) return; restore(history.current.redo()); };
+  /** Co-editing undo / redo: apply this person's own change backwards (or again) as a new change. */
+  const applyOwn = (ops, meta) => {
+    applyDeckOps(deckRef.current, ops);
+    deckRef.current = normalizeDeck(deckRef.current);
+    lastRef.current = cloneDeck(deckRef.current);
+    setCur(Math.min(meta?.cur || 0, deckRef.current.slides.length - 1));
+    setSel(meta?.sel || []);
+    setEditing(null);
+    setVer((v) => v + 1);
+    onChangeRef.current?.(deckRef.current);
+    collabRef.current?.send(ops, { slides: deckToSlides(deckRef.current) });
+    const o = own.current;
+    setHist({ undo: o.i > 0, redo: o.i < o.stack.length });
+  };
+  const undo = () => {
+    commitText();
+    if (blockedByFinal()) return;
+    if (collabRef.current) { const o = own.current; if (o.i > 0) { o.i -= 1; applyOwn(o.stack[o.i].inv, o.stack[o.i].meta); } return; }
+    restore(history.current.undo());
+  };
+  const redo = () => {
+    if (blockedByFinal()) return;
+    if (collabRef.current) { const o = own.current; if (o.i < o.stack.length) { const e = o.stack[o.i]; o.i += 1; applyOwn(e.ops, e.meta); } return; }
+    restore(history.current.redo());
+  };
+  // Others' changes: show the room's deck (the text box being typed in keeps its text: it isn't drawn from the deck).
+  useEffect(() => {
+    if (!collab) return undefined;
+    return collab.onRemote((view) => {
+      const keepPkg = deckRef.current;
+      const next = normalizeDeck(view);
+      if (keepPkg.pkg && !next.pkg) next.pkg = keepPkg.pkg;
+      if (keepPkg.layers && !next.layers) next.layers = keepPkg.layers;
+      // keep the pictures this browser already rendered for charts and SmartArt
+      const pngs = new Map();
+      for (const sl of keepPkg.slides) for (const sh of sl.shapes) if (sh.png) pngs.set(sh.id, sh);
+      for (const sl of next.slides) for (const sh of sl.shapes) { const o = pngs.get(sh.id); if (o && !sh.png) { sh.png = o.png; sh.pngSig = o.pngSig; } }
+      deckRef.current = next;
+      lastRef.current = cloneDeck(next);
+      setCur((c) => Math.min(c, next.slides.length - 1));
+      setSel((cur) => cur.filter((id) => next.slides.some((sl) => sl.shapes.some((sh) => sh.id === id))));
+      setVer((v) => v + 1);
+      onChangeRef.current?.(next);
+    });
+  }, [collab]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The slides' titles and text for previews and search, once edits settle.
+  useEffect(() => {
+    if (!collab) return;
+    collab.setDerive?.(() => ({ slides: deckToSlides(deckRef.current), size: JSON.stringify(deckRef.current).length + 8192 }));
+  }, [collab]);
+  // Tell the others which slide this person is on and what they have selected (or are typing in).
+  const presenceSlide = masterView ? MASTER : slide.id;
+  useEffect(() => {
+    if (!collab) return;
+    collab.sendCursor({ sl: presenceSlide, sel, editing: editing || null });
+  }, [collab, presenceSlide, sel.join(','), editing]); // eslint-disable-line react-hooks/exhaustive-deps
   const updShapes = (ids, fn) => mutate((_, sl) => { sl.shapes = sl.shapes.map((s) => (ids.includes(s.id) ? fn({ ...s, text: { ...(s.text || {}) } }) || s : s)); });
   // (not while typing in a text box: a quick double-click starts editing before this runs)
   const focusCanvas = () => setTimeout(() => { if (!live.current.editing) canvasRef.current?.focus({ preventScroll: true }); }, 0);
@@ -953,7 +1038,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       for (const sl of deckRef.current.slides) {
         if (/^data:audio/.test(sl.narration || '')) { try { sl.narration = await putMedia(await (await fetch(sl.narration)).blob()); moved += 1; } catch { /* stays */ } }
       }
-      if (moved && alive) { history.current.reset(deckRef.current, { cur: live.current.cur, sel: [] }); syncHist(); onChangeRef.current?.(deckRef.current); setVer((v) => v + 1); }
+      if (moved && alive) { history.current.reset(deckRef.current, { cur: live.current.cur, sel: [] }); syncHist(); onChangeRef.current?.(deckRef.current); setVer((v) => v + 1); sendChanges(false); }
     })();
     return () => { alive = false; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -3508,6 +3593,16 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   );
 
   /* ----- Selection handles ----- */
+  /** The shapes others have selected on this slide (co-editing), outlined in their colour with their name. */
+  const peerOutlines = () => peers.flatMap((p) => {
+    const cu = p.cursor;
+    if (!cu || cu.sl !== (masterView ? MASTER : slide.id)) return [];
+    return slide.shapes.filter((x) => (cu.sel || []).includes(x.id)).map((x) => (
+      <div key={`peer-${p.conn}-${x.id}`} className={`pp-peer${cu.editing === x.id ? ' editing' : ''}`} style={{ left: x.x, top: x.y, width: Math.max(1, x.w), height: Math.max(1, x.h), transform: x.rot ? `rotate(${x.rot}deg)` : undefined, borderWidth: 2 / scale, '--peer': p.color }}>
+        <span className="pp-peer-tag" style={{ fontSize: 11 / scale, padding: `0 ${5 / scale}px`, top: -16 / scale }}>{p.name}</span>
+      </div>
+    ));
+  });
   const handles = () => {
     if (readOnly || !selShapes.length || animPlay) return null;
     if (cropId && one?.id === cropId && one.kind === 'image') {
@@ -3784,6 +3879,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
                       </>
                     )}
                     {handles()}
+                    {peerOutlines()}
                     {animBadges()}
                     {guidesOn && <><div className="pp-guide v fixed" style={{ left: SW / 2, borderLeftWidth: 1 / scale }} /><div className="pp-guide h fixed" style={{ top: SH / 2, borderTopWidth: 1 / scale }} /></>}
                     {(tab === 'review' || pane === 'comments') && comments.map((c, ci) => {

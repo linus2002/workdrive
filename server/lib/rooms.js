@@ -11,15 +11,43 @@
  * an automatic version is kept at most every 10 minutes of editing (Version history).
  */
 import { applyOps as applyBookOps, transformOps as transformBookOps, ensureSheetIds, MACROS as BOOK_MACROS } from '../../src/sheet/collab.js';
+import { applyDeckOps } from '../../src/slides/collab.js';
+import { applyDocOps, docHtml } from '../../src/editor/docCollab.js';
 import { accessOf, canEdit } from '../../src/store/selectors.js';
 
+// Each kind: how its content is read from the file (load: null = the first editor provides it), written back
+// (save), and changed (apply, transform).
+const clone = (v) => JSON.parse(JSON.stringify(v));
 const KINDS = {
   book: {
     field: 'book',
+    load: (it) => (it.book ? clone(it.book) : null),
+    save: (c) => ({ book: c }),
     prepare: (c) => ensureSheetIds(c),
     apply: (c, ops) => applyBookOps(c, ops),
     transform: (ops, past) => transformBookOps(ops, past),
     hasMacros: (ops) => ops.some((o) => BOOK_MACROS.has(o.t)),
+  },
+  // Presentations: slides and shapes have ids, so changes never need moving past each other.
+  deck: {
+    field: 'deck',
+    load: (it) => (it.deck ? clone(it.deck) : null),
+    save: (c) => ({ deck: c }),
+    prepare: (c) => c,
+    apply: (c, ops) => applyDeckOps(c, ops),
+    transform: (ops) => ops,
+    hasMacros: () => false,
+  },
+  // Documents: stored as HTML (each paragraph carries its block id), split into blocks by the first editor's
+  // browser when the room opens; written back as HTML.
+  doc: {
+    field: 'html',
+    load: () => null,
+    save: (c) => ({ html: docHtml(c) }),
+    prepare: (c) => (c && typeof c.head === 'string' && Array.isArray(c.blocks) ? { head: c.head, blocks: c.blocks.filter((b) => b && typeof b.id === 'string').map((b) => ({ id: b.id, html: String(b.html ?? '') })) } : null),
+    apply: (c, ops) => applyDocOps(c, ops),
+    transform: (ops) => ops,
+    hasMacros: () => false,
   },
 };
 const LOG_MAX = 1000; // changes kept for moving late ones past; older bases must rejoin
@@ -56,8 +84,9 @@ export function createRooms({ ws, send, changed }) {
     if (!k) throw new RoomError('Unknown kind of document', 400);
     const it = ws.items[itemId];
     if (!it) throw new RoomError('This file no longer exists', 404);
-    const content = it[k.field] ? k.prepare(JSON.parse(JSON.stringify(it[k.field]))) : null;
-    room = { itemId, kind, k, content, seq: 0, log: [], members: new Map(), dirty: false, timer: null, lastBy: null, derived: null, closeTimer: null };
+    const loaded = k.load(it);
+    const content = loaded ? k.prepare(loaded) : null;
+    room = { itemId, kind, k, content, seq: 0, bids: new Map(), log: [], members: new Map(), dirty: false, timer: null, lastBy: null, derived: null, closeTimer: null };
     rooms.set(itemId, room);
     return room;
   }
@@ -79,13 +108,13 @@ export function createRooms({ ws, send, changed }) {
     if (!room.dirty || !room.content) return;
     room.dirty = false;
     const field = room.k.field;
-    const content = JSON.parse(JSON.stringify(room.content));
+    const saved = room.k.save(JSON.parse(JSON.stringify(room.content)));
     const by = room.lastBy;
     const derived = room.derived || {};
     ws.patchItem(room.itemId, (it) => {
       const now = Date.now();
-      let next = { ...it, [field]: content, modifiedAt: now, modifiedBy: by || it.modifiedBy, ...derived };
-      if (!next.size || derived.size == null) next.size = JSON.stringify(content).length + 4096;
+      let next = { ...it, ...saved, modifiedAt: now, modifiedBy: by || it.modifiedBy, ...derived };
+      if (!next.size || derived.size == null) next.size = JSON.stringify(saved).length + 4096;
       // An automatic version: the content as it was when this round of editing started.
       const since = it.autoVersionAt || 0;
       if (it[field] && now - since >= VERSION_EVERY_MS) {
@@ -145,6 +174,7 @@ export function createRooms({ ws, send, changed }) {
       if (!canEdit(access(userId, itemId))) throw new RoomError('You can’t edit this file', 403);
       if (room.content) return { seq: room.seq, content: room.content };
       room.content = room.k.prepare(content);
+      if (!room.content) throw new RoomError('Invalid content', 400);
       room.seq += 1;
       room.log.push({ seq: room.seq, ops: [], conn, reset: true });
       room.lastBy = userId;
@@ -160,11 +190,16 @@ export function createRooms({ ws, send, changed }) {
     ops(conn, userId, itemId, base, ops, derived, bid) {
       const room = rooms.get(itemId);
       if (!room) throw new RoomError('Open the file again', 409, { rejoin: true });
-      const m = member(room, conn, userId);
-      if (bid && m.lastBid === bid) return m.lastResult;
+      member(room, conn, userId);
+      if (bid && room.bids.has(bid)) return room.bids.get(bid); // sent again after a lost answer or a reconnect
       if (!canEdit(access(userId, itemId))) throw new RoomError('You can’t edit this file', 403);
       if (!room.content) throw new RoomError('Open the file again', 409, { rejoin: true });
       if (!Array.isArray(ops) || ops.length > MAX_OPS) throw new RoomError('Invalid changes', 400);
+      if (!ops.length) {
+        // Only the preview / search values of the current state (sent after edits settle): no new change.
+        if (derived && typeof derived === 'object') { room.derived = pickDerived(derived); room.lastBy = room.lastBy || userId; schedule(room); }
+        return { seq: room.seq, ops: [] };
+      }
       const first = room.log[0]?.seq ?? room.seq + 1;
       if (!(base >= 0) || base > room.seq || (base < room.seq && base < first - 1)) throw new RoomError('Out of step: open the file again', 409, { rejoin: true });
       // Move them past structural changes that came in since `base`; a reset (new content) can't be moved past.
@@ -183,7 +218,7 @@ export function createRooms({ ws, send, changed }) {
       relay(room, conn, { type: 'ops', seq: room.seq, ops: moved, conn, userId });
       schedule(room);
       const result = { seq: room.seq, ops: moved };
-      if (bid) { m.lastBid = bid; m.lastResult = result; }
+      if (bid) { room.bids.set(bid, result); if (room.bids.size > 500) room.bids.delete(room.bids.keys().next().value); }
       return result;
     },
 
@@ -218,5 +253,7 @@ function pickDerived(d) {
   const out = {};
   if (Array.isArray(d.sheet) && d.sheet.length <= 20000) out.sheet = d.sheet.map((r) => (Array.isArray(r) ? r.slice(0, 300).map((v) => String(v ?? '')) : []));
   if (Number.isFinite(d.size) && d.size >= 0) out.size = Math.round(d.size);
+  if (typeof d.content === 'string') out.content = d.content.slice(0, 500000);
+  if (Array.isArray(d.slides) && d.slides.length <= 2000) out.slides = d.slides.map((x) => ({ title: String(x?.title ?? '').slice(0, 500), body: String(x?.body ?? '').slice(0, 20000) }));
   return out;
 }

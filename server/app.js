@@ -155,7 +155,8 @@ export function createApp(config = {}) {
   const dropConn = (c) => { conns.delete(c); connById.delete(c.id); rooms.leaveAll(c.id); };
   const closeConn = (c, event) => { if (event) writeEvent(c.res, event, {}); dropConn(c); try { c.res.end(); } catch { /* closed */ } };
   const endSessionStreams = (pred) => { for (const c of [...conns]) if (pred(c)) closeConn(c, 'signout'); };
-  const heartbeat = setInterval(() => { for (const c of conns) { try { c.res.write(': ping\n\n'); } catch { conns.delete(c); } } }, 25000);
+  // A real event (not a comment) so browsers can tell a live stream from one a proxy left hanging.
+  const heartbeat = setInterval(() => { for (const c of conns) { try { c.res.write('event: ping\ndata: {}\n\n'); } catch { dropConn(c); } } }, 20000);
   // "Last active" times in the sessions list move once a minute while people work.
   const sessionTicker = setInterval(() => { if (conns.size) { ws.touchSessions(); broadcast(); } }, 60000);
   sessionTicker.unref?.();

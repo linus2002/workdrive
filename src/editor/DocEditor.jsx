@@ -44,6 +44,7 @@ import {
   searchResults, zoomFor,
 } from './docView';
 import { imageToDataUrl } from './images';
+import { useDocLive, peerCarets } from './docLive';
 import {
   svgToPng, SHAPE_LIST, ShapeSvg, shapeSize, ICON_NAMES, IconSvg, MODELS, smartArt, COVERS, coverHtml, TEXT_BOXES, WORDART, ESIGN_FIELDS,
   EQUATIONS, eqToHtml, eqHtml, SmartArtDialog, ChartDialog, EquationDialog, FieldsDialog, BookmarkDialog, CrossRefDialog, HeaderFooterDialog, Shell,
@@ -195,7 +196,7 @@ const setupKey = (s) => JSON.stringify(UNDO_KEYS.map((k) => s[k]));
  * Word-style editor for documents. `html` is the stored document (page setup + body) and is only read when the
  * editor opens; every change is reported through `onChange(html)`.
  */
-export default function DocEditor({ html, onChange, name = 'Document', onSave, toast = () => {}, author = 'You', onCreateDoc, flushRef }) {
+export default function DocEditor({ html, onChange, name = 'Document', onSave, toast = () => {}, author = 'You', onCreateDoc, flushRef, collab = null, peers = [] }) {
   usePageCss();
   const docTitle = name.replace(/\.[^.]+$/, '') || 'Document';
   const ed = useRef(null);
@@ -367,10 +368,12 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   /* ----- Change tracking & history ----- */
   const lastEmitted = useRef(null);
   const emitTimer = useRef(0);
+  const liveRef = useRef(null); // live co-editing (server mode), see ./docLive.js
   const emit = useCallback(() => {
     if (!ed.current) return;
     lastEmitted.current = joinDoc(setupRef.current, ed.current.innerHTML);
     onChangeRef.current?.(lastEmitted.current);
+    liveRef.current?.sync();
   }, []);
   // Save / Cancel / close ask the editor to report anything not yet reported (only if it really changed).
   if (flushRef) flushRef.current = () => { clearTimeout(emitTimer.current); if (ed.current && joinDoc(setupRef.current, ed.current.innerHTML) !== lastEmitted.current) emit(); };
@@ -405,8 +408,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     refresh();
     syncHist();
   };
-  const undo = () => { if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i > 0) { h.i -= 1; applySnap(h.stack[h.i]); } };
-  const redo = () => { if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i < h.stack.length - 1) { h.i += 1; applySnap(h.stack[h.i]); } };
+  // Co-editing: undo / redo reverse (or repeat) only this person's own changes.
+  const undo = () => { if (collab) { clearTimeout(emitTimer.current); emit(); liveRef.current?.undo(); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i > 0) { h.i -= 1; applySnap(h.stack[h.i]); } };
+  const redo = () => { if (collab) { liveRef.current?.redo(); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i < h.stack.length - 1) { h.i += 1; applySnap(h.stack[h.i]); } };
   /** Call after any change made by a command. */
   const changed = () => { syncRefs(); pushHistory(); emit(); refresh(); };
 
@@ -580,6 +584,19 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
+  // Live co-editing: changes go to the room as paragraphs; others' come back without disturbing the paragraph
+  // being typed in; their carets are drawn in their colour with their name.
+  const live = useDocLive({ ed, setupRef, setSetup: setSetupState, collab, readOnly: false });
+  liveRef.current = collab ? live : null;
+  useEffect(() => { if (collab) setHistState(live.hist); }, [collab, live.hist]);
+  useEffect(() => {
+    if (!collab) return undefined;
+    const send = () => { if (ed.current && document.activeElement === ed.current) collab.sendCursor(live.caret()); };
+    document.addEventListener('selectionchange', send);
+    return () => document.removeEventListener('selectionchange', send);
+  }, [collab, live.caret]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [carets, setCarets] = useState([]);
+  useLayoutEffect(() => { setCarets(collab ? peerCarets(ed.current, peers, zoom) : []); }, [collab, peers, live.tick, zoom]);
 
   /* ----- Mount ----- */
   useLayoutEffect(() => {
@@ -4270,6 +4287,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
             onPaste={onPaste} onDrop={onDrop}
             onCopy={() => { plainPaste.current = false; }}
             onKeyDownCapture={(e) => { if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'v') plainPaste.current = true; }} />
+          {carets.map((c) => (
+            <div key={c.key} className="wd-peer-caret" style={{ left: c.x, top: c.y, height: c.h, '--peer': c.color }} aria-hidden="true"><span className="wd-peer-flag">{c.name}</span></div>
+          ))}
         </div>
       </div>
       {vw.split && (

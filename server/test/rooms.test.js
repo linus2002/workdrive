@@ -77,4 +77,38 @@ describe('co-editing rooms', () => {
     await until(() => boLive.events.some((e) => e.ev === 'room' && e.d.type === 'closed'));
     assert.equal((await room(bo, boLive, 'ops', { base: 3, ops: [{ t: 'cell', s: 'S1', r: 0, c: 0, v: 'x' }] })).status, 409);
   });
+
+  test('documents and presentations: blocks and slides edited together, saved as the file’s HTML and deck', async () => {
+    const docId = 'f_doc1'; const deckId = 'f_deck1';
+    const st = await ann.state();
+    const boId = st.users.find((u) => u.email === 'bo@example.com').id;
+    await ann.ops([
+      { c: 'items', id: docId, op: 'put', v: newItem({ id: docId, name: 'Notes.docx', sharedWith: [{ userId: boId, role: 'editor' }] }) },
+      { c: 'items', id: deckId, op: 'put', v: newItem({ id: deckId, name: 'Deck.pptx', sharedWith: [{ userId: boId, role: 'editor' }] }) },
+    ]);
+    const r = (c, live, id, path, body) => c.post(`/api/rooms/${id}/${path}`, { conn: live.connId, ...body });
+    // Document: Ann seeds the blocks, Ann and Bo edit different paragraphs at the same base.
+    assert.equal((await r(ann, annLive, docId, 'join', { kind: 'doc' })).data.content, null);
+    const head = '<div class="wd-doc" data-size="letter" data-orient="portrait" data-margins="normal">';
+    await r(ann, annLive, docId, 'seed', { content: { head, blocks: [{ id: 'a', html: '<p data-bid="a">One</p>' }, { id: 'b', html: '<p data-bid="b">Two</p>' }] } });
+    await r(bo, boLive, docId, 'join', { kind: 'doc' });
+    await r(ann, annLive, docId, 'ops', { base: 1, ops: [{ t: 'put', id: 'a', html: '<p data-bid="a">One (Ann)</p>' }], derived: { content: 'One (Ann) / Two' } });
+    await r(bo, boLive, docId, 'ops', { base: 1, ops: [{ t: 'put', id: 'b', html: '<p data-bid="b">Two (Bo)</p>' }] });
+    // Presentation: two people change different fields of the same shape.
+    await r(ann, annLive, deckId, 'join', { kind: 'deck' });
+    await r(ann, annLive, deckId, 'seed', { content: { size: '16:9', theme: 'office', slides: [{ id: 's1', shapes: [{ id: 't', kind: 'text', x: 10, y: 10, w: 100, h: 40, html: '<p>Title</p>' }] }] } });
+    await r(bo, boLive, deckId, 'join', { kind: 'deck' });
+    await r(ann, annLive, deckId, 'ops', { base: 1, ops: [{ t: 'shf', sl: 's1', id: 't', f: 'x', v: 300 }] });
+    await r(bo, boLive, deckId, 'ops', { base: 1, ops: [{ t: 'shf', sl: 's1', id: 't', f: 'html', v: '<p>New title</p>' }] });
+    s.app.rooms.flushAll();
+    const after = await bo.state();
+    assert.equal(after.items[docId].html, `${head}<p data-bid="a">One (Ann)</p><p data-bid="b">Two (Bo)</p></div>`);
+    assert.equal(after.items[docId].content, 'One (Ann) / Two');
+    assert.deepEqual(after.items[deckId].deck.slides[0].shapes[0], { id: 't', kind: 'text', x: 300, y: 10, w: 100, h: 40, html: '<p>New title</p>' });
+    // A malformed seed is refused.
+    const other = 'f_doc2';
+    await ann.ops([{ c: 'items', id: other, op: 'put', v: newItem({ id: other, name: 'X.docx' }) }]);
+    await r(ann, annLive, other, 'join', { kind: 'doc' });
+    assert.equal((await r(ann, annLive, other, 'seed', { content: { nope: 1 } })).status, 400);
+  });
 });

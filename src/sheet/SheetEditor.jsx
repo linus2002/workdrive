@@ -627,6 +627,11 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     h.i += 1;
     if (collabRef.current && next.ops) applyOwn(next.ops, next); else restore(next);
   };
+  // The first sheet's values (formula results) for previews and search, once edits settle.
+  useEffect(() => {
+    if (!collab) return;
+    collab.setDerive?.(() => { const b = bookRef.current; return { sheet: valuesOf(b, 0).slice(0, 2000).map((r) => r.slice(0, 100)), size: JSON.stringify(b).length + 4096 }; });
+  }, [collab]);
   // Tell the others where this person is (selection, and whether they're typing in a cell).
   const sheetId = book.sheets[si]?.id;
   useEffect(() => {

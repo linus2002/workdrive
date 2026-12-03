@@ -24,6 +24,8 @@ import { useCoEdit } from './coedit';
 const loadRich = () => import('../../editor/richText');
 const loadBook = () => import('../../sheet/workbook');
 const loadBookModel = () => import('../../sheet/collab').then((m) => ({ apply: m.applyOps, transform: m.transformOps }));
+const loadDocModel = () => import('../../editor/docCollab').then((m) => ({ apply: m.applyDocOps, transform: m.transformDocOps }));
+const loadDeckModel = () => import('../../slides/collab').then((m) => ({ apply: m.applyDeckOps, transform: m.transformDeckOps }));
 const loadDeck = () => import('../../slides/deck');
 
 /** File types whose preview shows text that can be searched with the find bar. */
@@ -275,10 +277,23 @@ export default function FilePreview() {
   const supportsEdit = item && (cat === 'text' || (['document', 'spreadsheet', 'presentation'].includes(cat) && (!isLegacyBinary || (cat === 'document' && item.ext === 'docx') || (cat === 'spreadsheet' && ['xlsx', 'csv'].includes(item.ext)) || (cat === 'presentation' && item.ext === 'pptx'))));
   // Server mode, Google-style: spreadsheets are always live — no Edit or Save, everyone with the file open edits
   // the same workbook and sees each other's changes and selections (see ./coedit.js).
-  const liveKind = isServerMode() && item && !item.trashed && cat === 'spreadsheet' && supportsEdit ? 'book' : null;
+  const liveKind = isServerMode() && item && !item.trashed && supportsEdit ? ({ spreadsheet: 'book', presentation: 'deck', document: 'doc' }[cat] || null) : null;
   const co = useCoEdit({
-    itemId: item?.id, kind: liveKind || 'book', enabled: !!liveKind, loadModel: loadBookModel,
+    itemId: item?.id, kind: liveKind || 'book', enabled: !!liveKind, loadModel: liveKind === 'deck' ? loadDeckModel : liveKind === 'doc' ? loadDocModel : loadBookModel,
     seed: async () => {
+      if (liveKind === 'doc') {
+        const rich = await loadRich();
+        let html = item.html;
+        if (!html && isLegacyBinary && item.ext === 'docx') html = await rich.docxToHtml(await fileBlob(item));
+        if (!html) html = rich.docHtmlOf(item, sampleText(item));
+        return (await import('../../editor/docLive')).htmlToDocContent(html);
+      }
+      if (liveKind === 'deck') {
+        const dm = await loadDeck();
+        if (item.deck) return item.deck;
+        if (isLegacyBinary) { const deck = await dm.pptxToDeck(await fileBlob(item)); await (await import('../../slides/media')).persistDeckMedia(deck).catch(() => 0); return dm.normalizeDeck(deck); }
+        return dm.deckFromSlides(sampleSlides(item));
+      }
       // A file without its own workbook yet (uploaded .xlsx / .csv, or a new one): start from what it shows.
       const wb = await loadBook();
       if (item.book) return item.book;
@@ -291,7 +306,9 @@ export default function FilePreview() {
     },
   });
   // Documents and spreadsheets open in full editors with their own ribbon, status bar and keyboard handling.
-  const docEditing = (editing && ['document', 'spreadsheet', 'presentation'].includes(cat)) || (!!liveKind && co.ready && co.canEdit);
+  const liveEditing = !!liveKind && co.ready && co.canEdit;
+  const docEditing = (editing && ['document', 'spreadsheet', 'presentation'].includes(cat)) || liveEditing;
+  const inEditor = editing || liveEditing;
 
   const unsaved = dirty || m.dirty;
   const unsavedRef = useRef(unsaved);
@@ -377,9 +394,11 @@ export default function FilePreview() {
       if (e.key === 'Escape' && (!typing || gridSink(document.activeElement))) {
         e.preventDefault();
         if (keysOpen) setKeysOpen(false); else if (findOpen) closeFind(); else if (m.active) cancelMarkup();
-        else if (!editing) close(); // like Office, Esc never closes a file being edited
+        else if (!inEditor) close(); // like Office, Esc never closes a file being edited (live files are always being edited)
         return;
       }
+      // Live files save by themselves: Ctrl+S only keeps the browser's own "save page" away.
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && liveEditing) { e.preventDefault(); return; }
       if (typing) {
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
         return;
@@ -387,7 +406,7 @@ export default function FilePreview() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { if (editing) { e.preventDefault(); save(); } return; }
       if (e.altKey || e.metaKey || e.ctrlKey) return; // Alt+← is browser Back, Ctrl/Cmd+± is browser zoom
       if (e.key === '?') { e.preventDefault(); setKeysOpen((o) => !o); return; }
-      if (editing) return; // while editing, arrows and +/− belong to the editor (its ribbon buttons included)
+      if (inEditor) return; // while editing, arrows and +/− belong to the editor (its ribbon buttons included)
       // ← → go to the previous/next file, except where they already mean something: seeking a video or audio
       // track, a slider, or scrolling a wide spreadsheet / code view sideways.
       if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && ownsArrowKeys(document.activeElement, overlayRef.current)) return;
@@ -609,9 +628,9 @@ export default function FilePreview() {
       case 'pdf': return pdfCanvas ? <MarkedPdf item={item} zoom={zoom} m={m} show={showMarkup} /> : <PdfViewer item={item} zoom={zoom} onDownload={() => actions.download([item])} />;
       case 'audio': return <AudioViewer item={item} />;
       case 'text': return <TextViewer item={item} editing={editing} draft={draft} setDraft={wrap(setDraft)} />;
-      case 'document': return <DocViewer item={item} editing={editing} draft={draft} setDraft={wrap(setDraft)} zoom={zoom} onSave={save} toast={ui.toast} flushRef={flushRef} />;
+      case 'document': return <DocViewer item={item} editing={editing} draft={draft} setDraft={wrap(setDraft)} zoom={zoom} onSave={save} toast={ui.toast} flushRef={flushRef} co={liveKind ? co : null} />;
       case 'spreadsheet': return <SheetViewer item={item} editing={editing} sheet={sheet} setSheet={wrap(setSheet)} onSave={save} toast={ui.toast} flushRef={flushRef} co={liveKind ? co : null} />;
-      case 'presentation': return <SlidesViewer item={item} editing={editing} slides={slides} setSlides={wrap(setSlides)} onSave={save} toast={ui.toast} flushRef={flushRef} />;
+      case 'presentation': return <SlidesViewer item={item} editing={editing} slides={slides} setSlides={wrap(setSlides)} onSave={save} toast={ui.toast} flushRef={flushRef} co={liveKind ? co : null} />;
       case 'video': return <VideoViewer item={item} onDownload={() => actions.download([item])} />;
       case 'archive': return <ArchiveViewer item={item} onExtract={!item.trashed && item.ext === 'zip' ? () => { closePreview(); actions.extractZip(item); } : undefined} />;
       default: return <NoPreview item={item} onDownload={() => actions.download([item])} />;
@@ -669,7 +688,7 @@ export default function FilePreview() {
           {cat === 'image' && imageSiblings.length > 1 && !m.active && (
             <button className="icon-btn on-dark hide-xs" onClick={() => setSlideshow(true)} aria-label={t('Slideshow')} data-tip={t('Slideshow')}><GalleryHorizontalEnd size={18} /></button>
           )}
-          {liveKind ? <PresenceStack item={item} dark people={co.peers.map((p) => ({ user: p.user || { id: p.conn, name: p.name, color: p.color }, mode: p.cursor?.editing ? 'editing' : 'viewing', key: p.conn }))} /> : <PresenceStack item={item} dark />}
+          {liveKind ? <PresenceStack item={item} dark people={co.peers.map((p) => ({ user: p.user || { id: p.conn, name: p.name, color: p.color }, mode: p.cursor?.editing || p.cursor?.b ? 'editing' : 'viewing', key: p.conn }))} /> : <PresenceStack item={item} dark />}
           {liveKind && co.ready && (
             <span className={`live-status ${co.status.offline ? 'offline' : ''}`} role="status">
               {co.status.offline ? t('Offline · changes will be sent') : co.status.saving ? t('Saving…') : co.canEdit ? t('All changes saved') : t('View only')}

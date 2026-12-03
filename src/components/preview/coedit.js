@@ -53,6 +53,8 @@ export function useCoEdit({ itemId, kind, loadModel, seed, enabled }) {
   const collab = useMemo(() => ({
     send: (ops, derived) => rc.current?.send(ops, derived),
     sendCursor: (cursor) => rc.current?.sendCursor(cursor),
+    view: () => rc.current?.view(),
+    setDerive: (fn) => rc.current?.setDerive(fn),
     onRemote: (fn) => { listeners.current.add(fn); return () => listeners.current.delete(fn); },
   }), []);
 

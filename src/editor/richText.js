@@ -274,6 +274,9 @@ function cleanNode(src, doc, out) {
     }
     const id = n.getAttribute('id');
     if (id && SAFE_ID.test(id)) el.setAttribute('id', id); // bookmarks and cross-reference targets
+    // Live co-editing: each top-level paragraph keeps its block id (see src/editor/docCollab.js).
+    const bid = n.getAttribute('data-bid');
+    if (bid && /^[\w-]{1,40}$/.test(bid)) el.setAttribute('data-bid', bid);
     if (tag === 'span' && el.classList.contains('doc-comment')) {
       const cid = n.getAttribute('data-cid');
       if (/^[\w-]{1,40}$/.test(cid || '')) el.setAttribute('data-cid', cid);

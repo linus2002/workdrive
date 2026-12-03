@@ -14,6 +14,7 @@ const HEADERS = { 'x-workdrive': '1', 'content-type': 'application/json' };
 /** Live connection id and room events, fed by DriveStore. */
 export const roomBus = {
   connId: null,
+  kick: null, // set by DriveStore: open a new live stream (the server doesn't know ours any more)
   handlers: new Map(), // itemId -> Set(fn)
   reconnect: new Set(),
   setConn(id) {
@@ -61,8 +62,10 @@ export class RoomClient {
     roomBus.reconnect.add(this.onRe);
   }
 
-  status(extra) { this.l.onStatus?.({ saving: !!(this.inflight || this.queued.length), ...extra }); }
-  view() { return this.confirmed && this.model.apply(clone(this.confirmed), [...(this.inflight?.ops || []), ...this.queued]); }
+  status(extra) { this.l.onStatus?.({ saving: !!(this.inflight || this.resend || this.queued.length), ...extra }); }
+  /** This person's changes not yet confirmed: an interrupted batch to send again, the one on its way, the rest. */
+  pending() { return [...(this.resend?.ops || []), ...(this.inflight?.ops || []), ...this.queued]; }
+  view() { return this.confirmed && this.model.apply(clone(this.confirmed), this.pending()); }
 
   /** Join; resolves { content (null if the file has no content yet), canEdit }. */
   async join() {
@@ -82,20 +85,35 @@ export class RoomClient {
     return d.content;
   }
 
-  /** After a reconnect or an out-of-step answer: join again and put this person's waiting changes back on top. */
-  async rejoin() {
-    const waiting = [...(this.inflight?.ops || []), ...this.queued];
-    this.inflight = null; this.queued = []; this.early.clear();
-    try {
-      await this.join();
-      if (this.confirmed && waiting.length) this.queued = waiting;
-      this.l.onContent?.(this.view(), { remote: true });
+  /**
+   * After a reconnect or an out-of-step answer: join again and put this person's waiting changes back on top.
+   * Nothing waiting is dropped if joining fails (it's tried again); the batch that was on its way is sent again
+   * with its own id, so if it had already arrived the server answers with the first result instead of applying
+   * it twice. One rejoin at a time.
+   */
+  rejoin() {
+    if (this.joining) return this.joining;
+    this.joining = (async () => {
+      const had = this.confirmed;
+      if (this.inflight) { this.resend = this.inflight; this.inflight = null; }
+      this.early.clear();
+      try {
+        await this.join();
+        // The room started over empty (the server restarted and this kind is rebuilt by its editors): this copy
+        // is the latest there is, so it seeds the room again.
+        if (this.confirmed === null && had && this.canEdit) await this.seed(had);
+        this.l.onContent?.(this.view(), { remote: true });
+        this.status({ offline: false, error: null });
+      } catch (e) {
+        this.status({ offline: true, error: e.message });
+        if (e.status === 409) roomBus.kick?.(); // our live connection is unknown to the server: get a new one
+        if (!this.closed && e.status !== 403 && e.status !== 404) setTimeout(() => this.onRe(), 3000);
+      } finally {
+        this.joining = null;
+      }
       this.flush();
-      this.status({ offline: false, error: null });
-    } catch (e) {
-      this.status({ offline: true, error: e.message });
-      if (!this.closed && e.status !== 403 && e.status !== 404) setTimeout(() => this.onRe(), 3000);
-    }
+    })();
+    return this.joining;
   }
 
   /** This person changed the document (already shown in their editor). `derived`: values for previews. */
@@ -104,23 +122,45 @@ export class RoomClient {
     this.queued.push(...ops);
     if (derived) this.derived = derived;
     this.flush();
+    // Once the edits settle, send the preview / search text of the final state (it isn't worked out per key).
+    this.needDerive = true;
+    clearTimeout(this.deriveTimer);
+    this.deriveTimer = setTimeout(() => this.sendDerived(), 1500);
+  }
+  /** fn() -> values the server can't compute (formula results, plain text…), sent after edits settle. */
+  setDerive(fn) { this.deriveFn = fn; }
+  async sendDerived() {
+    if (!this.needDerive || !this.deriveFn || this.closed || !this.canEdit) return;
+    if (this.joining || this.inflight || this.resend || this.queued.length) { this.deriveTimer = setTimeout(() => this.sendDerived(), 1000); return; }
+    let derived;
+    try { derived = this.deriveFn(); } catch { return; }
+    this.needDerive = false;
+    if (!derived) return;
+    try { await post(`/api/rooms/${this.itemId}/ops`, { conn: roomBus.connId, base: this.seq, ops: [], derived }); } catch { this.needDerive = true; }
   }
 
   async flush() {
-    if (this.inflight || !this.queued.length || this.closed || this.confirmed === null) return;
-    const batch = { bid: `${roomBus.connId}.${++bidN}`, ops: this.queued };
-    this.inflight = batch; this.queued = [];
+    if (this.joining || this.inflight || this.closed || this.confirmed === null) return;
+    if (!this.resend && !this.queued.length) return;
+    let batch;
+    if (this.resend) { batch = this.resend; this.resend = null; } else { batch = { bid: `${roomBus.connId}.${Date.now().toString(36)}.${++bidN}`, ops: this.queued }; this.queued = []; }
+    this.inflight = batch;
     this.status();
     let tries = 0;
     for (;;) {
       try {
         const d = await post(`/api/rooms/${this.itemId}/ops`, { conn: roomBus.connId, base: this.seq, ops: batch.ops, bid: batch.bid, derived: this.derived });
         this.derived = null;
+        if (d.seq <= this.seq) {
+          // Already part of the content joined with (it had arrived before the connection dropped).
+          this.inflight = null; this.status(); this.flush();
+          return;
+        }
         this.take(d.seq, { type: 'ack', ops: d.ops });
         return;
       } catch (e) {
         if (this.closed) return;
-        if (e.status === 409 && e.data?.rejoin) { this.rejoin(); return; }
+        if (e.status === 409 && e.data?.rejoin) { roomBus.kick?.(); this.rejoin(); return; }
         if (e.status === 403 || e.status === 400) {
           // Not allowed (or broken) changes: drop them and show the server's copy.
           this.inflight = null;
@@ -160,6 +200,7 @@ export class RoomClient {
         this.confirmed = e.content; remote = true;
       } else {
         this.model.apply(this.confirmed, e.ops);
+        if (this.resend) this.resend = { ...this.resend, ops: this.model.transform(this.resend.ops, e.ops) };
         if (this.inflight) this.inflight = { ...this.inflight, ops: this.model.transform(this.inflight.ops, e.ops) };
         this.queued = this.model.transform(this.queued, e.ops);
         remote = true;
@@ -181,6 +222,8 @@ export class RoomClient {
 
   close() {
     if (this.closed) return;
+    clearTimeout(this.deriveTimer);
+    if (this.needDerive) this.sendDerived();
     this.closed = true;
     this.unsub();
     roomBus.reconnect.delete(this.onRe);
@@ -188,9 +231,9 @@ export class RoomClient {
     const conn = roomBus.connId;
     // Let waiting changes go first, then leave.
     const leave = () => post(`/api/rooms/${this.itemId}/leave`, { conn }).catch(() => {});
-    if (this.inflight || this.queued.length) {
+    if (this.inflight || this.resend || this.queued.length) {
       this.closed = false;
-      const wait = setInterval(() => { if (!this.inflight && !this.queued.length) { clearInterval(wait); this.closed = true; leave(); } }, 100);
+      const wait = setInterval(() => { if (!this.inflight && !this.resend && !this.queued.length) { clearInterval(wait); this.closed = true; leave(); } }, 100);
       setTimeout(() => { clearInterval(wait); this.closed = true; leave(); }, 10000);
       this.flush();
     } else leave();

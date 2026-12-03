@@ -14,6 +14,7 @@ import { readZipIndex, safeZipPath, ZipError } from '../../utils/zip';
 import { parseCsv } from '../../utils/csv';
 import { lazyNamed } from '../../utils/lazy';
 import { useT } from '../../i18n';
+import { docHtml } from '../../editor/docCollab';
 
 // The document editor and formatted view load when a document is first opened.
 const DocEditor = lazyNamed(() => import('../../editor/DocEditor'));
@@ -208,17 +209,25 @@ export function AudioViewer({ item }) {
  * Documents: the Word-style editor while editing, otherwise the formatted page. Uploaded .docx files are read
  * with their formatting (headings, lists, tables, pictures); if that fails, their plain text is shown.
  */
-export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast, flushRef }) {
+export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast, flushRef, co = null }) {
   const t = useT();
   const { state, api } = useDrive();
   // Mailings → Finish & Merge and Labels make a new document in the same folder.
   const onCreateDoc = (base, html, text) => api.createFile({ name: `${base}.docx`, ext: 'docx', parentId: item.parentId ?? null, space: item.space || 'my', html, content: text, size: new Blob([html]).size }).name;
   const author = state.users?.find((u) => u.id === state.meId)?.name || 'You'; // Insert → Comment, Quick Parts, Signature Line
   const uploadedBinary = !!realUrl(item) && item.content == null && !item.html;
-  const docx = useOfficeContent(item, uploadedBinary && item.ext === 'docx' && !editing, async (b) => {
+  const liveDoc = co && (co.error || co.closed || !co.ready || co.canEdit) ? co : null; // viewers read the saved copy
+  const docx = useOfficeContent(item, uploadedBinary && item.ext === 'docx' && !editing && !liveDoc, async (b) => {
     try { return { html: await (await loadRich()).docxToHtml(b) }; } catch { /* fall back to the plain text */ }
     return { text: (await (await loadExtract()).docxParagraphs(b, 5000)).map((p) => p.text).join('\n\n') };
   });
+  // Server mode: the live, shared document (see ./coedit.js and ../../editor/docLive.js).
+  if (liveDoc) {
+    if (liveDoc.error) return <NoPreview item={item} text={t('This document couldn’t be opened: {error}', { error: liveDoc.error })} />;
+    if (liveDoc.closed) return <NoPreview item={item} text={t('You no longer have access to this file.')} />;
+    if (!liveDoc.ready) return <Loading />;
+    return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={docHtml(liveDoc.content)} name={item.name} toast={toast} author={author} onCreateDoc={onCreateDoc} collab={liveDoc.collab} peers={liveDoc.peers} /></Suspense>;
+  }
   if (editing) return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={draft} onChange={setDraft} name={item.name} onSave={onSave} toast={toast} author={author} onCreateDoc={onCreateDoc} flushRef={flushRef} /></Suspense>;
   if (uploadedBinary && item.ext === 'docx') {
     if (docx === undefined) return <Loading />;
@@ -306,12 +315,12 @@ export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast, flu
  * notes, slide show). Uploaded .pptx files are read with their layout, text formatting, shapes and pictures
  * (falling back to their plain text).
  */
-export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast, flushRef }) {
+export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast, flushRef, co = null }) {
   const t = useT();
   const { state } = useDrive();
   const author = state.users?.find((u) => u.id === state.meId)?.name || 'You'; // Review → comments
   const uploadedBinary = !!realUrl(item) && !item.slides && !item.deck;
-  const pptx = uploadedBinary && item.ext === 'pptx' && !editing;
+  const pptx = uploadedBinary && item.ext === 'pptx' && !editing && !co;
   const pptxDeck = useOfficeContent(item, pptx, async (b) => {
     const m = await loadDeck();
     try { return { deck: await m.pptxToDeck(b) }; } catch { /* fall back to the plain text */ }
@@ -321,9 +330,16 @@ export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast, 
   const [fallback, setFallback] = useState(null);
   useEffect(() => {
     let alive = true;
-    if (!editing && !item.deck && !uploadedBinary) loadDeck().then((m) => { if (alive) setFallback({ id: `${item.id}@${item.version || 1}`, deck: m.deckFromSlides(sampleSlides(item)) }); });
+    if (!editing && !co && !item.deck && !uploadedBinary) loadDeck().then((m) => { if (alive) setFallback({ id: `${item.id}@${item.version || 1}`, deck: m.deckFromSlides(sampleSlides(item)) }); });
     return () => { alive = false; };
   }, [item.id, item.version, item.deck, editing, uploadedBinary]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Server mode: the live, shared presentation (see ./coedit.js).
+  if (co) {
+    if (co.error) return <NoPreview item={item} text={t('This presentation couldn’t be opened: {error}', { error: co.error })} />;
+    if (co.closed) return <NoPreview item={item} text={t('You no longer have access to this file.')} />;
+    if (!co.ready) return <Loading />;
+    return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={co.content} name={item.name} toast={toast} author={author} collab={co.collab} peers={co.peers} readOnly={!co.canEdit} /></Suspense>;
+  }
   if (editing) return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={slides} onChange={setSlides} name={item.name} onSave={onSave} toast={toast} author={author} flushRef={flushRef} /></Suspense>;
   if (pptx && pptxDeck === undefined) return <Loading />;
   if (uploadedBinary && !(pptx && pptxDeck?.deck)) return <NoPreview item={item} text={t('This presentation can’t be shown here. Download it to open it in PowerPoint or another presentation app.')} />;

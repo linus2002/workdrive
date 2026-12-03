@@ -464,3 +464,7 @@
 .pp-final-bar { display: flex; align-items: center; gap: 8px; padding: 6px 14px; background: #fff4ce; color: #3d2c00; border-bottom: 1px solid #e6cf7a; font-size: 13px; }
 .pp-final-bar .btn { margin-left: auto; }
 :root[data-theme='dark'] .pp-final-bar { background: #3d3214; color: #f5e3a8; border-color: #6b5a24; }
+/* Co-editing: the shapes others have selected */
+.pp-peer { position: absolute; border: 2px solid var(--peer); box-sizing: border-box; pointer-events: none; z-index: 4; }
+.pp-peer.editing { background: color-mix(in srgb, var(--peer) 8%, transparent); }
+.pp-peer-tag { position: absolute; left: -2px; background: var(--peer); color: #fff; font-weight: 600; line-height: 1.5; white-space: nowrap; border-radius: 3px 3px 3px 0; }
