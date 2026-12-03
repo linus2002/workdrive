@@ -125,7 +125,14 @@ export function createApp(config = {}) {
       for (const c of [...conns]) if (!ws.userRows.has(c.userId)) closeConn(c, 'signout');
       rooms.recheck(); // anyone who lost access to a file they have open leaves its room
       const connected = new Set([...conns].map((c) => c.userId));
-      const { out, resync } = ws.drain(connected);
+      let out; let resync;
+      try {
+        ({ out, resync } = ws.drain(connected));
+      } catch (e) {
+        // Never let working out live updates take the server down: everyone connected starts over instead.
+        console.error('Live updates failed; sending fresh snapshots', e);
+        out = new Map(); resync = connected;
+      }
       const payload = new Map(); // one JSON string per user, shared by their tabs
       for (const c of [...conns]) {
         // Someone whose connection can't keep up (asleep laptop, very slow network) is dropped instead of
@@ -168,7 +175,8 @@ export function createApp(config = {}) {
   function cleanOrphanBlobs() {
     const cutoff = Date.now() - 86400000;
     for (const b of db.allBlobs()) {
-      if (b.created_at < cutoff && !ws.items[b.item_id]) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); ws.bytesChanged(b.item_id); }
+      // Presentation media (item '~media') belongs to decks, not to one item: never an orphan here.
+      if (b.item_id !== '~media' && b.created_at < cutoff && !ws.items[b.item_id]) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); ws.bytesChanged(b.item_id); }
     }
   }
   async function removeItemBlobs(ids) {

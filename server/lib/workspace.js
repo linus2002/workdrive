@@ -12,12 +12,15 @@ import { hashValue, entityKey, LIST_COLLECTIONS } from '../../src/data/sync/core
 import { ORG } from '../../src/data/mockData.js';
 import { randomToken } from './auth.js';
 import { employeeIdOwner } from './users.js';
+import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem } from './validate.js';
 
 export class Reject extends Error {
   constructor(reason, status = 409) { super(reason); this.status = status; }
 }
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+/** A stored list, or an empty one if the value isn't a list (old or malformed data must never break a request). */
+const arr = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const READER_FIELDS = new Set(['lastOpened', 'favorite', 'linkLog']);
 const COMMENT_FIELDS = new Set(['comments', 'annotations']);
 const MANAGE_FIELDS = new Set(['sharedWith', 'link', 'ownerId']);
@@ -152,7 +155,7 @@ export class Workspace {
     if (kids) kids.push(it.id); else this.kids.set(it.parentId ?? null, [it.id]);
     addTo(this.bySpace, it.space, it.id);
     if (it.ownerId) addTo(this.ownedBy, it.ownerId, it.id);
-    for (const s of it.sharedWith || []) if (s?.userId) addTo(this.sharedTo, s.userId, it.id);
+    for (const s of arr(it.sharedWith)) if (s.userId) addTo(this.sharedTo, s.userId, it.id);
   }
   unindex(it) {
     const key = it.parentId ?? null;
@@ -160,7 +163,7 @@ export class Workspace {
     if (kids) { const i = kids.indexOf(it.id); if (i >= 0) kids.splice(i, 1); if (!kids.length) this.kids.delete(key); }
     takeFrom(this.bySpace, it.space, it.id);
     if (it.ownerId) takeFrom(this.ownedBy, it.ownerId, it.id);
-    for (const s of it.sharedWith || []) if (s?.userId) takeFrom(this.sharedTo, s.userId, it.id);
+    for (const s of arr(it.sharedWith)) if (s.userId) takeFrom(this.sharedTo, s.userId, it.id);
   }
   /** Remember an item's value before its first change (for live updates, and for the request being applied). */
   noteItem(id, prev) {
@@ -278,7 +281,7 @@ export class Workspace {
       }
     };
     for (const t of this.array('teams')) {
-      const m = t.members?.find((x) => x.userId === userId);
+      const m = arr(t.members).find((x) => x.userId === userId);
       if (m && shareActive(m, now)) for (const id of this.bySpace.get(t.id) || EMPTY) out.add(id);
     }
     for (const id of this.ownedBy.get(userId) || EMPTY) {
@@ -290,7 +293,7 @@ export class Workspace {
     }
     for (const id of this.sharedTo.get(userId) || EMPTY) {
       const it = items[id];
-      if (!it || !(it.sharedWith || []).some((s) => s?.userId === userId && shareActive(s, now) && s.role !== 'none')) continue;
+      if (!it || !arr(it.sharedWith).some((s) => s.userId === userId && shareActive(s, now) && s.role !== 'none')) continue;
       walk(id, (x) => !isTeamSpace(x.space));
     }
     return out;
@@ -317,8 +320,8 @@ export class Workspace {
       case 'audit': return admin || e.actorId === userId || has(e.itemId) || (!!e.teamId && !!teamRoleOf(S, e.teamId, userId));
       case 'journal': return admin || e.actorId === userId || has(e.itemId);
       case 'tasks': return admin || e.assigneeId === userId || e.createdBy === userId || has(e.itemId);
-      case 'approvals': return admin || e.requestedBy === userId || (e.approvers || []).some((a) => a.userId === userId) || has(e.itemId);
-      case 'signRequests': return admin || e.createdBy === userId || (e.signers || []).some((s) => s.userId === userId || s.email === this.userRows.get(userId)?.email) || has(e.itemId);
+      case 'approvals': return admin || e.requestedBy === userId || arr(e.approvers).some((a) => a.userId === userId) || has(e.itemId);
+      case 'signRequests': return admin || e.createdBy === userId || arr(e.signers).some((s) => s.userId === userId || s.email === this.userRows.get(userId)?.email) || has(e.itemId);
       case 'fileRequests': return admin || e.createdBy === userId || has(e.folderId);
       default: return false;
     }
@@ -338,14 +341,14 @@ export class Workspace {
     switch (c) {
       case 'audit':
         add(e.actorId); addAud(e.itemId);
-        if (e.teamId) for (const m of teams.find((t) => t.id === e.teamId)?.members || []) if (shareActive(m)) out.add(m.userId);
+        if (e.teamId) for (const m of arr(teams.find((t) => t.id === e.teamId)?.members)) if (shareActive(m)) out.add(m.userId);
         break;
       case 'journal': add(e.actorId); addAud(e.itemId); break;
       case 'tasks': add(e.assigneeId); add(e.createdBy); addAud(e.itemId); break;
-      case 'approvals': add(e.requestedBy); for (const a of e.approvers || []) add(a.userId); addAud(e.itemId); break;
+      case 'approvals': add(e.requestedBy); for (const a of arr(e.approvers)) add(a.userId); addAud(e.itemId); break;
       case 'signRequests':
         add(e.createdBy); addAud(e.itemId);
-        for (const s of e.signers || []) { add(s.userId); if (s.email) for (const [id, u] of this.userRows) if (u.email === s.email) out.add(id); }
+        for (const s of arr(e.signers)) { add(s.userId); if (s.email) for (const [id, u] of this.userRows) if (u.email === s.email) out.add(id); }
         break;
       case 'fileRequests': add(e.createdBy); addAud(e.folderId); break;
       default: return EMPTY;
@@ -543,6 +546,8 @@ export class Workspace {
     if (!isObj(next)) return next == null ? null : prev ?? null;
     const out = { ...next };
     if (isObj(out.secretHash) && out.secretHash.alg === 'hidden') out.secretHash = prev?.secretHash ?? null;
+    const bad = linkSecretProblem(out.secretHash);
+    if (bad) throw new Reject(bad, 400);
     let token = TOKEN_RE.test(out.token || '') ? out.token : (TOKEN_RE.test(prev?.token || '') ? prev.token : null);
     if (token && this.tokens.has(token) && this.tokens.get(token) !== itemId) token = null;
     out.token = token || randomToken(24);
@@ -569,7 +574,7 @@ export class Workspace {
       try {
         this.applyOne(ctx, { ...op, id });
       } catch (e) {
-        if (!(e instanceof Reject)) throw e;
+        if (!(e instanceof Reject)) { this.batch = null; this.load(); throw e; } // a bug: drop half-made changes
         rejected.push({ c: op.c, id, reason: e.message });
       }
     }
@@ -578,6 +583,10 @@ export class Workspace {
       this.sideEffects(ctx, before);
       this.trimLists(ctx);
       this.persist(ctx);
+    } catch (e) {
+      this.batch = null;
+      this.load(); // memory goes back to what the database has
+      throw e;
     } finally {
       this.batch = null;
     }
@@ -654,6 +663,7 @@ export class Workspace {
     if (op.op === 'put') {
       const v = op.v;
       if (!isObj(v) || v.id !== op.id || !['file', 'folder', 'shortcut'].includes(v.type)) throw new Reject('Invalid item', 400);
+      for (const [f, x] of Object.entries(v)) { const why = itemFieldProblem(f, x); if (why) throw new Reject(why, 400); }
       if (cur) {
         if (accessOf(S, cur) !== 'none' && hashValue(this.viewItem(cur, S, userId)) === hashValue(v)) return; // a retry
         throw new Reject('An item with this id already exists');
@@ -665,6 +675,8 @@ export class Workspace {
       delete it.favorite; delete it.lastOpened; delete it[BYTES_FIELD];
       for (const f of SERVER_FIELDS) if (!(f in it)) it[f] = {};
       if (it.link) it.link = this.sanitizeLink(it.link, null, it.id);
+      const big = itemSizeProblem(it, Object.keys(it));
+      if (big) throw new Reject(big, 413);
       this.setItem(it);
       ctx.dirty.add(entityKey('items', it.id));
       return;
@@ -687,6 +699,7 @@ export class Workspace {
     if (op.op !== 'patch') throw new Reject('Unknown operation', 400);
     const set = isObj(op.set) ? { ...op.set } : {};
     delete set[BYTES_FIELD];
+    for (const [f, x] of Object.entries(set)) { const why = itemFieldProblem(f, x); if (why) throw new Reject(why, 400); }
     const unset = Array.isArray(op.unset) ? op.unset.filter((f) => typeof f === 'string' && f !== BYTES_FIELD) : [];
     const view = this.viewItem(cur, S, userId);
     this.checkBase({ ...op, set, unset }, view);
@@ -743,6 +756,8 @@ export class Workspace {
     }
     if (hashValue(next) === hashOf(cur)) return;
     next = Object.fromEntries(Object.entries(next).filter(([, v]) => v !== undefined));
+    const big = itemSizeProblem(next, Object.keys(set));
+    if (big) throw new Reject(big, 413);
     this.setItem(next);
     ctx.dirty.add(entityKey('items', cur.id));
   }
@@ -855,8 +870,8 @@ export class Workspace {
         return ['admin', 'organizer'].includes(teamRoleOf(S, e.id, userId));
       }
       case 'tasks': return e.createdBy === userId || e.assigneeId === userId || (kind !== 'del' && sees(e.itemId)) || (kind === 'del' && canManage(accessOf(S, this.items[e.itemId])));
-      case 'approvals': return e.requestedBy === userId || (e.approvers || []).some((a) => a.userId === userId) || (kind === 'put' && sees(e.itemId));
-      case 'signRequests': return e.createdBy === userId || (e.signers || []).some((s) => s.userId === userId) || (kind === 'put' && sees(e.itemId));
+      case 'approvals': return e.requestedBy === userId || arr(e.approvers).some((a) => a.userId === userId) || (kind === 'put' && sees(e.itemId));
+      case 'signRequests': return e.createdBy === userId || arr(e.signers).some((s) => s.userId === userId) || (kind === 'put' && sees(e.itemId));
       case 'fileRequests': return e.createdBy === userId || (kind === 'put' && sees(e.folderId) && canEdit(accessOf(S, this.items[e.folderId])));
       default: return false;
     }
@@ -878,6 +893,7 @@ export class Workspace {
       if (c === 'journal') v.actorId = v.actorId && ctx.admin ? v.actorId : userId;
       if (c === 'tasks' && !v.createdBy) v.createdBy = userId;
       if (!this.listAllowed(ctx, c, v, S, 'put')) throw new Reject('You can’t add this', 403);
+      if (c === 'teams') { const why = teamProblem(v); if (why) throw new Reject(why, 400); }
       const front = op.pos === 'front';
       const ord = front ? --l.min : ++l.max;
       this.noteList(c, op.id, undefined);
@@ -904,6 +920,7 @@ export class Workspace {
     this.checkBase({ ...op, set, unset }, cur.v);
     const v = { ...cur.v, ...set };
     for (const f of unset) delete v[f];
+    if (c === 'teams') { const why = teamProblem(v); if (why) throw new Reject(why, 400); }
     this.noteList(c, op.id, cur.v);
     l.map = new Map(l.map).set(op.id, { ord: cur.ord, v });
     this.arrays.delete(c);
@@ -926,8 +943,8 @@ export class Workspace {
         const was = ctx.prev.has(id) ? ctx.prev.get(id) : this.items[id]; const now = this.items[id];
         if (!now) continue;
         const preview = now.type === 'folder' ? `/shared-with-me?highlight=${id}` : `/shared-with-me?highlight=${id}&preview=${id}`;
-        const had = new Set((was?.sharedWith || []).map((s) => s.userId));
-        for (const s of now.sharedWith || []) if (!had.has(s.userId)) notify(s.userId, { type: 'share', text: `shared "${now.name}" with you (${s.role})`, link: preview });
+        const had = new Set(arr(was?.sharedWith).map((s) => s.userId));
+        for (const s of arr(now.sharedWith)) if (!had.has(s.userId)) notify(s.userId, { type: 'share', text: `shared "${now.name}" with you (${s.role})`, link: preview });
         const oldC = new Set((was?.comments || []).map((x) => x.id));
         for (const cm of now.comments || []) {
           if (oldC.has(cm.id) || cm.userId !== userId) continue;
@@ -943,7 +960,7 @@ export class Workspace {
       } else if (c === 'approvals' && !before.lists.get('approvals').has(id)) {
         const a = this.lists.get('approvals').map.get(id)?.v;
         const it = a && this.items[a.itemId];
-        for (const ap of a?.approvers || []) notify(ap.userId, { type: 'approval', text: `asked you to approve "${it?.name || 'a file'}"`, link: '/approvals' });
+        for (const ap of arr(a?.approvers)) notify(ap.userId, { type: 'approval', text: `asked you to approve "${it?.name || 'a file'}"`, link: '/approvals' });
       }
     }
     if (!ctx.notes.length) return;

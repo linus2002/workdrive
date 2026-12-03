@@ -161,7 +161,8 @@ export function effectiveShares(items, id, { includeExpired = false } = {}) {
   const chain = [...ancestors(items, id), items[id]].filter(Boolean);
   const map = new Map();
   for (const node of chain) {
-    for (const s of node.sharedWith || []) {
+    for (const s of Array.isArray(node.sharedWith) ? node.sharedWith : []) {
+      if (!s || typeof s !== 'object') continue; // a malformed entry never grants (or breaks) anything
       if (!includeExpired && !shareActive(s)) continue;
       map.set(s.userId, { ...s, inheritedFrom: node.id !== id ? node.name : null });
     }
@@ -171,8 +172,9 @@ export function effectiveShares(items, id, { includeExpired = false } = {}) {
 
 /** A user's role in a team folder ('admin'|'organizer'|'editor'|'viewer'), or null when not a member or expired. */
 export function teamRoleOf(state, teamId, userId = state.meId) {
-  const m = state.teams.find((t) => t.id === teamId)?.members.find((x) => x.userId === userId);
-  return m && shareActive(m) ? m.role.toLowerCase() : null;
+  const members = state.teams.find((t) => t.id === teamId)?.members;
+  const m = Array.isArray(members) ? members.find((x) => x && x.userId === userId) : null;
+  return m && shareActive(m) && typeof m.role === 'string' ? m.role.toLowerCase() : null;
 }
 
 /** Can the current user download this item? (any access, unless viewers are restricted by policy) */
@@ -204,7 +206,8 @@ export function audienceOf(state, item, now = Date.now()) {
   const out = new Set();
   if (!item) return out;
   if (item.space && item.space.startsWith('t')) {
-    for (const m of state.teams.find((t) => t.id === item.space)?.members || []) if (shareActive(m, now)) out.add(m.userId);
+    const members = state.teams.find((t) => t.id === item.space)?.members;
+    for (const m of Array.isArray(members) ? members : []) if (m && typeof m.role === 'string' && shareActive(m, now)) out.add(m.userId);
     return out;
   }
   if (item.ownerId) out.add(item.ownerId);
@@ -213,7 +216,7 @@ export function audienceOf(state, item, now = Date.now()) {
   // Same walk as effectiveShares: a share further down the chain replaces one above it.
   const roles = new Map();
   for (const node of [...chain, state.items[item.id]]) {
-    for (const s of node?.sharedWith || []) if (s && shareActive(s, now)) roles.set(s.userId, s.role);
+    for (const s of Array.isArray(node?.sharedWith) ? node.sharedWith : []) if (s && typeof s === 'object' && shareActive(s, now)) roles.set(s.userId, s.role);
   }
   for (const [u, role] of roles) if (u != null && role !== 'none') out.add(u);
   return out;
