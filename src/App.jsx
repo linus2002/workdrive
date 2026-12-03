@@ -2,6 +2,7 @@ import { useEffect, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Link, useLocation } from 'react-router-dom';
 import { Compass } from 'lucide-react';
 import { DriveStoreProvider, useDrive } from './store/DriveStore';
+import { takeDemoEntry } from './data/storage';
 import { UIProvider } from './store/UIContext';
 import { UploadProvider } from './store/UploadContext';
 import { setDateMode, setTimeZone } from './utils/format';
@@ -64,8 +65,10 @@ function NotFound() {
 }
 
 function Shell() {
-  const { state } = useDrive();
+  const { state, api } = useDrive();
   const location = useLocation();
+  // An admin who just switched on the demo data goes straight in (they're already signed in to the real workspace).
+  useEffect(() => { if (state.signedOut && takeDemoEntry()) api.signIn(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const onLogin = location.pathname === '/login';
   // Shared links and file requests are opened by people outside the app, so they work signed out too.
   if (/^\/(link|request|embed)\/[^/]+\/?$/.test(location.pathname) || /^\/sign\/[^/]+\/[^/]+\/?$/.test(location.pathname)) {

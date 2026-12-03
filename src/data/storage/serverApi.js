@@ -43,6 +43,7 @@ export const serverApi = {
   verifyPassword: (password) => call('POST', '/api/auth/verify-password', { password }).then((r) => !!r.ok),
   changePassword: (current, next) => call('POST', '/api/auth/password', { current, next }),
   createUser: (body) => call('POST', '/api/admin/users', body),
+  importUsers: (users) => call('POST', '/api/admin/users/import', { users }),
   resetPassword: (userId, password) => call('POST', `/api/admin/users/${encodeURIComponent(userId)}/password`, { password }),
   ops: (ops) => call('POST', '/api/ops', { ops }),
   files: () => call('GET', '/api/files'),

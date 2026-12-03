@@ -280,6 +280,28 @@ export function createApp(config = {}) {
     broadcast();
   });
 
+  // Import many accounts at once (Admin Console → Users → Import). Each row succeeds or fails on its own; the
+  // client sends batches so it can show progress.
+  route('POST', '/api/admin/users/import', async (req, res) => {
+    const { user } = requireAdmin(req);
+    const body = await readJson(req, 2 * 1024 * 1024);
+    const list = Array.isArray(body.users) ? body.users : null;
+    if (!list || !list.length) throw new HttpError(400, 'No users to import');
+    if (list.length > 500) throw new HttpError(400, 'Send at most 500 users at a time');
+    const results = [];
+    for (const u of list) {
+      try { results.push({ email: u?.email, ok: true, id: await createUser(db, u || {}) }); }
+      catch (e) { if (!(e instanceof InputError)) throw e; results.push({ email: u?.email, ok: false, error: e.message }); }
+    }
+    const added = results.filter((r) => r.ok).length;
+    if (added) {
+      ws.reloadUsers();
+      audit(user.id, 'Users imported', `${added} ${added === 1 ? 'user' : 'users'}`, results.filter((r) => r.ok).map((r) => r.email).slice(0, 20).join(', ') + (added > 20 ? ', …' : ''), ipOf(req));
+      broadcast();
+    }
+    send(res, 200, { results });
+  });
+
   route('POST', '/api/admin/users/:id/password', async (req, res, p) => {
     const { user } = requireAdmin(req);
     const target = db.userById(p.id);

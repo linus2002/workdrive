@@ -581,9 +581,9 @@ function serverInitialState() {
   const b = bootInfo();
   if (!b.state || !b.me) return blankState();
   rememberSessionId(b.sessionId, true);
-  const st = fromServer(b.state, b.me);
-  clearBootState();
-  return st;
+  // The boot copy is dropped after the first commit (see DriveStoreProvider), not here: React may build this
+  // twice before mounting (StrictMode in development), and the second build must not find it gone.
+  return fromServer(b.state, b.me);
 }
 
 export function DriveStoreProvider({ children }) {
@@ -591,6 +591,7 @@ export function DriveStoreProvider({ children }) {
   const initial = useRef(null);
   if (!initial.current) initial.current = server ? serverInitialState() : loadState();
   const [state, setState] = useState(initial.current);
+  useEffect(() => { if (server) clearBootState(); }, [server]);
   const stateRef = useRef(state);
   stateRef.current = state;
   // Server mode: the state as the server last confirmed it. Local changes are what differs from it (diffState).

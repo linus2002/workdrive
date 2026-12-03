@@ -6,9 +6,31 @@
  * VITE_BACKEND=browser to never ask (static hosting), or VITE_BACKEND=server to require the server.
  */
 let mode = 'browser';
+let serverAvailable = false;
 let boot = { setup: false, me: null, sessionId: null, state: null };
 
 export const isServerMode = () => mode === 'server';
+
+// Demo view: an admin can look at the browser-only demo (sample people and files) on a server install. It's a
+// flag in this browser only: the demo data stays in this browser and the server's workspace isn't touched.
+const DEMO_KEY = 'workdrive:demo-view';
+const DEMO_ENTER_KEY = 'workdrive:demo-enter';
+/** True once, right after an admin turned the demo on: they go straight in instead of to the demo's sign-in page. */
+export function takeDemoEntry() {
+  try { const v = sessionStorage.getItem(DEMO_ENTER_KEY) === '1'; sessionStorage.removeItem(DEMO_ENTER_KEY); return v && isDemoView(); } catch { return false; }
+}
+const demoRequested = () => { try { return localStorage.getItem(DEMO_KEY) === '1'; } catch { return false; } };
+/** A WorkDrive server answered at start-up (so switching between demo and real data is possible). */
+export const serverReachable = () => serverAvailable;
+/** Showing the sample-data demo although a server is there. */
+export const isDemoView = () => mode === 'browser' && serverAvailable;
+/** Switch between the demo data and the server's workspace (reloads the page). */
+export function setDemoView(on) {
+  try {
+    if (on) { localStorage.setItem(DEMO_KEY, '1'); sessionStorage.setItem(DEMO_ENTER_KEY, '1'); } else localStorage.removeItem(DEMO_KEY);
+  } catch { /* storage blocked */ }
+  window.location.assign('/');
+}
 /** What the server said at start-up: { setup (no accounts yet), me, sessionId, state }. */
 export const bootInfo = () => boot;
 export const clearBootState = () => { boot = { ...boot, state: null }; };
@@ -25,6 +47,8 @@ export async function detectMode() {
   try {
     const h = await getJson('/api/health', 2500);
     if (!(h.ok && h.data?.mode === 'server')) { if (forced === 'server') throw new Error('server required'); return mode; }
+    serverAvailable = true;
+    if (demoRequested() && forced !== 'server') return mode;
     mode = 'server';
     boot = { ...boot, setup: !!h.data.setup };
     const me = await getJson('/api/me', 10000);

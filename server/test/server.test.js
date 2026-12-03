@@ -65,6 +65,34 @@ describe('accounts and sign-in', () => {
     assert.equal((await bob.get('/api/me')).status, 401);
     assert.equal((await bob.login('bob@example.com', 'new-password-1')).status, 200);
   });
+
+  test('bulk import creates accounts with employee IDs; bad or duplicate rows fail on their own', async () => {
+    const admin = client(s.base);
+    await addUser(s.app, { name: 'Imp Admin', email: 'imp@example.com', role: 'Admin' });
+    assert.equal((await admin.login('imp@example.com')).status, 200);
+    const r = await admin.post('/api/admin/users/import', { users: [
+      { name: 'Cy Go', email: 'cy@example.com', password: 'cy-password', employeeId: 'E-100', dept: 'Ops' },
+      { name: 'Dup Id', email: 'dup@example.com', password: 'dup-password', employeeId: 'e-100' },
+      { name: 'Short', email: 'short@example.com', password: 'short' },
+      { name: 'Bob Again', email: 'bob@example.com', password: 'bob-password' },
+    ] });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.data.results.map((x) => x.ok), [true, false, false, false]);
+    assert.match(r.data.results[1].error, /employee ID/);
+    const state = (await admin.get('/api/state')).data.state;
+    const cy = state.users.find((u) => u.email === 'cy@example.com');
+    assert.equal(cy.employeeId, 'E-100');
+    assert.equal(cy.dept, 'Ops');
+    assert.equal((await client(s.base).login('cy@example.com', 'cy-password')).status, 200);
+    // Employee IDs stay unique when edited, too.
+    const root = state.users.find((u) => u.email === 'root@example.com');
+    const ops = await admin.post('/api/ops', { ops: [patch('users', root.id, root, { employeeId: 'E-100' })] });
+    assert.ok(ops.status !== 200 || ops.data.rejected?.length, 'a duplicate employee ID is refused');
+    assert.equal((await admin.get('/api/state')).data.state.users.find((u) => u.id === root.id).employeeId, undefined);
+    const cyClient = client(s.base);
+    await cyClient.login('cy@example.com', 'cy-password');
+    assert.equal((await cyClient.post('/api/admin/users/import', { users: [{ name: 'X', email: 'x2@example.com', password: 'xxxxxxxxx' }] })).status, 403);
+  });
 });
 
 describe('shared workspace', () => {

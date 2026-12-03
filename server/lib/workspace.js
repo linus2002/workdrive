@@ -11,6 +11,7 @@ import { accessOf, canEdit, canManage, canCommentAccess, isTrashedDeep, ancestor
 import { hashValue, entityKey, LIST_COLLECTIONS } from '../../src/data/sync/core.js';
 import { ORG } from '../../src/data/mockData.js';
 import { randomToken } from './auth.js';
+import { employeeIdOwner } from './users.js';
 
 export class Reject extends Error {
   constructor(reason, status = 409) { super(reason); this.status = status; }
@@ -525,6 +526,12 @@ export class Workspace {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Reject('Enter a valid email', 400);
     const other = this.db.userByEmail(email);
     if (other && other.id !== row.id) throw new Reject('A user with this email already exists', 409);
+    if ('employeeId' in set) {
+      next.employeeId = String(set.employeeId ?? '').trim();
+      if (next.employeeId.length > 60) throw new Reject('Employee ID is too long', 400);
+      if (employeeIdOwner(this.db, next.employeeId, row.id)) throw new Reject('Another user already has this employee ID', 409);
+      if (!next.employeeId) delete next.employeeId;
+    }
     if (!ROLES.includes(next.role)) throw new Reject('Unknown role', 400);
     if (!STATUSES.includes(next.status)) throw new Reject('Unknown status', 400);
     if (row.role === 'Admin' && row.status === 'active' && (next.role !== 'Admin' || next.status !== 'active') && this.activeAdmins().length <= 1) throw new Reject('This is the last active admin', 400);

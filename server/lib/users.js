@@ -9,7 +9,14 @@ export class InputError extends Error {
 }
 
 /** Validate and insert a user. Returns the new row's id. Throws InputError for bad input. */
-export async function createUser(db, { name, email, password, role = 'Member', title = '', dept = '' }) {
+/** The user (other than `exceptId`) that already has this employee ID, if any. IDs compare case-insensitively. */
+export function employeeIdOwner(db, employeeId, exceptId) {
+  const want = String(employeeId || '').trim().toLowerCase();
+  if (!want) return null;
+  return db.users().find((u) => u.id !== exceptId && String(u.profile?.employeeId || '').trim().toLowerCase() === want) || null;
+}
+
+export async function createUser(db, { name, email, password, role = 'Member', title = '', dept = '', employeeId = '' }) {
   const n = String(name || '').trim();
   const e = String(email || '').trim();
   if (!n) throw new InputError('Name is required');
@@ -19,11 +26,14 @@ export async function createUser(db, { name, email, password, role = 'Member', t
   const pw = passwordProblem(password);
   if (pw) throw new InputError(pw);
   if (db.userByEmail(e)) throw new InputError('A user with this email already exists', 409);
+  const emp = String(employeeId ?? '').trim();
+  if (emp.length > 60) throw new InputError('Employee ID is too long');
+  if (employeeIdOwner(db, emp)) throw new InputError('Another user already has this employee ID', 409);
   const id = newId('u');
   const now = Date.now();
   db.insertUser({
     id, email: e, name: n, role, status: 'active', passwordHash: await hashPassword(password), createdAt: now,
-    profile: { title: String(title || '').slice(0, 120), dept: String(dept || '').slice(0, 120), color: COLORS[db.userCount() % COLORS.length], joined: now },
+    profile: { ...(emp ? { employeeId: emp } : {}), title: String(title || '').slice(0, 120), dept: String(dept || '').slice(0, 120), color: COLORS[db.userCount() % COLORS.length], joined: now },
   });
   return id;
 }

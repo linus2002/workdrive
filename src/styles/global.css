@@ -1043,6 +1043,12 @@ a.crumb:hover { background: var(--bg-hover); color: var(--text); }
 .theme-swatch.dark span:nth-child(1) { background: #1b1e22; border-right: 1px solid #2c3036; } .theme-swatch.dark span:nth-child(2) { background: #15171a; border-bottom: 1px solid #2c3036; } .theme-swatch.dark span:nth-child(3) { background: #15171a; }
 .theme-swatch.system span:nth-child(1) { background: linear-gradient(135deg, #1f2635 50%, #1b1e22 50%); } .theme-swatch.system span:nth-child(2) { background: linear-gradient(135deg, #fff 50%, #15171a 50%); } .theme-swatch.system span:nth-child(3) { background: linear-gradient(135deg, #fff 50%, #15171a 50%); }
 .profile-theme { padding: 10px 14px 12px; border-bottom: 1px solid var(--border); }
+.profile-demo { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.profile-anchor { display: flex; align-items: center; gap: 8px; }
+.demo-pill { cursor: pointer; border: 0; white-space: nowrap; }
+.profile-demo-title { font-size: 13px; font-weight: 600; }
+.profile-demo .small { line-height: 1.35; margin-top: 2px; }
+.profile-demo .switch { flex: none; }
 .profile-theme-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 8px; }
 .profile-theme-head .muted { font-weight: 400; font-size: 11px; }
 .theme-mini-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 3px; background: var(--bg-hover); border-radius: var(--radius); }
@@ -2032,4 +2038,48 @@ main .tabs, main .settings-nav {
 .users-table td.col-joined, .users-table td.col-storage, .users-table .pill { white-space: nowrap; }
 .users-table td:first-child { min-width: 220px; }
 @media (max-width: 1280px) { .users-table .col-dept { display: none; } }
+@media (max-width: 1100px) { .users-table .col-empid { display: none; } }
+/* Admin Console → Users: summary cards with a gradient each and the people they count */
+.stat-row.user-stats { gap: 8px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 900px) { .stat-row.user-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.user-stat { position: relative; isolation: isolate; overflow: hidden; gap: 6px; min-width: 0; border: 0; color: #fff; }
+.user-stat::before, .user-stat::after { content: ''; position: absolute; z-index: -1; pointer-events: none; }
+.user-stat-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.user-stat .stat-label { color: rgba(255, 255, 255, 0.92); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.user-stat .stat-value { color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.12); }
+.user-stat .avatar-stack { flex: none; }
+.user-stat .avatar-stack .avatar { box-shadow: none; margin-left: -5px; font-weight: 700; color: #fff; }
+.user-stat .avatar-stack .avatar:first-child { margin-left: 0; }
+.user-stats .user-stat .avatar.avatar-more { background: #fff !important; font-weight: 700; }
+/* Total: sky to blue, a light diagonal sheet and a teal corner */
+.user-stat-total { background: linear-gradient(135deg, #38bdf8 0%, #3b82f6 60%, #6366f1 100%); }
+.user-stat-total::before { inset: 0; background: linear-gradient(to top left, rgba(94, 234, 212, 0.85) 0%, rgba(103, 232, 249, 0.45) 38%, transparent 38.3%); }
+.user-stat-total::after { inset: 0; background: rgba(255, 255, 255, 0.13); clip-path: polygon(52% 0, 100% 0, 100% 58%); }
+.user-stats .user-stat-total .avatar.avatar-more { color: #2563eb !important; }
+/* Active: indigo to violet with soft blobs */
+.user-stat-active { background: linear-gradient(135deg, #6366f1 0%, #7c3aed 100%); }
+.user-stat-active::before { width: 70%; height: 150%; right: -18%; top: -70%; border-radius: 42% 58% 60% 40% / 50% 45% 55% 50%; background: linear-gradient(160deg, #60a5fa, #818cf8); opacity: 0.85; }
+.user-stat-active::after { width: 42%; height: 95%; left: -12%; bottom: -45%; border-radius: 55% 45% 50% 50%; background: linear-gradient(135deg, #e879f9, #a855f7); opacity: 0.8; }
+.user-stats .user-stat-active .avatar.avatar-more { color: #7c3aed !important; }
+/* Pending: coral to orange with a golden fold */
+.user-stat-invited { background: linear-gradient(120deg, #fb7185 0%, #f97316 100%); }
+.user-stat-invited::before { inset: 0; background: linear-gradient(135deg, #fbbf24, #f472b6); opacity: 0.8; clip-path: polygon(34% 100%, 100% 8%, 100% 100%); }
+.user-stat-invited::after { inset: 0; background: rgba(255, 255, 255, 0.14); clip-path: polygon(0 68%, 58% 38%, 42% 100%, 0 100%); }
+.user-stats .user-stat-invited .avatar.avatar-more { color: #ea580c !important; }
+/* Admins: violet to blue, a magenta disc and a cyan wave */
+.user-stat-admins { background: linear-gradient(135deg, #a855f7 0%, #6366f1 55%, #3b82f6 100%); }
+.user-stat-admins::before { width: 58%; height: 170%; left: -24%; top: -95%; border-radius: 50%; background: linear-gradient(135deg, #ec4899, #d946ef); opacity: 0.9; }
+.user-stat-admins::after { width: 95%; height: 95%; right: -22%; bottom: -52%; border-radius: 50%; background: linear-gradient(90deg, #22d3ee, #60a5fa); opacity: 0.75; }
+.user-stats .user-stat-admins .avatar.avatar-more { color: #6366f1 !important; }
+.settings-card-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+/* Admin Console → Users → Import */
+.import-map { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; }
+.import-map .select.mapped { border-color: var(--primary); }
+@media (max-width: 720px) { .import-map { grid-template-columns: 1fr 1fr; } }
+.import-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.import-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.import-preview { max-height: 300px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+.import-preview .table th { position: sticky; top: 0; background: var(--bg-elevated, var(--bg)); z-index: 1; }
+.import-preview td { white-space: nowrap; }
+.import-more { padding: 8px 12px; }
 @media (max-width: 1100px) { .users-table .col-storage { display: none; } }

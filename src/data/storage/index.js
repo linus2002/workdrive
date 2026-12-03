@@ -28,7 +28,7 @@
  * they describe this browser tab, not the workspace.
  */
 export { stateStore } from './stateStore';
-export { isServerMode, bootInfo } from './mode';
+export { isServerMode, bootInfo, isDemoView, serverReachable, setDemoView, takeDemoEntry } from './mode';
 export { serverApi, fileUrl } from './serverApi';
 export { fileStore } from './fileStore';
 export { storageInfo, requestPersistence } from './quota';

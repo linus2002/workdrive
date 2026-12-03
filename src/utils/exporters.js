@@ -95,10 +95,11 @@ export function makeDocx(text) {
 
 const colName = (i) => { let s = ''; i++; while (i) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
 
-export function makeXlsx(rows) {
+/** rows of values → .xlsx. `text: true` keeps every cell as text (IDs like "00123" keep their zeros). */
+export function makeXlsx(rows, { text = false } = {}) {
   const sheet = rows.map((r, ri) => `<row r="${ri + 1}">${r.map((v, ci) => {
     const ref = `${colName(ci)}${ri + 1}`;
-    return v !== '' && !isNaN(Number(v)) ? `<c r="${ref}"><v>${Number(v)}</v></c>` : `<c r="${ref}" t="inlineStr"><is><t>${xmlEsc(v ?? '')}</t></is></c>`;
+    return !text && v !== '' && !isNaN(Number(v)) ? `<c r="${ref}"><v>${Number(v)}</v></c>` : `<c r="${ref}" t="inlineStr"><is><t>${xmlEsc(v ?? '')}</t></is></c>`;
   }).join('')}</row>`).join('');
   return makeZip([
     { path: '[Content_Types].xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>' },

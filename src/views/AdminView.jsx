@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { NavLink, useParams, Navigate, useNavigate } from 'react-router-dom';
 import { Users, FolderKanban, HardDrive, Building2, ShieldCheck, ScrollText, UserPlus, Search, MoreVertical, Download, Ban, CheckCircle2, Trash2, PenLine, Mail, Tag, ListPlus, Plus, Archive, MonitorSmartphone, ScanText, ShieldAlert, UserMinus, Palette, UserRoundSearch } from 'lucide-react';
 import GuestsTab from '../sharing/GuestsTab';
@@ -9,7 +9,9 @@ import StorageAnalytics from './StorageAnalytics';
 import DataProtectionTab from '../dlp/DataProtectionTab';
 import { useDrive, useMe } from '../store/DriveStore';
 import { isServerMode, serverApi } from '../data/storage';
-import { KeyRound } from 'lucide-react';
+import { KeyRound, FileSpreadsheet, FileUp, ChevronDown } from 'lucide-react';
+import { makeXlsx, saveBlob } from '../utils/exporters';
+import { exportRows } from '../users/userImport';
 import { twoFactorOn } from '../store/account';
 import { toCsv } from '../utils/csv';
 import { useUI } from '../store/UIContext';
@@ -19,6 +21,16 @@ import PageHeader from '../components/layout/PageHeader';
 import { Avatar, AvatarStack, Modal, Switch, ProgressBar, EmptyState, FolderGlyph } from '../components/common';
 import { Section, SettingRow } from './SettingsView';
 import { useT } from '../i18n';
+
+const ImportUsersDialog = lazy(() => import('../users/ImportUsersDialog'));
+
+/** Users → Excel or CSV download (the layout Import reads back). */
+function exportUsers(users, format, orgName) {
+  const rows = exportRows(users);
+  const base = `${String(orgName || 'workdrive').replace(/[^\w-]+/g, '-').toLowerCase()}-users`;
+  if (format === 'csv') saveBlob(new Blob([`\uFEFF${toCsv(rows)}`], { type: 'text/csv;charset=utf-8' }), `${base}.csv`);
+  else saveBlob(new Blob([makeXlsx(rows, { text: true })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `${base}.xlsx`);
+}
 
 const TABS = [
   { id: 'users', label: 'Users', icon: Users },
@@ -72,14 +84,16 @@ function UserDialog({ user, onClose }) {
   const { toast } = useUI();
   const t = useT();
   const server = isServerMode();
-  const [f, setF] = useState(user ? { ...user } : { name: '', email: '', role: 'Member', title: '', dept: '', password: '' });
+  const [f, setF] = useState(user ? { employeeId: '', ...user } : { name: '', email: '', employeeId: '', role: 'Member', title: '', dept: '', password: '' });
   const [serverError, setServerError] = useState('');
   const [busy, setBusy] = useState(false);
+  const empId = String(f.employeeId || '').trim();
+  const empTaken = !!empId && state.users.some((u) => String(u.employeeId || '').trim().toLowerCase() === empId.toLowerCase() && u.id !== user?.id);
   const emailTaken = state.users.some((u) => u.email.toLowerCase() === f.email.trim().toLowerCase() && u.id !== user?.id);
   // Your own role can't be changed here (no locking yourself out), and the last active admin can't be demoted.
   const isSelf = user?.id === state.meId;
   const lastAdmin = user?.role === 'Admin' && f.role !== 'Admin' && state.users.filter((x) => x.role === 'Admin' && x.status !== 'disabled').length <= 1;
-  const err = !f.name.trim() ? t('Name is required') : lastAdmin ? t('This is the last active admin. Make someone else an admin first.') : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email) ? t('Enter a valid email') : emailTaken ? t('A user with this email already exists')
+  const err = !f.name.trim() ? t('Name is required') : lastAdmin ? t('This is the last active admin. Make someone else an admin first.') : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email) ? t('Enter a valid email') : emailTaken ? t('A user with this email already exists') : empTaken ? t('Another user already has this employee ID')
     : server && !user && (f.password || '').length < 8 ? t('Set a temporary password of at least 8 characters') : null;
   const submit = async (e) => {
     e.preventDefault();
@@ -88,14 +102,14 @@ function UserDialog({ user, onClose }) {
       // The server creates the account with a password; there's no email server, so the admin passes it on.
       setBusy(true);
       try {
-        await serverApi.createUser({ name: f.name.trim(), email: f.email.trim(), role: f.role, title: f.title, dept: f.dept, password: f.password });
+        await serverApi.createUser({ name: f.name.trim(), email: f.email.trim(), employeeId: empId, role: f.role, title: f.title, dept: f.dept, password: f.password });
         toast(t('{name} can now sign in with {email} and the password you set. Send them the details yourself (⋮ → Copy sign-in details).', { name: f.name.trim(), email: f.email.trim() }), { type: 'success', duration: 8000 });
         onClose();
       } catch (er) { setServerError(er.message); setBusy(false); }
       return;
     }
-    if (user) { api.updateUser(user.id, { name: f.name.trim(), email: f.email.trim(), role: isSelf ? user.role : f.role, title: f.title, dept: f.dept }); toast(t('User updated'), { type: 'success' }); }
-    else { api.addUser({ name: f.name.trim(), email: f.email.trim(), role: f.role, title: f.title, dept: f.dept }); toast(t('{name} added. Use ⋮ → Copy invitation on their row to send them the sign-in details.', { name: f.name.trim() }), { type: 'success', duration: 7000 }); }
+    if (user) { api.updateUser(user.id, { name: f.name.trim(), email: f.email.trim(), role: isSelf ? user.role : f.role, title: f.title, dept: f.dept, ...(empId !== (user.employeeId || '') ? { employeeId: empId } : {}) }); toast(t('User updated'), { type: 'success' }); }
+    else { api.addUser({ name: f.name.trim(), email: f.email.trim(), employeeId: empId, role: f.role, title: f.title, dept: f.dept }); toast(t('{name} added. Use ⋮ → Copy invitation on their row to send them the sign-in details.', { name: f.name.trim() }), { type: 'success', duration: 7000 }); }
     onClose();
   };
   return (
@@ -103,14 +117,17 @@ function UserDialog({ user, onClose }) {
       footer={<><button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button><button className="btn btn-primary" type="submit" form="user-form" disabled={!!err || busy}>{user ? t('Save') : t('Add user')}</button></>}>
       <form id="user-form" className="form" onSubmit={submit}>
         <label className="field"><span className="field-label">{t('Full name')}</span><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
-        <label className="field"><span className="field-label">{t('Email')}</span><input className="input" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder={`name@${state.org.domain}`} /></label>
+        <div className="form-grid">
+          <label className="field"><span className="field-label">{t('Employee ID')}</span><input className="input" value={f.employeeId} onChange={(e) => setF({ ...f, employeeId: e.target.value })} maxLength={60} placeholder={t('e.g. 1001')} /></label>
+          <label className="field"><span className="field-label">{t('Email')}</span><input className="input" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder={`name@${state.org.domain}`} /></label>
+        </div>
         <div className="form-grid">
           <label className="field"><span className="field-label">{t('Role')}</span><select className="select full" value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })} disabled={isSelf} title={isSelf ? t('You can’t change your own role') : undefined}><option value="Admin">{t('Admin')}</option><option value="Member">{t('Member')}</option><option value="Guest">{t('Guest')}</option></select></label>
           <label className="field"><span className="field-label">{t('Department')}</span><input className="input" value={f.dept} onChange={(e) => setF({ ...f, dept: e.target.value })} /></label>
         </div>
         <label className="field"><span className="field-label">{t('Job title')}</span><input className="input" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></label>
         {server && !user && <label className="field"><span className="field-label">{t('Temporary password')}</span><input className="input" type="text" autoComplete="off" value={f.password} onChange={(e) => { setF({ ...f, password: e.target.value }); setServerError(''); }} placeholder={t('At least 8 characters')} /></label>}
-        {err && (f.email || lastAdmin) && <span className="field-error">{err}</span>}
+        {err && (f.email || lastAdmin || empTaken) && <span className="field-error">{err}</span>}
         {serverError && <span className="field-error">{serverError}</span>}
       </form>
     </Modal>
@@ -125,9 +142,18 @@ function UsersTab() {
   const [role, setRole] = useState('all');
   const [edit, setEdit] = useState(null); // user | 'new'
   const [resetFor, setResetFor] = useState(null);
+  const [importing, setImporting] = useState(false);
   const server = isServerMode();
-  const list = state.users.filter((u) => (role === 'all' || u.role === role || u.status === role) && (u.name.toLowerCase().includes(q.toLowerCase()) || u.email.toLowerCase().includes(q.toLowerCase())));
-  const active = state.users.filter((u) => u.status === 'active').length;
+  const ql = q.toLowerCase();
+  const list = state.users.filter((u) => (role === 'all' || u.role === role || u.status === role) && (u.name.toLowerCase().includes(ql) || u.email.toLowerCase().includes(ql) || String(u.employeeId || '').toLowerCase().includes(ql)));
+  const exportMenu = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const go = (format) => { exportUsers(list, format, state.org.name); api.logEvent('Users exported', t('{n, plural, one {# user} other {# users}}', { n: list.length }), format.toUpperCase()); };
+    ui.showMenu({ x: r.left, y: r.bottom + 4 }, [
+      { label: t('Excel (.xlsx)'), icon: FileSpreadsheet, onClick: () => go('xlsx') },
+      { label: t('CSV (.csv)'), icon: Download, onClick: () => go('csv') },
+    ]);
+  };
   // Granting or removing Admin changes who can run the whole organization: confirm first.
   const changeRole = (u, role) => {
     if (role === u.role) return;
@@ -174,13 +200,24 @@ function UsersTab() {
   };
   return (
     <>
-      <div className="stat-row">
-        <div className="stat"><span className="stat-label">{t('Total users')}</span><span className="stat-value">{state.users.length}</span></div>
-        <div className="stat"><span className="stat-label">{t('Active')}</span><span className="stat-value">{active}</span></div>
-        <div className="stat"><span className="stat-label">{t('Pending invites')}</span><span className="stat-value">{state.users.filter((u) => u.status === 'invited').length}</span></div>
-        <div className="stat"><span className="stat-label">{t('Admins')}</span><span className="stat-value">{state.users.filter((u) => u.role === 'Admin').length}</span></div>
+      <div className="stat-row user-stats">
+        {[
+          { key: 'total', label: t('Total users'), users: state.users },
+          { key: 'active', label: t('Active'), users: state.users.filter((u) => u.status === 'active') },
+          { key: 'invited', label: t('Pending invites'), users: state.users.filter((u) => u.status === 'invited') },
+          { key: 'admins', label: t('Admins'), users: state.users.filter((u) => u.role === 'Admin') },
+        ].map((c) => (
+          <div key={c.key} className={`stat user-stat user-stat-${c.key}`}>
+            <span className="stat-label">{c.label}</span>
+            <div className="user-stat-row"><span className="stat-value">{c.users.length}</span>{c.users.length > 0 && <AvatarStack users={c.users} max={3} size={24} />}</div>
+          </div>
+        ))}
       </div>
-      <Section title={t('User management')} desc={t('Invite people, assign roles and control account status.')} actions={<button className="btn btn-primary btn-sm" onClick={() => setEdit('new')}><UserPlus size={15} /> {server ? t('Add user') : t('Invite user')}</button>}>
+      <Section title={t('User management')} desc={t('Invite people, assign roles and control account status.')} actions={<div className="settings-card-actions">
+        <button className="btn btn-secondary btn-sm" onClick={() => setImporting(true)}><FileUp size={15} /> {t('Import')}</button>
+        <button className="btn btn-secondary btn-sm" onClick={exportMenu} disabled={!list.length} aria-haspopup="menu"><Download size={15} /> {t('Export')} <ChevronDown size={13} /></button>
+        <button className="btn btn-primary btn-sm" onClick={() => setEdit('new')}><UserPlus size={15} /> {server ? t('Add user') : t('Invite user')}</button>
+      </div>}>
         <div className="table-tools">
           <div className="input-icon"><Search size={15} /><input className="input" aria-label={t('Search users')} placeholder={t('Search users')} value={q} onChange={(e) => setQ(e.target.value)} /></div>
           <select className="select" value={role} onChange={(e) => setRole(e.target.value)} aria-label={t('Filter users')}>
@@ -189,11 +226,12 @@ function UsersTab() {
         </div>
         <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Table')}>
           <table className="table users-table">
-            <thead><tr><th>{t('User')}</th><th>{t('Role')}</th><th className="hide-sm col-dept">{t('Department')}</th><th>{t('Status')}</th><th className="hide-sm col-storage">{t('Storage')}</th><th className="hide-sm col-joined">{t('Joined')}</th><th /></tr></thead>
+            <thead><tr><th>{t('User')}</th><th className="hide-sm col-empid">{t('Employee ID')}</th><th>{t('Role')}</th><th className="hide-sm col-dept">{t('Department')}</th><th>{t('Status')}</th><th className="hide-sm col-storage">{t('Storage')}</th><th className="hide-sm col-joined">{t('Joined')}</th><th /></tr></thead>
             <tbody>
               {list.map((u) => (
                 <tr key={u.id}>
                   <td><div className="cell-name-inline"><Avatar user={u} size={30} /><div className="min0"><div className="strong truncate">{u.name}{u.id === state.meId && ` ${t('(you)')}`}</div><div className="muted small truncate">{u.email}</div></div></div></td>
+                  <td className="hide-sm muted col-empid">{u.employeeId || '—'}</td>
                   <td>
                     <select className="select select-sm" value={u.role} disabled={u.id === state.meId} title={u.id === state.meId ? t('You can’t change your own account') : undefined} onChange={(e) => changeRole(u, e.target.value)} aria-label={t('Role for {name}', { name: u.name })}>
                       <option value="Admin">{t('Admin')}</option><option value="Member">{t('Member')}</option><option value="Guest">{t('Guest')}</option>
@@ -214,6 +252,7 @@ function UsersTab() {
       </Section>
       {edit && <UserDialog user={edit === 'new' ? null : edit} onClose={() => setEdit(null)} />}
       {resetFor && <ResetPasswordDialog user={resetFor} onClose={() => setResetFor(null)} />}
+      {importing && <Suspense fallback={null}><ImportUsersDialog onClose={() => setImporting(false)} /></Suspense>}
     </>
   );
 }

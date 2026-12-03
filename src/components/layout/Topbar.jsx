@@ -10,7 +10,8 @@ import { useUI } from '../../store/UIContext';
 import { useUploads } from '../../store/UploadContext';
 import { myUsage } from '../../store/selectors';
 import { formatDate, formatDateTime, formatSize } from '../../utils/format';
-import { Avatar, MenuList, usePopover, ProgressBar, EmptyState, FileGlyph } from '../common';
+import { Avatar, MenuList, usePopover, ProgressBar, EmptyState, FileGlyph, Switch } from '../common';
+import { isDemoView, serverReachable, setDemoView } from '../../data/storage';
 import SearchBar from './SearchBar';
 import { useT } from '../../i18n';
 import { notificationBody } from '../../notifications/text';
@@ -210,6 +211,21 @@ function ThemePicker() {
   );
 }
 
+/** Admins on a server install can flip to the sample-data demo and back (this browser only). */
+function DemoSwitch() {
+  const t = useT();
+  const on = isDemoView();
+  return (
+    <div className="profile-demo">
+      <div className="min0">
+        <div className="profile-demo-title">{t('Demo data')}</div>
+        <div className="muted small">{on ? t('Sample people and files, only in this browser. Turn off to go back to your real workspace.') : t('Look around with sample people and files. Your real workspace isn’t changed.')}</div>
+      </div>
+      <Switch checked={on} label={t('Demo data')} onChange={(v) => setDemoView(v)} />
+    </div>
+  );
+}
+
 function UserProfileMenu() {
   const { state, api } = useDrive();
   const me = useMe();
@@ -226,7 +242,8 @@ function UserProfileMenu() {
     { label: t('Sign out'), icon: LogOut, danger: true, onClick: () => { api.signOut(); navigate('/login', { replace: true }); } },
   ].filter(Boolean);
   return (
-    <div className="popover-anchor" ref={pop.ref}>
+    <div className="popover-anchor profile-anchor" ref={pop.ref}>
+      {isDemoView() && <button type="button" className="pill pill-amber demo-pill" onClick={pop.toggle}>{t('Demo data')}</button>}
       <button className="avatar-btn" onClick={pop.toggle} aria-haspopup="menu" aria-expanded={pop.open} data-tip={t('Account menu')}>
         <span aria-hidden="true"><Avatar user={me} size={32} title="" /></span>
         <span className="sr-only">{t('Account menu')}</span>
@@ -246,6 +263,7 @@ function UserProfileMenu() {
             <span>{t('{used} of {quota} used', { used: formatSize(used), quota: formatSize(state.org.userQuota) })}</span>
           </div>
           <ThemePicker />
+          {serverReachable() && (isDemoView() || me?.role === 'Admin') && <DemoSwitch />}
           <MenuList items={items} onClose={() => pop.setOpen(false)} />
         </div>
       )}
