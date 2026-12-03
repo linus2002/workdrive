@@ -160,28 +160,54 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
     onApplied?.();
   }, [ed, read, setupRef, setSetup, onApplied]);
 
-  // Others' changes: first send anything typed here but not sent yet, then show the room's view.
+  // Others' changes: first send anything typed here but not sent yet, then show the room's view. While an input
+  // method is composing (Chinese, Japanese, accents…), redrawing would break the composition: wait for it to end.
+  const composing = useRef(false);
+  const held = useRef(false);
   useEffect(() => {
     if (!collab) return undefined;
-    return collab.onRemote(() => {
+    const el = ed.current;
+    const start = () => { composing.current = true; };
+    const end = () => { composing.current = false; if (held.current) { held.current = false; setTimeout(() => { sync(); show(collab.view(), true); }, 0); } };
+    el?.addEventListener('compositionstart', start);
+    el?.addEventListener('compositionend', end);
+    const off = collab.onRemote(() => {
+      if (composing.current) { held.current = true; return; }
       sync();
       show(collab.view(), true);
     });
-  }, [collab, sync, show]);
+    return () => { off(); el?.removeEventListener('compositionstart', start); el?.removeEventListener('compositionend', end); };
+  }, [collab, sync, show]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /** Undo / redo this person's own changes (as new changes; others' work since then stays). */
+  /**
+   * Undo / redo this person's own changes (as new changes; others' work since then stays). A paragraph someone
+   * else changed after this person's change is left alone (returns { skipped }), so undo never wipes their typing.
+   */
   const step = useCallback((dir) => {
     const o = own.current;
     const e = dir < 0 ? o.stack[o.i - 1] : o.stack[o.i];
-    if (!e || !collab) return false;
+    if (!e || !collab) return { done: false };
     sync(false);
     o.i += dir;
     const ops = dir < 0 ? e.inv : e.ops;
-    const target = applyDocOps(clone(read()), ops);
-    show(target, false);
-    collab.send(ops);
+    const left = dir < 0 ? e.ops : e.inv; // what this change left each paragraph as
+    const want = new Map();
+    for (const op of left) if (op.t === 'put') want.set(op.id, op.html); else if (op.t === 'del') want.set(op.id, null);
+    const now = new Map((read()?.blocks || []).map((b) => [b.id, b.html]));
+    let skipped = 0;
+    const safe = ops.filter((op) => {
+      if ((op.t !== 'put' && op.t !== 'del') || !want.has(op.id)) return true;
+      const ok = (now.has(op.id) ? now.get(op.id) : null) === want.get(op.id);
+      if (!ok) skipped += 1;
+      return ok;
+    });
+    if (safe.length) {
+      const target = applyDocOps(clone(read()), safe);
+      show(target, false);
+      collab.send(safe);
+    }
     setHist({ undo: o.i > 0, redo: o.i < o.stack.length });
-    return true;
+    return { done: true, skipped };
   }, [collab, sync, read, show]);
 
   /** Where this person's caret is, for the others: { b: block id, at: character, len: selected characters }. */

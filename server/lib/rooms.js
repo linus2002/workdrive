@@ -51,52 +51,63 @@ const KINDS = {
   },
 };
 const LOG_MAX = 1000; // changes kept for moving late ones past; older bases must rejoin
+const LOG_MAX_BYTES = 8 * 1024 * 1024;
+const MAX_CONTENT_BYTES = 30 * 1024 * 1024;
 const PERSIST_MS = 3000;
 const VERSION_EVERY_MS = 10 * 60 * 1000;
 const MAX_VERSIONS = 25;
-const MAX_OPS = 20000;
+const MAX_OPS = 5000;
 
 export class RoomError extends Error {
   constructor(msg, status = 400, extra = {}) { super(msg); this.status = status; this.extra = extra; }
 }
 
+/** The kind of live document a file is, from its extension (never chosen by whoever opens it first). */
+const KIND_OF_EXT = { xlsx: 'book', xls: 'book', csv: 'book', pptx: 'deck', ppt: 'deck', docx: 'doc', doc: 'doc' };
+export const kindOf = (it) => KIND_OF_EXT[String(it?.ext || '').toLowerCase()] || null;
+const isTrashedUp = (items, it) => { for (let cur = it, n = 0; cur && n < 100; cur = items[cur.parentId], n++) if (cur.trashed) return true; return false; };
+let epochN = 0;
+
 /**
  * ws: the Workspace; send(connId, data): deliver a 'room' event to one live connection; changed(): items changed
- * (broadcast them).
+ * (broadcast them). Members are keyed by connection and the browser's own id for that open file (`cid`).
  */
 export function createRooms({ ws, send, changed }) {
   const rooms = new Map(); // itemId -> room
-  const connRooms = new Map(); // connId -> Set(itemId)
 
   const access = (userId, itemId) => {
     const it = ws.items[itemId];
-    if (!it || it.trashed) return 'none';
+    if (!it || isTrashedUp(ws.items, it)) return 'none';
     return accessOf(ws.stateFor(userId), it);
   };
+  const keyOf = (conn, cid) => `${conn}|${cid || ''}`;
 
   function open(itemId, kind) {
-    let room = rooms.get(itemId);
-    if (room) {
-      if (room.kind !== kind) throw new RoomError('This file is open as another kind of document', 409);
-      return room;
-    }
-    const k = KINDS[kind];
-    if (!k) throw new RoomError('Unknown kind of document', 400);
     const it = ws.items[itemId];
     if (!it) throw new RoomError('This file no longer exists', 404);
+    const want = kindOf(it);
+    if (!want) throw new RoomError('This kind of file can’t be edited live', 400);
+    if (kind !== want) throw new RoomError('This file is a different kind of document', 400);
+    let room = rooms.get(itemId);
+    if (room) return room;
+    const k = KINDS[want];
     const loaded = k.load(it);
     const content = loaded ? k.prepare(loaded) : null;
-    room = { itemId, kind, k, content, seq: 0, bids: new Map(), log: [], members: new Map(), dirty: false, timer: null, lastBy: null, derived: null, closeTimer: null };
+    room = {
+      itemId, kind: want, k, content, seq: 0, epoch: `e${Date.now().toString(36)}${(++epochN).toString(36)}`, bids: new Map(), log: [], members: new Map(),
+      dirty: false, timer: null, lastBy: null, derived: null, closeTimer: null, savedRef: it[k.field],
+    };
     rooms.set(itemId, room);
     return room;
   }
 
-  const others = (room, conn) => [...room.members.keys()].filter((c) => c !== conn);
-  const relay = (room, conn, data) => { for (const c of others(room, conn)) send(c, { itemId: room.itemId, ...data }); };
-  const membersOf = (room) => [...room.members.entries()].map(([conn, m]) => ({ conn, userId: m.userId, cursor: m.cursor || null }));
+  const relay = (room, fromKey, data) => {
+    for (const [k, m] of room.members) if (k !== fromKey) send(m.conn, { itemId: room.itemId, ...data });
+  };
+  const membersOf = (room) => [...room.members.values()].map((m) => ({ conn: m.conn, cid: m.cid, userId: m.userId, cursor: m.cursor || null }));
 
-  function member(room, conn, userId) {
-    const m = room.members.get(conn);
+  function member(room, conn, cid, userId) {
+    const m = room.members.get(keyOf(conn, cid));
     if (!m || m.userId !== userId) throw new RoomError('Open the file again', 409, { rejoin: true });
     return m;
   }
@@ -105,16 +116,16 @@ export function createRooms({ ws, send, changed }) {
   function persist(room) {
     clearTimeout(room.timer);
     room.timer = null;
-    if (!room.dirty || !room.content) return;
+    if (!room.dirty || !room.content || rooms.get(room.itemId) !== room) return;
     room.dirty = false;
     const field = room.k.field;
     const saved = room.k.save(JSON.parse(JSON.stringify(room.content)));
     const by = room.lastBy;
     const derived = room.derived || {};
-    ws.patchItem(room.itemId, (it) => {
+    const next = ws.patchItem(room.itemId, (it) => {
       const now = Date.now();
-      let next = { ...it, ...saved, modifiedAt: now, modifiedBy: by || it.modifiedBy, ...derived };
-      if (!next.size || derived.size == null) next.size = JSON.stringify(saved).length + 4096;
+      let n = { ...it, ...saved, modifiedAt: now, modifiedBy: by || it.modifiedBy, ...derived };
+      if (!n.size || derived.size == null) n.size = JSON.stringify(saved).length + 4096;
       // An automatic version: the content as it was when this round of editing started.
       const since = it.autoVersionAt || 0;
       if (it[field] && now - since >= VERSION_EVERY_MS) {
@@ -124,10 +135,11 @@ export function createRooms({ ws, send, changed }) {
           dataUrl: null, mime: it.mime || null, hasBlob: false, auto: true,
         };
         const keep = ws.org?.policies?.maxVersions || MAX_VERSIONS;
-        next = { ...next, version: (it.version || 1) + 1, versions: [v, ...(it.versions || [])].slice(0, keep), autoVersionAt: now };
+        n = { ...n, version: (it.version || 1) + 1, versions: [v, ...(it.versions || [])].slice(0, keep), autoVersionAt: now };
       }
-      return next;
+      return n;
     });
+    if (next) room.savedRef = next[field];
     changed();
   }
   const schedule = (room) => {
@@ -135,62 +147,74 @@ export function createRooms({ ws, send, changed }) {
     if (!room.timer) room.timer = setTimeout(() => persist(room), PERSIST_MS);
   };
 
-  function leaveAll(conn) {
-    for (const itemId of connRooms.get(conn) || []) leave(conn, itemId, true);
-    connRooms.delete(conn);
+  /** Drop a room for good (its file changed from outside, or was deleted): everyone in it opens the file again. */
+  function discard(room, type, extra = {}) {
+    clearTimeout(room.timer); clearTimeout(room.closeTimer);
+    rooms.delete(room.itemId);
+    for (const m of room.members.values()) send(m.conn, { itemId: room.itemId, type, ...extra });
+    room.members.clear();
   }
-  function leave(conn, itemId, quiet = false) {
+
+  function leave(conn, cid, itemId) {
     const room = rooms.get(itemId);
-    if (!room || !room.members.delete(conn)) return;
-    if (!quiet) connRooms.get(conn)?.delete(itemId);
-    relay(room, conn, { type: 'leave', conn });
+    const key = keyOf(conn, cid);
+    if (!room || !room.members.delete(key)) return;
+    relay(room, key, { type: 'leave', conn, cid });
     if (!room.members.size) {
       persist(room);
       // Keep it a moment (a reload rejoins), then let it go.
-      room.closeTimer = setTimeout(() => { if (!room.members.size) { persist(room); rooms.delete(itemId); } }, 30000);
+      room.closeTimer = setTimeout(() => { if (!room.members.size) { persist(room); if (rooms.get(itemId) === room) rooms.delete(itemId); } }, 30000);
       room.closeTimer.unref?.();
     }
   }
 
   return {
-    /** Join the room of a file. Returns its content (null: not created yet, the editor seeds it) and who's there. */
-    join(conn, userId, itemId, kind) {
+    /**
+     * Join the room of a file. Returns its content (null: not created yet, the editor seeds it), its epoch, and
+     * who's there. With `since` and the same `epoch` (a browser coming back after a dropped connection), returns
+     * the changes after `since` instead (`catchup`), so its waiting edits can move past them.
+     */
+    join(conn, cid, userId, itemId, kind, since = null, epoch = null) {
       const a = access(userId, itemId);
       if (a === 'none') throw new RoomError('You don’t have access to this file', 403);
       const room = open(itemId, kind);
       clearTimeout(room.closeTimer);
-      room.members.set(conn, { userId, cursor: null, at: Date.now() });
-      if (!connRooms.has(conn)) connRooms.set(conn, new Set());
-      connRooms.get(conn).add(itemId);
-      relay(room, conn, { type: 'join', conn, userId });
-      return { seq: room.seq, content: room.content, members: membersOf(room), canEdit: canEdit(a) };
+      const key = keyOf(conn, cid);
+      room.members.set(key, { conn, cid, userId, cursor: null, at: Date.now(), canEdit: canEdit(a) });
+      relay(room, key, { type: 'join', conn, cid, userId });
+      const base = { seq: room.seq, epoch: room.epoch, members: membersOf(room), canEdit: canEdit(a) };
+      const first = room.log[0]?.seq ?? room.seq + 1;
+      if (epoch && epoch === room.epoch && Number.isInteger(since) && since <= room.seq && (since >= first - 1 || since === room.seq)) {
+        return { ...base, catchup: room.log.filter((e) => e.seq > since).map((e) => (e.reset ? { seq: e.seq, reset: true, content: room.content } : { seq: e.seq, ops: e.ops, bid: e.bid || null })) };
+      }
+      return { ...base, content: room.content };
     },
 
     /** The first editor of a file without stored content (e.g. an uploaded .xlsx) provides it. */
-    seed(conn, userId, itemId, content) {
+    seed(conn, cid, userId, itemId, content) {
       const room = rooms.get(itemId);
       if (!room) throw new RoomError('Open the file again', 409, { rejoin: true });
-      member(room, conn, userId);
+      member(room, conn, cid, userId);
       if (!canEdit(access(userId, itemId))) throw new RoomError('You can’t edit this file', 403);
-      if (room.content) return { seq: room.seq, content: room.content };
+      if (room.content) return { seq: room.seq, content: room.content, epoch: room.epoch };
       room.content = room.k.prepare(content);
       if (!room.content) throw new RoomError('Invalid content', 400);
       room.seq += 1;
-      room.log.push({ seq: room.seq, ops: [], conn, reset: true });
+      room.log.push({ seq: room.seq, ops: [], reset: true });
       room.lastBy = userId;
-      relay(room, conn, { type: 'reset', seq: room.seq, content: room.content });
+      relay(room, keyOf(conn, cid), { type: 'reset', seq: room.seq, content: room.content });
       schedule(room);
-      return { seq: room.seq, content: room.content };
+      return { seq: room.seq, content: room.content, epoch: room.epoch };
     },
 
     /**
      * Apply a batch of changes made on top of `base`. Returns { seq, ops } (the ops as applied). `bid` names the
      * batch: sending it again (the answer was lost) returns the first answer instead of applying it twice.
      */
-    ops(conn, userId, itemId, base, ops, derived, bid) {
+    ops(conn, cid, userId, itemId, base, ops, derived, bid) {
       const room = rooms.get(itemId);
       if (!room) throw new RoomError('Open the file again', 409, { rejoin: true });
-      member(room, conn, userId);
+      member(room, conn, cid, userId);
       if (bid && room.bids.has(bid)) return room.bids.get(bid); // sent again after a lost answer or a reconnect
       if (!canEdit(access(userId, itemId))) throw new RoomError('You can’t edit this file', 403);
       if (!room.content) throw new RoomError('Open the file again', 409, { rejoin: true });
@@ -209,37 +233,58 @@ export function createRooms({ ws, send, changed }) {
         if (e.reset) throw new RoomError('The file was reloaded: open it again', 409, { rejoin: true });
         if (room.k.hasMacros(e.ops)) moved = room.k.transform(moved, e.ops);
       }
-      try { room.k.apply(room.content, moved); } catch { throw new RoomError('These changes couldn’t be applied', 400, { rejoin: true }); }
+      const before = JSON.stringify(room.content);
+      if (before.length > MAX_CONTENT_BYTES) throw new RoomError('This file is too large to edit live', 413);
+      try { room.k.apply(room.content, moved); } catch { room.content = JSON.parse(before); throw new RoomError('These changes couldn’t be applied', 400); }
       room.seq += 1;
-      room.log.push({ seq: room.seq, ops: moved, conn });
-      if (room.log.length > LOG_MAX) room.log.splice(0, room.log.length - LOG_MAX);
+      room.log.push({ seq: room.seq, ops: moved, bid: bid || null });
+      // The log keeps the latest changes, bounded by count and by size (it's for browsers catching up).
+      let bytes = room.logBytes = (room.logBytes || 0) + JSON.stringify(moved).length;
+      while (room.log.length > LOG_MAX || (bytes > LOG_MAX_BYTES && room.log.length > 1)) { bytes -= JSON.stringify(room.log[0].ops).length; room.log.shift(); }
+      room.logBytes = bytes;
       room.lastBy = userId;
       if (derived && typeof derived === 'object') room.derived = pickDerived(derived);
-      relay(room, conn, { type: 'ops', seq: room.seq, ops: moved, conn, userId });
+      relay(room, keyOf(conn, cid), { type: 'ops', seq: room.seq, ops: moved, conn, cid, userId, bid: bid || null });
       schedule(room);
       const result = { seq: room.seq, ops: moved };
       if (bid) { room.bids.set(bid, result); if (room.bids.size > 500) room.bids.delete(room.bids.keys().next().value); }
       return result;
     },
 
-    presence(conn, userId, itemId, cursor) {
+    presence(conn, cid, userId, itemId, cursor) {
       const room = rooms.get(itemId);
       if (!room) return;
-      const m = room.members.get(conn);
+      const key = keyOf(conn, cid);
+      const m = room.members.get(key);
       if (!m || m.userId !== userId) return;
-      m.cursor = cursor && typeof cursor === 'object' ? cursor : null;
-      relay(room, conn, { type: 'presence', conn, userId, cursor: m.cursor });
+      const c = cursor && typeof cursor === 'object' && JSON.stringify(cursor).length < 2000 ? cursor : null;
+      m.cursor = c;
+      relay(room, key, { type: 'presence', conn, cid, userId, cursor: c });
     },
 
     leave,
-    leaveAll,
+    /** A live connection closed: it leaves every room it was in. */
+    leaveAll(conn) {
+      for (const room of [...rooms.values()]) for (const m of [...room.members.values()]) if (m.conn === conn) leave(conn, m.cid, room.itemId);
+    },
     /** Write everything pending (shutdown). */
     flushAll() { for (const room of rooms.values()) persist(room); },
-    /** Someone lost access (sharing changed, deactivated): drop them from rooms of files they can't see. */
+    /**
+     * After any change to the workspace: people who lost access leave (and are told); people whose edit rights
+     * changed are told; a file deleted, or whose content changed outside its room (a version restored, an upload),
+     * closes the room so everyone opens the fresh content instead of the room writing its old copy back.
+     */
     recheck() {
-      for (const room of rooms.values()) {
-        for (const [conn, m] of [...room.members]) {
-          if (access(m.userId, room.itemId) === 'none') { send(conn, { itemId: room.itemId, type: 'closed' }); leave(conn, room.itemId); }
+      for (const room of [...rooms.values()]) {
+        const it = ws.items[room.itemId];
+        if (!it) { discard(room, 'closed'); continue; }
+        if (it[room.k.field] !== room.savedRef) { discard(room, 'reload'); continue; }
+        for (const [key, m] of [...room.members]) {
+          const a = access(m.userId, room.itemId);
+          if (a === 'none') { send(m.conn, { itemId: room.itemId, type: 'closed' }); leave(m.conn, m.cid, room.itemId); continue; }
+          const can = canEdit(a);
+          if (can !== m.canEdit) { m.canEdit = can; send(m.conn, { itemId: room.itemId, type: 'access', canEdit: can }); }
+          void key;
         }
       }
     },

@@ -9,13 +9,16 @@ const PALETTE = ['#E5484D', '#0EA5A4', '#7C3AED', '#EA7A1A', '#16A34A', '#D946EF
 /**
  * itemId, kind ('book' | ...), loadModel(): Promise<{ apply, transform }>, seed(): Promise<content> (the
  * content to start from when the file has none stored yet), enabled.
- * Returns { ready, content, canEdit, error, closed, collab, peers, status }.
+ * Returns { ready, content, canEdit, error, closed, notice, collab, peers, status }. When the file's content is
+ * changed from outside the room (a version restored…), the room closes and this reopens it with a notice.
  */
 export function useCoEdit({ itemId, kind, loadModel, seed, enabled }) {
   const { state } = useDrive();
   const [room, setRoom] = useState({ ready: false, content: null, canEdit: false, error: null, closed: false });
   const [members, setMembers] = useState([]);
   const [status, setStatus] = useState({ saving: false });
+  const [gen, setGen] = useState(0); // bumped to open the file again (its content changed from outside)
+  const [notice, setNotice] = useState(null);
   const listeners = useRef(new Set());
   const rc = useRef(null);
   const seedRef = useRef(seed);
@@ -30,13 +33,15 @@ export function useCoEdit({ itemId, kind, loadModel, seed, enabled }) {
         const model = await loadModel();
         if (!alive) return;
         const client = new RoomClient(itemId, kind, model, {
-          onContent: (c) => listeners.current.forEach((fn) => fn(c)),
-          onMembers: (m) => { if (alive) setMembers([...m.entries()].map(([conn, x]) => ({ conn, ...x }))); },
+          onContent: (c, info) => { if (alive) listeners.current.forEach((fn) => fn(c, info || {})); },
+          onMembers: (m) => { if (alive) setMembers([...m.entries()].map(([key, x]) => ({ ...x, conn: key }))); },
           onStatus: (s) => { if (alive) setStatus(s); },
+          onAccess: ({ canEdit }) => { if (alive) setRoom((x) => (x.ready && x.canEdit !== canEdit ? { ...x, canEdit } : x)); },
           onClosed: () => { if (alive) setRoom((x) => ({ ...x, closed: true })); },
+          onReload: () => { if (alive) { setNotice('reloaded'); setGen((g) => g + 1); } },
         });
         rc.current = client;
-        const joined = await client.join();
+        const joined = await client.open();
         let content = joined.content;
         if (!content) {
           const start = await seedRef.current();
@@ -48,7 +53,8 @@ export function useCoEdit({ itemId, kind, loadModel, seed, enabled }) {
       }
     })();
     return () => { alive = false; rc.current?.close(); rc.current = null; setMembers([]); };
-  }, [itemId, kind, enabled]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [itemId, kind, enabled, gen]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setNotice(null); }, [itemId]);
 
   const collab = useMemo(() => ({
     send: (ops, derived) => rc.current?.send(ops, derived),
@@ -64,5 +70,5 @@ export function useCoEdit({ itemId, kind, loadModel, seed, enabled }) {
     return { ...m, user: u || null, name: u?.name?.split(' ')[0] || 'Someone', color: u?.color || PALETTE[i % PALETTE.length] };
   }), [members, state.users]);
 
-  return { ...room, collab, peers, status };
+  return { ...room, collab, peers, status, notice, dismissNotice: () => setNotice(null) };
 }

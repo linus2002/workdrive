@@ -409,8 +409,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     syncHist();
   };
   // Co-editing: undo / redo reverse (or repeat) only this person's own changes.
-  const undo = () => { if (collab) { clearTimeout(emitTimer.current); emit(); liveRef.current?.undo(); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i > 0) { h.i -= 1; applySnap(h.stack[h.i]); } };
-  const redo = () => { if (collab) { liveRef.current?.redo(); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i < h.stack.length - 1) { h.i += 1; applySnap(h.stack[h.i]); } };
+  const liveStep = (r) => { if (r?.skipped) toast('Part of this couldn’t be undone: someone else has changed that paragraph since.', { type: 'warning' }); };
+  const undo = () => { if (collab) { clearTimeout(emitTimer.current); emit(); liveStep(liveRef.current?.undo()); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i > 0) { h.i -= 1; applySnap(h.stack[h.i]); } };
+  const redo = () => { if (collab) { liveStep(liveRef.current?.redo()); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i < h.stack.length - 1) { h.i += 1; applySnap(h.stack[h.i]); } };
   /** Call after any change made by a command. */
   const changed = () => { syncRefs(); pushHistory(); emit(); refresh(); };
 

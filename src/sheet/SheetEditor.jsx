@@ -36,7 +36,7 @@ import {
   copyBlock, pasteBlock, fillRange, sortRows, currentRegion, filteredRows, textOf, cfFor, CF_STYLES, SCALES, bookToXlsx, valuesOf, toCsv,
   printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt as deleteSheetAt0, xlsxExportGaps,
 } from './workbook';
-import { ensureSheetIds, diffBook, applyOps as applyBookOps, invertOps } from './collab';
+import { ensureSheetIds, diffBook, applyOps as applyBookOps, invertOps, transformOps as transformBookOps, MACROS as BOOK_MACROS } from './collab';
 
 // Live co-editing: structural changes (rows / columns inserted or deleted, sheets renamed or deleted) are sent as
 // one operation each that every copy replays (see ./collab.js). These wrappers note them while a change runs.
@@ -642,7 +642,27 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   // (so undoing later only reverses this person's own changes).
   useEffect(() => {
     if (!collab) return undefined;
-    return collab.onRemote((view) => {
+    return collab.onRemote((view, info = {}) => {
+      // Rows / columns others inserted or deleted: the cell being typed in, the selection and this person's undo
+      // history move with the content (an edit in B10 stays with what was B10).
+      const macros = (info.ops || []).filter((o) => BOOK_MACROS.has(o.t));
+      if (macros.length) {
+        const L = live.current;
+        const sid = bookRef.current.sheets[L.si]?.id;
+        const moveCell = (p) => { const [m] = transformBookOps([{ t: 'cell', s: sid, r: p.r, c: p.c, v: '' }], macros); return m ? { r: m.r, c: m.c } : null; };
+        if (L.edit) {
+          const p = moveCell(L.edit);
+          if (p) setEdit((e) => e && { ...e, r: p.r, c: p.c });
+          else { setEdit(null); toast('Someone else deleted the cell you were typing in.', { type: 'warning' }); }
+        }
+        const na = moveCell(L.act); const nf = moveCell(L.foc);
+        if (na) setAct(na);
+        if (nf) setFoc(nf);
+        for (const e of history.current.stack) {
+          if (e.ops) e.ops = transformBookOps(e.ops, macros);
+          if (e.inv) e.inv = transformBookOps(e.inv, macros);
+        }
+      }
       const nb = normalizeBook(view);
       const cur = bookRef.current;
       const keepSheet = cur.sheets[live.current.si]?.id;

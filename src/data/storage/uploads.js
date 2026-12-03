@@ -32,6 +32,7 @@ export function watchUpload(key, cb) {
 /** One request with upload progress (fetch can't report it). Resolves { status, data }; rejects on network failure. */
 function send(method, url, body, onProgress, signal) {
   return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(Object.assign(new Error('aborted'), { aborted: true })); return; }
     const x = new XMLHttpRequest();
     x.open(method, url);
     for (const [k, v] of Object.entries(HEADERS)) x.setRequestHeader(k, v);
@@ -67,12 +68,13 @@ async function transfer(key, blob, ctl) {
   let id = prev?.blob === blob ? prev.id : await begin();
   let offset = 0;
   if (prev?.blob === blob) {
-    const g = await send('GET', `/api/uploads/${id}`, null, null, ctl.signal).catch(() => null);
+    const g = await send('GET', `/api/uploads/${id}`, null, null, ctl.signal).catch((e) => { if (e.aborted) throw e; return null; });
     if (g?.status === 200) offset = g.data.offset; else id = await begin();
   }
   progress(offset);
   let failures = 0;
   for (;;) {
+    if (ctl.signal.aborted) throw Object.assign(new Error('aborted'), { aborted: true });
     try {
       if (offset < total) {
         const end = Math.min(total, offset + PIECE);
@@ -97,7 +99,7 @@ async function transfer(key, blob, ctl) {
       await wait(Math.min(30000, 1000 * 2 ** (failures - 1)), ctl.signal);
       if (ctl.signal.aborted) throw Object.assign(new Error('aborted'), { aborted: true });
       // Ask how much arrived; a piece that was cut off is sent again from there.
-      const g = await send('GET', `/api/uploads/${id}`, null, null, ctl.signal).catch(() => null);
+      const g = await send('GET', `/api/uploads/${id}`, null, null, ctl.signal).catch((err) => { if (err.aborted) throw err; return null; });
       if (g?.status === 200) offset = g.data.offset;
       else if (g?.status === 404) { id = await begin().catch(() => id); offset = 0; }
     }

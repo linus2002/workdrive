@@ -361,6 +361,25 @@ export default function FilePreview() {
     }
   };
 
+  // Live files: closing the tab while changes are still on their way (or the connection is down) asks first.
+  const liveUnsent = !!liveKind && (co.status.saving || co.status.offline);
+  useEffect(() => {
+    if (!liveUnsent) return undefined;
+    const onUnload = (e) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', onUnload);
+    return () => window.removeEventListener('beforeunload', onUnload);
+  }, [liveUnsent]);
+  // Changes refused, edit rights taken away, or the file reloaded because it changed elsewhere: say so.
+  useEffect(() => {
+    if (!liveKind) return;
+    const err = co.status.error;
+    if (err === 'access') ui.toast(t('You can no longer edit this file. Your last changes weren’t saved.'), { type: 'error', duration: 8000 });
+    else if (err && err !== 'closed') ui.toast(t('Some changes couldn’t be saved: {error}', { error: err }), { type: 'error', duration: 8000 });
+  }, [liveKind, co.status.error]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (co.notice === 'reloaded') { ui.toast(t('This file was changed elsewhere (for example, a version was restored). Showing the latest version.'), { type: 'info', duration: 8000 }); co.dismissNotice(); }
+  }, [co.notice]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Browser Back / Alt+← / mouse back would close the preview and lose unsaved work: undo the step and ask first.
   useEffect(() => {
     if (!preview || !unsaved) return undefined;
@@ -691,7 +710,7 @@ export default function FilePreview() {
           {liveKind ? <PresenceStack item={item} dark people={co.peers.map((p) => ({ user: p.user || { id: p.conn, name: p.name, color: p.color }, mode: p.cursor?.editing || p.cursor?.b ? 'editing' : 'viewing', key: p.conn }))} /> : <PresenceStack item={item} dark />}
           {liveKind && co.ready && (
             <span className={`live-status ${co.status.offline ? 'offline' : ''}`} role="status">
-              {co.status.offline ? t('Offline · changes will be sent') : co.status.saving ? t('Saving…') : co.canEdit ? t('All changes saved') : t('View only')}
+              {co.status.offline ? t('Offline · changes will be sent') : co.status.saving ? t('Saving…') : !co.canEdit ? t('View only') : co.status.error && co.status.error !== 'closed' ? t('Some changes weren’t saved') : t('All changes saved')}
             </span>
           )}
           {!liveKind && supportsEdit && editable && lockedOther && !editing && (

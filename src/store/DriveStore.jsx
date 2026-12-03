@@ -811,9 +811,10 @@ export function DriveStoreProvider({ children }) {
         if (e.status === 401 || /not active/i.test(e.serverMessage || e.message)) { endLocal('revoked'); return; }
       }
       if (e.status >= 400 && e.status < 500 && e.status !== 429) {
-        // The server refused the whole batch: start again from what it has.
+        // The server refused the whole batch: drop these changes and start again from what it has (keeping them
+        // would only send the same refused batch again and again).
         setSyncError(tr('Your last change couldn’t be saved: {error}', { error: e.message }));
-        serverApi.state().then((d) => takeSnapshot(d.state, d.me)).catch(() => {});
+        serverApi.state().then((d) => { const next = fromServer(d.state, d.me); baseRef.current = next; setState(next); }).catch(() => {});
       } else {
         sy.retry++;
         again = Math.min(30000, 1000 * 2 ** sy.retry);
@@ -851,20 +852,26 @@ export function DriveStoreProvider({ children }) {
     // connection — opens a new one.
     let heard = Date.now();
     const alive = () => { heard = Date.now(); };
-    const reopen = () => { if (closed) return; clearTimeout(timer); es?.close(); open(); };
+    const reopen = () => { if (closed) return; clearTimeout(timer); open(); };
     const watchdog = setInterval(() => { if (Date.now() - heard > 45000) reopen(); }, 5000);
-    roomBus.kick = () => { if (Date.now() - heard > 2000) reopen(); };
+    // A room found our connection unknown (it cleared connId): always open a new stream then.
+    roomBus.kick = () => { if (!roomBus.connId || Date.now() - heard > 2000) reopen(); };
+    // Exactly one stream at a time: opening one closes the previous, and an old stream's events are ignored.
     const open = () => {
+      clearTimeout(timer);
+      es?.close();
       heard = Date.now();
-      es = new EventSource('/api/events');
-      es.addEventListener('snapshot', (e) => { alive(); const d = JSON.parse(e.data); takeSnapshot(d.state, d.me); setSyncError(null); roomBus.setConn(d.connId || null); });
-      es.addEventListener('room', (e) => { alive(); roomBus.dispatch(JSON.parse(e.data)); }); // live co-editing (src/data/sync/room.js)
-      es.addEventListener('delta', (e) => { alive(); takeChanges(normalizeChanges(JSON.parse(e.data).changes)); });
-      es.addEventListener('ping', alive);
-      es.addEventListener('signout', () => { closed = true; es.close(); endLocal('revoked'); });
-      es.onerror = () => {
-        if (closed || es.readyState !== 2) return; // 2 = CLOSED; otherwise the browser reconnects by itself
-        serverApi.me().then(() => { timer = setTimeout(open, 3000); }, (err) => { if (err.status === 401) endLocal('revoked'); else timer = setTimeout(open, 5000); });
+      const me = new EventSource('/api/events');
+      es = me;
+      const mine = (fn) => (e) => { if (es === me && !closed) fn(e); };
+      me.addEventListener('snapshot', mine((e) => { alive(); const d = JSON.parse(e.data); takeSnapshot(d.state, d.me); setSyncError(null); roomBus.setConn(d.connId || null); }));
+      me.addEventListener('room', mine((e) => { alive(); roomBus.dispatch(JSON.parse(e.data)); })); // live co-editing (src/data/sync/room.js)
+      me.addEventListener('delta', mine((e) => { alive(); takeChanges(normalizeChanges(JSON.parse(e.data).changes)); }));
+      me.addEventListener('ping', mine(alive));
+      me.addEventListener('signout', mine(() => { closed = true; me.close(); endLocal('revoked'); }));
+      me.onerror = () => {
+        if (closed || es !== me || me.readyState !== 2) return; // 2 = CLOSED; otherwise the browser reconnects by itself
+        serverApi.me().then(() => { if (es === me) timer = setTimeout(open, 3000); }, (err) => { if (err.status === 401) endLocal('revoked'); else if (es === me) timer = setTimeout(open, 5000); });
       };
     };
     open();
@@ -1583,13 +1590,19 @@ export function DriveStoreProvider({ children }) {
       },
 
       /** Replace a file's contents with an uploaded File, keeping the old contents as a version. */
-      uploadVersion(id, file, { content = null, dataUrl = null } = {}, note = '') {
-        if (!blobsLoaded) { blobsReady.then(() => o.uploadVersion(id, file, { content, dataUrl }, note)); return !lockedByOther(get(), get().items[id]); }
+      // staged: the new bytes were already uploaded under this key (server mode); they're copied into place after
+      // the current bytes are kept as the old version, so nothing changes unless the upload really finished.
+      uploadVersion(id, file, { content = null, dataUrl = null, staged = null } = {}, note = '') {
+        if (!blobsLoaded) { blobsReady.then(() => o.uploadVersion(id, file, { content, dataUrl, staged }, note)); return !lockedByOther(get(), get().items[id]); }
         const it = get().items[id];
         if (!it || lockedByOther(get(), it)) return false;
         if (quotaError(get(), it.space, Math.max(0, file.size - (it.size || 0)))) return false;
         const snap = snapshotVersion(it);
-        registerBlob(id, file);
+        if (staged) {
+          registerUploadedBlob(id, file);
+          fileStore.copy(staged, id).catch((e) => reportBlobWriteError(e));
+          fileStore.delete(staged).catch(() => {});
+        } else registerBlob(id, file);
         commitVersion(id, snap, { size: file.size, mime: file.type || it.mime, content, html: null, book: null, deck: null, dataUrl, sheet: null, slides: null }, 'New version uploaded', file.name, note || `Uploaded ${file.name}`);
         return true;
       },

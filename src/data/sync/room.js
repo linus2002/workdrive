@@ -7,6 +7,17 @@
  * it goes into `confirmed`, the waiting changes are moved past it (inserted / deleted rows etc.), and the view
  * is rebuilt — so every copy ends up identical, and your own typing never flickers back.
  *
+ * Safety rules:
+ * - A batch keeps the seq it was made on (`base`) and its original operations; it is always (re)sent exactly so,
+ *   and the server moves it past whatever came in between. Its id (`bid`) makes a second arrival harmless.
+ * - After a dropped connection the room is joined again with `since`: the server answers with the changes missed
+ *   meanwhile (applied like any others), so waiting edits move past them too. Only if the room started over
+ *   (server restart) is the content replaced.
+ * - Changes the server refuses are never dropped silently: the person is told, and losing edit rights makes the
+ *   file read-only.
+ * - Closing waits until everything is sent; each open file has its own id (`cid`), so a late "leave" can't drop
+ *   a file opened again meanwhile.
+ *
  * Events come over the app's live-update stream ('room' events, dispatched by DriveStore via roomBus).
  */
 const HEADERS = { 'x-workdrive': '1', 'content-type': 'application/json' };
@@ -18,11 +29,10 @@ export const roomBus = {
   handlers: new Map(), // itemId -> Set(fn)
   reconnect: new Set(),
   setConn(id) {
-    const changed = this.connId && id !== this.connId;
     this.connId = id;
-    if (changed || id) for (const fn of [...this.reconnect]) fn(id);
+    if (id) for (const fn of [...this.reconnect]) fn(id);
   },
-  dispatch(data) { for (const fn of this.handlers.get(data?.itemId) || []) fn(data); },
+  dispatch(data) { for (const fn of [...(this.handlers.get(data?.itemId) || [])]) fn(data); },
   on(itemId, fn) {
     if (!this.handlers.has(itemId)) this.handlers.set(itemId, new Set());
     this.handlers.get(itemId).add(fn);
@@ -37,24 +47,32 @@ async function post(path, body) {
   return data;
 }
 const clone = (v) => (typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v)));
-let bidN = 0;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let counter = 0;
+const newId = (p) => `${p}${Date.now().toString(36)}${(++counter).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 /**
- * kind: 'book' | ...; model: { apply(content, ops) -> content (in place ok), transform(ops, past) -> ops }.
- * listeners: onContent(content, { remote }) whenever what this person sees changes because of others (or a
- * reload), onMembers(members), onStatus({ saving, error, offline }).
+ * kind: 'book' | 'deck' | 'doc'; model: { apply(content, ops) -> content (in place ok), transform(ops, past) -> ops }.
+ * listeners: onContent(view, { remote, ops }) when what this person sees changes because of others or a reload
+ * (ops: the others' operations, when known), onMembers(members), onStatus({ saving, offline, error, readOnly }),
+ * onAccess({ canEdit }), onClosed().
  */
 export class RoomClient {
   constructor(itemId, kind, model, listeners = {}) {
     Object.assign(this, { itemId, kind, model, l: listeners });
+    this.cid = newId('c');
     this.confirmed = null;
     this.seq = 0;
-    this.inflight = null; // { bid, ops }
+    this.epoch = null;
+    this.inflight = null; // { bid, base, orig, ops } — orig: as made (sent), ops: moved past later changes (shown)
     this.queued = [];
-    this.members = new Map(); // conn -> { userId, cursor }
+    this.members = new Map(); // member key -> { conn, userId, cursor }
     this.early = new Map(); // seq -> event that arrived ahead of order
     this.canEdit = false;
     this.closed = false;
+    this.closing = false;
+    this.error = null;
+    this.offline = false;
     this.cursor = null;
     this.derived = null;
     this.unsub = roomBus.on(itemId, (d) => this.onEvent(d));
@@ -62,63 +80,100 @@ export class RoomClient {
     roomBus.reconnect.add(this.onRe);
   }
 
-  status(extra) { this.l.onStatus?.({ saving: !!(this.inflight || this.resend || this.queued.length), ...extra }); }
-  /** This person's changes not yet confirmed: an interrupted batch to send again, the one on its way, the rest. */
-  pending() { return [...(this.resend?.ops || []), ...(this.inflight?.ops || []), ...this.queued]; }
+  busy() { return !!(this.inflight || this.queued.length); }
+  status(extra = {}) {
+    if ('error' in extra) this.error = extra.error;
+    if ('offline' in extra) this.offline = extra.offline;
+    this.l.onStatus?.({ saving: this.busy(), offline: this.offline, error: this.error, readOnly: !this.canEdit });
+  }
+  pending() { return [...(this.inflight?.ops || []), ...this.queued]; }
   view() { return this.confirmed && this.model.apply(clone(this.confirmed), this.pending()); }
+  body(extra) { return { conn: roomBus.connId, cid: this.cid, ...extra }; }
 
-  /** Join; resolves { content (null if the file has no content yet), canEdit }. */
-  async join() {
-    if (!roomBus.connId) await new Promise((r) => { const f = () => { roomBus.reconnect.delete(f); r(); }; roomBus.reconnect.add(f); });
-    const d = await post(`/api/rooms/${this.itemId}/join`, { conn: roomBus.connId, kind: this.kind });
-    this.seq = d.seq; this.confirmed = d.content; this.canEdit = d.canEdit;
-    this.members = new Map(d.members.filter((m) => m.conn !== roomBus.connId).map((m) => [m.conn, { userId: m.userId, cursor: m.cursor }]));
-    this.l.onMembers?.(this.members);
-    if (this.cursor) this.sendCursor(this.cursor, true);
+  /** A live connection id the server knows: wait for one (and ask for a new stream when ours is stale). */
+  async connected() {
+    if (roomBus.connId) return;
+    await new Promise((r) => { const f = () => { roomBus.reconnect.delete(f); r(); }; roomBus.reconnect.add(f); });
+  }
+
+  /**
+   * Join; resolves { content (null if the file has no content yet), canEdit }. With `since`, the server may answer
+   * with just the changes after it (catch-up) instead of the content. Retries while the live connection is being
+   * re-established.
+   */
+  async join(since = null) {
+    for (let tries = 0; ; tries++) {
+      await this.connected();
+      try {
+        const d = await post(`/api/rooms/${this.itemId}/join`, this.body({ kind: this.kind, since, epoch: this.epoch }));
+        this.canEdit = d.canEdit;
+        this.members = new Map(d.members.filter((m) => !(m.conn === roomBus.connId && m.cid === this.cid)).map((m) => [`${m.conn}|${m.cid}`, { conn: m.conn, userId: m.userId, cursor: m.cursor }]));
+        this.l.onMembers?.(this.members);
+        this.l.onAccess?.({ canEdit: d.canEdit });
+        if (this.cursor) this.sendCursor(this.cursor, true);
+        return d;
+      } catch (e) {
+        // Our live connection is unknown (the server restarted, or the stream is being replaced): get a new one.
+        if (e.status === 409 && e.data?.rejoin && tries < 5) { roomBus.connId = null; roomBus.kick?.(); await wait(500 * (tries + 1)); continue; }
+        throw e;
+      }
+    }
+  }
+
+  /** First join: the content to edit. */
+  async open() {
+    const d = await this.join();
+    this.seq = d.seq; this.confirmed = d.content; this.epoch = d.epoch;
+    this.status({ offline: false, error: null });
     return { content: d.content, canEdit: d.canEdit };
   }
 
   /** The file had no content: provide it (the first editor converts the uploaded file). */
   async seed(content) {
-    const d = await post(`/api/rooms/${this.itemId}/seed`, { conn: roomBus.connId, content });
-    this.seq = d.seq; this.confirmed = d.content;
+    const d = await post(`/api/rooms/${this.itemId}/seed`, this.body({ content }));
+    this.seq = d.seq; this.confirmed = d.content; this.epoch = d.epoch || this.epoch;
     return d.content;
   }
 
   /**
-   * After a reconnect or an out-of-step answer: join again and put this person's waiting changes back on top.
-   * Nothing waiting is dropped if joining fails (it's tried again); the batch that was on its way is sent again
-   * with its own id, so if it had already arrived the server answers with the first result instead of applying
-   * it twice. One rejoin at a time.
+   * After a reconnect or an out-of-step answer: join again. If the room is the same one, the server sends what was
+   * missed and it's taken like any other changes; otherwise (it started over) its content replaces `confirmed`
+   * and this person's waiting changes go on top. Nothing waiting is dropped if joining fails. One at a time.
    */
   rejoin() {
     if (this.joining) return this.joining;
     this.joining = (async () => {
       const had = this.confirmed;
-      if (this.inflight) { this.resend = this.inflight; this.inflight = null; }
       this.early.clear();
       try {
-        await this.join();
-        // The room started over empty (the server restarted and this kind is rebuilt by its editors): this copy
-        // is the latest there is, so it seeds the room again.
-        if (this.confirmed === null && had && this.canEdit) await this.seed(had);
-        this.l.onContent?.(this.view(), { remote: true });
+        const d = await this.join(this.seq);
+        if (d.epoch === this.epoch && Array.isArray(d.catchup)) {
+          for (const e of d.catchup) this.take(e.seq, e.reset ? { type: 'reset', content: e.content } : { type: 'ops', ops: e.ops, bid: e.bid }, true);
+        } else {
+          // A new room (the server restarted): start from its content; waiting changes are sent again on top.
+          this.epoch = d.epoch;
+          this.seq = d.seq;
+          this.confirmed = d.content;
+          if (this.confirmed === null && had && this.canEdit) await this.seed(had);
+          if (this.inflight) { this.queued = [...this.inflight.ops, ...this.queued]; this.inflight = null; }
+          this.l.onContent?.(this.view(), { remote: true });
+        }
         this.status({ offline: false, error: null });
       } catch (e) {
-        this.status({ offline: true, error: e.message });
-        if (e.status === 409) roomBus.kick?.(); // our live connection is unknown to the server: get a new one
+        this.status({ offline: true, error: e.status === 403 ? 'access' : null });
         if (!this.closed && e.status !== 403 && e.status !== 404) setTimeout(() => this.onRe(), 3000);
       } finally {
         this.joining = null;
       }
-      this.flush();
+      // The batch that was on its way: send it again exactly as made (the server moves it, or recognises it).
+      if (this.inflight) this.sendBatch(this.inflight); else this.flush();
     })();
     return this.joining;
   }
 
   /** This person changed the document (already shown in their editor). `derived`: values for previews. */
   send(ops, derived) {
-    if (!ops?.length || this.closed) return;
+    if (!ops?.length || this.closed || !this.canEdit) return;
     this.queued.push(...ops);
     if (derived) this.derived = derived;
     this.flush();
@@ -131,83 +186,103 @@ export class RoomClient {
   setDerive(fn) { this.deriveFn = fn; }
   async sendDerived() {
     if (!this.needDerive || !this.deriveFn || this.closed || !this.canEdit) return;
-    if (this.joining || this.inflight || this.resend || this.queued.length) { this.deriveTimer = setTimeout(() => this.sendDerived(), 1000); return; }
+    if (this.joining || this.busy()) { this.deriveTimer = setTimeout(() => this.sendDerived(), 1000); return; }
     let derived;
     try { derived = this.deriveFn(); } catch { return; }
     this.needDerive = false;
     if (!derived) return;
-    try { await post(`/api/rooms/${this.itemId}/ops`, { conn: roomBus.connId, base: this.seq, ops: [], derived }); } catch { this.needDerive = true; }
+    try { await post(`/api/rooms/${this.itemId}/ops`, this.body({ base: this.seq, ops: [], derived })); } catch { this.needDerive = true; }
   }
 
   async flush() {
-    if (this.joining || this.inflight || this.closed || this.confirmed === null) return;
-    if (!this.resend && !this.queued.length) return;
-    let batch;
-    if (this.resend) { batch = this.resend; this.resend = null; } else { batch = { bid: `${roomBus.connId}.${Date.now().toString(36)}.${++bidN}`, ops: this.queued }; this.queued = []; }
+    if (this.joining || this.inflight || this.closed || this.confirmed === null || !this.queued.length) return;
+    const ops = this.queued;
+    this.queued = [];
+    const batch = { bid: newId(`${this.cid}.`), base: this.seq, orig: ops, ops };
     this.inflight = batch;
     this.status();
+    this.sendBatch(batch);
+  }
+
+  /** Send a batch until it's confirmed, refused, or replaced (one loop per batch). */
+  async sendBatch(batch) {
+    if (this.sending === batch) return;
+    this.sending = batch;
     let tries = 0;
     for (;;) {
       try {
-        const d = await post(`/api/rooms/${this.itemId}/ops`, { conn: roomBus.connId, base: this.seq, ops: batch.ops, bid: batch.bid, derived: this.derived });
+        const d = await post(`/api/rooms/${this.itemId}/ops`, this.body({ base: batch.base, ops: batch.orig, bid: batch.bid, derived: this.derived }));
+        if (this.inflight !== batch) { this.sending = null; return; } // a rejoin took over (and caught up with this batch)
+        this.sending = null;
         this.derived = null;
-        if (d.seq <= this.seq) {
-          // Already part of the content joined with (it had arrived before the connection dropped).
-          this.inflight = null; this.status(); this.flush();
-          return;
-        }
-        this.take(d.seq, { type: 'ack', ops: d.ops });
+        if (d.seq <= this.seq) { this.inflight = null; this.status(); this.flush(); return; } // already taken in
+        this.take(d.seq, { type: 'ack', ops: d.ops, bid: batch.bid });
         return;
       } catch (e) {
-        if (this.closed) return;
-        if (e.status === 409 && e.data?.rejoin) { roomBus.kick?.(); this.rejoin(); return; }
-        if (e.status === 403 || e.status === 400) {
-          // Not allowed (or broken) changes: drop them and show the server's copy.
+        if (this.closed || this.inflight !== batch) { if (this.sending === batch) this.sending = null; return; }
+        if (e.status === 409 && e.data?.rejoin) { this.sending = null; this.status({ offline: true }); this.rejoin(); return; }
+        if (e.status === 403 || e.status === 400 || e.status === 413) {
+          // Refused: never silently. Losing edit rights makes the file read-only; other refusals are reported.
+          this.sending = null;
           this.inflight = null;
-          this.status({ error: e.message });
+          if (e.status === 403) { this.canEdit = false; this.queued = []; this.l.onAccess?.({ canEdit: false }); }
+          this.status({ error: e.status === 403 ? 'access' : e.message || 'refused' });
           this.l.onContent?.(this.view(), { remote: true });
           this.flush();
           return;
         }
         this.status({ offline: true });
-        await new Promise((r) => setTimeout(r, Math.min(15000, 500 * 2 ** tries++)));
+        await wait(Math.min(15000, 500 * 2 ** tries++));
+        if (this.inflight !== batch) { if (this.sending === batch) this.sending = null; return; }
       }
     }
   }
 
   onEvent(d) {
     if (this.closed) return;
+    const key = `${d.conn}|${d.cid}`;
     if (d.type === 'ops' || d.type === 'reset') this.take(d.seq, d);
-    else if (d.type === 'join') { this.members.set(d.conn, { userId: d.userId, cursor: null }); this.l.onMembers?.(this.members); }
-    else if (d.type === 'leave') { this.members.delete(d.conn); this.l.onMembers?.(this.members); }
-    else if (d.type === 'presence') { const m = this.members.get(d.conn) || { userId: d.userId }; this.members.set(d.conn, { ...m, cursor: d.cursor }); this.l.onMembers?.(this.members); }
-    else if (d.type === 'closed') { this.status({ error: 'closed' }); this.l.onClosed?.(); }
+    else if (d.type === 'join') { this.members.set(key, { conn: d.conn, userId: d.userId, cursor: null }); this.l.onMembers?.(this.members); }
+    else if (d.type === 'leave') { this.members.delete(key); this.l.onMembers?.(this.members); }
+    else if (d.type === 'presence') { const m = this.members.get(key) || { conn: d.conn, userId: d.userId }; this.members.set(key, { ...m, cursor: d.cursor }); this.l.onMembers?.(this.members); }
+    else if (d.type === 'access') {
+      this.canEdit = !!d.canEdit;
+      if (!this.canEdit) { this.queued = []; this.inflight = null; this.l.onContent?.(this.view(), { remote: true }); }
+      this.l.onAccess?.({ canEdit: this.canEdit });
+      this.status({ error: this.canEdit ? null : 'access' });
+    } else if (d.type === 'closed') { this.status({ error: 'closed' }); this.l.onClosed?.(); }
+    else if (d.type === 'reload') { this.closed = true; this.unsub(); roomBus.reconnect.delete(this.onRe); this.l.onReload?.(); }
   }
 
-  /** Changes numbered by the server are taken strictly in order (an answer can overtake a relayed change). */
-  take(seq, ev) {
+  /**
+   * Changes numbered by the server are taken strictly in order (an answer can overtake a relayed change). A
+   * change carrying this person's own batch id (seen when catching up) confirms that batch.
+   */
+  take(seq, ev, quiet = false) {
     if (seq <= this.seq) return;
     this.early.set(seq, ev);
+    const remoteOps = [];
     let remote = false;
     while (this.early.has(this.seq + 1)) {
       const e = this.early.get(this.seq + 1);
       this.early.delete(this.seq + 1);
       this.seq += 1;
-      if (e.type === 'ack') {
+      const mine = this.inflight && e.bid && e.bid === this.inflight.bid;
+      if (e.type === 'ack' || mine) {
         this.model.apply(this.confirmed, e.ops);
         this.inflight = null;
       } else if (e.type === 'reset') {
         this.confirmed = e.content; remote = true;
       } else {
         this.model.apply(this.confirmed, e.ops);
-        if (this.resend) this.resend = { ...this.resend, ops: this.model.transform(this.resend.ops, e.ops) };
         if (this.inflight) this.inflight = { ...this.inflight, ops: this.model.transform(this.inflight.ops, e.ops) };
         this.queued = this.model.transform(this.queued, e.ops);
+        remoteOps.push(...e.ops);
         remote = true;
       }
     }
-    if (remote) this.l.onContent?.(this.view(), { remote: true });
-    this.status();
+    if (remote) this.l.onContent?.(this.view(), { remote: true, ops: remoteOps });
+    if (!quiet) this.status();
     if (!this.inflight) this.flush();
   }
 
@@ -216,26 +291,22 @@ export class RoomClient {
     this.cursor = cursor;
     if (this.closed || !roomBus.connId) return;
     clearTimeout(this.cursorTimer);
-    const go = () => post(`/api/rooms/${this.itemId}/presence`, { conn: roomBus.connId, cursor: this.cursor }).catch(() => {});
+    const go = () => post(`/api/rooms/${this.itemId}/presence`, this.body({ cursor: this.cursor })).catch(() => {});
     if (now) go(); else this.cursorTimer = setTimeout(go, 120);
   }
 
-  close() {
-    if (this.closed) return;
+  /** Leave the room once everything waiting has been sent (at most 30 s), still taking others' changes meanwhile. */
+  async close() {
+    if (this.closing || this.closed) return;
+    this.closing = true;
+    clearTimeout(this.cursorTimer);
     clearTimeout(this.deriveTimer);
-    if (this.needDerive) this.sendDerived();
+    const until = Date.now() + 30000;
+    while ((this.busy() || this.joining) && Date.now() < until && this.canEdit) { this.flush(); await wait(150); }
+    if (this.needDerive) await this.sendDerived();
     this.closed = true;
     this.unsub();
     roomBus.reconnect.delete(this.onRe);
-    clearTimeout(this.cursorTimer);
-    const conn = roomBus.connId;
-    // Let waiting changes go first, then leave.
-    const leave = () => post(`/api/rooms/${this.itemId}/leave`, { conn }).catch(() => {});
-    if (this.inflight || this.resend || this.queued.length) {
-      this.closed = false;
-      const wait = setInterval(() => { if (!this.inflight && !this.resend && !this.queued.length) { clearInterval(wait); this.closed = true; leave(); } }, 100);
-      setTimeout(() => { clearInterval(wait); this.closed = true; leave(); }, 10000);
-      this.flush();
-    } else leave();
+    post(`/api/rooms/${this.itemId}/leave`, this.body({})).catch(() => {});
   }
 }

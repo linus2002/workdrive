@@ -412,11 +412,12 @@ export function createApp(config = {}) {
       throw e;
     }
   };
-  route('POST', '/api/rooms/:id/join', roomCall((c, user, p, b) => rooms.join(c.id, user.id, p.id, String(b.kind || ''))));
-  route('POST', '/api/rooms/:id/seed', roomCall((c, user, p, b) => rooms.seed(c.id, user.id, p.id, b.content)));
-  route('POST', '/api/rooms/:id/ops', roomCall((c, user, p, b) => rooms.ops(c.id, user.id, p.id, Number(b.base), b.ops, b.derived, b.bid ? String(b.bid).slice(0, 64) : null)));
-  route('POST', '/api/rooms/:id/presence', roomCall((c, user, p, b) => { rooms.presence(c.id, user.id, p.id, b.cursor); }));
-  route('POST', '/api/rooms/:id/leave', roomCall((c, user, p) => { rooms.leave(c.id, p.id); }));
+  const cidOf = (b) => String(b.cid || '').slice(0, 80);
+  route('POST', '/api/rooms/:id/join', roomCall((c, user, p, b) => rooms.join(c.id, cidOf(b), user.id, p.id, String(b.kind || ''), Number.isInteger(b.since) ? b.since : null, typeof b.epoch === 'string' ? b.epoch : null)));
+  route('POST', '/api/rooms/:id/seed', roomCall((c, user, p, b) => rooms.seed(c.id, cidOf(b), user.id, p.id, b.content)));
+  route('POST', '/api/rooms/:id/ops', roomCall((c, user, p, b) => rooms.ops(c.id, cidOf(b), user.id, p.id, Number(b.base), b.ops, b.derived, b.bid ? String(b.bid).slice(0, 120) : null)));
+  route('POST', '/api/rooms/:id/presence', roomCall((c, user, p, b) => { rooms.presence(c.id, cidOf(b), user.id, p.id, b.cursor); }));
+  route('POST', '/api/rooms/:id/leave', roomCall((c, user, p, b) => { rooms.leave(c.id, cidOf(b), p.id); }));
 
 
   route('POST', '/api/ops', async (req, res) => {

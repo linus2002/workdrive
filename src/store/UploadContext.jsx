@@ -108,8 +108,9 @@ export function UploadProvider({ children }) {
    * created only once its bytes are on the server, so nobody opens a file whose contents are still on the way.
    */
   const runServer = useCallback(async (entry) => {
-    const key = entry.replaceId || entry.fileId || uid('f');
-    patch(entry.id, { status: 'uploading', progress: 0, fileId: key, note: null });
+    // A replacement goes to a temporary slot of the file first (moved into place only once it has all arrived).
+    const key = entry.replaceId ? (entry.stageKey || `${entry.replaceId}@v${900000 + Math.floor(Math.random() * 99999)}`) : (entry.fileId || uid('f'));
+    patch(entry.id, { status: 'uploading', progress: 0, ...(entry.replaceId ? { stageKey: key } : { fileId: key }), note: null });
     timers.current[entry.id] = { server: key };
     const live = () => statusOf.current[entry.id] === 'uploading';
     const stop = watchUpload(key, (p) => {
@@ -118,10 +119,12 @@ export function UploadProvider({ children }) {
     });
     try {
       if (entry.replaceId) {
+        await uploadBlob(key, entry.file);
+        if (!live()) return;
         const extras = await readUploadExtras(entry.file);
         if (!live()) return;
         const target = stateRef.current.items[entry.replaceId];
-        const ok = target && !target.trashed && api.uploadVersion(entry.replaceId, entry.file, { content: extras.content ?? null, dataUrl: extras.dataUrl ?? null }, 'Replaced by upload');
+        const ok = target && !target.trashed && api.uploadVersion(entry.replaceId, entry.file, { content: extras.content ?? null, dataUrl: extras.dataUrl ?? null, staged: key }, 'Replaced by upload');
         if (!ok) { patch(entry.id, { status: 'error', progress: 0, error: tr('Could not replace (locked, removed, or not enough storage)'), retryable: true }); return; }
         await fileStore.settled(entry.replaceId);
         if (live()) patch(entry.id, { status: 'done', progress: 100, itemId: entry.replaceId, finalName: `${target.name} · ${tr('new version')}`, note: null });

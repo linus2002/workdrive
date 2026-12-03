@@ -17,7 +17,7 @@ describe('co-editing rooms', () => {
     const st = await ann.state();
     const boId = st.users.find((u) => u.email === 'bo@example.com').id;
     const cyId = st.users.find((u) => u.email === 'cy@example.com').id;
-    const it = newItem({ id: fileId, name: 'Budget.xlsx', sharedWith: [{ userId: boId, role: 'editor' }, { userId: cyId, role: 'viewer' }] });
+    const it = { ...newItem({ id: fileId, name: 'Budget.xlsx', sharedWith: [{ userId: boId, role: 'editor' }, { userId: cyId, role: 'viewer' }] }), ext: 'xlsx' };
     assert.equal((await ann.ops([{ c: 'items', id: fileId, op: 'put', v: it }])).status, 200);
     [annLive, boLive, cyLive] = await Promise.all([liveStream(s.base, ann), liveStream(s.base, bo), liveStream(s.base, cy)]);
   });
@@ -83,8 +83,8 @@ describe('co-editing rooms', () => {
     const st = await ann.state();
     const boId = st.users.find((u) => u.email === 'bo@example.com').id;
     await ann.ops([
-      { c: 'items', id: docId, op: 'put', v: newItem({ id: docId, name: 'Notes.docx', sharedWith: [{ userId: boId, role: 'editor' }] }) },
-      { c: 'items', id: deckId, op: 'put', v: newItem({ id: deckId, name: 'Deck.pptx', sharedWith: [{ userId: boId, role: 'editor' }] }) },
+      { c: 'items', id: docId, op: 'put', v: { ...newItem({ id: docId, name: 'Notes.docx', sharedWith: [{ userId: boId, role: 'editor' }] }), ext: 'docx' } },
+      { c: 'items', id: deckId, op: 'put', v: { ...newItem({ id: deckId, name: 'Deck.pptx', sharedWith: [{ userId: boId, role: 'editor' }] }), ext: 'pptx' } },
     ]);
     const r = (c, live, id, path, body) => c.post(`/api/rooms/${id}/${path}`, { conn: live.connId, ...body });
     // Document: Ann seeds the blocks, Ann and Bo edit different paragraphs at the same base.
@@ -107,7 +107,7 @@ describe('co-editing rooms', () => {
     assert.deepEqual(after.items[deckId].deck.slides[0].shapes[0], { id: 't', kind: 'text', x: 300, y: 10, w: 100, h: 40, html: '<p>New title</p>' });
     // A malformed seed is refused.
     const other = 'f_doc2';
-    await ann.ops([{ c: 'items', id: other, op: 'put', v: newItem({ id: other, name: 'X.docx' }) }]);
+    await ann.ops([{ c: 'items', id: other, op: 'put', v: { ...newItem({ id: other, name: 'X.docx' }), ext: 'docx' } }]);
     await r(ann, annLive, other, 'join', { kind: 'doc' });
     assert.equal((await r(ann, annLive, other, 'seed', { content: { nope: 1 } })).status, 400);
   });

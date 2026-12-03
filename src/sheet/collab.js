@@ -33,10 +33,27 @@ const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)
 let counter = 0;
 export const newSheetId = () => `sh${Date.now().toString(36)}${(++counter).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
-/** Give every sheet a stable id (kept in the saved workbook). Returns the book. */
+/** Every field a sheet must have for the structural changes to work (older or imported workbooks may lack some). */
+const SHEET_DEFAULTS = () => ({
+  data: [], fmt: {}, colFmt: {}, rowFmt: {}, colW: {}, rowH: {}, hiddenRows: [], hiddenCols: [], merges: [], freeze: { r: 0, c: 0 }, cf: [], filter: null,
+  grid: true, objects: [], notes: {}, links: {}, sparks: {}, print: {}, validation: [], outline: { rows: [], cols: [] },
+});
+export function completeSheet(s) {
+  const d = SHEET_DEFAULTS();
+  for (const [k, v] of Object.entries(d)) {
+    if (s[k] === undefined || (Array.isArray(v) && !Array.isArray(s[k])) || (v && typeof v === 'object' && !Array.isArray(v) && (typeof s[k] !== 'object' || Array.isArray(s[k])) && k !== 'filter')) s[k] = v;
+  }
+  if (!Array.isArray(s.data)) s.data = [];
+  s.data = s.data.map((r) => (Array.isArray(r) ? r.map((x) => (x == null ? '' : String(x))) : []));
+  return s;
+}
+
+/** Give every sheet a stable id (kept in the saved workbook) and every field it needs. Returns the book. */
 export function ensureSheetIds(book) {
+  if (book && !Array.isArray(book.sheets)) book.sheets = [];
   const seen = new Set();
   for (const s of book?.sheets || []) {
+    completeSheet(s);
     if (!s.id || seen.has(s.id)) s.id = newSheetId();
     seen.add(s.id);
   }
@@ -121,7 +138,7 @@ export function applyOps(book, ops) {
       case 'sf': { const s = book.sheets.find((x) => x.id === op.s); if (!s) break; if (op.del) delete s[op.f]; else s[op.f] = clone(op.v); break; }
       case 'bf': if (op.del) delete book[op.f]; else book[op.f] = clone(op.v); break;
       case 'addSheet':
-        if (sheetIndex(book, op.s) < 0) book.sheets.splice(Math.max(0, Math.min(op.at ?? book.sheets.length, book.sheets.length)), 0, { ...clone(op.sheet), id: op.s });
+        if (sheetIndex(book, op.s) < 0) book.sheets.splice(Math.max(0, Math.min(op.at ?? book.sheets.length, book.sheets.length)), 0, completeSheet({ ...clone(op.sheet), id: op.s }));
         break;
       case 'order': {
         const rank = new Map((op.ids || []).map((id, i) => [id, i]));

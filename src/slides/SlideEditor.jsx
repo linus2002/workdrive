@@ -974,9 +974,12 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const pngs = new Map();
       for (const sl of keepPkg.slides) for (const sh of sl.shapes) if (sh.png) pngs.set(sh.id, sh);
       for (const sl of next.slides) for (const sh of sl.shapes) { const o = pngs.get(sh.id); if (o && !sh.png) { sh.png = o.png; sh.pngSig = o.pngSig; } }
+      // Stay on the same slide (by id): others may have added or removed slides before it.
+      const curId = keepPkg.slides[live.current.cur]?.id;
       deckRef.current = next;
       lastRef.current = cloneDeck(next);
-      setCur((c) => Math.min(c, next.slides.length - 1));
+      const at = next.slides.findIndex((x) => x.id === curId);
+      setCur((c) => (at >= 0 ? at : Math.min(c, next.slides.length - 1)));
       setSel((cur) => cur.filter((id) => next.slides.some((sl) => sl.shapes.some((sh) => sh.id === id))));
       setVer((v) => v + 1);
       onChangeRef.current?.(next);
@@ -1005,10 +1008,13 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     const html = el ? sanitizeHtml(el.innerHTML.replace(/\u200B/g, '')) : draftRef.current;
     setEditing(null);
     draftRef.current = null;
-    const sh = target(deckRef.current)?.shapes.find((s) => s.id === id);
-    if (!sh) return;
+    // The shape's slide is found by the shape itself: in a co-edited deck, others may have added or removed slides
+    // since typing started, so the slide's position can't be trusted.
+    const holder = (d) => (d.master?.shapes?.some((x) => x.id === id) ? d.master : d.slides.find((sl) => sl.shapes.some((x) => x.id === id)));
+    const sh = holder(deckRef.current)?.shapes.find((s) => s.id === id);
+    if (!sh) { if (collabRef.current && html && el?.textContent.trim()) toast('Someone else deleted the slide or shape you were typing in.', { type: 'warning' }); return; }
     const clean = html === '<p><br></p>' || html === '<ul><li><br></li></ul>' || !el?.textContent.trim() && !/<img|<table/.test(html) ? '' : html;
-    if (clean !== (sh.html || '')) updShapes([id], (s) => ({ ...s, html: clean }));
+    if (clean !== (sh.html || '')) mutate((d) => { const sl = holder(d); if (sl) sl.shapes = sl.shapes.map((s) => (s.id === id ? { ...s, html: clean } : s)); });
   };
   // Save / Cancel / close commit the text box and speaker notes being typed in first.
   const notesRef = useRef(null);

@@ -8,7 +8,8 @@ import { spawn } from 'node:child_process';
 const port = process.env.PORT || '8787';
 const env = { ...process.env, PORT: port, API_URL: process.env.API_URL || `http://localhost:${port}` };
 const kids = [
-  spawn(process.execPath, ['--watch-path=server', '--watch-path=src/data/sync', 'server/index.js'], { stdio: 'inherit', env }),
+  // The server also runs shared code from src/ (access rules, sync, co-editing operations): restart on those too.
+  spawn(process.execPath, ['--watch-path=server', '--watch-path=src/data/sync', '--watch-path=src/store', '--watch-path=src/sheet', '--watch-path=src/slides', '--watch-path=src/editor', '--watch-path=src/utils', 'server/index.js'], { stdio: 'inherit', env }),
   spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--port', process.env.VITE_PORT || '5173', '--strictPort'], { stdio: 'inherit', env }),
 ];
 const stop = () => { for (const k of kids) k.kill(); process.exit(0); };
