@@ -1,0 +1,233 @@
+/**
+ * Live co-editing of workbooks: a change is a list of small operations that every copy (each browser and the
+ * server) applies in the same order, so everyone ends up with the same workbook.
+ *
+ *   { t: 'cell', s, r, c, v }              a cell's raw content ('' clears it)
+ *   { t: 'map', s, f, k, v }               one entry of a per-cell or per-row/column map (formatting, notes, sizes…);
+ *                                          v null removes it
+ *   { t: 'sf', s, f, v, del }              any other sheet field, replaced whole (merges, filters, objects…)
+ *   { t: 'bf', f, v, del }                 a workbook field (theme, names, calculation mode…)
+ *   { t: 'addSheet', s, at, sheet }        a new sheet
+ *   { t: 'order', ids }                    the order of the sheet tabs
+ *   { t: 'shift', s, axis, at, count }     insert (count > 0) or delete rows / columns; formulas follow
+ *   { t: 'rename', s, name }               rename a sheet; formulas that refer to it follow
+ *   { t: 'delSheet', s }                   delete a sheet; formulas that referred to it show #REF!
+ *
+ * Sheets are addressed by a stable id (`s`), never by position. Cell-level operations are last-writer-wins: the
+ * server's order decides. Row / column inserts and deletes move other people's cell operations with them
+ * (transform), so an edit made at row 10 while someone inserts a row above lands in the cell that moved to row 11.
+ * Pure functions with no browser APIs: the server imports this file too.
+ */
+import { shiftAxis, renameSheet, deleteSheetAt, trim } from './structure.js';
+
+/** Per-cell maps keyed "r,c". */
+export const CELL_MAPS = ['fmt', 'notes', 'links', 'sparks', 'comments', 'notesShown'];
+/** Per-row / per-column maps keyed by the index. */
+export const INDEX_MAPS = { rowFmt: 'row', rowH: 'row', colFmt: 'col', colW: 'col' };
+const OWN = new Set(['id', 'name', 'data', ...CELL_MAPS, ...Object.keys(INDEX_MAPS)]);
+const BOOK_SKIP = new Set(['sheets', 'active']); // the open sheet is each person's own
+export const MACROS = new Set(['shift', 'rename', 'delSheet']);
+
+const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+let counter = 0;
+export const newSheetId = () => `sh${Date.now().toString(36)}${(++counter).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+/** Give every sheet a stable id (kept in the saved workbook). Returns the book. */
+export function ensureSheetIds(book) {
+  const seen = new Set();
+  for (const s of book?.sheets || []) {
+    if (!s.id || seen.has(s.id)) s.id = newSheetId();
+    seen.add(s.id);
+  }
+  return book;
+}
+const sheetIndex = (book, id) => book.sheets.findIndex((x) => x.id === id);
+
+// ---- Making operations ----
+
+/** Operations that turn workbook `a` into `b` (both with sheet ids). Macros are not found here: see SheetEditor. */
+export function diffBook(a, b) {
+  const ops = [];
+  const aIds = a.sheets.map((s) => s.id); const bIds = b.sheets.map((s) => s.id);
+  for (const s of a.sheets) if (!bIds.includes(s.id)) ops.push({ t: 'delSheet', s: s.id });
+  b.sheets.forEach((s, at) => { if (!aIds.includes(s.id)) ops.push({ t: 'addSheet', s: s.id, at, sheet: clone(s) }); });
+  const kept = aIds.filter((id) => bIds.includes(id));
+  const order = bIds;
+  if (JSON.stringify(kept) !== JSON.stringify(order.filter((id) => kept.includes(id)))) ops.push({ t: 'order', ids: order });
+  for (const sb of b.sheets) {
+    const sa = a.sheets.find((x) => x.id === sb.id);
+    if (sa) diffSheet(sa, sb, ops);
+  }
+  for (const f of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (BOOK_SKIP.has(f) || same(a[f], b[f])) continue;
+    ops.push(f in b && b[f] !== undefined ? { t: 'bf', f, v: clone(b[f]) } : { t: 'bf', f, del: true });
+  }
+  return ops;
+}
+
+function diffSheet(a, b, ops) {
+  const s = b.id;
+  const rows = Math.max(a.data.length, b.data.length);
+  for (let r = 0; r < rows; r++) {
+    const ra = a.data[r] || []; const rb = b.data[r] || [];
+    if (ra === rb) continue;
+    const cols = Math.max(ra.length, rb.length);
+    for (let c = 0; c < cols; c++) {
+      const va = ra[c] ?? ''; const vb = rb[c] ?? '';
+      if (va !== vb) ops.push({ t: 'cell', s, r, c, v: vb });
+    }
+  }
+  for (const f of [...CELL_MAPS, ...Object.keys(INDEX_MAPS)]) {
+    const ma = a[f] || {}; const mb = b[f] || {};
+    if (ma === mb) continue;
+    for (const k of new Set([...Object.keys(ma), ...Object.keys(mb)])) {
+      if (same(ma[k], mb[k])) continue;
+      ops.push({ t: 'map', s, f, k, v: mb[k] === undefined ? null : clone(mb[k]) });
+    }
+  }
+  if (a.name !== b.name) ops.push({ t: 'sf', s, f: 'name', v: b.name });
+  for (const f of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (OWN.has(f) || same(a[f], b[f])) continue;
+    ops.push(f in b && b[f] !== undefined ? { t: 'sf', s, f, v: clone(b[f]) } : { t: 'sf', s, f, del: true });
+  }
+}
+
+// ---- Applying operations ----
+
+function setCell(s, r, c, v) {
+  if (v === '' && !s.data[r]?.[c]) return;
+  while (s.data.length <= r) s.data.push([]);
+  const row = s.data[r];
+  while (row.length <= c) row.push('');
+  row[c] = v;
+  if (v === '') trim(s);
+}
+
+/** Apply operations to a workbook in place (unknown sheets are skipped: someone deleted them meanwhile). */
+export function applyOps(book, ops) {
+  for (const op of ops || []) {
+    if (!op) continue;
+    switch (op.t) {
+      case 'cell': { const s = book.sheets.find((x) => x.id === op.s); if (s && op.r >= 0 && op.c >= 0) setCell(s, op.r, op.c, String(op.v ?? '')); break; }
+      case 'map': {
+        const s = book.sheets.find((x) => x.id === op.s);
+        if (!s) break;
+        const m = { ...(s[op.f] || {}) };
+        if (op.v == null) delete m[op.k]; else m[op.k] = clone(op.v);
+        s[op.f] = m;
+        break;
+      }
+      case 'sf': { const s = book.sheets.find((x) => x.id === op.s); if (!s) break; if (op.del) delete s[op.f]; else s[op.f] = clone(op.v); break; }
+      case 'bf': if (op.del) delete book[op.f]; else book[op.f] = clone(op.v); break;
+      case 'addSheet':
+        if (sheetIndex(book, op.s) < 0) book.sheets.splice(Math.max(0, Math.min(op.at ?? book.sheets.length, book.sheets.length)), 0, { ...clone(op.sheet), id: op.s });
+        break;
+      case 'order': {
+        const rank = new Map((op.ids || []).map((id, i) => [id, i]));
+        book.sheets = [...book.sheets].sort((x, y) => (rank.get(x.id) ?? 1e9) - (rank.get(y.id) ?? 1e9));
+        break;
+      }
+      case 'shift': { const i = sheetIndex(book, op.s); if (i >= 0 && op.count) shiftAxis(book, i, op.axis, op.at, op.count); break; }
+      case 'rename': { const i = sheetIndex(book, op.s); if (i >= 0) renameSheet(book, i, op.name); break; }
+      case 'delSheet': { const i = sheetIndex(book, op.s); if (i >= 0 && book.sheets.length > 1) deleteSheetAt(book, i); break; }
+      default: break;
+    }
+  }
+  book.active = Math.max(0, Math.min(book.active || 0, book.sheets.length - 1));
+  return book;
+}
+
+// ---- Transforming operations past concurrent row / column changes ----
+
+/**
+ * Where index n ends up after `m` (a shift). null when it was deleted. `before`: n is an insert position from a
+ * change ordered before m, so an insert at the same place stays in front of m's rows.
+ */
+function mapIndex(n, m, before = false) {
+  if (m.count > 0) return n > m.at || (n === m.at && !before) ? n + m.count : n;
+  const end = m.at - m.count;
+  if (n >= end) return n + m.count;
+  if (n >= m.at) return null;
+  return n;
+}
+
+/**
+ * `op` moved past `m`, an operation applied before it. Returns the operations to apply instead (none when the
+ * target was deleted). `opFirst`: op was ordered before m (the server already has op, this copy applied m first).
+ */
+export function transformOp(op, m, opFirst = false) {
+  if (!op || !m) return op ? [op] : [];
+  if (m.t === 'delSheet') return op.s === m.s && op.t !== 'addSheet' ? [] : [op];
+  if (m.t !== 'shift' || op.s !== m.s) return [op];
+  const row = m.axis === 'row';
+  switch (op.t) {
+    case 'cell': {
+      const r = row ? mapIndex(op.r, m) : op.r; const c = row ? op.c : mapIndex(op.c, m);
+      return r == null || c == null ? [] : [{ ...op, r, c }];
+    }
+    case 'map': {
+      if (CELL_MAPS.includes(op.f)) {
+        const [r0, c0] = String(op.k).split(',').map(Number);
+        const r = row ? mapIndex(r0, m) : r0; const c = row ? c0 : mapIndex(c0, m);
+        return r == null || c == null ? [] : [{ ...op, k: `${r},${c}` }];
+      }
+      if (INDEX_MAPS[op.f] === m.axis) { const n = mapIndex(Number(op.k), m); return n == null ? [] : [{ ...op, k: String(n) }]; }
+      return [op];
+    }
+    case 'shift': {
+      if (op.axis !== m.axis) return [op];
+      if (op.count > 0) {
+        const at = m.count > 0 ? mapIndex(op.at, m, opFirst) : op.at >= m.at - m.count ? op.at + m.count : op.at > m.at ? m.at : op.at;
+        return [{ ...op, at }];
+      }
+      // A delete past another change: keep only the rows / columns that still exist, at their new place.
+      const lo = op.at; const hi = op.at - op.count; // [lo, hi)
+      if (m.count > 0) {
+        // An insert inside the deleted block splits it; the inserted rows survive. The later part goes first so
+        // the earlier part's position still holds.
+        if (m.at > lo && m.at < hi) return [{ ...op, at: m.at + m.count, count: -(hi - m.at) }, { ...op, at: lo, count: -(m.at - lo) }];
+        return [{ ...op, at: m.at <= lo ? lo + m.count : lo }];
+      }
+      const dlo = m.at; const dhi = m.at - m.count;
+      const keep = (hi - lo) - Math.max(0, Math.min(hi, dhi) - Math.max(lo, dlo));
+      if (keep <= 0) return [];
+      const at = lo >= dhi ? lo + m.count : lo > dlo ? dlo : lo;
+      return [{ ...op, at, count: -keep }];
+    }
+    default: return [op];
+  }
+}
+
+/** Every op of `ops` moved past each of `past` in turn. */
+export function transformOps(ops, past, opFirst = false) {
+  let out = ops;
+  for (const m of past) {
+    if (!MACROS.has(m.t)) continue;
+    out = out.flatMap((op) => transformOp(op, m, opFirst));
+  }
+  return out;
+}
+
+/**
+ * The macros in `ops` moved past `ops2` (for the other direction of a transform: macros that are still waiting
+ * to be confirmed, past changes that arrived from others first).
+ */
+export const macrosOf = (ops) => (ops || []).filter((o) => MACROS.has(o.t));
+
+// ---- Undo ----
+
+/**
+ * Operations that undo a change: `before` and `after` are the workbook around it (no one else's edits in between),
+ * `ops` the change. Structural changes are reversed first, then whatever still differs is put back.
+ */
+export function invertOps(before, after, ops) {
+  const inv = [];
+  for (const m of [...macrosOf(ops)].reverse()) {
+    if (m.t === 'shift') inv.push({ ...m, at: m.at, count: -m.count });
+    else if (m.t === 'rename') { const s = before.sheets.find((x) => x.id === m.s); if (s) inv.push({ t: 'rename', s: m.s, name: s.name }); }
+    else if (m.t === 'delSheet') { const at = sheetIndex(before, m.s); if (at >= 0) inv.push({ t: 'addSheet', s: m.s, at, sheet: clone(before.sheets[at]) }); }
+  }
+  const back = applyOps(clone(after), inv);
+  return [...inv, ...diffBook(back, before)];
+}

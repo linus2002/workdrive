@@ -60,3 +60,35 @@ export function newItem(o) {
     labels: [], color: null, meta: null, linkLog: [], mime: o.mime || null,
   };
 }
+
+/** A live-update stream for a signed-in client: collects events; resolves once the first snapshot arrived. */
+export function liveStream(base, c) {
+  return new Promise((resolve, reject) => {
+    const cookie = [...c.jar].map(([k, v]) => `${k}=${v}`).join('; ');
+    const s = { events: [], connId: null, close: null };
+    const ctl = new AbortController();
+    s.close = () => ctl.abort();
+    fetch(`${base}/api/events`, { headers: { cookie, 'x-workdrive': '1' }, signal: ctl.signal }).then(async (r) => {
+      const dec = new TextDecoder();
+      let buf = '';
+      for await (const chunk of r.body) {
+        buf += dec.decode(chunk, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, i); buf = buf.slice(i + 2);
+          const ev = /^event: (\w+)$/m.exec(block)?.[1];
+          const data = /^data: (.*)$/m.exec(block)?.[1];
+          if (!ev || !data) continue;
+          const d = JSON.parse(data);
+          if (ev === 'snapshot') { s.connId = d.connId; resolve(s); } else s.events.push({ ev, d });
+        }
+      }
+    }).catch((e) => { if (e.name !== 'AbortError') reject(e); });
+  });
+}
+/** Wait until fn() is truthy (polling), up to `ms`. */
+export async function until(fn, ms = 3000) {
+  const t = Date.now();
+  while (Date.now() - t < ms) { const v = fn(); if (v) return v; await new Promise((r) => setTimeout(r, 10)); }
+  throw new Error('timed out waiting');
+}

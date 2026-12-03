@@ -433,9 +433,10 @@ export function LockBanner({ item }) {
 }
 
 /** Avatars of people who have the file open right now. */
-export function PresenceStack({ item, dark, withLabel = true }) {
+export function PresenceStack({ item, dark, withLabel = true, people: live = null }) {
   const t = useT();
-  const people = usePresence(item);
+  const simulated = usePresence(item);
+  const people = live || simulated; // live: the people really in the file (co-editing); otherwise the demo's
   if (!people.length) return null;
   const editing = people.filter((p) => p.mode === 'editing');
   const first = (p) => p.user.name.split(' ')[0];
@@ -447,7 +448,7 @@ export function PresenceStack({ item, dark, withLabel = true }) {
     <div className={`presence ${dark ? 'on-dark' : ''}`} aria-label={t('Also here: {people}', { people: people.map((p) => `${p.user.name} (${modeLabel(p)})`).join(', ') })}>
       <div className="presence-stack">
         {people.map((p) => (
-          <span key={p.user.id} className={`presence-ring ${p.mode}`} data-tip={`${p.user.name} · ${modeLabel(p)}`}><Avatar user={p.user} size={24} /></span>
+          <span key={p.key || p.user.id} className={`presence-ring ${p.mode}`} data-tip={`${p.user.name} · ${modeLabel(p)}`}><Avatar user={p.user} size={24} /></span>
         ))}
       </div>
       {withLabel && <span className="presence-label hide-sm">{editing.length ? <PenLine size={12} /> : <Eye size={12} />} {label}</span>}

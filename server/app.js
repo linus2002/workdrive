@@ -15,6 +15,7 @@ import {
   passwordProblem, deviceOf, sign, safeEqual, verifyLinkSecret, randomToken,
 } from './lib/auth.js';
 import { createUser, InputError } from './lib/users.js';
+import { createRooms, RoomError } from './lib/rooms.js';
 import { accessOf, isTrashedDeep, descendantIds, canEdit, canDownload } from '../src/store/selectors.js';
 import { linkStatus } from '../src/utils/sharing.js';
 import { hashValue } from '../src/data/sync/core.js';
@@ -59,7 +60,8 @@ export function createApp(config = {}) {
   const ipLimit = createRateLimiter({ max: config.loginIpMax ?? 50, windowMs: 15 * 60000 });
   const linkLimit = createRateLimiter({ max: 10, windowMs: 15 * 60000 });
   const logLimit = createRateLimiter({ max: 120, windowMs: 60000 });
-  const conns = new Set(); // live update streams: { userId, sessionId, res }
+  const conns = new Set(); // live update streams: { id, userId, sessionId, res }
+  const connById = new Map();
 
   // ---- helpers ----
   const ipOf = (req) => (config.trustProxy ?? process.env.TRUST_PROXY === '1' ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '') || req.socket.remoteAddress || '';
@@ -121,6 +123,7 @@ export function createApp(config = {}) {
     pending = setImmediate(() => {
       pending = null;
       for (const c of [...conns]) if (!ws.userRows.has(c.userId)) closeConn(c, 'signout');
+      rooms.recheck(); // anyone who lost access to a file they have open leaves its room
       const connected = new Set([...conns].map((c) => c.userId));
       const { out, resync } = ws.drain(connected);
       const payload = new Map(); // one JSON string per user, shared by their tabs
@@ -139,11 +142,18 @@ export function createApp(config = {}) {
   const sendSnapshot = (c) => {
     const user = ws.userRows.get(c.userId);
     if (!user) return;
-    writeRaw(c.res, 'snapshot', `{"state":${ws.snapshotJson(c.userId)},"me":${JSON.stringify(meOf(user))},"sessionId":${JSON.stringify(c.sessionId)}}`);
+    writeRaw(c.res, 'snapshot', `{"state":${ws.snapshotJson(c.userId)},"me":${JSON.stringify(meOf(user))},"sessionId":${JSON.stringify(c.sessionId)},"connId":${JSON.stringify(c.id)}}`);
   };
+  // Live co-editing: room events go to one connection (one open tab), see server/lib/rooms.js.
+  const rooms = createRooms({
+    ws,
+    send: (connId, data) => { const c = connById.get(connId); if (c) writeEvent(c.res, 'room', data); },
+    changed: () => broadcast(),
+  });
   const writeRaw = (res, event, json) => { try { res.write(`event: ${event}\ndata: ${json}\n\n`); } catch { /* closed */ } };
   const writeEvent = (res, event, data) => { try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* closed */ } };
-  const closeConn = (c, event) => { if (event) writeEvent(c.res, event, {}); conns.delete(c); try { c.res.end(); } catch { /* closed */ } };
+  const dropConn = (c) => { conns.delete(c); connById.delete(c.id); rooms.leaveAll(c.id); };
+  const closeConn = (c, event) => { if (event) writeEvent(c.res, event, {}); dropConn(c); try { c.res.end(); } catch { /* closed */ } };
   const endSessionStreams = (pred) => { for (const c of [...conns]) if (pred(c)) closeConn(c, 'signout'); };
   const heartbeat = setInterval(() => { for (const c of conns) { try { c.res.write(': ping\n\n'); } catch { conns.delete(c); } } }, 25000);
   // "Last active" times in the sessions list move once a minute while people work.
@@ -369,12 +379,36 @@ export function createApp(config = {}) {
     // Compressed streams flush after every event so changes still arrive at once.
     let out = res;
     if (gzip) { out = zlib.createGzip({ flush: zlib.constants.Z_SYNC_FLUSH }); out.pipe(res); out.on('error', () => res.destroy()); }
-    const c = { userId: user.id, sessionId: session.id, res: out, raw: res };
+    const c = { id: randomToken(12), userId: user.id, sessionId: session.id, res: out, raw: res };
     out.write('retry: 3000\n\n');
     sendSnapshot(c);
     conns.add(c);
-    req.on('close', () => { conns.delete(c); if (out !== res) out.destroy(); });
+    connById.set(c.id, c);
+    req.on('close', () => { dropConn(c); if (out !== res) out.destroy(); });
   });
+
+  // ---- live co-editing (rooms) ----
+  /** The live connection named in a room request: must be this user's own. */
+  const connOf = (user, id) => {
+    const c = connById.get(String(id || ''));
+    if (!c || c.userId !== user.id) throw new HttpError(409, 'Reconnecting… try again in a moment', { rejoin: true });
+    return c;
+  };
+  const roomCall = (fn) => async (req, res, p) => {
+    const { user } = requireUser(req);
+    const body = await readJson(req, 32 * 1024 * 1024);
+    const c = connOf(user, body.conn);
+    try { send(res, 200, fn(c, user, p, body) ?? { ok: true }); } catch (e) {
+      if (e instanceof RoomError) throw new HttpError(e.status, e.message, e.extra);
+      throw e;
+    }
+  };
+  route('POST', '/api/rooms/:id/join', roomCall((c, user, p, b) => rooms.join(c.id, user.id, p.id, String(b.kind || ''))));
+  route('POST', '/api/rooms/:id/seed', roomCall((c, user, p, b) => rooms.seed(c.id, user.id, p.id, b.content)));
+  route('POST', '/api/rooms/:id/ops', roomCall((c, user, p, b) => rooms.ops(c.id, user.id, p.id, Number(b.base), b.ops, b.derived, b.bid ? String(b.bid).slice(0, 64) : null)));
+  route('POST', '/api/rooms/:id/presence', roomCall((c, user, p, b) => { rooms.presence(c.id, user.id, p.id, b.cursor); }));
+  route('POST', '/api/rooms/:id/leave', roomCall((c, user, p) => { rooms.leave(c.id, p.id); }));
+
 
   route('POST', '/api/ops', async (req, res) => {
     const { user } = requireUser(req);
@@ -754,8 +788,9 @@ export function createApp(config = {}) {
   });
 
   return {
-    server, db, ws, sessions,
+    server, db, ws, sessions, rooms,
     close() {
+      rooms.flushAll();
       clearInterval(heartbeat); clearInterval(sweeper); clearInterval(sessionTicker); clearInterval(uploadSweeper);
       for (const c of conns) { try { c.res.end(); } catch { /* closed */ } }
       conns.clear();

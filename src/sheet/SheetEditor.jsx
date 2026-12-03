@@ -32,10 +32,18 @@ import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMe
 import { Engine, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal } from './formula';
 import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat } from './format';
 import {
-  normalizeBook, cloneBook, newSheet, getRaw, setRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis, renameSheet, freshSheetName,
+  normalizeBook, cloneBook, newSheet, getRaw, setRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis as shiftAxis0, renameSheet as renameSheet0, freshSheetName,
   copyBlock, pasteBlock, fillRange, sortRows, currentRegion, filteredRows, textOf, cfFor, CF_STYLES, SCALES, bookToXlsx, valuesOf, toCsv,
-  printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt, xlsxExportGaps,
+  printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt as deleteSheetAt0, xlsxExportGaps,
 } from './workbook';
+import { ensureSheetIds, diffBook, applyOps as applyBookOps, invertOps } from './collab';
+
+// Live co-editing: structural changes (rows / columns inserted or deleted, sheets renamed or deleted) are sent as
+// one operation each that every copy replays (see ./collab.js). These wrappers note them while a change runs.
+const macroLog = { list: null };
+const shiftAxis = (book, si, axis, at, count) => { macroLog.list?.push({ t: 'shift', s: book.sheets[si]?.id, axis, at, count }); return shiftAxis0(book, si, axis, at, count); };
+const renameSheet = (book, si, name) => { macroLog.list?.push({ t: 'rename', s: book.sheets[si]?.id, name }); return renameSheet0(book, si, name); };
+const deleteSheetAt = (book, si) => { macroLog.list?.push({ t: 'delSheet', s: book.sheets[si]?.id }); return deleteSheetAt0(book, si); };
 import './sheet-extra.css';
 import { saveBlob } from '../utils/exporters';
 import { hashSecret, verifySecret } from '../data/storage/secrets';
@@ -184,9 +192,13 @@ function MiniDialog({ title, fields, onOk, onCancel, okLabel = 'OK', children })
  * Excel-style workbook editor. `book` is read once when it opens; changes are reported through onChange(book).
  * readOnly shows the same grid (selection, copy, find, sheet tabs) without editing.
  */
-export default function SheetEditor({ book: initial, onChange, name = 'Book', onSave, toast = () => {}, readOnly = false, author = 'You', flushRef }) {
+export default function SheetEditor({ book: initial, onChange, name = 'Book', onSave, toast = () => {}, readOnly = false, author = 'You', flushRef, collab = null, peers = [] }) {
   const bookRef = useRef(null);
   if (!bookRef.current) bookRef.current = normalizeBook(cloneBook(initial));
+  // Live co-editing (server mode): every change goes to the room, others' changes come back (see ./collab.js).
+  const collabRef = useRef(collab);
+  collabRef.current = collab;
+  if (collab) ensureSheetIds(bookRef.current);
   const book = bookRef.current;
   const [ver, setVer] = useState(0);
   const [si, setSiState] = useState(() => book.active || 0);
@@ -504,12 +516,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
 
   /* ----- Changes, undo / redo ----- */
   const syncHist = () => { const h = history.current; setHist({ undo: h.i > 0, redo: h.i < h.stack.length - 1 }); };
-  const record = () => {
+  // ops: the change as co-editing operations (collab only), so undo can reverse just this person's own change.
+  const record = (ops = null, inv = null) => {
     const h = history.current;
     const json = JSON.stringify(bookRef.current);
     if (h.stack[h.i]?.json === json) return;
     h.stack = h.stack.slice(0, h.i + 1);
-    h.stack.push({ json, si: live.current.si, act: live.current.act, foc: live.current.foc });
+    h.stack.push({ json, si: live.current.si, act: live.current.act, foc: live.current.foc, ops, inv });
     if (h.stack.length > 100) h.stack.shift();
     h.i = h.stack.length - 1;
     syncHist();
@@ -524,20 +537,61 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (readOnly) return false;
     const b = bookRef.current;
     const snap = dataSnapshot(b);
-    if (!force && (b.protect || b.sheets.some((x) => x.protect))) {
-      const draft = cloneBook(b);
-      fn(draft.sheets[live.current.si], draft);
-      const why = protectionViolation(b, draft, (sh, r, c) => cellEditable(sh, r, c, openRanges));
-      if (why) { setProtAlert(why); return false; }
-      for (const k of Object.keys(b)) delete b[k];
-      Object.assign(b, draft);
-    } else fn(b.sheets[live.current.si], b);
+    const co = collabRef.current;
+    const before = co ? cloneBook(b) : null;
+    macroLog.list = co ? [] : null;
+    let macros = [];
+    try {
+      if (!force && (b.protect || b.sheets.some((x) => x.protect))) {
+        const draft = cloneBook(b);
+        fn(draft.sheets[live.current.si], draft);
+        const why = protectionViolation(b, draft, (sh, r, c) => cellEditable(sh, r, c, openRanges));
+        if (why) { setProtAlert(why); return false; }
+        for (const k of Object.keys(b)) delete b[k];
+        Object.assign(b, draft);
+      } else fn(b.sheets[live.current.si], b);
+    } finally {
+      macros = macroLog.list || [];
+      macroLog.list = null;
+    }
     recordChanges(b, cellChanges(snap, b), author);
     bookRef.current.active = live.current.si;
-    record();
+    let ops = null; let inv = null;
+    if (co) {
+      // The change as operations: the structural ones as they happened, then everything else that differs. Its
+      // undo is worked out now, from the workbook just before and after it, so undoing later reverses only this.
+      ensureSheetIds(b);
+      const mid = macros.length ? applyBookOps(cloneBook(before), macros) : before;
+      ops = [...macros, ...diffBook(mid, b)];
+      inv = invertOps(before, b, ops);
+    }
+    record(ops, inv);
     setVer((v) => v + 1);
     onChangeRef.current?.(bookRef.current);
+    if (co && ops.length) co.send(ops, derivedOf(b));
     return true;
+  };
+  // Values of the first sheet (formula results) for the file list, previews and search: the server can't compute
+  // formulas, so the browser sends them now and then with its changes.
+  const derivedAt = useRef(0);
+  const derivedOf = (b) => {
+    if (Date.now() - derivedAt.current < 4000) return null;
+    derivedAt.current = Date.now();
+    try { return { sheet: valuesOf(b, 0).slice(0, 2000).map((r) => r.slice(0, 100)), size: JSON.stringify(b).length + 4096 }; } catch { return null; }
+  };
+  /** Co-editing undo / redo: apply operations as a new change of this person's (others' edits since then stay). */
+  const applyOwn = (ops, at) => {
+    const co = collabRef.current;
+    applyBookOps(bookRef.current, ops);
+    const nsi = Math.min(at.si, bookRef.current.sheets.length - 1);
+    setSiState(nsi);
+    bookRef.current.active = nsi;
+    setAct(at.act); setFoc(at.foc);
+    setTimeout(() => reveal(at.foc.r, at.foc.c), 0);
+    setVer((v) => v + 1);
+    onChangeRef.current?.(bookRef.current);
+    syncHist();
+    if (ops.length) co.send(ops, derivedOf(bookRef.current));
   };
   /** Go back to a recorded state; `at` (the change being undone / redone) decides the sheet and selection shown. */
   const restore = (entry, at = entry) => {
@@ -552,8 +606,51 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     syncHist();
   };
   // Undo / redo show the cells the change affected (the selection when it was made), like Excel.
-  const undo = () => { if (edit) { cancelEdit(); return; } const h = history.current; if (h.i > 0) { const done = h.stack[h.i]; h.i -= 1; restore(h.stack[h.i], done); } };
-  const redo = () => { const h = history.current; if (h.i < h.stack.length - 1) { h.i += 1; restore(h.stack[h.i]); } };
+  // Co-editing: undo reverses only this person's change (from the workbook just before and after it), as a new
+  // change, so what others did since stays; redo applies the change again.
+  const undo = () => {
+    if (edit) { cancelEdit(); return; }
+    const h = history.current;
+    if (h.i <= 0) return;
+    const done = h.stack[h.i];
+    if (collabRef.current && done.inv) {
+      h.i -= 1;
+      applyOwn(done.inv, done);
+      return;
+    }
+    h.i -= 1; restore(h.stack[h.i], done);
+  };
+  const redo = () => {
+    const h = history.current;
+    if (h.i >= h.stack.length - 1) return;
+    const next = h.stack[h.i + 1];
+    h.i += 1;
+    if (collabRef.current && next.ops) applyOwn(next.ops, next); else restore(next);
+  };
+  // Tell the others where this person is (selection, and whether they're typing in a cell).
+  const sheetId = book.sheets[si]?.id;
+  useEffect(() => {
+    if (!collab) return;
+    collab.sendCursor({ s: sheetId, r1: Math.min(act.r, foc.r), c1: Math.min(act.c, foc.c), r2: Math.max(act.r, foc.r), c2: Math.max(act.c, foc.c), editing: !!edit });
+  }, [collab, sheetId, act.r, act.c, foc.r, foc.c, !!edit]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Others' changes arrive as the room's view of the workbook: show it, and let undo history continue from it
+  // (so undoing later only reverses this person's own changes).
+  useEffect(() => {
+    if (!collab) return undefined;
+    return collab.onRemote((view) => {
+      const nb = normalizeBook(view);
+      const cur = bookRef.current;
+      const keepSheet = cur.sheets[live.current.si]?.id;
+      bookRef.current = nb;
+      const nsi = Math.max(0, nb.sheets.findIndex((x) => x.id === keepSheet));
+      nb.active = nsi;
+      if (nsi !== live.current.si) setSiState(nsi);
+      const h = history.current;
+      if (h.stack[h.i]) h.stack[h.i] = { ...h.stack[h.i], json: JSON.stringify(nb) };
+      setVer((v) => v + 1);
+      onChangeRef.current?.(nb);
+    });
+  }, [collab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const focusGrid = () => setTimeout(() => (sink.current || plRef.current)?.focus({ preventScroll: true }), 0);
   useEffect(() => { focusGrid(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1497,6 +1594,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       out.push(<div key="fill" className="sx-fill" style={{ left: rr.left + rr.width - 4, top: rr.top + rr.height - 4 }} title="Drag to fill" />);
     }
     if (fp?.fill) out.push(<div key="fp" className="sx-fill-preview" style={rect(fp.fill)} />);
+    // Where the others who have this file open are (co-editing), in their colour with their name.
+    for (const p of peers) {
+      const cu = p.cursor;
+      if (!cu || cu.s !== s.id || !(cu.r1 >= 0)) continue;
+      const pg = { r1: Math.min(cu.r1, nRows - 1), c1: Math.min(cu.c1, nCols - 1), r2: Math.min(Math.max(cu.r1, cu.r2), nRows - 1), c2: Math.min(Math.max(cu.c1, cu.c2), nCols - 1) };
+      out.push(<div key={`peer-${p.conn}`} className={`sx-peer${cu.editing ? ' editing' : ''}`} style={{ ...rect(pg), '--peer': p.color }}><span className="sx-peer-tag">{p.name}</span></div>);
+    }
     if (marquee && marquee.si === si) out.push(<div key="mq" className="sx-marquee" style={rect(marquee.g)} />);
     if (pointRef.current && edit && !edit.bar) {
       const pr = parseRangeName(edit.text.slice(pointRef.current.start, pointRef.current.end));

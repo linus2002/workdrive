@@ -151,3 +151,7 @@
 
 .sx-nf-btn { width: 128px; }
 .sx-tablist { display: flex; align-items: stretch; }
+/* Co-editing: where the others are */
+.sx-peer { position: absolute; border: 2px solid var(--peer); box-sizing: border-box; margin: -1px 0 0 -1px; pointer-events: none; z-index: 4; }
+.sx-peer.editing { background: color-mix(in srgb, var(--peer) 10%, transparent); }
+.sx-peer-tag { position: absolute; left: -2px; bottom: 100%; background: var(--peer); color: #fff; font: 600 10.5px/1.5 system-ui, sans-serif; padding: 0 5px; border-radius: 3px 3px 3px 0; white-space: nowrap; }

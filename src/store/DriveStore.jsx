@@ -33,6 +33,7 @@ const newSession = (userId) => ({ id: uid('ss'), userId, device: deviceLabel(), 
 // It is browser-only today; a server-backed stateStore/fileStore can replace it without touching screens.
 import { stateStore, fileStore, requestPersistence, hashSecret, isServerMode, bootInfo, serverApi, fileUrl } from '../data/storage';
 import { clearBootState } from '../data/storage/mode';
+import { roomBus } from '../data/sync/room';
 import { t as tr } from '../i18n/core.js';
 import { diffState, applyChanges, getEntity, mergeEntity, rebase } from '../data/sync/core';
 
@@ -847,7 +848,8 @@ export function DriveStoreProvider({ children }) {
     let es = null; let closed = false; let timer = null;
     const open = () => {
       es = new EventSource('/api/events');
-      es.addEventListener('snapshot', (e) => { const d = JSON.parse(e.data); takeSnapshot(d.state, d.me); setSyncError(null); });
+      es.addEventListener('snapshot', (e) => { const d = JSON.parse(e.data); takeSnapshot(d.state, d.me); setSyncError(null); roomBus.setConn(d.connId || null); });
+      es.addEventListener('room', (e) => roomBus.dispatch(JSON.parse(e.data))); // live co-editing (src/data/sync/room.js)
       es.addEventListener('delta', (e) => takeChanges(normalizeChanges(JSON.parse(e.data).changes)));
       es.addEventListener('signout', () => { closed = true; es.close(); endLocal('revoked'); });
       es.onerror = () => {

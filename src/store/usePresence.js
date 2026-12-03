@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useDrive } from './DriveStore';
 import { peopleWithAccess } from './selectors';
+import { isServerMode } from '../data/storage';
 
 // Simulated real-time presence. There is no backend, so "who else has this file open" is derived
 // deterministically from the file id and a time window: it stays stable for a couple of minutes,
@@ -23,6 +24,8 @@ export function usePresence(item) {
   const out = [];
   const lockHolder = item.lock && item.lock.by !== state.meId ? state.users.find((u) => u.id === item.lock.by) : null;
   if (lockHolder) out.push({ user: lockHolder, mode: 'editing' });
+  // On a real server, only real presence: who's in the file comes from its co-editing room, never made up.
+  if (isServerMode()) return out;
 
   const pool = others.filter((u) => u.id !== lockHolder?.id);
   const h = hash(`${item.id}:${slot}`);

@@ -265,18 +265,25 @@ export const isUploadedCsv = (item) => item.ext === 'csv' && !item.sheet && (!!r
  * read with their sheets, formulas and formatting (falling back to the first sheet's values); uploaded CSVs show
  * their own rows.
  */
-export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast, flushRef }) {
+export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast, flushRef, co = null }) {
   const t = useT();
   const { state } = useDrive();
   const author = state.users?.find((u) => u.id === state.meId)?.name || 'You'; // Review → comments and Show Changes
   const uploadedBinary = !!realUrl(item) && !item.sheet && !item.book;
   const csv = isUploadedCsv(item);
-  const csvRows = useCsvRows(item, csv && !editing);
-  const xlsx = uploadedBinary && item.ext === 'xlsx' && !editing;
+  const csvRows = useCsvRows(item, csv && !editing && !co);
+  const xlsx = uploadedBinary && item.ext === 'xlsx' && !editing && !co;
   const xlsxBook = useOfficeContent(item, xlsx, async (b) => {
     try { return { book: await (await loadBook()).xlsxToBook(b) }; } catch { /* fall back to the plain values */ }
     return { book: { sheets: [{ name: 'Sheet1', data: await (await loadExtract()).xlsxGrid(b, 5000, 200) }] }, simplified: true };
   });
+  // Server mode: the live, shared workbook (everyone with the file open edits it together; see ./coedit.js).
+  if (co) {
+    if (co.error) return <NoPreview item={item} text={t('This spreadsheet couldn’t be opened: {error}', { error: co.error })} />;
+    if (co.closed) return <NoPreview item={item} text={t('You no longer have access to this file.')} />;
+    if (!co.ready) return <Loading />;
+    return <Suspense fallback={<Loading />}><SheetEditor key={item.id} book={co.content} name={item.name} toast={toast} author={author} collab={co.collab} peers={co.peers} readOnly={!co.canEdit} /></Suspense>;
+  }
   const version = `${item.id}@${item.version || 1}`;
   if (editing) return <Suspense fallback={<Loading />}><SheetEditor key={item.id} book={sheet} onChange={setSheet} name={item.name} onSave={onSave} toast={toast} author={author} flushRef={flushRef} /></Suspense>;
   if (xlsx && xlsxBook === undefined) return <Loading />;
