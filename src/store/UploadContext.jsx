@@ -1,12 +1,16 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
-import { useDrive, registerBlob, INLINE_TEXT_MAX } from './DriveStore';
+import { useDrive, registerBlob, registerUploadedBlob, INLINE_TEXT_MAX } from './DriveStore';
+import { isServerMode, bootInfo, fileStore } from '../data/storage';
+import { uploadBlob, watchUpload, cancelUpload } from '../data/storage/uploads';
 import { useUI } from './UIContext';
 import { uid, splitName, formatSize } from '../utils/format';
 import { getFileType } from '../utils/fileTypes';
 import { quotaError } from './selectors';
 import { t as tr } from '../i18n/core.js';
 
-export const MAX_FILE_SIZE = 250 * 1024 * 1024; // per-file upload limit for the prototype
+export const MAX_FILE_SIZE = 250 * 1024 * 1024; // per-file upload limit in the browser-only demo (IndexedDB)
+/** Largest file allowed: the server's limit in server mode, otherwise the demo's. */
+export const maxFileSize = () => (isServerMode() ? (bootInfo().maxUploadMb || 1024) * 1024 * 1024 : MAX_FILE_SIZE);
 // File bytes are kept in IndexedDB; only short text is also kept inline (see INLINE_TEXT_MAX).
 
 const UploadCtx = createContext(null);
@@ -99,10 +103,49 @@ export function UploadProvider({ children }) {
     patch(entry.id, { status: 'done', progress: 100, itemId: created.id, finalName: created.name });
   }, [api]);
 
+  /**
+   * Server mode: send the bytes for real (resumable, in pieces) and show their actual progress. A new file is
+   * created only once its bytes are on the server, so nobody opens a file whose contents are still on the way.
+   */
+  const runServer = useCallback(async (entry) => {
+    const key = entry.replaceId || entry.fileId || uid('f');
+    patch(entry.id, { status: 'uploading', progress: 0, fileId: key, note: null });
+    timers.current[entry.id] = { server: key };
+    const live = () => statusOf.current[entry.id] === 'uploading';
+    const stop = watchUpload(key, (p) => {
+      if (!live() || p.state === 'error') return;
+      patch(entry.id, { progress: Math.min(99, Math.round((p.loaded / Math.max(1, p.total)) * 100)), note: p.state === 'retrying' ? tr('Connection lost. Retrying…') : null });
+    });
+    try {
+      if (entry.replaceId) {
+        const extras = await readUploadExtras(entry.file);
+        if (!live()) return;
+        const target = stateRef.current.items[entry.replaceId];
+        const ok = target && !target.trashed && api.uploadVersion(entry.replaceId, entry.file, { content: extras.content ?? null, dataUrl: extras.dataUrl ?? null }, 'Replaced by upload');
+        if (!ok) { patch(entry.id, { status: 'error', progress: 0, error: tr('Could not replace (locked, removed, or not enough storage)'), retryable: true }); return; }
+        await fileStore.settled(entry.replaceId);
+        if (live()) patch(entry.id, { status: 'done', progress: 100, itemId: entry.replaceId, finalName: `${target.name} · ${tr('new version')}`, note: null });
+        return;
+      }
+      await uploadBlob(key, entry.file);
+      if (!live()) return;
+      const extras = await readUploadExtras(entry.file);
+      const created = api.createFile({ id: key, name: entry.file.name, size: entry.file.size, parentId: entry.parentId, space: entry.space, mime: entry.file.type, uploaded: true, ...extras });
+      registerUploadedBlob(created.id, entry.file);
+      patch(entry.id, { status: 'done', progress: 100, itemId: created.id, finalName: created.name, note: null });
+    } catch (e) {
+      if (live()) patch(entry.id, { status: 'error', progress: 0, error: e?.message || tr('Upload failed'), retryable: (e?.status || 0) !== 413 && (e?.status || 0) !== 403, note: null });
+    } finally {
+      stop();
+      delete timers.current[entry.id];
+    }
+  }, [api]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const run = useCallback((entry) => {
     delete starts.current[entry.id];
     if (statusOf.current[entry.id] && !['queued', 'cancelled', 'error'].includes(statusOf.current[entry.id])) return;
     if (statusOf.current[entry.id] === 'cancelled' && !entry.retrying) return;
+    if (isServerMode()) { runServer(entry); return; }
     // Simulated network transfer: speed scales with size so progress is visible.
     const total = Math.max(600, Math.min(6000, entry.file.size / 40000));
     const start = Date.now();
@@ -116,7 +159,7 @@ export function UploadProvider({ children }) {
         finish(entry);
       }
     }, 120);
-  }, [finish]);
+  }, [finish, runServer]);
 
   /**
    * files: File[] (may carry webkitRelativePath / relativePath for folder uploads, and `emptyDirs`).
@@ -145,7 +188,7 @@ export function UploadProvider({ children }) {
       }
       const replaceId = decision === 'replace' ? opts.replaceIds?.[index] : null;
       let error = null;
-      if (file.size > MAX_FILE_SIZE) error = tr('Exceeds {size} file limit', { size: formatSize(MAX_FILE_SIZE) });
+      if (file.size > maxFileSize()) error = tr('Exceeds {size} file limit', { size: formatSize(maxFileSize()) });
       else if (quotaError(stateRef.current, space, claimed + file.size)) error = tr('Not enough storage space');
       else if (file.size === 0 && !file.type && !splitName(file.name)[1]) error = tr('Empty or unsupported item');
       if (!error) claimed += file.size;
@@ -166,6 +209,8 @@ export function UploadProvider({ children }) {
   }, [api, run, toast, openDialog]);
 
   const cancel = useCallback((id) => {
+    const server = timers.current[id]?.server;
+    if (server) cancelUpload(server);
     clearInterval(timers.current[id]);
     delete timers.current[id];
     clearTimeout(starts.current[id]);

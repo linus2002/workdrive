@@ -454,6 +454,11 @@ export function registerBlob(id, blob) {
   storeBlob(id, blob);
 }
 
+/** Bytes already stored on the server (uploaded before the file was created): keep them here without sending them again. */
+export function registerUploadedBlob(id, blob) {
+  blobRegistry.set(id, { blob, url: URL.createObjectURL(blob) });
+}
+
 /** Resolves once file bytes saved in IndexedDB have been loaded after startup (see fileBlob). */
 let markBlobsReady;
 export const blobsReady = new Promise((resolve) => { markBlobsReady = resolve; });
@@ -1045,7 +1050,8 @@ export function DriveStoreProvider({ children }) {
       },
 
       createFile(opts) {
-        const id = uid('f');
+        // opts.id: the bytes were uploaded first under this id (server mode), so the file only appears once they're there.
+        const id = opts.id && !get().items[opts.id] ? opts.id : uid('f');
         const created = { id, name: uniqueName(get(), opts.name, opts.parentId || null, opts.space || 'my') };
         update((s) => {
           const it = newItem(s, { ...opts, id, type: 'file' });

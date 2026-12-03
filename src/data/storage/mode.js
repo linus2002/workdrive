@@ -50,7 +50,7 @@ export async function detectMode() {
     serverAvailable = true;
     if (demoRequested() && forced !== 'server') return mode;
     mode = 'server';
-    boot = { ...boot, setup: !!h.data.setup };
+    boot = { ...boot, setup: !!h.data.setup, maxUploadMb: Number(h.data.maxUploadMb) || 1024 };
     const me = await getJson('/api/me', 10000);
     if (me.ok && me.data?.user) {
       const st = await getJson('/api/state', 60000);

@@ -104,9 +104,31 @@ management, permissions (private items invisible, 403/404 on bytes, viewers can'
 notifications/favourites), concurrent edits, live updates over SSE, share links (token, anonymous access,
 password, expiry, disable, download limit, org-only) and persistence across a restart.
 
+## Live updates and load
+
+Every accepted change is noted in a journal; `drain()` (server/lib/workspace.js) turns it into exactly the changes
+each connected person must get — the new value for everyone who can see the entity, a removal for anyone who just
+lost access — using indexes of items by parent, space, owner and share. Sign-ins build the workspace text from
+per-item JSON cached until the item changes, and big answers and the live stream are gzip-compressed.
+`server/test/live.test.js` checks, over thousands of random changes, that every person's live copy equals a fresh
+snapshot.
+
+`npm run test:load` seeds 500 people and 100,000 files, connects everyone and measures changes. On a laptop:
+
+| Change (500 people connected) | Reached everyone (typical / slow) |
+|---|---|
+| Rename a file | 11 ms / 36 ms |
+| Edit a file in a team folder | 12 ms / 21 ms |
+| Share a folder with its contents | 32 ms / 757 ms |
+| 100 people changing something at once | ~400 ms for all 100 |
+
+Server memory stays around 250 MB. A typical sign-in downloads about 0.1 MB (compressed). Uploads are resumable
+(`/api/uploads`, 8 MB pieces from the browser): a dropped connection resumes where it stopped.
+
 ## Known limits (pilot)
 
-- One server process (state is held in memory and written through to SQLite); fine for hundreds of users.
+- One server process (state is held in memory and written through to SQLite); measured comfortable at 500 people
+  and 100,000 files (see above). Running several servers side by side would need shared storage (Postgres + Redis).
 - Files ≤ 25 MB are downloaded into the browser when shown (for previews and search); bigger ones stream from
   their URL. "View only" links still send the bytes to the browser to preview them; the download limit is
   enforced on the download action.

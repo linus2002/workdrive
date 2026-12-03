@@ -7,7 +7,7 @@
  * settings, and so on. Changes arrive as field-level operations (see src/data/sync/core.js); each one is
  * checked against the user's permissions and against concurrent edits before it is applied.
  */
-import { accessOf, canEdit, canManage, canCommentAccess, isTrashedDeep, ancestors, teamRoleOf, blocksPermanentDelete, canForceUnlock, descendantIds } from '../../src/store/selectors.js';
+import { accessOf, audienceOf, adoptChildIndex, shareActive, canEdit, canManage, canCommentAccess, isTrashedDeep, ancestors, teamRoleOf, blocksPermanentDelete, canForceUnlock, descendantIds } from '../../src/store/selectors.js';
 import { hashValue, entityKey, LIST_COLLECTIONS } from '../../src/data/sync/core.js';
 import { ORG } from '../../src/data/mockData.js';
 import { randomToken } from './auth.js';
@@ -46,6 +46,24 @@ function hashOf(o) {
 
 export const defaultOrg = () => JSON.parse(JSON.stringify({ ...ORG, legalHolds: [] }));
 
+// JSON of each stored item without the fields that differ from person to person, cached until the item changes
+// (stored items are replaced, never changed in place). A sign-in then mostly glues cached text together.
+const jsonCache = new WeakMap();
+const PER_VIEW = new Set(['favoriteBy', 'openedBy', 'favorite', 'lastOpened', 'space', 'parentId', '_bytes']);
+const isTeamSpace = (space) => typeof space === 'string' && space.startsWith('t');
+/** Item fields that decide who can see an item (and everything inside it). */
+const ACCESS_FIELDS = ['space', 'ownerId', 'parentId', 'sharedWith'];
+const EMPTY = new Set();
+const ALL = Symbol('everyone');
+const addTo = (map, key, id) => { let s = map.get(key); if (!s) map.set(key, s = new Set()); s.add(id); };
+const takeFrom = (map, key, id) => { const s = map.get(key); if (s) { s.delete(id); if (!s.size) map.delete(key); } };
+
+/**
+ * What changed since live updates were last sent (see drain()). items: id -> the item before the first change
+ * (undefined when it didn't exist); lists: key -> { c, id, prev }.
+ */
+const newJournal = () => ({ items: new Map(), lists: new Map(), teamsBefore: null, users: false, org: false, prefs: new Set(), sessions: false, resync: new Set(), resyncAll: false });
+
 export class Workspace {
   /** db: see ./db.js. */
   constructor(db) {
@@ -69,8 +87,23 @@ export class Workspace {
     if (!this.org) { this.org = defaultOrg(); this.db.putEntity('org', 'org', 0, this.org); }
     this.tokens = new Map();
     for (const it of Object.values(this.items)) if (it.link?.token) this.tokens.set(it.link.token, it.id);
-    this.reloadUsers();
+    // Indexes kept up to date on every change (see index()), so finding what someone can see never scans everything.
+    this.kids = new Map(); // parentId (null for top level) -> [child ids]
+    this.bySpace = new Map(); // space -> Set(ids)
+    this.ownedBy = new Map(); // userId -> Set(ids)
+    this.sharedTo = new Map(); // userId -> Set(ids shared with them directly)
+    for (const it of Object.values(this.items)) this.index(it);
+    adoptChildIndex(this.items, this.kids);
     this.arrays = new Map();
+    this.pend = newJournal();
+    // Reloaded after a failed save: everyone connected starts over from a fresh snapshot.
+    this.pend.resyncAll = !!this.loadedOnce;
+    this.loadedOnce = true;
+    this.batch = null;
+    this.userRows = this.userRows || new Map();
+    this.reloadUsers();
+    this.usersSent = new Map(this.users().map((u) => [u.id, hashOf(u)]));
+    this.sessionsSent = null;
     this.bytes = new Map(); // itemId -> { blobKey: etag }
     for (const b of this.db.allBlobs()) this.bytes.set(b.item_id, { ...(this.bytes.get(b.item_id) || {}), [b.key]: b.etag });
   }
@@ -80,13 +113,51 @@ export class Workspace {
     const m = {};
     for (const b of this.db.blobsOfItem(itemId)) m[b.key] = b.etag;
     if (Object.keys(m).length) this.bytes.set(itemId, m); else this.bytes.delete(itemId);
+    if (this.items[itemId]) this.noteItem(itemId, this.items[itemId]); // everyone who sees it gets the new etags
   }
   bytesOf(itemId) { return this.bytes.get(itemId) || {}; }
 
   reloadUsers() {
+    const old = this.userRows || new Map();
     this.userRows = new Map(this.db.users().map((u) => [u.id, u]));
     this.usersArr = null;
+    if (this.pend) {
+      this.pend.users = true;
+      // Becoming (or no longer being) an admin changes what someone sees across the board: start them over.
+      for (const [id, u] of this.userRows) if (old.has(id) && old.get(id).role !== u.role) this.pend.resync.add(id);
+    }
     this.adoptDomain();
+  }
+
+  /** Sign-ins and sign-outs: the sessions list changed (sent to admins and the session's owner). */
+  touchSessions() { this.pend.sessions = true; }
+
+  // ---- Indexes and the change journal ----
+
+  index(it) {
+    const kids = this.kids.get(it.parentId ?? null);
+    if (kids) kids.push(it.id); else this.kids.set(it.parentId ?? null, [it.id]);
+    addTo(this.bySpace, it.space, it.id);
+    if (it.ownerId) addTo(this.ownedBy, it.ownerId, it.id);
+    for (const s of it.sharedWith || []) if (s?.userId) addTo(this.sharedTo, s.userId, it.id);
+  }
+  unindex(it) {
+    const key = it.parentId ?? null;
+    const kids = this.kids.get(key);
+    if (kids) { const i = kids.indexOf(it.id); if (i >= 0) kids.splice(i, 1); if (!kids.length) this.kids.delete(key); }
+    takeFrom(this.bySpace, it.space, it.id);
+    if (it.ownerId) takeFrom(this.ownedBy, it.ownerId, it.id);
+    for (const s of it.sharedWith || []) if (s?.userId) takeFrom(this.sharedTo, s.userId, it.id);
+  }
+  /** Remember an item's value before its first change (for live updates, and for the request being applied). */
+  noteItem(id, prev) {
+    if (!this.pend.items.has(id)) this.pend.items.set(id, prev);
+    if (this.batch && !this.batch.has(id)) this.batch.set(id, prev);
+  }
+  noteList(c, id, prev) {
+    if (c === 'teams' && !this.pend.teamsBefore) this.pend.teamsBefore = this.array('teams');
+    const k = entityKey(c, id);
+    if (!this.pend.lists.has(k)) this.pend.lists.set(k, { c, id, prev });
   }
 
   /**
@@ -105,6 +176,7 @@ export class Workspace {
     if (!d || d === cur) return;
     this.org = { ...this.org, domain: d };
     this.db.putEntity('org', 'org', 0, this.org);
+    if (this.pend) this.pend.org = true;
   }
 
   // ---- Read side ----
@@ -151,11 +223,64 @@ export class Workspace {
     return v;
   }
 
-  visibleItems(userId) {
-    const S = this.stateFor(userId);
-    const set = new Set();
-    for (const it of Object.values(this.items)) if (accessOf(S, it) !== 'none') set.add(it.id);
-    return set;
+  /** viewItem() as JSON text, built from the cached shared part plus this person's own fields. */
+  itemJson(it, S, userId, visible) {
+    let base = jsonCache.get(it);
+    if (base === undefined) {
+      const o = {};
+      for (const k in it) if (!PER_VIEW.has(k)) o[k] = it[k];
+      if (it.link?.secretHash) o.link = { ...it.link, secretHash: HIDDEN_SECRET };
+      base = JSON.stringify(o).slice(1, -1);
+      jsonCache.set(it, base);
+    }
+    const parts = base ? [base] : [];
+    parts.push(`"favorite":${!!it.favoriteBy?.[userId]}`, `"lastOpened":${JSON.stringify(it.openedBy?.[userId] ?? null)}`);
+    const space = it.space === 'my' && this.driveOwner(it) !== userId ? 'user' : it.space;
+    if (space !== undefined) parts.push(`"space":${JSON.stringify(space)}`);
+    let parentId = it.parentId;
+    if (parentId && !(visible ? visible.has(parentId) : this.items[parentId] && accessOf(S, this.items[parentId]) !== 'none')) parentId = null;
+    if (parentId !== undefined) parts.push(`"parentId":${JSON.stringify(parentId)}`);
+    parts.push(`"${BYTES_FIELD}":${JSON.stringify(this.bytesOf(it.id))}`);
+    return `{${parts.join(',')}}`;
+  }
+
+  /**
+   * Ids of every item userId can see: the same answer as accessOf() !== 'none' for each item, found through the
+   * indexes (team spaces they belong to, trees they own, things shared with them) instead of checking every item.
+   */
+  visibleItems(userId, now = Date.now()) {
+    const out = new Set();
+    const items = this.items;
+    const walk = (rootId, take) => {
+      const seen = new Set();
+      const stack = [rootId];
+      while (stack.length) {
+        const id = stack.pop();
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const it = items[id];
+        if (it && take(it)) out.add(id);
+        const kids = this.kids.get(id);
+        if (kids) for (const k of kids) stack.push(k);
+      }
+    };
+    for (const t of this.array('teams')) {
+      const m = t.members?.find((x) => x.userId === userId);
+      if (m && shareActive(m, now)) for (const id of this.bySpace.get(t.id) || EMPTY) out.add(id);
+    }
+    for (const id of this.ownedBy.get(userId) || EMPTY) {
+      const it = items[id];
+      if (!it || isTeamSpace(it.space)) continue;
+      out.add(id);
+      // Everything in a "My Folders" tree whose top folder is theirs.
+      if (it.space === 'my' && (!it.parentId || !items[it.parentId])) walk(id, (x) => x.space === 'my');
+    }
+    for (const id of this.sharedTo.get(userId) || EMPTY) {
+      const it = items[id];
+      if (!it || !(it.sharedWith || []).some((s) => s?.userId === userId && shareActive(s, now) && s.role !== 'none')) continue;
+      walk(id, (x) => !isTeamSpace(x.space));
+    }
+    return out;
   }
 
   sessionsList() {
@@ -169,107 +294,225 @@ export class Workspace {
     return { settings: isObj(p.settings) ? p.settings : {}, recentSearches: Array.isArray(p.recentSearches) ? p.recentSearches : [] };
   }
 
-  /** Is a list entry visible to the user? */
-  listVisible(c, e, userId, admin, vis, S) {
-    const sees = (id) => !!id && vis.has(id);
+  /** Is a list entry visible to the user? sees(itemId) says whether they can see an item. */
+  listVisible(c, e, userId, admin, sees, S) {
+    const has = (id) => !!id && sees(id);
     switch (c) {
       case 'users': case 'teams': return true;
       case 'notifications': return e.userId === userId;
       case 'sessions': return admin || e.userId === userId;
-      case 'audit': return admin || e.actorId === userId || sees(e.itemId) || (!!e.teamId && !!teamRoleOf(S, e.teamId, userId));
-      case 'journal': return admin || e.actorId === userId || sees(e.itemId);
-      case 'tasks': return admin || e.assigneeId === userId || e.createdBy === userId || sees(e.itemId);
-      case 'approvals': return admin || e.requestedBy === userId || (e.approvers || []).some((a) => a.userId === userId) || sees(e.itemId);
-      case 'signRequests': return admin || e.createdBy === userId || (e.signers || []).some((s) => s.userId === userId || s.email === this.userRows.get(userId)?.email) || sees(e.itemId);
-      case 'fileRequests': return admin || e.createdBy === userId || sees(e.folderId);
+      case 'audit': return admin || e.actorId === userId || has(e.itemId) || (!!e.teamId && !!teamRoleOf(S, e.teamId, userId));
+      case 'journal': return admin || e.actorId === userId || has(e.itemId);
+      case 'tasks': return admin || e.assigneeId === userId || e.createdBy === userId || has(e.itemId);
+      case 'approvals': return admin || e.requestedBy === userId || (e.approvers || []).some((a) => a.userId === userId) || has(e.itemId);
+      case 'signRequests': return admin || e.createdBy === userId || (e.signers || []).some((s) => s.userId === userId || s.email === this.userRows.get(userId)?.email) || has(e.itemId);
+      case 'fileRequests': return admin || e.createdBy === userId || has(e.folderId);
       default: return false;
     }
   }
 
   /**
-   * Everything userId can see: Map(entityKey -> { c, id, h, get(), pos }). h identifies the visible value, so
-   * comparing it with what a client last received tells exactly which entities to send.
+   * Who may see a list entry, given the item audiences in `aud` (itemId -> Set) and the teams of that moment.
+   * Returns ALL or a Set of user ids. Mirrors listVisible().
    */
-  viewMap(userId) {
-    const S = this.stateFor(userId);
-    const admin = this.isAdmin(userId);
-    const vis = this.visibleItems(userId);
-    const out = new Map();
-    for (const id of vis) {
-      const it = this.items[id];
-      const spaceUser = it.space === 'my' && this.driveOwner(it) !== userId;
-      const parentHidden = !!it.parentId && !vis.has(it.parentId);
-      const bytes = this.bytes.get(id);
-      const h = `${hashOf(it)}|${it.favoriteBy?.[userId] ? 1 : 0}|${it.openedBy?.[userId] || ''}|${spaceUser ? 1 : 0}|${parentHidden ? 1 : 0}|${bytes ? JSON.stringify(bytes) : ''}`;
-      out.set(entityKey('items', id), { c: 'items', id, h, get: () => this.viewItem(it, S, userId, vis) });
+  listAudience(c, e, teams, aud) {
+    if (!e) return EMPTY;
+    if (c === 'users' || c === 'teams') return ALL;
+    if (c === 'notifications') return new Set([e.userId]);
+    const out = new Set(this.adminIds());
+    const add = (u) => { if (u) out.add(u); };
+    const addAud = (id) => { if (id) for (const u of aud(id)) out.add(u); };
+    switch (c) {
+      case 'audit':
+        add(e.actorId); addAud(e.itemId);
+        if (e.teamId) for (const m of teams.find((t) => t.id === e.teamId)?.members || []) if (shareActive(m)) out.add(m.userId);
+        break;
+      case 'journal': add(e.actorId); addAud(e.itemId); break;
+      case 'tasks': add(e.assigneeId); add(e.createdBy); addAud(e.itemId); break;
+      case 'approvals': add(e.requestedBy); for (const a of e.approvers || []) add(a.userId); addAud(e.itemId); break;
+      case 'signRequests':
+        add(e.createdBy); addAud(e.itemId);
+        for (const s of e.signers || []) { add(s.userId); if (s.email) for (const [id, u] of this.userRows) if (u.email === s.email) out.add(id); }
+        break;
+      case 'fileRequests': add(e.createdBy); addAud(e.folderId); break;
+      default: return EMPTY;
     }
-    for (const [c, l] of this.lists) {
-      for (const [id, e] of l.map) {
-        if (!this.listVisible(c, e.v, userId, admin, vis, S)) continue;
-        const pos = NEWEST_FIRST.has(c) ? 'front' : 'back';
-        out.set(entityKey(c, id), { c, id, h: hashOf(e.v), get: () => e.v, pos, ord: e.ord });
-      }
-    }
-    for (const u of this.users()) out.set(entityKey('users', u.id), { c: 'users', id: u.id, h: hashOf(u), get: () => u, pos: 'back' });
-    for (const s of this.sessionsList()) {
-      if (!admin && s.userId !== userId) continue;
-      out.set(entityKey('sessions', s.id), { c: 'sessions', id: s.id, h: hashValue(s), get: () => s, pos: 'front' });
-    }
-    out.set(entityKey('org', 'org'), { c: 'org', id: 'org', h: hashOf(this.org), get: () => this.org });
-    const prefs = this.prefsOf(userId);
-    out.set(entityKey('prefs', userId), { c: 'prefs', id: userId, h: hashValue(prefs), get: () => prefs });
     return out;
   }
+  adminIds() { return [...this.userRows.values()].filter((u) => u.role === 'Admin').map((u) => u.id); }
 
-  /** The whole state userId may see, in the browser's state shape. */
-  snapshot(userId, view = this.viewMap(userId)) {
-    const state = { items: {}, org: null, settings: {}, recentSearches: [] };
+  /** The whole state userId may see, in the browser's state shape (see snapshotJson for the fast text form). */
+  snapshot(userId) { return JSON.parse(this.snapshotJson(userId)); }
+
+  /** snapshot() as JSON text: what a sign-in or a live connection sends. */
+  snapshotJson(userId) {
+    const S = this.stateFor(userId);
+    const vis = this.visibleItems(userId);
+    const items = [];
+    for (const id of vis) items.push(`${JSON.stringify(id)}:${this.itemJson(this.items[id], S, userId, vis)}`);
+    const rest = JSON.stringify(this.snapshotRest(userId, S, vis));
+    return `{"items":{${items.join(',')}},${rest.slice(1)}`;
+  }
+
+  /** Everything in a snapshot except the items. */
+  snapshotRest(userId, S, vis) {
+    const admin = this.isAdmin(userId);
+    const sees = (id) => vis.has(id);
+    const state = { org: this.org, settings: {}, recentSearches: [] };
     for (const c of LIST_COLLECTIONS) state[c] = [];
-    const ords = new Map();
-    for (const e of view.values()) {
-      if (e.c === 'items') state.items[e.id] = e.get();
-      else if (e.c === 'org') state.org = e.get();
-      else if (e.c === 'prefs') Object.assign(state, e.get());
-      else { state[e.c].push(e.get()); if (e.ord !== undefined) ords.set(e.get(), e.ord); }
+    for (const [c, l] of this.lists) {
+      const rows = [];
+      for (const e of l.map.values()) if (this.listVisible(c, e.v, userId, admin, sees, S)) rows.push(e);
+      rows.sort((a, b) => a.ord - b.ord);
+      state[c] = rows.map((e) => e.v);
     }
-    for (const c of ['notifications', 'audit', 'journal', 'tasks', 'approvals', 'signRequests', 'fileRequests', 'teams']) {
-      state[c].sort((a, b) => (ords.get(a) ?? 0) - (ords.get(b) ?? 0));
-    }
-    state.sessions.sort((a, b) => b.lastActive - a.lastActive);
+    state.users = this.users();
+    state.sessions = this.sessionsList().filter((s) => admin || s.userId === userId).sort((a, b) => b.lastActive - a.lastActive);
+    Object.assign(state, this.prefsOf(userId));
     return state;
   }
 
-  /** Changes since `sent` (Map key -> hash), updating `sent`. */
-  delta(view, sent) {
-    const changes = [];
-    for (const [k, e] of view) {
-      if (sent.get(k) === e.h) continue;
-      changes.push({ c: e.c, id: e.id, v: e.get(), ...(e.pos && !sent.has(k) ? { pos: e.pos } : {}) });
-      sent.set(k, e.h);
+  /**
+   * Live updates: what changed since the last call, as the changes each connected user must receive.
+   * connected: Set of user ids with an open stream. Returns { out: Map(userId -> changes), resync: Set(userId) }
+   * (resync: send them a whole new snapshot instead).
+   *
+   * Each change goes only to the people who can see the entity now; people who could see it before but no
+   * longer can get a removal. Who could see an item before is worked out from the items as they were (the
+   * journal keeps each changed item's old value) — so sharing, moving or deleting a folder reaches exactly the
+   * people affected, without comparing everyone's whole view.
+   */
+  drain(connected) {
+    const p = this.pend;
+    this.pend = newJournal();
+    const out = new Map();
+    const push = (u, ch) => { if (!connected.has(u)) return; let a = out.get(u); if (!a) out.set(u, a = []); a.push(ch); };
+    const toAll = (ch) => { for (const u of connected) push(u, ch); };
+    if (p.resyncAll) return { out, resync: new Set(connected) };
+    const resync = new Set([...p.resync].filter((u) => connected.has(u)));
+    const now = Date.now();
+    const items = this.items;
+    const teamsNow = this.array('teams');
+    const teamsBefore = p.teamsBefore || teamsNow;
+    const beforeItems = p.items.size ? new Proxy(items, { get: (t, k) => (typeof k === 'string' && p.items.has(k) ? p.items.get(k) : t[k]) }) : items;
+    const after = { items, teams: teamsNow };
+    const before = { items: beforeItems, teams: teamsBefore };
+
+    // Items whose audience may have changed: sharing, owner, moves, creation and deletion change it for the item
+    // and everything inside; a team's member list changes it for everything in that team's space.
+    const accessRoots = new Set();
+    for (const [id, prev] of p.items) {
+      const cur = items[id];
+      if (!prev || !cur || ACCESS_FIELDS.some((f) => hashValue(prev[f]) !== hashValue(cur[f]))) accessRoots.add(id);
     }
-    for (const k of [...sent.keys()]) {
-      if (view.has(k)) continue;
-      const i = k.indexOf('|');
-      changes.push({ c: k.slice(0, i), id: k.slice(i + 1), v: null });
-      sent.delete(k);
+    if (p.teamsBefore) {
+      const ids = new Set([...teamsBefore, ...teamsNow].map((t) => t.id));
+      for (const tid of ids) {
+        const a = teamsBefore.find((t) => t.id === tid); const b = teamsNow.find((t) => t.id === tid);
+        if (hashValue(a?.members) !== hashValue(b?.members)) for (const id of this.bySpace.get(tid) || EMPTY) accessRoots.add(id);
+      }
     }
-    return changes;
+    const accessSet = new Set();
+    for (const root of accessRoots) {
+      const stack = [root];
+      while (stack.length) {
+        const id = stack.pop();
+        if (accessSet.has(id)) continue;
+        accessSet.add(id);
+        for (const k of this.kids.get(id) || []) stack.push(k);
+      }
+    }
+    const audNow = new Map(); const audWas = new Map();
+    const nowAud = (id) => { let a = audNow.get(id); if (!a) audNow.set(id, a = items[id] ? audienceOf(after, items[id], now) : EMPTY); return a; };
+    const wasAud = (id) => {
+      if (!accessSet.has(id)) return nowAud(id);
+      let a = audWas.get(id);
+      if (!a) audWas.set(id, a = beforeItems[id] ? audienceOf(before, beforeItems[id], now) : EMPTY);
+      return a;
+    };
+    const states = new Map();
+    const stateOf = (u) => { let s = states.get(u); if (!s) states.set(u, s = { ...after, users: this.users(), org: this.org, meId: u }); return s; };
+
+    for (const id of new Set([...p.items.keys(), ...accessSet])) {
+      const it = items[id];
+      const na = nowAud(id); const wa = wasAud(id);
+      for (const u of na) if (connected.has(u)) push(u, { c: 'items', id, v: this.viewItem(it, stateOf(u), u) });
+      for (const u of wa) if (!na.has(u)) push(u, { c: 'items', id, v: null });
+    }
+
+    // List entries: the ones that changed, and (when access changed) the ones about affected items or teams.
+    const entries = new Map(p.lists);
+    if (accessSet.size || p.teamsBefore) {
+      const teamIds = p.teamsBefore ? new Set([...teamsBefore, ...teamsNow].map((t) => t.id)) : EMPTY;
+      for (const [c, l] of this.lists) {
+        if (c === 'teams' || c === 'notifications') continue;
+        for (const [id, e] of l.map) {
+          const v = e.v;
+          if (accessSet.has(v.itemId) || accessSet.has(v.folderId) || (v.teamId && teamIds.has(v.teamId))) {
+            const k = entityKey(c, id);
+            if (!entries.has(k)) entries.set(k, { c, id, prev: v });
+          }
+        }
+      }
+    }
+    for (const { c, id, prev } of entries.values()) {
+      const cur = this.lists.get(c)?.map.get(id)?.v;
+      const na = this.listAudience(c, cur, teamsNow, nowAud);
+      const wa = this.listAudience(c, prev, teamsBefore, wasAud);
+      const pos = NEWEST_FIRST.has(c) ? 'front' : 'back';
+      if (na === ALL) { toAll({ c, id, v: cur, pos }); continue; }
+      for (const u of na) push(u, { c, id, v: cur, pos });
+      if (wa === ALL) { for (const u of connected) if (!na.has(u)) push(u, { c, id, v: null }); } else for (const u of wa) if (!na.has(u)) push(u, { c, id, v: null });
+    }
+
+    if (p.users) {
+      const users = this.users();
+      const seen = new Set();
+      for (const u of users) {
+        seen.add(u.id);
+        const h = hashOf(u);
+        if (this.usersSent.get(u.id) !== h) { this.usersSent.set(u.id, h); toAll({ c: 'users', id: u.id, v: u, pos: 'back' }); }
+      }
+      for (const id of [...this.usersSent.keys()]) if (!seen.has(id)) { this.usersSent.delete(id); toAll({ c: 'users', id, v: null }); }
+    }
+    if (p.sessions) {
+      const list = this.sessionsList();
+      const admins = this.adminIds();
+      const prev = this.sessionsSent || new Map();
+      const next = new Map();
+      for (const s of list) {
+        const h = hashValue(s);
+        next.set(s.id, { h, userId: s.userId });
+        if (prev.get(s.id)?.h === h) continue;
+        for (const u of new Set([...admins, s.userId])) push(u, { c: 'sessions', id: s.id, v: s, pos: 'front' });
+      }
+      for (const [id, e] of prev) if (!next.has(id)) for (const u of new Set([...admins, e.userId])) push(u, { c: 'sessions', id, v: null });
+      this.sessionsSent = next;
+    }
+    if (p.org) toAll({ c: 'org', id: 'org', v: this.org });
+    for (const u of p.prefs) push(u, { c: 'prefs', id: u, v: this.prefsOf(u) });
+    return { out, resync };
   }
 
   // ---- Write side ----
 
+  // Items are changed in place (copying a map of 100,000 items on every keystroke was the slowest part of a
+  // change); each change keeps the indexes current and notes the old value in the journal.
   setItem(it) {
     const prev = this.items[it.id];
-    this.items = { ...this.items, [it.id]: it };
+    this.noteItem(it.id, prev);
+    if (prev) this.unindex(prev);
+    this.items[it.id] = it;
+    this.index(it);
     if (prev?.link?.token && prev.link.token !== it.link?.token) this.tokens.delete(prev.link.token);
     if (it.link?.token) this.tokens.set(it.link.token, it.id);
   }
   removeItem(id) {
     const prev = this.items[id];
     if (!prev) return;
-    const items = { ...this.items };
-    delete items[id];
-    this.items = items;
+    this.noteItem(id, prev);
+    this.unindex(prev);
+    delete this.items[id];
     if (prev.link?.token) this.tokens.delete(prev.link.token);
   }
 
@@ -291,15 +534,16 @@ export class Workspace {
   apply(userId, ops, { ip = '' } = {}) {
     const actor = this.userRows.get(userId);
     if (!actor || actor.status !== 'active') throw new Reject('Your account is not active', 403);
-    const before = { items: this.items, lists: new Map([...this.lists].map(([c, l]) => [c, l.map])) };
-    const ctx = { userId, admin: actor.role === 'Admin', ip, dirty: new Set(), moved: new Set(), removedBlobs: [], usersChanged: false, prefs: null, sessionsChanged: false, notes: [] };
+    // Lists are copied on write, so the maps as they are now stay as "before"; items record their old values in batch.
+    const before = { lists: new Map([...this.lists].map(([c, l]) => [c, l.map])) };
+    const ctx = { userId, admin: actor.role === 'Admin', ip, dirty: new Set(), moved: new Set(), removedBlobs: [], usersChanged: false, prefs: null, sessionsChanged: false, notes: [], prev: new Map() };
+    this.batch = ctx.prev;
     const touched = [];
     const rejected = [];
     for (const op of Array.isArray(ops) ? ops : []) {
       if (!op || typeof op.c !== 'string' || op.id == null) continue;
       const id = String(op.id);
       touched.push([op.c, id]);
-      // Copy-on-write for list maps touched in this batch (so `before` keeps the old entries).
       try {
         this.applyOne(ctx, { ...op, id });
       } catch (e) {
@@ -307,22 +551,44 @@ export class Workspace {
         rejected.push({ c: op.c, id, reason: e.message });
       }
     }
-    this.fixSpaces(ctx);
-    this.sideEffects(ctx, before);
-    this.trimLists(ctx);
-    this.persist(ctx);
+    try {
+      this.fixSpaces(ctx);
+      this.sideEffects(ctx, before);
+      this.trimLists(ctx);
+      this.persist(ctx);
+    } finally {
+      this.batch = null;
+    }
+    if (ctx.prefs) this.pend.prefs.add(userId);
+    if (ctx.sessionsChanged) this.pend.sessions = true;
     // What the actor now sees of each touched entity.
-    const view = this.viewMap(userId);
+    const S = this.stateFor(userId);
+    const sees = (id) => !!this.items[id] && accessOf(S, this.items[id]) !== 'none';
     const changes = [];
     const seen = new Set();
     for (const [c, id] of touched) {
       const k = entityKey(c, id);
       if (seen.has(k)) continue;
       seen.add(k);
-      const e = view.get(k);
-      changes.push(e ? { c, id, v: e.get(), ...(e.pos ? { pos: e.pos } : {}) } : { c, id, v: null });
+      changes.push(this.entityFor(userId, c, id, S, sees));
     }
-    return { changes, rejected, removedBlobs: ctx.removedBlobs, changed: ctx.dirty.size > 0 || ctx.usersChanged || !!ctx.prefs || ctx.sessionsChanged };
+    return { changes, rejected, removedBlobs: ctx.removedBlobs, changed: ctx.dirty.size > 0 || ctx.usersChanged || !!ctx.prefs || ctx.sessionsChanged, accountsChanged: ctx.usersChanged || ctx.sessionsChanged };
+  }
+
+  /** One entity as userId sees it now: { c, id, v, pos } (v null when gone or not theirs to see). */
+  entityFor(userId, c, id, S, sees) {
+    const gone = { c, id, v: null };
+    if (c === 'items') { const it = this.items[id]; return it && sees(id) ? { c, id, v: this.viewItem(it, S, userId) } : gone; }
+    if (c === 'org') return { c, id, v: this.org };
+    if (c === 'prefs') return id === userId ? { c, id, v: this.prefsOf(userId) } : gone;
+    if (c === 'users') { const u = this.users().find((x) => x.id === id); return u ? { c, id, v: u, pos: 'back' } : gone; }
+    if (c === 'sessions') {
+      const s = this.sessionsList().find((x) => x.id === id);
+      return s && (this.isAdmin(userId) || s.userId === userId) ? { c, id, v: s, pos: 'front' } : gone;
+    }
+    const e = this.lists.get(c)?.map.get(id);
+    if (!e || !this.listVisible(c, e.v, userId, this.isAdmin(userId), sees, S)) return gone;
+    return { c, id, v: e.v, pos: NEWEST_FIRST.has(c) ? 'front' : 'back' };
   }
 
   applyOne(ctx, op) {
@@ -481,6 +747,7 @@ export class Workspace {
     for (const f of unset) delete next[f];
     if ('domain' in set) next.domainSetByAdmin = true;
     this.org = next;
+    this.pend.org = true;
     ctx.dirty.add(entityKey('org', 'org'));
   }
 
@@ -591,15 +858,18 @@ export class Workspace {
       if (!this.listAllowed(ctx, c, v, S, 'put')) throw new Reject('You can’t add this', 403);
       const front = op.pos === 'front';
       const ord = front ? --l.min : ++l.max;
+      this.noteList(c, op.id, undefined);
       l.map = new Map(l.map).set(op.id, { ord, v });
       this.arrays.delete(c);
       ctx.dirty.add(entityKey(c, op.id));
       return;
     }
     if (!cur) { if (op.op === 'del') return; throw new Reject('This entry no longer exists', 404); }
-    if (!this.listVisible(c, cur.v, userId, ctx.admin, this.visibleItems(userId), S)) throw new Reject('Not found', 404);
+    const sees = (id) => !!this.items[id] && accessOf(S, this.items[id]) !== 'none';
+    if (!this.listVisible(c, cur.v, userId, ctx.admin, sees, S)) throw new Reject('Not found', 404);
     if (!this.listAllowed(ctx, c, cur.v, S, op.op === 'del' ? 'del' : 'patch')) throw new Reject('You can’t change this', 403);
     if (op.op === 'del') {
+      this.noteList(c, op.id, cur.v);
       l.map = new Map(l.map); l.map.delete(op.id);
       this.arrays.delete(c);
       ctx.dirty.add(entityKey(c, op.id));
@@ -612,6 +882,7 @@ export class Workspace {
     this.checkBase({ ...op, set, unset }, cur.v);
     const v = { ...cur.v, ...set };
     for (const f of unset) delete v[f];
+    this.noteList(c, op.id, cur.v);
     l.map = new Map(l.map).set(op.id, { ord: cur.ord, v });
     this.arrays.delete(c);
     ctx.dirty.add(entityKey(c, op.id));
@@ -630,7 +901,7 @@ export class Workspace {
     for (const k of ctx.dirty) {
       const i = k.indexOf('|'); const c = k.slice(0, i); const id = k.slice(i + 1);
       if (c === 'items') {
-        const was = before.items[id]; const now = this.items[id];
+        const was = ctx.prev.has(id) ? ctx.prev.get(id) : this.items[id]; const now = this.items[id];
         if (!now) continue;
         const preview = now.type === 'folder' ? `/shared-with-me?highlight=${id}` : `/shared-with-me?highlight=${id}&preview=${id}`;
         const had = new Set((was?.sharedWith || []).map((s) => s.userId));
@@ -656,7 +927,7 @@ export class Workspace {
     if (!ctx.notes.length) return;
     const l = this.lists.get('notifications');
     l.map = new Map(l.map);
-    for (const n of ctx.notes) { l.map.set(n.id, { ord: --l.min, v: n }); ctx.dirty.add(entityKey('notifications', n.id)); }
+    for (const n of ctx.notes) { this.noteList('notifications', n.id, undefined); l.map.set(n.id, { ord: --l.min, v: n }); ctx.dirty.add(entityKey('notifications', n.id)); }
     this.arrays.delete('notifications');
     void actorName;
   }
@@ -668,7 +939,7 @@ export class Workspace {
       const sorted = [...l.map.entries()].sort((a, b) => a[1].ord - b[1].ord);
       const drop = NEWEST_FIRST.has(c) ? sorted.slice(max) : sorted.slice(0, sorted.length - max);
       l.map = new Map(l.map);
-      for (const [id] of drop) { l.map.delete(id); ctx.dirty.add(entityKey(c, id)); }
+      for (const [id, e] of drop) { this.noteList(c, id, e.v); l.map.delete(id); ctx.dirty.add(entityKey(c, id)); }
       this.arrays.delete(c);
     }
   }
@@ -696,6 +967,7 @@ export class Workspace {
   /** Add an entry to a list on the server's own behalf (e.g. an audit record for a sign-in). */
   record(c, entry) {
     const l = this.lists.get(c);
+    this.noteList(c, entry.id, l.map.get(entry.id)?.v);
     l.map = new Map(l.map).set(entry.id, { ord: --l.min, v: entry });
     this.arrays.delete(c);
     this.db.putEntity(c, entry.id, l.map.get(entry.id).ord, entry);

@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { UploadCloud, FileUp, FolderUp, X, ChevronDown, ChevronUp, CheckCircle2, AlertCircle, RotateCw, Ban, Loader2, Copy } from 'lucide-react';
 import { useUI } from '../../store/UIContext';
 import { useDrive } from '../../store/DriveStore';
-import { useUploads, MAX_FILE_SIZE } from '../../store/UploadContext';
+import { useUploads, maxFileSize } from '../../store/UploadContext';
 import { formatSize, formatDate, splitName } from '../../utils/format';
 import { readDrop } from '../../utils/dropFiles';
 import { Modal, FileGlyph, ProgressBar } from '../common';
@@ -26,7 +26,7 @@ export function UploadDialog({ onClose, initialFiles = [] }) {
     if (list.emptyDirs?.length) setEmptyDirs((d) => [...new Set([...d, ...list.emptyDirs])]);
   };
   const total = files.reduce((s, f) => s + f.size, 0);
-  const tooBig = files.filter((f) => f.size > MAX_FILE_SIZE).length;
+  const tooBig = files.filter((f) => f.size > maxFileSize()).length;
 
   const start = () => {
     const [space, id] = dest.split('|');
@@ -37,7 +37,7 @@ export function UploadDialog({ onClose, initialFiles = [] }) {
   return (
     <Modal title={t('Upload files')} onClose={onClose} width={560} icon={<UploadCloud size={20} />}
       footer={<>
-        <span className="muted small grow">{files.length ? [t('{n, plural, one {# file} other {# files}}', { n: files.length }), formatSize(total), emptyDirs.length && t('{n, plural, one {# empty folder} other {# empty folders}}', { n: emptyDirs.length })].filter(Boolean).join(' · ') : t('Max {size} per file', { size: formatSize(MAX_FILE_SIZE) })}</span>
+        <span className="muted small grow">{files.length ? [t('{n, plural, one {# file} other {# files}}', { n: files.length }), formatSize(total), emptyDirs.length && t('{n, plural, one {# empty folder} other {# empty folders}}', { n: emptyDirs.length })].filter(Boolean).join(' · ') : t('Max {size} per file', { size: formatSize(maxFileSize()) })}</span>
         <button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button>
         <button className="btn btn-primary" disabled={(!files.length || tooBig === files.length) && !emptyDirs.length} onClick={start}>{files.length - tooBig ? t('Upload {n}', { n: files.length - tooBig }) : t('Upload')}</button>
       </>}>
@@ -61,18 +61,18 @@ export function UploadDialog({ onClose, initialFiles = [] }) {
       {files.length > 0 && (
         <ul className="pending-files">
           {files.map((f, i) => (
-            <li key={i} className={f.size > MAX_FILE_SIZE ? 'bad' : ''}>
+            <li key={i} className={f.size > maxFileSize() ? 'bad' : ''}>
               <FileGlyph ext={splitName(f.name)[1]} size={24} />
               <div className="min0 grow">
                 <div className="truncate">{pathOf(f) || f.name}</div>
-                <div className="muted small">{formatSize(f.size)}{f.size > MAX_FILE_SIZE && ` · ${t('exceeds file size limit')}`}</div>
+                <div className="muted small">{formatSize(f.size)}{f.size > maxFileSize() && ` · ${t('exceeds file size limit')}`}</div>
               </div>
               <button className="icon-btn sm" onClick={() => setFiles(files.filter((_, j) => j !== i))} aria-label={t('Remove {name}', { name: f.name })}><X size={15} /></button>
             </li>
           ))}
         </ul>
       )}
-      {tooBig > 0 && <div className="field-warn">{t('{n, plural, one {# file exceeds the {limit} limit and will fail.} other {# files exceed the {limit} limit and will fail.}}', { n: tooBig, limit: formatSize(MAX_FILE_SIZE) })}</div>}
+      {tooBig > 0 && <div className="field-warn">{t('{n, plural, one {# file exceeds the {limit} limit and will fail.} other {# files exceed the {limit} limit and will fail.}}', { n: tooBig, limit: formatSize(maxFileSize()) })}</div>}
 
       <label className="field">
         <span className="field-label">{t('Upload to')}</span>
@@ -186,7 +186,7 @@ export function UploadPanel() {
                 <div className="min0 grow">
                   <button className="up-name truncate" disabled={x.status !== 'done'} onClick={() => x.itemId && openPreview(x.itemId, [x.itemId])}>{x.finalName || x.name}</button>
                   {x.status === 'uploading' ? (
-                    <div className="up-progress"><ProgressBar value={x.progress} /><span>{x.progress}%</span></div>
+                    <div className="up-progress"><ProgressBar value={x.progress} /><span>{x.note || `${x.progress}%`}</span></div>
                   ) : (
                     <div className={`up-status ${x.status}`}>{x.error || t(S.label)} · {formatSize(x.size)}</div>
                   )}

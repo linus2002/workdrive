@@ -3043,4 +3043,7 @@ export default {
   "Demo data": "Datos de demostración",
   "Sample people and files, only in this browser. Turn off to go back to your real workspace.": "Personas y archivos de ejemplo, solo en este navegador. Desactívalo para volver a tu espacio de trabajo real.",
   "Look around with sample people and files. Your real workspace isn’t changed.": "Explora con personas y archivos de ejemplo. Tu espacio de trabajo real no cambia.",
+  "Connection lost. Retrying…": "Se perdió la conexión. Reintentando…",
+  "Upload failed": "Error al subir",
+  "new version": "nueva versión",
 };

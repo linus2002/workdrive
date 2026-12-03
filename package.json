@@ -14,6 +14,7 @@
     "test": "vitest run && npm run test:server",
     "test:unit": "vitest run",
     "test:server": "node --test \"server/test/*.test.js\"",
+    "test:load": "node server/load/loadtest.js",
     "server": "node server/index.js",
     "server:create-admin": "node server/create-admin.js",
     "dev:full": "node server/dev.js",

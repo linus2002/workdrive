@@ -65,6 +65,12 @@ export function childIndex(items) {
   return idx;
 }
 
+/**
+ * The server changes its items object in place and keeps its own parent -> children index up to date; it hands
+ * that index over here so the folder walks above use it instead of a stale cached copy.
+ */
+export function adoptChildIndex(items, idx) { childIndexCache.set(items, idx); }
+
 /** Ids of an item's direct children (trashed ones included). */
 export const childIds = (items, id) => childIndex(items).get(id) || [];
 
@@ -188,6 +194,29 @@ export function accessOf(state, item) {
   if (item.space === 'my' && item.parentId && ancestors(state.items, item.id)[0]?.ownerId === me) return 'owner';
   const share = effectiveShares(state.items, item.id).find((s) => s.userId === me);
   return share ? share.role : item.ownerId === me ? 'owner' : 'none';
+}
+
+/**
+ * Everyone with any access to an item: the user ids u for which accessOf({ ...state, meId: u }, item) !== 'none'.
+ * Keep the two in step (tests/unit/audience.test.js compares them on random workspaces).
+ */
+export function audienceOf(state, item, now = Date.now()) {
+  const out = new Set();
+  if (!item) return out;
+  if (item.space && item.space.startsWith('t')) {
+    for (const m of state.teams.find((t) => t.id === item.space)?.members || []) if (shareActive(m, now)) out.add(m.userId);
+    return out;
+  }
+  if (item.ownerId) out.add(item.ownerId);
+  const chain = ancestors(state.items, item.id);
+  if (item.space === 'my' && item.parentId && chain[0]?.ownerId) out.add(chain[0].ownerId);
+  // Same walk as effectiveShares: a share further down the chain replaces one above it.
+  const roles = new Map();
+  for (const node of [...chain, state.items[item.id]]) {
+    for (const s of node?.sharedWith || []) if (s && shareActive(s, now)) roles.set(s.userId, s.role);
+  }
+  for (const [u, role] of roles) if (u != null && role !== 'none') out.add(u);
+  return out;
 }
 
 export const canEdit = (access) => ['owner', 'admin', 'organizer', 'editor'].includes(access);

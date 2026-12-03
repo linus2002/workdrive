@@ -57,6 +57,44 @@ export function createFileStore(dataDir) {
       await fsp.rename(tmpFile, dest);
       return { size, etag: hash.digest('hex').slice(0, 32) };
     },
+    /**
+     * Resumable uploads: bytes arrive in pieces (appendPart) into a temporary file; finishPart moves it into place.
+     * Each part must start where the last one ended, so a piece sent twice after a dropped connection is refused
+     * with the current length instead of being stored twice.
+     */
+    newPart() {
+      const file = path.join(tmp, `${crypto.randomBytes(12).toString('hex')}.part`);
+      fs.writeFileSync(file, '');
+      return { file, size: 0, hash: crypto.createHash('sha256') };
+    },
+    async appendPart(part, req, maxLen) {
+      const chunks = [];
+      let len = 0;
+      let over = false;
+      await new Promise((resolve, reject) => {
+        req.on('data', (c) => {
+          len += c.length;
+          if (len > maxLen + 64 * 1024 * 1024) { req.destroy(); return; } // far too much: hang up
+          if (len > maxLen) { over = true; chunks.length = 0; return; } // keep reading (and dropping) so the answer still reaches the browser
+          chunks.push(c);
+        });
+        req.on('end', () => { if (over) { const e = new Error('Too much data'); e.code = 'TOO_LARGE'; reject(e); } else resolve(); });
+        req.on('error', reject);
+        req.on('close', () => { if (!req.complete) reject(new Error('Upload was interrupted')); });
+      });
+      const buf = Buffer.concat(chunks, len);
+      await fsp.appendFile(part.file, buf);
+      part.hash.update(buf);
+      part.size += len;
+      return part.size;
+    },
+    async finishPart(part, key) {
+      const dest = pathOf(key);
+      await fsp.mkdir(path.dirname(dest), { recursive: true });
+      await fsp.rename(part.file, dest);
+      return { size: part.size, etag: part.hash.digest('hex').slice(0, 32) };
+    },
+    async dropPart(part) { await fsp.rm(part.file, { force: true }); },
     async copy(fromKey, toKey) {
       const dest = pathOf(toKey);
       await fsp.mkdir(path.dirname(dest), { recursive: true });

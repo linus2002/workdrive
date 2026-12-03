@@ -3043,4 +3043,7 @@ export default {
   "Demo data": "Demo data",
   "Sample people and files, only in this browser. Turn off to go back to your real workspace.": "Mga halimbawang tao at file, sa browser na ito lang. I-off para bumalik sa totoong workspace mo.",
   "Look around with sample people and files. Your real workspace isn’t changed.": "Tumingin-tingin gamit ang mga halimbawang tao at file. Hindi mababago ang totoong workspace mo.",
+  "Connection lost. Retrying…": "Nawala ang koneksyon. Sinusubukan ulit…",
+  "Upload failed": "Pumalya ang pag-upload",
+  "new version": "bagong bersyon",
 };

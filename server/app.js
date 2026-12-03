@@ -6,6 +6,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { openDb } from './lib/db.js';
 import { Workspace, Reject } from './lib/workspace.js';
 import { createFileStore, KEY_RE, itemIdOf } from './lib/files.js';
@@ -45,19 +46,38 @@ export function createApp(config = {}) {
   const ws = new Workspace(db);
   const files = createFileStore(dataDir);
   files.cleanTmp();
-  const sessions = createSessions(db);
+  // Signing in and out changes the sessions list admins see (Admin Console -> Sessions): note it for live updates.
+  const sessionStore = createSessions(db);
+  const sessions = {
+    ...sessionStore,
+    create: (...a) => { const r = sessionStore.create(...a); ws.touchSessions(); return r; },
+    end: (...a) => { const r = sessionStore.end(...a); ws.touchSessions(); return r; },
+    endAllFor: (...a) => { const r = sessionStore.endAllFor(...a); ws.touchSessions(); return r; },
+  };
   // Failed sign-ins: 8 per account, and (since a whole office may share one address) 50 per IP, per 15 minutes.
   const loginLimit = createRateLimiter({ max: config.loginMax ?? 8, windowMs: 15 * 60000 });
   const ipLimit = createRateLimiter({ max: config.loginIpMax ?? 50, windowMs: 15 * 60000 });
   const linkLimit = createRateLimiter({ max: 10, windowMs: 15 * 60000 });
   const logLimit = createRateLimiter({ max: 120, windowMs: 60000 });
-  const conns = new Set(); // live update streams: { userId, sessionId, res, sent }
+  const conns = new Set(); // live update streams: { userId, sessionId, res }
 
   // ---- helpers ----
   const ipOf = (req) => (config.trustProxy ?? process.env.TRUST_PROXY === '1' ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '') || req.socket.remoteAddress || '';
-  const send = (res, status, body, headers = {}) => {
-    const data = body === undefined ? '' : JSON.stringify(body);
-    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
+  const wantsGzip = (req) => /\bgzip\b/.test(String(req?.headers['accept-encoding'] || ''));
+  const send = (res, status, body, headers = {}) => sendJson(res, status, body === undefined ? '' : JSON.stringify(body), headers);
+  /** send() for an answer that is already JSON text. */
+  const sendJson = (res, status, data, headers = {}) => {
+    const head = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', Vary: 'Accept-Encoding', ...headers };
+    // Big answers (a workspace at sign-in) shrink 5-10x compressed; compressing runs off the main thread.
+    if (data.length > 32 * 1024 && wantsGzip(res.req)) {
+      zlib.gzip(data, (err, gz) => {
+        if (err) { res.writeHead(status, head); res.end(data); return; }
+        res.writeHead(status, { ...head, 'Content-Encoding': 'gzip' });
+        res.end(gz);
+      });
+      return;
+    }
+    res.writeHead(status, head);
     res.end(data);
   };
   const readJson = (req, limit = 64 * 1024 * 1024) => new Promise((resolve, reject) => {
@@ -91,25 +111,44 @@ export function createApp(config = {}) {
 
   // ---- live updates ----
   let pending = null;
-  /** Push what changed to every open stream (coalesced: one pass per tick). */
+  /**
+   * Push what changed to every open stream (coalesced: one pass per tick). The workspace keeps a journal of
+   * changes, and drain() turns it into the changes each connected person must get, so the cost follows the size
+   * of the change, not the size of the workspace times the number of people.
+   */
   const broadcast = () => {
     if (pending) return;
     pending = setImmediate(() => {
       pending = null;
-      const byUser = new Map();
-      for (const c of conns) {
-        if (!byUser.has(c.userId)) byUser.set(c.userId, ws.userRows.has(c.userId) ? ws.viewMap(c.userId) : null);
-        const view = byUser.get(c.userId);
-        if (!view) { closeConn(c, 'signout'); continue; }
-        const changes = ws.delta(view, c.sent);
-        if (changes.length) writeEvent(c.res, 'delta', { changes });
+      for (const c of [...conns]) if (!ws.userRows.has(c.userId)) closeConn(c, 'signout');
+      const connected = new Set([...conns].map((c) => c.userId));
+      const { out, resync } = ws.drain(connected);
+      const payload = new Map(); // one JSON string per user, shared by their tabs
+      for (const c of [...conns]) {
+        // Someone whose connection can't keep up (asleep laptop, very slow network) is dropped instead of
+        // piling up memory here; their browser reconnects and gets a fresh snapshot.
+        if (c.res.writableLength + (c.raw?.writableLength || 0) > 32 * 1024 * 1024) { closeConn(c); continue; }
+        if (resync.has(c.userId)) { sendSnapshot(c); continue; }
+        const changes = out.get(c.userId);
+        if (!changes?.length) continue;
+        if (!payload.has(c.userId)) payload.set(c.userId, JSON.stringify({ changes }));
+        writeRaw(c.res, 'delta', payload.get(c.userId));
       }
     });
   };
+  const sendSnapshot = (c) => {
+    const user = ws.userRows.get(c.userId);
+    if (!user) return;
+    writeRaw(c.res, 'snapshot', `{"state":${ws.snapshotJson(c.userId)},"me":${JSON.stringify(meOf(user))},"sessionId":${JSON.stringify(c.sessionId)}}`);
+  };
+  const writeRaw = (res, event, json) => { try { res.write(`event: ${event}\ndata: ${json}\n\n`); } catch { /* closed */ } };
   const writeEvent = (res, event, data) => { try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* closed */ } };
   const closeConn = (c, event) => { if (event) writeEvent(c.res, event, {}); conns.delete(c); try { c.res.end(); } catch { /* closed */ } };
   const endSessionStreams = (pred) => { for (const c of [...conns]) if (pred(c)) closeConn(c, 'signout'); };
   const heartbeat = setInterval(() => { for (const c of conns) { try { c.res.write(': ping\n\n'); } catch { conns.delete(c); } } }, 25000);
+  // "Last active" times in the sessions list move once a minute while people work.
+  const sessionTicker = setInterval(() => { if (conns.size) { ws.touchSessions(); broadcast(); } }, 60000);
+  sessionTicker.unref?.();
   heartbeat.unref?.();
   const sweeper = setInterval(() => { db.pruneSessions(Date.now() - 90 * 86400000); cleanOrphanBlobs(); }, 6 * 3600000);
   sweeper.unref?.();
@@ -179,7 +218,7 @@ export function createApp(config = {}) {
     routes.push({ method, re, keys, handler });
   };
 
-  route('GET', '/api/health', (req, res) => send(res, 200, { ok: true, mode: 'server', setup: db.userCount() === 0 }));
+  route('GET', '/api/health', (req, res) => send(res, 200, { ok: true, mode: 'server', setup: db.userCount() === 0, maxUploadMb: Math.round(maxUpload / 1048576) }));
 
   // First run: create the first admin from the browser (only while there are no users at all).
   route('POST', '/api/setup', async (req, res) => {
@@ -263,6 +302,7 @@ export function createApp(config = {}) {
     db.setPassword(user.id, await hashPassword(body.next));
     // Other devices must sign in again with the new password.
     for (const s of db.recentSessions(0)) if (s.user_id === user.id && s.id !== session.id && !s.ended_at) db.endSession(s.id, user.id);
+    ws.touchSessions();
     endSessionStreams((c) => c.userId === user.id && c.sessionId !== session.id);
     audit(user.id, 'Password changed', 'Account', '', ipOf(req));
     send(res, 200, { ok: true });
@@ -310,7 +350,7 @@ export function createApp(config = {}) {
     const problem = passwordProblem(body.password);
     if (problem) throw new HttpError(400, problem);
     db.setPassword(target.id, await hashPassword(body.password));
-    if (target.id !== user.id) { db.endUserSessions(target.id, user.id); endSessionStreams((c) => c.userId === target.id); }
+    if (target.id !== user.id) { db.endUserSessions(target.id, user.id); ws.touchSessions(); endSessionStreams((c) => c.userId === target.id); }
     audit(user.id, 'Password reset', target.name, `${target.email} · signed out everywhere`, ipOf(req));
     send(res, 200, { ok: true });
     broadcast();
@@ -319,20 +359,21 @@ export function createApp(config = {}) {
   // ---- workspace state ----
   route('GET', '/api/state', (req, res) => {
     const { user, session } = requireUser(req);
-    send(res, 200, { state: ws.snapshot(user.id), me: meOf(user), sessionId: session.id });
+    sendJson(res, 200, `{"state":${ws.snapshotJson(user.id)},"me":${JSON.stringify(meOf(user))},"sessionId":${JSON.stringify(session.id)}}`);
   });
 
   route('GET', '/api/events', (req, res) => {
     const { user, session } = requireUser(req);
-    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-    const c = { userId: user.id, sessionId: session.id, res, sent: new Map() };
-    const view = ws.viewMap(user.id);
-    const state = ws.snapshot(user.id, view);
-    for (const [k, e] of view) c.sent.set(k, e.h);
-    res.write('retry: 3000\n\n');
-    writeEvent(res, 'snapshot', { state, me: meOf(user), sessionId: session.id });
+    const gzip = wantsGzip(req);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', Vary: 'Accept-Encoding', ...(gzip ? { 'Content-Encoding': 'gzip' } : {}) });
+    // Compressed streams flush after every event so changes still arrive at once.
+    let out = res;
+    if (gzip) { out = zlib.createGzip({ flush: zlib.constants.Z_SYNC_FLUSH }); out.pipe(res); out.on('error', () => res.destroy()); }
+    const c = { userId: user.id, sessionId: session.id, res: out, raw: res };
+    out.write('retry: 3000\n\n');
+    sendSnapshot(c);
     conns.add(c);
-    req.on('close', () => conns.delete(c));
+    req.on('close', () => { conns.delete(c); if (out !== res) out.destroy(); });
   });
 
   route('POST', '/api/ops', async (req, res) => {
@@ -348,9 +389,11 @@ export function createApp(config = {}) {
     }
     if (r.removedBlobs.length) await removeItemBlobs(r.removedBlobs);
     send(res, 200, { changes: r.changes, rejected: r.rejected });
-    // Deactivated users and ended sessions lose their live streams.
-    const activeIds = new Set([...ws.userRows.values()].filter((u) => u.status === 'active').map((u) => u.id));
-    endSessionStreams((c) => !activeIds.has(c.userId) || !db.sessionById(c.sessionId) || !!db.sessionById(c.sessionId)?.ended_at);
+    // Deactivated users and ended sessions lose their live streams (checked only when accounts or sessions changed).
+    if (r.accountsChanged) {
+      const activeIds = new Set([...ws.userRows.values()].filter((u) => u.status === 'active').map((u) => u.id));
+      endSessionStreams((c) => !activeIds.has(c.userId) || !db.sessionById(c.sessionId) || !!db.sessionById(c.sessionId)?.ended_at);
+    }
     broadcast();
   });
 
@@ -378,6 +421,75 @@ export function createApp(config = {}) {
     const list = db.allBlobs().filter((b) => vis.has(b.item_id)).map((b) => ({ key: b.key, size: b.size }));
     send(res, 200, { files: list, bytes: list.reduce((n, b) => n + b.size, 0) });
   });
+
+  // ---- resumable uploads ----
+  // POST /api/uploads { key, size, type } starts one; PUT /api/uploads/:id?offset=N adds the next piece (at most
+  // PART_MAX bytes) and answers the new length; GET /api/uploads/:id answers the length so far (to resume after a
+  // dropped connection); POST /api/uploads/:id/finish stores the file. Unfinished uploads expire after a day.
+  const PART_MAX = 16 * 1024 * 1024;
+  const uploads = new Map(); // id -> { key, userId, total, mime, part, busy, at }
+  const uploadOf = (req, id) => {
+    const { user } = requireUser(req);
+    const u = uploads.get(id);
+    if (!u || u.userId !== user.id) throw new HttpError(404, 'This upload has expired. Start it again.');
+    u.at = Date.now();
+    return { user, u };
+  };
+  route('POST', '/api/uploads', async (req, res) => {
+    const { user } = requireUser(req);
+    const body = await readJson(req, 4096);
+    const key = String(body.key || '');
+    const total = Number(body.size);
+    if (!KEY_RE.test(key)) throw new HttpError(400, 'Invalid file key');
+    if (!Number.isSafeInteger(total) || total < 0) throw new HttpError(400, 'Invalid size');
+    if (total > maxUpload) throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`);
+    if (!fileAccess(user.id, key, true)) throw new HttpError(403, 'You can’t change this file');
+    if ([...uploads.values()].filter((x) => x.userId === user.id).length >= 50) throw new HttpError(429, 'Too many uploads at once. Wait for some to finish.');
+    const id = randomToken(18);
+    uploads.set(id, { key, userId: user.id, total, mime: String(body.type || 'application/octet-stream').slice(0, 200), part: files.newPart(), busy: false, at: Date.now() });
+    send(res, 200, { id, offset: 0, partMax: PART_MAX });
+  });
+  route('GET', '/api/uploads/:id', (req, res, p) => {
+    const { u } = uploadOf(req, p.id);
+    send(res, 200, { offset: u.part.size, size: u.total });
+  });
+  route('PUT', '/api/uploads/:id', async (req, res, p) => {
+    const { u } = uploadOf(req, p.id);
+    const offset = Number(new URL(req.url, 'http://x').searchParams.get('offset'));
+    if (u.busy) { req.resume(); throw new HttpError(409, 'A piece of this upload is still arriving', { offset: u.part.size }); }
+    if (offset !== u.part.size) { req.resume(); throw new HttpError(409, 'Upload is out of step', { offset: u.part.size }); }
+    const room = Math.min(PART_MAX, u.total - u.part.size);
+    u.busy = true;
+    try {
+      await files.appendPart(u.part, req, room);
+    } catch (e) {
+      if (e.code === 'TOO_LARGE') throw new HttpError(413, 'This piece is larger than the file');
+      throw new HttpError(400, 'The piece didn’t arrive completely', { offset: u.part.size });
+    } finally { u.busy = false; }
+    send(res, 200, { offset: u.part.size });
+  });
+  route('POST', '/api/uploads/:id/finish', async (req, res, p) => {
+    const { user, u } = uploadOf(req, p.id);
+    if (u.busy) throw new HttpError(409, 'A piece of this upload is still arriving');
+    if (u.part.size !== u.total) throw new HttpError(409, 'The upload isn’t complete yet', { offset: u.part.size });
+    if (!fileAccess(user.id, u.key, true)) { uploads.delete(p.id); await files.dropPart(u.part); throw new HttpError(403, 'You can’t change this file'); }
+    uploads.delete(p.id);
+    const r = await files.finishPart(u.part, u.key);
+    db.putBlob({ key: u.key, itemId: itemIdOf(u.key), size: r.size, mime: u.mime, etag: r.etag, uploader: user.id });
+    ws.bytesChanged(itemIdOf(u.key));
+    send(res, 200, { ok: true, size: r.size, etag: r.etag });
+    broadcast();
+  });
+  route('DELETE', '/api/uploads/:id', async (req, res, p) => {
+    const { u } = uploadOf(req, p.id);
+    uploads.delete(p.id);
+    await files.dropPart(u.part);
+    send(res, 200, { ok: true });
+  });
+  const uploadSweeper = setInterval(() => {
+    for (const [id, u] of uploads) if (!u.busy && Date.now() - u.at > 86400000) { uploads.delete(id); files.dropPart(u.part).catch(() => {}); }
+  }, 3600000);
+  uploadSweeper.unref?.();
 
   route('PUT', '/api/files/:key', async (req, res, p) => {
     const { user } = requireUser(req);
@@ -642,9 +754,9 @@ export function createApp(config = {}) {
   });
 
   return {
-    server, db, ws,
+    server, db, ws, sessions,
     close() {
-      clearInterval(heartbeat); clearInterval(sweeper);
+      clearInterval(heartbeat); clearInterval(sweeper); clearInterval(sessionTicker); clearInterval(uploadSweeper);
       for (const c of conns) { try { c.res.end(); } catch { /* closed */ } }
       conns.clear();
       return new Promise((resolve) => { server.close(() => { db.close(); resolve(); }); server.closeAllConnections?.(); });

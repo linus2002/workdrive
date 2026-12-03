@@ -8,6 +8,7 @@
  */
 import { isServerMode } from './mode';
 import { fileUrl } from './serverApi';
+import { uploadBlob } from './uploads';
 
 const DB_NAME = 'workvault-drive-files';
 const STORE = 'blobs';
@@ -95,7 +96,10 @@ async function request(method, url, body, type) {
 }
 
 const serverFiles = {
-  put: (id, blob) => queued(id, () => request('PUT', fileUrl(id), blob, blob?.type || 'application/octet-stream')),
+  // Resumable, in pieces, with progress (see ./uploads.js).
+  put: (id, blob) => queued(id, () => uploadBlob(id, blob)),
+  /** Resolves when every queued change to this item's bytes is done (rejects if the last one failed). */
+  settled: (id) => queues.get(itemOf(id)) || Promise.resolve(),
   async get(id) {
     const r = await fetch(fileUrl(id), { credentials: 'same-origin' });
     if (r.status === 404) return undefined;
@@ -120,6 +124,8 @@ const serverFiles = {
 const pick = () => (isServerMode() ? serverFiles : browserFiles);
 export const fileStore = {
   put: (id, blob) => pick().put(id, blob),
+  /** Server mode: wait for this item's bytes to reach the server. */
+  settled: (id) => (isServerMode() ? serverFiles.settled(id) : Promise.resolve()),
   get: (id) => pick().get(id),
   delete: (id) => pick().delete(id),
   list: () => pick().list(),
