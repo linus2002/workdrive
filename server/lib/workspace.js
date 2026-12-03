@@ -33,7 +33,12 @@ const PER_USER = { favorite: 'favoriteBy', lastOpened: 'openedBy' };
 export const HIDDEN_SECRET = Object.freeze({ alg: 'hidden' });
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/;
 const NEWEST_FIRST = new Set(['notifications', 'audit', 'sessions', 'tasks', 'approvals', 'signRequests', 'fileRequests']);
-const LIST_LIMITS = { audit: 5000, journal: 5000, notifications: 5000 };
+const LIST_LIMITS = { audit: 20000, journal: 5000, notifications: 50000 };
+/** Notifications kept per person (one person's flood can't push out anyone else's). */
+const NOTES_PER_USER = 500;
+/** Audit entries a browser may add: per request, and per person per hour. */
+const AUDIT_PER_REQUEST = 50;
+const AUDIT_PER_HOUR = 1000;
 const USER_FIELDS_SELF = new Set(['name', 'title', 'dept', 'color', 'avatar', 'phone', 'timeZone', 'language', 'location']);
 const ROLES = ['Admin', 'Member', 'Guest'];
 const STATUSES = ['active', 'disabled', 'invited'];
@@ -116,6 +121,7 @@ export class Workspace {
     this.pend.resyncAll = !!this.loadedOnce;
     this.loadedOnce = true;
     this.batch = null;
+    this.auditRate = new Map(); // userId -> [times] of activity entries added by their browser
     this.userRows = this.userRows || new Map();
     this.reloadUsers();
     this.usersSent = new Map(this.users().map((u) => [u.id, hashOf(u)]));
@@ -646,6 +652,20 @@ export class Workspace {
     }
   }
 
+  /** Organization policy: with external sharing off, new shares only go to people at the allowed domains. */
+  checkSharePolicy(prev, next) {
+    const p = this.org?.policies || {};
+    if (p.externalSharing !== false) return;
+    const allowed = new Set(String(p.allowedDomains || this.org?.domain || '').toLowerCase().split(/[\s,;]+/).filter(Boolean));
+    if (this.org?.domain) allowed.add(String(this.org.domain).toLowerCase());
+    const had = new Set(arr(prev).map((x) => x.userId));
+    for (const x of arr(next)) {
+      if (had.has(x.userId)) continue;
+      const email = String(this.userRows.get(x.userId)?.email || '').toLowerCase();
+      if (!allowed.has(email.split('@')[1] || '')) throw new Reject('Sharing outside the organization is turned off', 403);
+    }
+  }
+
   canWriteTo(S, parentId, space, userId) {
     if (parentId) {
       const p = this.items[parentId];
@@ -675,6 +695,7 @@ export class Workspace {
       delete it.favorite; delete it.lastOpened; delete it[BYTES_FIELD];
       for (const f of SERVER_FIELDS) if (!(f in it)) it[f] = {};
       if (it.link) it.link = this.sanitizeLink(it.link, null, it.id);
+      this.checkSharePolicy([], it.sharedWith);
       const big = itemSizeProblem(it, Object.keys(it));
       if (big) throw new Reject(big, 413);
       this.setItem(it);
@@ -708,7 +729,11 @@ export class Workspace {
       if (f === 'id' || SERVER_FIELDS.has(f)) throw new Reject(`Field ${f} can’t be changed`, 400);
       if (READER_FIELDS.has(f)) continue;
       if (COMMENT_FIELDS.has(f)) { if (!canCommentAccess(access) && !(f === 'comments' && canEdit(access))) throw new Reject('You can’t comment on this item', 403); continue; }
-      if (MANAGE_FIELDS.has(f)) { if (!(canManage(access) || cur.ownerId === userId)) throw new Reject('Only the owner can change sharing', 403); continue; }
+      if (MANAGE_FIELDS.has(f)) {
+        if (!(canManage(access) || cur.ownerId === userId)) throw new Reject('Only the owner can change sharing', 403);
+        if (f === 'sharedWith') this.checkSharePolicy(cur.sharedWith, set.sharedWith);
+        continue;
+      }
       if (f === 'lock') {
         if (!canEdit(access)) throw new Reject('You can’t edit this item', 403);
         if (locked && !canForceUnlock(S, cur)) throw new Reject('Someone else has checked this file out', 409);
@@ -788,14 +813,25 @@ export class Workspace {
     ctx.dirty.add(entityKey('org', 'org'));
   }
 
+  /** Two-factor settings, changed by /api/auth/2fa only. */
+  setSecurity(userId, security) {
+    const p = this.prefsOf(userId);
+    const next = { ...p, settings: { ...p.settings, security } };
+    this.db.setPrefs(userId, next);
+    this.pend.prefs.add(userId);
+  }
+
   applyPrefs(ctx, op) {
     if (op.op !== 'patch' || op.id !== ctx.userId) throw new Reject('You can only change your own settings', 403);
     const cur = ctx.prefs || this.prefsOf(ctx.userId);
     const next = { ...cur };
     for (const [k, v] of Object.entries(op.set || {})) if (k === 'settings' || k === 'recentSearches') next[k] = v;
-    if (isObj(next.settings?.security)) {
-      // Passwords live in the users table, never in settings.
-      const { passwordHash, ...security } = next.settings.security; // eslint-disable-line no-unused-vars
+    if (isObj(next.settings?.security) || isObj(cur.settings?.security)) {
+      // Passwords live in the users table, never in settings; two-factor sign-in changes only through
+      // /api/auth/2fa (with a code), so those fields keep their stored values here.
+      const { passwordHash, ...security } = next.settings?.security || {}; // eslint-disable-line no-unused-vars
+      const was = cur.settings?.security || {};
+      for (const f of ['twoFactor', 'totpSecret', 'twoFactorSince']) { if (f in was) security[f] = was[f]; else delete security[f]; }
       next.settings = { ...next.settings, security };
     }
     if (!Array.isArray(next.recentSearches)) next.recentSearches = [];
@@ -893,7 +929,19 @@ export class Workspace {
       if (c === 'journal') v.actorId = v.actorId && ctx.admin ? v.actorId : userId;
       if (c === 'tasks' && !v.createdBy) v.createdBy = userId;
       if (!this.listAllowed(ctx, c, v, S, 'put')) throw new Reject('You can’t add this', 403);
-      if (c === 'teams') { const why = teamProblem(v); if (why) throw new Reject(why, 400); }
+      if (c === 'teams') {
+        const why = teamProblem(v); if (why) throw new Reject(why, 400);
+        // A team folder id that still has files (e.g. a deleted team's) can't be taken by a new team.
+        if (this.bySpace.get(op.id)?.size) throw new Reject('This team folder id is already in use', 409);
+      }
+      if (c === 'fileRequests' && this.org?.policies?.fileRequests === false && !ctx.admin) throw new Reject('File requests are turned off by your administrator', 403);
+      if (c === 'audit' && !ctx.admin) {
+        ctx.auditPuts = (ctx.auditPuts || 0) + 1;
+        const now = Date.now();
+        const recent = (this.auditRate.get(userId) || []).filter((t) => now - t < 3600000);
+        if (ctx.auditPuts > AUDIT_PER_REQUEST || recent.length >= AUDIT_PER_HOUR) throw new Reject('Too many activity entries', 429);
+        recent.push(now); this.auditRate.set(userId, recent);
+      }
       const front = op.pos === 'front';
       const ord = front ? --l.min : ++l.max;
       this.noteList(c, op.id, undefined);
@@ -972,6 +1020,17 @@ export class Workspace {
   }
 
   trimLists(ctx) {
+    // Notifications: at most NOTES_PER_USER per person (oldest go first).
+    const notes = this.lists.get('notifications');
+    const touched = new Set([...ctx.dirty].filter((k) => k.startsWith('notifications|')).map((k) => notes.map.get(k.slice(14))?.v?.userId).filter(Boolean));
+    for (const u of touched) {
+      const mine = [...notes.map.entries()].filter(([, e]) => e.v.userId === u);
+      if (mine.length <= NOTES_PER_USER) continue;
+      mine.sort((a, b) => a[1].ord - b[1].ord); // newest first (notifications are added at the front)
+      notes.map = new Map(notes.map);
+      for (const [id, e] of mine.slice(NOTES_PER_USER)) { this.noteList('notifications', id, e.v); notes.map.delete(id); ctx.dirty.add(entityKey('notifications', id)); }
+      this.arrays.delete('notifications');
+    }
     for (const [c, max] of Object.entries(LIST_LIMITS)) {
       const l = this.lists.get(c);
       if (l.map.size <= max) continue;

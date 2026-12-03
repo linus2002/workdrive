@@ -64,7 +64,9 @@ export function createApp(config = {}) {
   const connById = new Map();
 
   // ---- helpers ----
-  const ipOf = (req) => (config.trustProxy ?? process.env.TRUST_PROXY === '1' ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '') || req.socket.remoteAddress || '';
+  // Behind a proxy, the address it saw is the last one in X-Forwarded-For (anything before it came from the client
+  // and can be made up).
+  const ipOf = (req) => (config.trustProxy ?? process.env.TRUST_PROXY === '1' ? String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean).pop() || '' : '') || req.socket.remoteAddress || '';
   const wantsGzip = (req) => /\bgzip\b/.test(String(req?.headers['accept-encoding'] || ''));
   const send = (res, status, body, headers = {}) => sendJson(res, status, body === undefined ? '' : JSON.stringify(body), headers);
   /** send() for an answer that is already JSON text. */
@@ -89,16 +91,27 @@ export function createApp(config = {}) {
     req.on('error', reject);
   });
   const sessionOf = (req) => {
-    const s = sessions.resolve(parseCookies(req.headers.cookie)[COOKIE]);
+    const s = sessions.resolve(parseCookies(req.headers.cookie)[COOKIE], (Number(ws.org?.policies?.sessionTimeout) || 0) * 60000);
     if (!s) return null;
     const user = db.userById(s.user_id);
     if (!user || user.status !== 'active') return null;
     if (!ws.userRows.has(user.id)) ws.reloadUsers(); // added by the create-admin command while running
     return { session: s, user };
   };
-  const requireUser = (req) => {
+  /** The organization requires two-factor sign-in and this person hasn't set it up yet. */
+  const needs2fa = (user) => {
+    if (!ws.org?.policies?.twoFactor) return false;
+    const sec = ws.prefsOf(user.id).settings?.security || {};
+    return !(sec.twoFactor && sec.totpSecret);
+  };
+  /**
+   * The signed-in user. When the organization requires two-factor sign-in and they haven't set it up, only what
+   * setting it up needs is allowed (`setup`: loading the app, their own settings, the 2FA endpoint).
+   */
+  const requireUser = (req, { setup = false } = {}) => {
     const a = sessionOf(req);
     if (!a) throw new HttpError(401, 'Sign in to continue');
+    if (!setup && needs2fa(a.user)) throw new HttpError(403, 'Set up two-factor authentication to continue (Settings → Security).', { needs2fa: true });
     return a;
   };
   const requireAdmin = (req) => {
@@ -240,10 +253,14 @@ export function createApp(config = {}) {
   route('GET', '/api/health', (req, res) => send(res, 200, { ok: true, mode: 'server', setup: db.userCount() === 0, maxUploadMb: Math.round(maxUpload / 1048576) }));
 
   // First run: create the first admin from the browser (only while there are no users at all).
+  let settingUp = false; // two first-run requests at once must not both create an admin
   route('POST', '/api/setup', async (req, res) => {
-    if (db.userCount() > 0) throw new HttpError(409, 'Setup is already done. Sign in instead.');
+    if (db.userCount() > 0 || settingUp) throw new HttpError(409, 'Setup is already done. Sign in instead.');
     const body = await readJson(req);
-    const id = await createUser(db, { ...body, role: 'Admin' });
+    if (db.userCount() > 0 || settingUp) throw new HttpError(409, 'Setup is already done. Sign in instead.');
+    settingUp = true;
+    let id;
+    try { id = await createUser(db, { ...body, role: 'Admin' }); } finally { settingUp = false; }
     ws.reloadUsers();
     const { token, session } = sessions.create(id, { remember: true, device: deviceOf(req.headers['user-agent']), ip: ipOf(req) });
     audit(id, 'Workspace set up', body.email, 'First admin account created', ipOf(req));
@@ -301,7 +318,7 @@ export function createApp(config = {}) {
   });
 
   route('POST', '/api/auth/verify-password', async (req, res) => {
-    const { user } = requireUser(req);
+    const { user } = requireUser(req, { setup: true });
     const body = await readJson(req, 64 * 1024);
     const wait = loginLimit.check(`pw:${user.id}`);
     if (wait) throw new HttpError(429, 'Too many attempts. Try again later.');
@@ -311,7 +328,7 @@ export function createApp(config = {}) {
   });
 
   route('POST', '/api/auth/password', async (req, res) => {
-    const { user, session } = requireUser(req);
+    const { user, session } = requireUser(req, { setup: true });
     const body = await readJson(req, 64 * 1024);
     const wait = loginLimit.check(`pw:${user.id}`);
     if (wait) throw new HttpError(429, 'Too many attempts. Try again later.');
@@ -324,6 +341,32 @@ export function createApp(config = {}) {
     ws.touchSessions();
     endSessionStreams((c) => c.userId === user.id && c.sessionId !== session.id);
     audit(user.id, 'Password changed', 'Account', '', ipOf(req));
+    send(res, 200, { ok: true });
+    broadcast();
+  });
+
+  // ---- Two-factor sign-in: turned on or off only with a valid code (never through ordinary settings changes) ----
+  route('POST', '/api/auth/2fa', async (req, res) => {
+    const { user } = requireUser(req, { setup: true });
+    const body = await readJson(req, 4096);
+    const prefs = ws.prefsOf(user.id);
+    const sec = prefs.settings?.security || {};
+    const code = String(body.code || '');
+    if (!/^\d{6}$/.test(code)) throw new HttpError(400, 'Enter the 6-digit code from your authenticator app');
+    if (loginLimit.check(`2fa:${user.id}`)) throw new HttpError(429, 'Too many wrong codes. Try again later.');
+    let next;
+    if (body.action === 'enable') {
+      const secret = String(body.secret || '');
+      if (!/^[A-Z2-7]{16,64}$/.test(secret)) throw new HttpError(400, 'Invalid secret');
+      if (!(await verifyTotp(secret, code))) { loginLimit.fail(`2fa:${user.id}`); throw new HttpError(400, 'That code isn’t right'); }
+      next = { ...sec, twoFactor: true, totpSecret: secret, twoFactorSince: Date.now() };
+    } else if (body.action === 'disable') {
+      if (ws.org?.policies?.twoFactor) throw new HttpError(403, 'Your organization requires two-factor authentication');
+      if (!sec.totpSecret || !(await verifyTotp(sec.totpSecret, code))) { loginLimit.fail(`2fa:${user.id}`); throw new HttpError(400, 'That code isn’t right'); }
+      next = { ...sec, twoFactor: false, totpSecret: null };
+    } else throw new HttpError(400, 'Unknown action');
+    ws.setSecurity(user.id, next);
+    audit(user.id, body.action === 'enable' ? 'Two-factor sign-in turned on' : 'Two-factor sign-in turned off', user.email, '', ipOf(req));
     send(res, 200, { ok: true });
     broadcast();
   });
@@ -377,12 +420,12 @@ export function createApp(config = {}) {
 
   // ---- workspace state ----
   route('GET', '/api/state', (req, res) => {
-    const { user, session } = requireUser(req);
+    const { user, session } = requireUser(req, { setup: true });
     sendJson(res, 200, `{"state":${ws.snapshotJson(user.id)},"me":${JSON.stringify(meOf(user))},"sessionId":${JSON.stringify(session.id)}}`);
   });
 
   route('GET', '/api/events', (req, res) => {
-    const { user, session } = requireUser(req);
+    const { user, session } = requireUser(req, { setup: true });
     const gzip = wantsGzip(req);
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', Vary: 'Accept-Encoding', ...(gzip ? { 'Content-Encoding': 'gzip' } : {}) });
     // Compressed streams flush after every event so changes still arrive at once.
@@ -421,9 +464,11 @@ export function createApp(config = {}) {
 
 
   route('POST', '/api/ops', async (req, res) => {
-    const { user } = requireUser(req);
+    const { user } = requireUser(req, { setup: true });
     const body = await readJson(req);
     if (!Array.isArray(body.ops)) throw new HttpError(400, 'ops must be a list');
+    if (body.ops.length > 2000) throw new HttpError(413, 'Too many changes at once');
+    if (needs2fa(user) && body.ops.some((o) => o?.c !== 'prefs' && o?.c !== 'sessions')) throw new HttpError(403, 'Set up two-factor authentication to continue (Settings → Security).', { needs2fa: true });
     let r;
     try {
       r = ws.apply(user.id, body.ops, { ip: ipOf(req) });

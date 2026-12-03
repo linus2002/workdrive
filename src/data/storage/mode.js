@@ -19,7 +19,8 @@ const DEMO_ENTER_KEY = 'workdrive:demo-enter';
 export function takeDemoEntry() {
   try { const v = sessionStorage.getItem(DEMO_ENTER_KEY) === '1'; sessionStorage.removeItem(DEMO_ENTER_KEY); return v && isDemoView(); } catch { return false; }
 }
-const demoRequested = () => { try { return localStorage.getItem(DEMO_KEY) === '1'; } catch { return false; } };
+// Kept for this tab only (sessionStorage): the next person at a shared computer always gets the real sign-in.
+const demoRequested = () => { try { localStorage.removeItem(DEMO_KEY); return sessionStorage.getItem(DEMO_KEY) === '1'; } catch { return false; } };
 /** A WorkDrive server answered at start-up (so switching between demo and real data is possible). */
 export const serverReachable = () => serverAvailable;
 /** Showing the sample-data demo although a server is there. */
@@ -27,7 +28,7 @@ export const isDemoView = () => mode === 'browser' && serverAvailable;
 /** Switch between the demo data and the server's workspace (reloads the page). */
 export function setDemoView(on) {
   try {
-    if (on) { localStorage.setItem(DEMO_KEY, '1'); sessionStorage.setItem(DEMO_ENTER_KEY, '1'); } else localStorage.removeItem(DEMO_KEY);
+    if (on) { sessionStorage.setItem(DEMO_KEY, '1'); sessionStorage.setItem(DEMO_ENTER_KEY, '1'); } else sessionStorage.removeItem(DEMO_KEY);
   } catch { /* storage blocked */ }
   window.location.assign('/');
 }

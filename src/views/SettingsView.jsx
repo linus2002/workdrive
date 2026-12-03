@@ -13,7 +13,7 @@ import { lazyNamed } from '../utils/lazy';
 import LanguagePicker from '../i18n/LanguagePicker';
 import { useT } from '../i18n';
 import { checkPassword, changeOwnPassword, twoFactorOn } from '../store/account';
-import { isServerMode } from '../data/storage';
+import { isServerMode, serverApi } from '../data/storage';
 import { newTotpSecret, verifyTotp, totpUri, groupSecret } from '../utils/totp';
 import { qrSvg } from '../sharing/qr';
 import { useUnsavedGuard } from '../utils/useUnsavedGuard';
@@ -264,7 +264,10 @@ function Security() {
     e.preventDefault();
     if (!codeOk) return;
     if (!(await verifyTotp(enrol.secret, enrol.code))) { setEnrol({ ...enrol, code: '', error: t('That code isn’t right. Make sure your phone’s clock is correct and try the newest code.') }); return; }
-    api.updateSettings({ security: { ...sec, twoFactor: true, totpSecret: enrol.secret, twoFactorSince: Date.now() } });
+    // On the server, two-factor sign-in changes only with a code the server checks itself.
+    if (isServerMode()) {
+      try { await serverApi.twoFactor({ action: 'enable', secret: enrol.secret, code: enrol.code }); } catch (er) { setEnrol({ ...enrol, code: '', error: er.message }); return; }
+    } else api.updateSettings({ security: { ...sec, twoFactor: true, totpSecret: enrol.secret, twoFactorSince: Date.now() } });
     setEnrol(null);
     if (params.get('setup')) setParams({}, { replace: true });
     toast(t('Two-factor authentication is on. You’ll be asked for a code each time you sign in.'), { type: 'success' });
@@ -273,7 +276,9 @@ function Security() {
   const finishDisable = async (e) => {
     e.preventDefault();
     if (!(await verifyTotp(sec.totpSecret, disabling.code))) { setDisabling({ code: '', error: t('That code isn’t right') }); return; }
-    api.updateSettings({ security: { ...sec, twoFactor: false, totpSecret: null } });
+    if (isServerMode()) {
+      try { await serverApi.twoFactor({ action: 'disable', code: disabling.code }); } catch (er) { setDisabling({ code: '', error: er.message }); return; }
+    } else api.updateSettings({ security: { ...sec, twoFactor: false, totpSecret: null } });
     setDisabling(null);
     toast(t('Two-factor authentication turned off'), { type: 'warning' });
     api.logEvent('Two-factor authentication disabled', 'Account');

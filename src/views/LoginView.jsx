@@ -4,7 +4,7 @@ import { Eye, EyeOff, Loader2, AlertCircle, Info, ChevronDown } from 'lucide-rea
 import { useDrive, useMe, SIGNOUT_REASON_KEY } from '../store/DriveStore';
 import { checkPassword, twoFactorOn, twoFactorMissing, securityOf } from '../store/account';
 import { verifyTotp } from '../utils/totp';
-import { isServerMode, bootInfo, serverApi } from '../data/storage';
+import { isServerMode, bootInfo, serverApi, isDemoView, setDemoView } from '../data/storage';
 import { useT } from '../i18n';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -434,6 +434,7 @@ export default function LoginView() {
           <p className="login-alt">
             {t('New to WorkDrive?')} <button type="button" className="login-link" onClick={fillDemo}>{t('Use demo account')}</button>
           </p>
+          {isDemoView() && <p className="login-alt"><button type="button" className="login-link" onClick={() => setDemoView(false)}>{t('Leave the demo and sign in to your organization')}</button></p>}
 
           <div className="login-divider"><span>{t('Or sign in with')}</span></div>
           <div className="login-sso">

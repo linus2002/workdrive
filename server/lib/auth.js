@@ -79,12 +79,15 @@ export function createSessions(db) {
       return { token, session };
     },
     /** The live session for a cookie token (sliding expiry), or null. */
-    resolve(token) {
+    /** idleMs: the organization's session timeout (0 = none); a session quiet for longer is ended. */
+    resolve(token, idleMs = 0) {
       if (!token || typeof token !== 'string' || token.length > 200) return null;
       const h = sha256(token);
       const s = db.sessionByToken(h);
       const now = Date.now();
       if (!s || s.ended_at || s.expires_at < now) return null;
+      // last_seen moves at most once a minute, so allow that minute on top of the timeout.
+      if (idleMs > 0 && now - s.last_seen > idleMs + 60000) { db.endSession(s.id, null); return null; }
       // Refresh at most once a minute.
       if (now - s.last_seen > 60000) db.touchSession(h, now, now + (s.remember ? REMEMBER_MS : SESSION_MS));
       return s;
