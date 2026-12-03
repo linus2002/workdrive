@@ -75,4 +75,62 @@ describe('policies', () => {
     assert.ok(r.data.rejected.length >= 10);
     assert.equal((await a.ops(Array.from({ length: 2001 }, () => ({ c: 'prefs' })))).status, 413);
   });
+
+  test('a deleted team’s folder id can’t be taken by a new team while it still has files', async () => {
+    const team = { id: 't_pol', name: 'Pol', members: [{ userId: annId, role: 'admin' }] };
+    assert.deepEqual((await a.ops([{ c: 'teams', id: team.id, op: 'put', v: team }])).data.rejected, []);
+    const it = newItem({ id: 'f_pt', ownerId: annId, space: team.id });
+    assert.deepEqual((await a.ops([{ c: 'items', id: it.id, op: 'put', v: it }])).data.rejected, []);
+    assert.deepEqual((await a.ops([{ c: 'teams', id: team.id, op: 'del' }])).data.rejected, []);
+    const again = await a.ops([{ c: 'teams', id: team.id, op: 'put', v: { ...team, name: 'Taken over' } }]);
+    assert.equal(again.data.rejected.length, 1);
+    // An unused id is fine.
+    assert.deepEqual((await a.ops([{ c: 'teams', id: 't_pol2', op: 'put', v: { ...team, id: 't_pol2' } }])).data.rejected, []);
+  });
+
+  test('each person keeps at most 500 notifications; the newest stay, nobody else’s are touched', async () => {
+    const ws = s.app.ws;
+    const mine = () => ws.lists.get('notifications');
+    const count = (u) => [...mine().map.values()].filter((e) => e.v.userId === u).length;
+    const b = client(s.base); await b.login('bo@example.com');
+    const boBefore = count(boId);
+    const bo = Array.from({ length: 3 }, (_, i) => ({ c: 'notifications', id: `n_bo${i}`, op: 'put', pos: 'front', v: { id: `n_bo${i}`, userId: boId, text: 'b', at: Date.now() } }));
+    assert.deepEqual((await b.ops(bo)).data.rejected, []);
+    for (let k = 0; k < 6; k++) {
+      const ops = Array.from({ length: 100 }, (_, i) => { const id = `n_a${k * 100 + i}`; return { c: 'notifications', id, op: 'put', pos: 'front', v: { id, userId: annId, text: 'a', at: Date.now() } }; });
+      assert.deepEqual((await a.ops(ops)).data.rejected, []);
+    }
+    assert.equal(count(annId), 500);
+    assert.equal(count(boId), boBefore + 3);
+    assert.ok(mine().map.has('n_a599'), 'newest kept');
+    assert.ok(!mine().map.has('n_a0'), 'oldest dropped');
+  });
+});
+
+describe('first-run setup', () => {
+  test('two setup requests at once create exactly one admin', async () => {
+    const s = await startServer();
+    try {
+      const body = (n) => ({ name: `Admin ${n}`, email: `admin${n}@example.com`, password: 'password123' });
+      const rs = await Promise.all([1, 2, 3].map((n) => client(s.base).post('/api/setup', body(n))));
+      assert.equal(rs.filter((r) => r.status === 200).length, 1);
+      assert.equal(rs.filter((r) => r.status === 409).length, 2);
+      assert.equal(s.app.db.userCount(), 1);
+    } finally { await s.close(); }
+  });
+});
+
+describe('client address behind a proxy', () => {
+  test('the rate limit follows the address the proxy saw, not a made-up first X-Forwarded-For entry', async () => {
+    const s = await startServer(undefined, { trustProxy: true, loginIpMax: 3 });
+    try {
+      const c = client(s.base);
+      const tryAs = (fwd, email) => c.req('POST', '/api/auth/login', { email, password: 'wrong-password' }, { 'x-forwarded-for': fwd });
+      // The same real address, a different forged first entry each time: still limited after 3 failures.
+      for (let i = 0; i < 3; i++) assert.equal((await tryAs(`9.9.9.${i}, 10.0.0.1`, `x${i}@example.com`)).status, 401);
+      assert.equal((await tryAs('9.9.9.9, 10.0.0.1', 'y@example.com')).status, 429);
+      // A different real address is not affected.
+      assert.equal((await tryAs('9.9.9.0, 10.0.0.2', 'z@example.com')).status, 401);
+    } finally { await s.close(); }
+  });
 });
