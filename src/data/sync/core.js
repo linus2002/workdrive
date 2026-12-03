@@ -211,7 +211,18 @@ export function applyChanges(state, changes) {
   for (const [c, list] of byColl) {
     if (c === 'items') {
       const items = { ...(out.items || {}) };
-      for (const ch of list) { if (ch.v == null) delete items[ch.id]; else items[ch.id] = ch.v; }
+      for (const ch of list) {
+        if (ch.patch) {
+          // Only the fields that changed (e.g. a document's content while it's being edited), for an item this copy
+          // already has: the item's big parts (version history…) aren't sent again.
+          const cur = items[ch.id];
+          if (!cur) continue;
+          const next = { ...cur, ...(ch.patch.set || {}) };
+          for (const f of ch.patch.unset || []) delete next[f];
+          items[ch.id] = next;
+        } else if (ch.v == null) delete items[ch.id];
+        else items[ch.id] = ch.v;
+      }
       out.items = items;
     } else if (c === 'org') {
       const last = list[list.length - 1];

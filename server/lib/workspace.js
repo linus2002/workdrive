@@ -62,7 +62,20 @@ const takeFrom = (map, key, id) => { const s = map.get(key); if (s) { s.delete(i
  * What changed since live updates were last sent (see drain()). items: id -> the item before the first change
  * (undefined when it didn't exist); lists: key -> { c, id, prev }.
  */
-const newJournal = () => ({ items: new Map(), lists: new Map(), teamsBefore: null, users: false, org: false, prefs: new Set(), sessions: false, resync: new Set(), resyncAll: false });
+const newJournal = () => ({ items: new Map(), bytes: new Set(), lists: new Map(), teamsBefore: null, users: false, org: false, prefs: new Set(), sessions: false, resync: new Set(), resyncAll: false });
+/** Item fields whose shown value depends on who is looking (or that are masked): a change to them sends the whole item. */
+const VIEW_FIELDS = new Set([...PER_VIEW, 'link', 'ownerId']);
+/** The fields that differ between two stored versions of an item, as { set, unset } (null: nothing comparable). */
+function fieldChanges(prev, cur) {
+  const set = {}; const unset = [];
+  for (const k of new Set([...Object.keys(prev), ...Object.keys(cur)])) {
+    if (prev[k] === cur[k]) continue;
+    if (!(k in cur) || cur[k] === undefined) { unset.push(k); continue; }
+    if (prev[k] !== undefined && hashOf(prev[k]) === hashOf(cur[k])) continue;
+    set[k] = cur[k];
+  }
+  return { set, unset };
+}
 
 export class Workspace {
   /** db: see ./db.js. */
@@ -113,7 +126,7 @@ export class Workspace {
     const m = {};
     for (const b of this.db.blobsOfItem(itemId)) m[b.key] = b.etag;
     if (Object.keys(m).length) this.bytes.set(itemId, m); else this.bytes.delete(itemId);
-    if (this.items[itemId]) this.noteItem(itemId, this.items[itemId]); // everyone who sees it gets the new etags
+    if (this.items[itemId]) { this.noteItem(itemId, this.items[itemId]); this.pend.bytes.add(itemId); } // everyone who sees it gets the new etags
   }
   bytesOf(itemId) { return this.bytes.get(itemId) || {}; }
 
@@ -436,7 +449,16 @@ export class Workspace {
     for (const id of new Set([...p.items.keys(), ...accessSet])) {
       const it = items[id];
       const na = nowAud(id); const wa = wasAud(id);
-      for (const u of na) if (connected.has(u)) push(u, { c: 'items', id, v: this.viewItem(it, stateOf(u), u) });
+      // People who already have the item get just the fields that changed, when those look the same to everyone.
+      let patch = null;
+      if (it && p.items.has(id) && p.items.get(id) && !p.bytes.has(id) && !accessSet.has(id)) {
+        const ch = fieldChanges(p.items.get(id), it);
+        if (![...Object.keys(ch.set), ...ch.unset].some((f) => VIEW_FIELDS.has(f))) patch = ch;
+      }
+      for (const u of na) {
+        if (!connected.has(u)) continue;
+        if (patch && wa.has(u)) { if (Object.keys(patch.set).length || patch.unset.length) push(u, { c: 'items', id, patch }); } else push(u, { c: 'items', id, v: this.viewItem(it, stateOf(u), u) });
+      }
       for (const u of wa) if (!na.has(u)) push(u, { c: 'items', id, v: null });
     }
 
