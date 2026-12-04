@@ -10,6 +10,12 @@ let serverAvailable = false;
 let boot = { setup: false, me: null, sessionId: null, state: null };
 
 export const isServerMode = () => mode === 'server';
+let unreachable = false;
+/**
+ * A server-only build (VITE_BACKEND=server) couldn't reach its server at start-up. The app must not fall back to the
+ * browser-only demo then: files saved there would stay in this browser while people think they are on the server.
+ */
+export const serverUnreachable = () => unreachable;
 
 // Demo view: an admin can look at the browser-only demo (sample people and files) on a server install. It's a
 // flag in this browser only: the demo data stays in this browser and the server's workspace isn't touched.
@@ -46,10 +52,10 @@ export async function detectMode() {
   const forced = import.meta.env?.VITE_BACKEND;
   if (forced === 'browser' || typeof fetch === 'undefined' || typeof window === 'undefined') return mode;
   try {
-    const h = await getJson('/api/health', 2500);
+    const h = await getJson('/api/health', forced === 'server' ? 10000 : 2500);
     if (!(h.ok && h.data?.mode === 'server')) { if (forced === 'server') throw new Error('server required'); return mode; }
     serverAvailable = true;
-    if (demoRequested() && forced !== 'server') return mode;
+    if (demoRequested()) return mode; // an admin switched this tab to the demo on purpose
     mode = 'server';
     boot = { ...boot, setup: !!h.data.setup, maxUploadMb: Number(h.data.maxUploadMb) || 1024 };
     const me = await getJson('/api/me', 10000);
@@ -57,6 +63,9 @@ export async function detectMode() {
       const st = await getJson('/api/state', 60000);
       if (st.ok) boot = { ...boot, me: st.data.me, sessionId: st.data.sessionId, state: st.data.state };
     }
-  } catch { /* no server: browser-only demo */ }
+  } catch {
+    // No server: the browser-only demo, unless this build must use its server.
+    if (forced === 'server' && !serverAvailable) unreachable = true;
+  }
   return mode;
 }

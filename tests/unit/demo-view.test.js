@@ -48,4 +48,23 @@ describe('demo view on a server install', () => {
     m.setDemoView(false);
     expect(session.getItem('workdrive:demo-view')).toBe(null);
   });
+
+  it('a server-only build never falls back to the browser demo when its server is down', async () => {
+    vi.stubEnv('VITE_BACKEND', 'server');
+    vi.stubGlobal('fetch', async () => { throw new TypeError('Failed to fetch'); });
+    const m = await import('../../src/data/storage/mode.js');
+    expect(await m.detectMode()).toBe('browser');
+    expect(m.serverUnreachable()).toBe(true);
+    vi.unstubAllEnvs();
+  });
+
+  it('a server-only build still lets an admin open the demo in one tab on purpose', async () => {
+    vi.stubEnv('VITE_BACKEND', 'server');
+    session.setItem('workdrive:demo-view', '1');
+    const m = await import('../../src/data/storage/mode.js');
+    expect(await m.detectMode()).toBe('browser');
+    expect(m.serverUnreachable()).toBe(false);
+    expect(m.isDemoView()).toBe(true);
+    vi.unstubAllEnvs();
+  });
 });

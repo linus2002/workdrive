@@ -1,4 +1,6 @@
-# Keep the build context small and free of local or secret files.
+# Keep the build context small and free of local data or secret files.
+# Never send the local workspace (database + uploaded files) into an image.
+data
 node_modules
 dist
 dist-*
@@ -15,5 +17,4 @@ coverage
 Dockerfile
 .dockerignore
 DEPLOY.md
-
-design
+/*.png

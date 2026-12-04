@@ -1,90 +1,123 @@
 # Deploying WorkDrive with Coolify
 
-WorkDrive ships as one Docker image. Node builds the app, then **nginx** (non-root, port **8080**) serves the static
-files. The image has no database and no backend. Coolify's proxy (Traefik or Caddy) sits in front and handles the
-domain and HTTPS.
+WorkDrive ships as one Docker image that runs the **WorkDrive server** (Node 24). The server serves the app and its
+API on port **8080** and keeps all company data (accounts, the workspace, uploaded files) in **`/app/data`**.
+Coolify's proxy (Traefik or Caddy) sits in front and handles the domain and HTTPS.
 
-> **Read this first: data lives in each browser.** This build has no server-side storage yet. Every person's files,
-> shares and settings are saved in their own browser (localStorage and IndexedDB), so two employees don't see the same
-> drive. Clearing browser data loses that person's files. Deploying the image makes the app reachable at your domain;
-> a shared, backed-up drive needs the backend described in the audit.
+> **The one setting you must not skip: a persistent volume on `/app/data`.** Without it, every redeploy or restart
+> of the container starts with an empty WorkDrive, and every uploaded file is gone.
 
 ## Files
 
 | File | What it does |
 |---|---|
-| `Dockerfile` | Two stages: `node:22-alpine` runs `npm ci` and `npm run build`, then `nginx-unprivileged:1.27-alpine` serves `dist/` |
-| `deploy/nginx/default.conf` | Site config: single-page-app routing, caching, `/healthz`, gzip |
-| `deploy/nginx/security-headers.conf` | Content-Security-Policy and other security headers for every page and file |
-| `deploy/nginx/embed-headers.conf` | The same for `/embed/…`, which other sites may show in an iframe |
-| `.dockerignore` | Keeps `node_modules`, `.git`, `.env*` and local files out of the build |
-| `vite.prod-preview.config.js` | `npm run preview:prod` serves the production build locally with the same security headers |
+| `Dockerfile` | Two stages: `node:24-alpine` runs `npm ci` and builds the app for server mode, then a clean `node:24-alpine` runs `node server/index.js` as a non-root user |
+| `.dockerignore` | Keeps `data/` (your local workspace), `node_modules`, `.git`, `.env*` and other local files out of the image |
+| `server/lib/securityHeaders.js` | Content-Security-Policy and the other security headers for every app page |
+| `server/README.md` | How the server works: data, permissions, sign-in security, limits |
+
+## Before you start
+
+- **A validated server in Coolify.** If *New resource* says "No available servers", open **Servers**, select the server
+  (or add one), and click **Validate**. Only team owners and admins can see servers.
+- **A domain** for WorkDrive, with its DNS **A record** pointing at that server's IP address.
 
 ## Set up in Coolify
 
-1. **New Resource → Application**, then pick the Git repository (GitHub App, deploy key or public URL) and the branch to deploy.
+1. **Projects → Workdrive → production → + New → Public Git Repository.** Repository
+   `https://github.com/linus2002/workdrive`, branch `main`.
 2. **Build Pack:** `Dockerfile`. Base directory `/`, Dockerfile location `/Dockerfile`.
 3. **Network → Ports Exposes:** `8080`. Leave "Ports Mappings" empty; the proxy routes to the container.
 4. **Domains:** your domain with `https://`, e.g. `https://drive.example.com`. Coolify gets the Let's Encrypt
-   certificate. Point the domain's DNS **A record** at your server first.
-5. **Health check:** enable it, path `/healthz`, port `8080`. The image also has its own Docker `HEALTHCHECK`.
-6. *(Optional)* **Build Variable** `RUN_CHECKS=true` stops a deploy when lint or the unit tests fail. It adds about a
-   minute to each build.
-7. **Deploy.** For automatic deploys on every push, turn on the webhook / auto-deploy for the branch.
+   certificate.
+5. **Persistent Storage → + Add → Volume Mount.** Name `workdrive-data`, destination path **`/app/data`**.
+   Save it **before the first deploy**.
+6. **Health check:** enable it, path `/healthz`, port `8080`. The image also has its own Docker `HEALTHCHECK`.
+7. **Environment variables:** none are required. The image's defaults are set for Coolify:
 
-No environment variables are needed at runtime.
+   | Variable | Default | Meaning |
+   |---|---|---|
+   | `COOKIE_SECURE` | `1` | Sign-in cookies only travel over HTTPS. Keep it at `1` behind Coolify. |
+   | `TRUST_PROXY` | `1` | Take the visitor's address from the proxy (for sign-in limits and the activity log). |
+   | `MAX_UPLOAD_MB` | `1024` | Largest single upload. |
+   | `PORT`, `DATA_DIR` | `8080`, `/app/data` | Don't change these unless you change the port and volume too. |
+
+8. *(Optional)* **Build Variable** `RUN_CHECKS=true` stops a deploy when lint or the tests fail. It adds a few
+   minutes to each build.
+9. **Deploy.** For automatic deploys on every push, turn on the webhook / auto-deploy for the branch.
+
+## First sign-in
+
+Open your domain. With no accounts yet, WorkDrive shows a one-time **Set up WorkDrive** screen that creates the first
+admin. **Do this straight after the first deploy**: until then, anyone who opens the address could create that admin.
+Everyone else is added by the admin in **Admin Console → Users → Add user**. There is no email: the admin passes the
+temporary password on.
+
+Alternatively, create the admin from Coolify's **Terminal** for the container before opening the site:
+
+```bash
+node server/create-admin.js --email you@company.com --name "Your Name"
+```
+
+## Backups
+
+Everything is in the `/app/data` volume: `workdrive.db` (plus `-wal` and `-shm`) and the `files/` folder. Back up the
+whole volume. The simplest safe copy is with the container stopped. Automatic nightly backups are not set up yet. Until
+they are, take a manual copy before each deploy and at least once a week, and keep it off the server.
+
+Restore = put the folder back into the volume and start the container.
 
 ## Test the image before deploying
 
 ```bash
 docker build -t workdrive .
-docker run --rm -p 8080:8080 workdrive
-# open http://localhost:8080, and check http://localhost:8080/healthz returns "ok"
-curl -sI http://localhost:8080/ | grep -i content-security-policy
+docker run --rm -p 8080:8080 -v workdrive-data:/app/data -e COOKIE_SECURE=0 workdrive
+# open http://localhost:8080 (set up the first admin), and check http://localhost:8080/healthz returns "ok"
 ```
 
-Without Docker, `npm run build && npm run preview:prod` serves the same build with the same security headers at
-http://localhost:4180. Use it after changing the headers or adding anything that loads from another site.
+`COOKIE_SECURE=0` is only for this plain-HTTP local test. Without Docker, `npm run build && npm run server` runs the
+same server at http://localhost:8787.
 
-## What the server does
+## What the server does for the app's pages
 
-- **Routing:** every app path (`/folders/123`, `/link/abc`, `/sign/…`) returns `index.html`, so links work when
-  opened directly or reloaded. Missing files under `/assets/` return a real 404, never the app page; otherwise the
-  offline service worker could cache the page as a script.
+- **Routing:** every app path (`/folders/123`, `/link/abc`) returns `index.html`, so links work when opened
+  directly or reloaded. Missing files under `/assets/` return a real 404, never the app page. Hidden files (`.env`,
+  `.git`) are never served.
 - **Caching:** `/assets/*` files have content hashes in their names and are cached for a year. `index.html`,
-  `sw.js`, `manifest.webmanifest` and `/.vite/manifest.json` are always re-checked, so a new deploy reaches people on
-  their next visit, and the installed app shows "Update available".
+  `sw.js` and `manifest.webmanifest` are always re-checked, so a new deploy reaches people on their next visit.
 - **Security headers:** Content-Security-Policy, X-Frame-Options, X-Content-Type-Options, Referrer-Policy,
-  Permissions-Policy and HSTS (honoured over HTTPS). `/embed/…` may be framed by any site. Other pages may only be
-  framed by WorkDrive itself.
-- **Hardening:** runs as a non-root user, hides the nginx version, refuses dotfiles (`.git`, `.env`), and limits
-  request bodies to 1 MB (nothing is uploaded to this server).
+  Permissions-Policy and Cross-Origin-Opener-Policy on every page; HSTS when `COOKIE_SECURE=1`. `/embed/…` may be
+  framed by any site; other pages only by WorkDrive itself. Uploaded files get a stricter, sandboxed policy.
+- **No silent fallback:** this build always uses its server. If the server can't be reached when someone opens the
+  app, they see "Can't reach WorkDrive" with a retry button. The app never switches to the browser-only demo, where
+  files would only be saved in that browser.
 
 ### Outside services the app uses
 
-The security policy allows only these. Anything new that loads from another site has to be added to **both** header
-files.
+The security policy allows only these. Anything new that loads from another site has to be added in
+`server/lib/securityHeaders.js`.
 
 | Host | Used for |
 |---|---|
 | `fonts.googleapis.com`, `fonts.gstatic.com` | Poppins and the handwriting fonts for signatures |
 | `cdn.jsdelivr.net` | The text-recognition (OCR) engine and its English language data, downloaded the first time an image or scanned PDF is indexed |
 
-Files never go to these services. Only the fonts and the OCR engine are downloaded from them. To host them yourself
-(for example on a network without internet access), copy them into `public/` and point the app at them. After that,
-the two hosts can be removed from the policy.
+Files never go to these services. Only the fonts and the OCR engine are downloaded from them.
 
 ## Updating
 
 Push to the deployed branch (or click **Redeploy**). Coolify builds the new image and swaps it in once the health
-check passes. People get the new version on their next visit; an open, installed app shows "Update available —
-Reload".
+check passes. The data volume stays. People get the new version on their next visit; an open, installed app shows
+"Update available — Reload".
 
 ## Verified so far
 
-- The production build ran with these exact security headers (via `npm run preview:prod`). With them in place, the
-  following all worked with no policy violations and no failed requests: sign-in, fonts, PDF thumbnails and previews,
-  video frames, Word and Markdown previews, OCR search on an uploaded image, the two-factor QR code, and printing a
-  link's QR code.
-- `/embed/` pages and the nginx config itself were **not** run here, because Docker isn't installed on the machine
-  this was prepared on. Run the `docker build` / `docker run` test above once before the first deploy.
+- The exact files the image contains (`package.json`, `dist/` built for server mode, `server/`, `src/`) were run
+  with Node 24 from an empty folder. In a real browser:
+  - first-run setup and sign-in worked;
+  - an upload reached the data folder on disk;
+  - there were no blocked requests or console errors under the security policy;
+  - with the server stopped, the app showed "Can't reach WorkDrive".
+- The Docker image itself was **not** built here, because Docker isn't installed on the machine this was prepared
+  on. Coolify's first build is the first real build. Watch its build log, and if anything fails there, send the
+  log.

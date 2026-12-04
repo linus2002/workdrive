@@ -14,6 +14,7 @@ import {
   COOKIE, parseCookies, cookieHeader, createSessions, createRateLimiter, verifyPassword, burnTime, hashPassword,
   passwordProblem, deviceOf, sign, safeEqual, verifyLinkSecret, randomToken,
 } from './lib/auth.js';
+import { PAGE_HEADERS, EMBED_HEADERS, HSTS } from './lib/securityHeaders.js';
 import { createUser, InputError } from './lib/users.js';
 import { createRooms, RoomError } from './lib/rooms.js';
 import { accessOf, isTrashedDeep, descendantIds, canEdit, canDownload } from '../src/store/selectors.js';
@@ -778,6 +779,10 @@ export function createApp(config = {}) {
 
   // ---- static app ----
   function serveStatic(req, res, pathname) {
+    // Security headers on every page and file of the app (HSTS only when served over HTTPS).
+    const sec = { ...(pathname.startsWith('/embed/') ? EMBED_HEADERS : PAGE_HEADERS), ...(secureCookies ? HSTS : {}) };
+    // Health check for the hosting platform (Coolify, Docker): the process is up and answering.
+    if (pathname === '/healthz') { res.writeHead(200, { ...sec, 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }); res.end('ok'); return; }
     if (!fs.existsSync(path.join(distDir, 'index.html'))) {
       res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('The app has not been built yet. Run `npm run build`, then restart the server (or use `npm run dev:full` for development).');
@@ -785,18 +790,20 @@ export function createApp(config = {}) {
     }
     let rel;
     try { rel = decodeURIComponent(pathname); } catch { rel = '/'; }
+    // Hidden files and folders (.git, .env, …) are never served; only Vite's build manifest under /.vite/ is.
+    if (/(^|[/\\])\.(?!vite[/\\])/.test(rel)) { res.writeHead(404, sec); res.end(); return; }
     const file = path.join(distDir, path.normalize(rel).replace(/^([/\\])+/, ''));
     const inside = file.startsWith(distDir + path.sep);
     let target = inside && fs.existsSync(file) && fs.statSync(file).isFile() ? file : null;
     // Unknown paths are app routes (client-side routing); missing assets are real 404s.
     if (!target) {
-      if (/\.[a-z0-9]{2,5}$/i.test(rel) && !rel.endsWith('.html')) { res.writeHead(404); res.end(); return; }
+      if (/\.[a-z0-9]{2,5}$/i.test(rel) && !rel.endsWith('.html')) { res.writeHead(404, sec); res.end(); return; }
       target = path.join(distDir, 'index.html');
     }
     const ext = path.extname(target).toLowerCase();
     const immutable = target.includes(`${path.sep}assets${path.sep}`);
     const headers = {
-      'Content-Type': MIME[ext] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin',
+      ...sec, 'Content-Type': MIME[ext] || 'application/octet-stream',
       'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
     };
     const stat = fs.statSync(target);

@@ -1,13 +1,14 @@
 # syntax=docker/dockerfile:1
 #
 # WorkDrive: production image (Coolify-ready).
-#   Stage 1 builds the app with Node; stage 2 serves the static files with nginx (non-root, port 8080).
+#   Stage 1 builds the app with Node; stage 2 runs the WorkDrive server (Node 24, no npm packages at runtime), which
+#   serves the app and the API on one port (8080) and keeps everything in /app/data.
 #   Build locally:  docker build -t workdrive .
-#   Run locally:    docker run --rm -p 8080:8080 workdrive   ->  http://localhost:8080
-#   Coolify:        Build Pack "Dockerfile", Ports Exposes 8080, Health check path /healthz (see DEPLOY.md).
+#   Run locally:    docker run --rm -p 8080:8080 -v workdrive-data:/app/data -e COOKIE_SECURE=0 -e TRUST_PROXY=0 workdrive
+#   Coolify:        Build Pack "Dockerfile", Ports Exposes 8080, a persistent volume on /app/data (see DEPLOY.md).
 
 # ---------- 1. Build ----------
-FROM node:22-alpine AS build
+FROM node:24-alpine AS build
 WORKDIR /app
 
 # Dependencies first, so this layer is cached until package*.json change.
@@ -16,22 +17,41 @@ RUN npm ci --no-audit --no-fund
 
 COPY . .
 
-# Set to "true" (Coolify: Build Variable RUN_CHECKS=true) to stop the deploy if lint or the unit tests fail.
+# Set to "true" (Coolify: Build Variable RUN_CHECKS=true) to stop the deploy if lint or the tests fail.
 ARG RUN_CHECKS=false
 RUN if [ "$RUN_CHECKS" = "true" ]; then npm run lint && npm test; fi
 
+# Server mode only: the app always uses this server (never falls back to the browser-only demo).
+ENV VITE_BACKEND=server
 RUN npm run build
 
-# ---------- 2. Serve ----------
-# nginx-unprivileged runs as a non-root user (uid 101) and listens on 8080.
-FROM nginxinc/nginx-unprivileged:1.27-alpine
+# ---------- 2. Run ----------
+FROM node:24-alpine
+WORKDIR /app
+ENV NODE_ENV=production \
+    PORT=8080 \
+    HOST=0.0.0.0 \
+    DATA_DIR=/app/data \
+    COOKIE_SECURE=1 \
+    TRUST_PROXY=1 \
+    MAX_UPLOAD_MB=1024
 
-COPY deploy/nginx/default.conf /etc/nginx/conf.d/default.conf
-COPY deploy/nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf
-COPY deploy/nginx/embed-headers.conf /etc/nginx/snippets/embed-headers.conf
-COPY --from=build /app/dist /usr/share/nginx/html
+# The server uses only Node's built-in modules: it needs the build, its own code and the shared logic in src/.
+COPY --chown=node:node package.json ./
+COPY --chown=node:node --from=build /app/dist ./dist
+COPY --chown=node:node server/app.js server/index.js server/create-admin.js ./server/
+COPY --chown=node:node server/lib ./server/lib
+COPY --chown=node:node src ./src
 
+# Database and uploaded files. Mount a persistent volume here, or every redeploy starts empty.
+RUN mkdir -p /app/data && chown node:node /app/data
+VOLUME ["/app/data"]
+
+USER node
 EXPOSE 8080
 
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD wget -q --spider http://127.0.0.1:8080/healthz || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD wget -q -O /dev/null "http://127.0.0.1:${PORT}/healthz" || exit 1
+
+# Node runs as PID 1 and stops cleanly on SIGTERM (finishes writes, closes the database).
+CMD ["node", "server/index.js"]
