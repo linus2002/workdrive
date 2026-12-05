@@ -6,30 +6,90 @@
  */
 import { makeZip } from '../utils/exporters';
 import { readZip, ZipError } from '../utils/zip';
-import { fileStore } from '../data/storage';
+import { fileStore, isServerMode } from '../data/storage';
 import { blobRegistry, blobsReady, portableState, SEED_VERSION } from '../store/DriveStore';
+import { formatSize } from '../utils/format';
 
 export const BACKUP_APP = 'workvault-drive';
 export const BACKUP_FORMAT = 1;
 const FILES_DIR = 'files/';
 
+export class BackupError extends Error {}
+
+/**
+ * The whole backup is put together in this browser's memory: above this many bytes of files it is refused
+ * (with a message) rather than crashing the tab.
+ */
+export const BACKUP_MAX_BYTES = 1024 * 1024 * 1024;
+
+/** Does an exported backup contain the files' contents (not just the list of files)? Yes, in both modes. */
+export const backupIncludesFiles = () => true;
+
+/**
+ * Can a backup be imported here? { ok, reason }. Server mode: no. The shared workspace on the server is restored
+ * by its administrator from the server's data folder. Check this before asking anyone to confirm an import.
+ */
+export function canImportBackup() {
+  if (isServerMode()) return { ok: false, reason: 'Importing a backup into the shared workspace on the server isn’t available here. Ask your administrator to restore the server’s data folder instead.' };
+  return { ok: true, reason: '' };
+}
+
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-/** Every stored blob that still belongs to an item: [[key, Blob], ...]. */
-async function collectBlobs(state) {
+/** Server mode: the blob keys (file and older versions) the server stores for the items in `state`, with their sizes. */
+function serverKeys(state) {
+  const out = [];
+  for (const it of Object.values(state.items || {})) {
+    for (const key of Object.keys(it._bytes || {})) {
+      const no = Number(String(key).split('@v')[1]);
+      out.push({ key, size: (no ? it.versions?.find((v) => v.no === no)?.size : it.size) || 0 });
+    }
+  }
+  return out;
+}
+
+/** How many bytes of files a backup of `state` would hold (server mode; browser mode counts as it goes). */
+export function backupSizeEstimate(state) {
+  return isServerMode() ? serverKeys(state).reduce((n, k) => n + k.size, 0) : null;
+}
+
+/**
+ * Every stored blob that still belongs to an item: [[key, Blob], ...].
+ * Server mode: downloaded one by one from the server (only what the signed-in person can see).
+ */
+async function collectBlobs(state, onProgress) {
+  if (isServerMode()) {
+    const keys = serverKeys(state);
+    const total = keys.reduce((n, k) => n + k.size, 0);
+    if (total > BACKUP_MAX_BYTES) throw new BackupError(`The files add up to ${formatSize(total)}, more than this browser can put in one backup (${formatSize(BACKUP_MAX_BYTES)}). Ask your administrator for a backup of the server’s data folder.`);
+    const out = [];
+    for (let i = 0; i < keys.length; i++) {
+      onProgress({ phase: 'download', done: i, total: keys.length });
+      const here = blobRegistry.peek(keys[i].key)?.blob;
+      const blob = here || await fileStore.get(keys[i].key); // eslint-disable-line no-await-in-loop
+      if (!blob) throw new BackupError('A file couldn’t be downloaded from the server, so the backup would be incomplete. Try again.');
+      out.push([keys[i].key, blob]);
+    }
+    onProgress({ phase: 'download', done: keys.length, total: keys.length });
+    return out;
+  }
   // Wait (briefly) for saved bytes to load at start-up so nothing is missed.
   await Promise.race([blobsReady, new Promise((r) => setTimeout(r, 5000))]);
   const all = new Map(await fileStore.loadAll());
   for (const [k, v] of blobRegistry) if (!all.has(k) && v?.blob) all.set(k, v.blob);
-  return [...all].filter(([k]) => state.items[String(k).split('@')[0]]);
+  const list = [...all].filter(([k]) => state.items[String(k).split('@')[0]]);
+  const total = list.reduce((n, [, b]) => n + (b?.size || 0), 0);
+  if (total > BACKUP_MAX_BYTES) throw new BackupError(`The files add up to ${formatSize(total)}, more than this browser can put in one backup (${formatSize(BACKUP_MAX_BYTES)}).`);
+  return list;
 }
 
 /**
- * Build the backup zip. onProgress({ phase: 'files' | 'zip', done, total }) is called as it goes.
- * Returns { blob, filename, manifest }.
+ * Build the backup zip. onProgress({ phase: 'download' | 'files' | 'zip', done, total }) is called as it goes
+ * ('download': server mode, files coming from the server). Returns { blob, filename, manifest }.
+ * Throws BackupError (a message for people) when it can't be made.
  */
 export async function buildBackup(state, onProgress = () => {}) {
-  const blobs = await collectBlobs(state);
+  const blobs = await collectBlobs(state, onProgress);
   const entries = [];
   const files = {};
   let fileBytes = 0;
@@ -65,7 +125,6 @@ export async function buildBackup(state, onProgress = () => {}) {
   return { blob, filename: `workspace-backup-${stamp}.zip`, manifest };
 }
 
-export class BackupError extends Error {}
 
 const parseJson = (entry, what) => {
   try { return JSON.parse(new TextDecoder().decode(entry.data)); } catch { throw new BackupError(`The backup’s ${what} is damaged and can’t be read.`); }

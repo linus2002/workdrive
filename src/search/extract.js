@@ -1,6 +1,7 @@
 // Pull searchable text out of a file: plain text, PDF text layers, Office Open XML (docx/xlsx/pptx),
 // ZIP listings, and OCR for images and scanned PDFs.
-import { blobRegistry } from '../store/DriveStore';
+import { blobRegistry, loadBlob } from '../store/DriveStore';
+import { isServerMode } from '../data/storage/mode';
 import { getFileType } from '../utils/fileTypes';
 import { dataUrlToBlob } from '../utils/exporters';
 import { sampleSheet, sampleSlides, sampleText } from '../utils/sampleContent';
@@ -14,13 +15,69 @@ const decodeXml = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/
 const stripXml = (xml) => decodeXml(xml.replace(/<[^>]+>/g, ''));
 const tidy = (t) => t.replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_TEXT);
 
-/** The file's real bytes, if it has any (uploads, or small files stored as data URLs). */
-function realBlob(item) {
-  const reg = blobRegistry.get(item.id);
-  if (reg) return reg.blob;
+/** Server mode: the search index reads files up to this size (bigger ones are found by name only). */
+export const INDEX_FETCH_MAX = 5 * 1024 * 1024;
+
+/** The file has real bytes somewhere (here, on the server, or as an embedded data URL). */
+const hasBytes = (item) => blobRegistry.known(item.id) || !!item.dataUrl;
+
+/**
+ * The file's real bytes, if it has any (uploads, or small files stored as data URLs), or null.
+ * forIndex: for the background search index. Server mode then downloads the bytes once without keeping them
+ * (no copy stays in memory, the app doesn't re-render) and only for files up to INDEX_FETCH_MAX.
+ */
+async function realBlob(item, { forIndex = false } = {}) {
+  const here = blobRegistry.peek(item.id);
+  if (here?.blob) return here.blob;
   if (item.dataUrl) return dataUrlToBlob(item.dataUrl);
-  return null;
+  if (!isServerMode() || !blobRegistry.known(item.id)) return null;
+  if (forIndex) {
+    if ((item.size || 0) > INDEX_FETCH_MAX) return null; // found by name only
+    const b = await blobRegistry.fetchOnce(item.id);
+    if (!b) throw new Error('The file couldn’t be downloaded'); // the indexer tries again later
+    return b;
+  }
+  return (await loadBlob(item.id))?.blob || null;
 }
+
+/**
+ * Made-up sample contents may only stand in for the demo's own sample files (browser mode, never uploaded).
+ * Anything real whose contents can't be read is found by its name only.
+ */
+const sampleAllowed = (item) => !isServerMode() && !item.mime;
+
+/** Text of a document edited in the app (stored as HTML). */
+const htmlText = (html) => decodeXml(String(html).replace(/<\/(p|div|h[1-6]|li|tr|br)>|<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ' '));
+
+/** Readable values out of a stored workbook or deck (strings only; formatting and ids are skipped). */
+const SKIP_KEYS = new Set(['id', 'style', 'styles', 'fmt', 'format', 'color', 'fill', 'font', 'align', 'type', 'src', 'url', 'dataUrl', 'media', 'theme', 'layout', 'formula', 'f']);
+function valuesText(v, out = [], depth = 0) {
+  if (out.length > 20000 || depth > 12 || v == null) return out;
+  if (typeof v === 'string') { if (v && !/^(wdmedia:|data:|#[0-9a-f]{3,8}$)/i.test(v)) out.push(v); return out; }
+  if (typeof v === 'number') { out.push(String(v)); return out; }
+  if (Array.isArray(v)) { for (const x of v) valuesText(x, out, depth + 1); return out; }
+  if (typeof v === 'object') for (const [k, x] of Object.entries(v)) if (!SKIP_KEYS.has(k)) valuesText(x, out, depth + 1);
+  return out;
+}
+
+/** Text an item carries itself (edited in the app), or null. */
+function inlineText(item, cat) {
+  if (cat === 'spreadsheet') {
+    if (item.sheet) return item.sheet.map((r) => (Array.isArray(r) ? r.join(' ') : '')).join('\n');
+    if (item.book) return valuesText(item.book).join(' ');
+    return item.content ?? null;
+  }
+  if (cat === 'presentation') {
+    if (item.slides?.length) return item.slides.map((x) => `${x.title || ''}\n${x.body || ''}`).join('\n\n');
+    if (item.deck) return valuesText(item.deck).join(' ');
+    return item.content ?? null;
+  }
+  if (item.html) return htmlText(item.html);
+  return item.content ?? null;
+}
+
+/** Nothing to read: the file is found by its name only. */
+const nameOnly = (source, extra = {}) => ({ text: '', source, nameOnly: true, ...extra });
 const isSvg = (blob) => blob?.type === 'image/svg+xml';
 
 /* ---------------- Office Open XML ---------------- */
@@ -167,50 +224,77 @@ async function rasterizeSvg(blob, scale = 2) {
 
 /**
  * Extract text for the search index.
- * Returns { text, source, confidence? } — source: text | document | spreadsheet | slides | pdf | ocr | archive
+ * Returns { text, source, confidence?, nameOnly? } — source: text | document | spreadsheet | slides | pdf | ocr | archive
  * or null when the type has no text to extract (video, legacy binary formats, decorative sample images).
+ * nameOnly: the file's contents couldn't be read (too big to fetch for the index, or not available); it's found by name.
+ * opts.ocr: read text out of images and scanned PDFs. opts.forIndex: see realBlob.
  */
-export async function extractText(item, { ocr = true } = {}) {
+export async function extractText(item, { ocr = true, forIndex = false } = {}) {
   const cat = getFileType(item.ext).category;
-  const blob = realBlob(item);
+  const inline = inlineText(item, cat);
+  // An item's own edited text is newer than any bytes it had (saving an edit removes them).
+  const needBytes = !(inline != null && ['text', 'document', 'spreadsheet', 'presentation'].includes(cat));
+  const blob = needBytes && hasBytes(item) ? await realBlob(item, { forIndex }) : null;
+  const unreadable = needBytes && hasBytes(item) && !blob;
+  const sample = sampleAllowed(item) && !hasBytes(item);
 
   // Only MAX_TEXT characters are kept: read just the start of a big file (UTF-8 is at most 4 bytes a character).
-  if (cat === 'text') return { text: tidy(item.content ?? (blob ? await blob.slice(0, MAX_TEXT * 4).text() : '')), source: 'text' };
+  if (cat === 'text') {
+    if (inline != null) return { text: tidy(inline), source: 'text' };
+    if (blob) return { text: tidy(await blob.slice(0, MAX_TEXT * 4).text()), source: 'text' };
+    return unreadable ? nameOnly('text') : { text: '', source: 'text' };
+  }
 
   if (cat === 'pdf') {
-    if (!blob) return { text: tidy(item.content ?? sampleText(item)), source: 'pdf' };
-    const { text, pages } = await pdfText(blob);
-    // Fewer than ~20 characters per page means there's no real text layer: treat it as a scan.
-    if (text.replace(/\s/g, '').length >= 20 * pages || !ocr) return { text: tidy(text), source: 'pdf' };
+    if (!blob) {
+      if (inline != null) return { text: tidy(inline), source: 'pdf' };
+      return sample ? { text: tidy(sampleText(item)), source: 'pdf' } : nameOnly('pdf');
+    }
+    const { text } = await pdfText(blob);
+    // A PDF with any text layer is indexed from it (short ones too); only one with none at all is treated as a scan.
+    if (text.replace(/\s/g, '').length > 0 || !ocr) return { text: tidy(text), source: 'pdf' };
     const r = await pdfOcr(blob);
     return { text: tidy(r.text), source: 'ocr', confidence: r.confidence };
   }
 
   if (cat === 'document') {
+    if (inline != null) return { text: tidy(inline), source: 'document' };
     if (item.ext === 'docx' && blob) return { text: tidy(await docxText(blob)), source: 'document' };
-    if (item.content || !blob) return { text: tidy(item.content ?? sampleText(item)), source: 'document' };
-    return null; // legacy .doc / .odt bytes
+    if (blob) return null; // legacy .doc / .odt bytes
+    return sample ? { text: tidy(sampleText(item)), source: 'document' } : nameOnly('document');
   }
   if (cat === 'spreadsheet') {
+    if (inline != null) return { text: tidy(inline), source: 'spreadsheet' };
     if (item.ext === 'csv' && blob) return { text: tidy(await blob.slice(0, MAX_TEXT * 4).text()), source: 'spreadsheet' };
     if (item.ext === 'xlsx' && blob) return { text: tidy(await xlsxText(blob)), source: 'spreadsheet' };
-    if (item.sheet || !blob) return { text: tidy(sampleSheet(item).map((r) => r.join(' ')).join('\n')), source: 'spreadsheet' };
-    return null;
+    if (blob) return null;
+    return sample ? { text: tidy(sampleSheet(item).map((r) => r.join(' ')).join('\n')), source: 'spreadsheet' } : nameOnly('spreadsheet');
   }
   if (cat === 'presentation') {
+    if (inline != null) return { text: tidy(inline), source: 'slides' };
     if (item.ext === 'pptx' && blob) return { text: tidy(await pptxText(blob)), source: 'slides' };
-    if (item.slides || !blob) return { text: tidy(sampleSlides(item).map((s) => `${s.title}\n${s.body}`).join('\n\n')), source: 'slides' };
-    return null;
+    if (blob) return null;
+    return sample ? { text: tidy(sampleSlides(item).map((x) => `${x.title}\n${x.body}`).join('\n\n')), source: 'slides' } : nameOnly('slides');
   }
-  if (cat === 'archive' && item.ext === 'zip' && blob) {
+  if (cat === 'archive' && item.ext === 'zip') {
+    if (!blob) return unreadable ? nameOnly('archive') : null;
     const names = readZipIndex(await blob.arrayBuffer()).filter((e) => !e.dir).map((e) => e.path);
     return { text: tidy(names.join('\n')), source: 'archive' };
   }
   if (cat === 'image') {
-    if (!blob) return null; // generated sample artwork has no text worth reading
+    if (!blob) return unreadable ? nameOnly('ocr') : null; // generated sample artwork has no text worth reading
     if (!ocr) return { text: '', source: 'ocr', skipped: true };
     const r = await imageOcr(blob);
     return { text: tidy(r.text), source: 'ocr', confidence: r.confidence };
   }
   return null;
+}
+
+/** Does reading this item's text need its bytes (a download in server mode)? */
+export function extractNeedsBytes(item, { ocr = true } = {}) {
+  const cat = getFileType(item.ext).category;
+  if (inlineText(item, cat) != null && ['text', 'document', 'spreadsheet', 'presentation'].includes(cat)) return false;
+  if (cat === 'image' && !ocr) return false;
+  if (cat === 'video' || cat === 'audio') return false;
+  return hasBytes(item);
 }

@@ -72,6 +72,12 @@ export function UIProvider({ children }) {
     return id;
   }, [startTimer]);
 
+  /** Change the text of a toast that's on screen (e.g. progress). Its countdown starts again. */
+  const updateToast = useCallback((id, message, opts = {}) => {
+    setToasts((prev) => prev.map((x) => (x.id === id ? { ...x, message, ...(opts.type ? { type: opts.type } : {}) } : x)));
+    if (timers.current[id]) startTimer(id, opts.duration || 20000);
+  }, [startTimer]);
+
   /** Hovering or focusing a toast keeps it on screen; leaving resumes the countdown. */
   const pauseToast = useCallback((id) => {
     const r = remaining.current[id];
@@ -145,14 +151,14 @@ export function UIProvider({ children }) {
   const hideMenu = useCallback(() => setMenu(null), []);
 
   const value = useMemo(() => ({
-    toasts, toast, dismissToast, pauseToast, resumeToast,
+    toasts, toast, dismissToast, updateToast, pauseToast, resumeToast,
     dialog, dialogs, openDialog, pushDialog, closeDialog, closeAllDialogs,
     preview, openPreview, closePreview, setPreview, takePendingEdit,
     menu, showMenu, hideMenu,
     detailsId, setDetailsId, detailsTab, requestDetailsTab,
     mobileNav, setMobileNav,
     cwd, setCwd,
-  }), [cwd, toasts, toast, dismissToast, pauseToast, resumeToast, dialog, dialogs, openDialog, pushDialog, closeDialog, closeAllDialogs, preview, openPreview, closePreview, setPreview, takePendingEdit, menu, showMenu, hideMenu, detailsId, detailsTab, requestDetailsTab, mobileNav]);
+  }), [cwd, toasts, toast, dismissToast, updateToast, pauseToast, resumeToast, dialog, dialogs, openDialog, pushDialog, closeDialog, closeAllDialogs, preview, openPreview, closePreview, setPreview, takePendingEdit, menu, showMenu, hideMenu, detailsId, detailsTab, requestDetailsTab, mobileNav]);
 
   return <UICtx.Provider value={value}>{children}</UICtx.Provider>;
 }

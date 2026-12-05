@@ -26,18 +26,22 @@ function randomWorkspace(seed) {
 
 describe('audienceOf', () => {
   it('matches accessOf for every user and item on random workspaces', () => {
+    // One assertion at the end (72,000 separate expect() calls made this test time out on a busy machine).
     let checked = 0;
+    const mismatches = [];
     for (let seed = 1; seed <= 300; seed++) {
       const { items, teams, users } = randomWorkspace(seed);
       const state = { items, teams };
       for (const it of Object.values(items)) {
         const aud = audienceOf(state, it);
         for (const u of users) {
-          expect(aud.has(u), `seed ${seed}, ${it.id}, ${u}`).toBe(accessOf({ ...state, meId: u }, it) !== 'none');
+          const expected = accessOf({ ...state, meId: u }, it) !== 'none';
+          if (aud.has(u) !== expected && mismatches.length < 10) mismatches.push(`seed ${seed}, ${it.id}, ${u}: audience ${aud.has(u)}, access ${expected}`);
           checked++;
         }
       }
     }
+    expect(mismatches).toEqual([]);
     expect(checked).toBeGreaterThan(50000);
-  });
+  }, 120000);
 });

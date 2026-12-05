@@ -2,12 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Upload, HardDrive, ShieldCheck, AlertTriangle, ArchiveRestore, X } from 'lucide-react';
 import { useDrive } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
-import { storageInfo, requestPersistence, fileStore } from '../data/storage';
+import { storageInfo, requestPersistence, fileStore, isServerMode } from '../data/storage';
 import { formatSize, formatDateTime } from '../utils/format';
 import { saveBlob } from '../utils/exporters';
 import { ProgressBar } from '../components/common';
 import { Section, SettingRow } from '../views/SettingsView';
-import { buildBackup, readBackup } from './backup';
+import { buildBackup, readBackup, canImportBackup } from './backup';
 import { useT } from '../i18n';
 import '../styles/data.css';
 
@@ -30,7 +30,8 @@ function BackupSection({ onChanged }) {
     setProgress({ label: t('Collecting files…'), pct: 0 });
     try {
       const { blob, filename, manifest } = await buildBackup(api.get(), ({ phase, done, total }) => {
-        if (phase === 'files') setProgress({ label: t('Adding files… {done} of {total}', { done, total }), pct: total ? (done / total) * 90 : 90 });
+        if (phase === 'download') setProgress({ label: t('Downloading files from the server… {done} of {total}', { done, total }), pct: total ? (done / total) * 60 : 60 });
+        else if (phase === 'files') setProgress({ label: t('Adding files… {done} of {total}', { done, total }), pct: total ? (done / total) * 90 : 90 });
         else setProgress({ label: done ? t('Done') : t('Creating the .zip…'), pct: done ? 100 : 95 });
       });
       saveBlob(blob, filename);
@@ -45,8 +46,11 @@ function BackupSection({ onChanged }) {
     }
   };
 
+  // Server mode: importing isn't possible; say so up front instead of after someone confirms.
+  const importable = canImportBackup();
   const pick = async (file) => {
     if (!file) return;
+    if (!importable.ok) { setError(t(importable.reason)); return; }
     setError(''); setPending(null); setReading(true);
     try {
       const b = await readBackup(file);
@@ -83,8 +87,12 @@ function BackupSection({ onChanged }) {
 
   const c = pending?.manifest.counts || {};
   return (
-    <Section title={t('Backup & restore')} desc={t('Everything is stored in this browser only. Download a backup to keep a copy or move your workspace to another browser.')}>
-      <SettingRow title={t('Export workspace')} desc={t('One .zip with all files (including older versions), folders, teams, sharing and settings.')}>
+    <Section title={t('Backup & restore')} desc={isServerMode()
+      ? t('Download a copy of the files and folders you can see in the workspace, to keep for yourself.')
+      : t('Everything is stored in this browser only. Download a backup to keep a copy or move your workspace to another browser.')}>
+      <SettingRow title={t('Export workspace')} desc={isServerMode()
+        ? t('One .zip with the contents of every file you can see (including older versions), folders, teams, sharing and your settings.')
+        : t('One .zip with all files (including older versions), folders, teams, sharing and settings.')}>
         <button className="btn btn-secondary btn-sm" onClick={exportNow} disabled={!!progress || importing}><Download size={15} /> {t('Export workspace')}</button>
       </SettingRow>
       {progress && (
@@ -92,9 +100,9 @@ function BackupSection({ onChanged }) {
           <ProgressBar value={progress.pct} /><span className="muted small">{progress.label}</span>
         </div>
       )}
-      <SettingRow title={t('Import workspace')} desc={t('Replace everything in this browser with a backup made by this app.')}>
+      <SettingRow title={t('Import workspace')} desc={importable.ok ? t('Replace everything in this browser with a backup made by this app.') : t(importable.reason)}>
         <input ref={inputRef} type="file" accept=".zip,application/zip" hidden onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ''; }} aria-label={t('Backup file')} />
-        <button className="btn btn-secondary btn-sm" onClick={() => inputRef.current?.click()} disabled={reading || importing}><Upload size={15} /> {reading ? t('Reading…') : t('Choose backup…')}</button>
+        <button className="btn btn-secondary btn-sm" onClick={() => inputRef.current?.click()} disabled={reading || importing || !importable.ok}><Upload size={15} /> {reading ? t('Reading…') : t('Choose backup…')}</button>
       </SettingRow>
       {error && <div className="notice warn small backup-msg" role="alert"><AlertTriangle size={14} /> <span className="grow">{error}</span><button type="button" className="icon-btn sm" onClick={() => setError('')} aria-label={t('Dismiss')}><X size={14} /></button></div>}
       {pending && (

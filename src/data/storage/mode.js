@@ -57,8 +57,12 @@ export async function detectMode() {
     serverAvailable = true;
     if (demoRequested()) return mode; // an admin switched this tab to the demo on purpose
     mode = 'server';
-    boot = { ...boot, setup: !!h.data.setup, maxUploadMb: Number(h.data.maxUploadMb) || 1024 };
+    boot = { ...boot, setup: !!h.data.setup, setupTokenRequired: !!h.data.setupTokenRequired, maxUploadMb: Number(h.data.maxUploadMb) || 1024 };
+    // The health check says whether this browser has a session; asking /api/me when it doesn't only logs a 401.
+    if (h.data.signedIn === false) return mode;
     const me = await getJson('/api/me', 10000);
+    // A temporary password must be replaced before anything else (the server refuses the rest until then).
+    if (me.ok && me.data?.user && (me.data.mustChangePassword || me.data.user.mustChangePassword)) { boot = { ...boot, mustChangePassword: true }; return mode; }
     if (me.ok && me.data?.user) {
       const st = await getJson('/api/state', 60000);
       if (st.ok) boot = { ...boot, me: st.data.me, sessionId: st.data.sessionId, state: st.data.state };

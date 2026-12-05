@@ -1,11 +1,11 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useDrive, registerBlob, registerUploadedBlob, INLINE_TEXT_MAX } from './DriveStore';
 import { isServerMode, bootInfo, fileStore } from '../data/storage';
 import { uploadBlob, watchUpload, cancelUpload } from '../data/storage/uploads';
 import { useUI } from './UIContext';
 import { uid, splitName, formatSize } from '../utils/format';
 import { getFileType } from '../utils/fileTypes';
-import { quotaError } from './selectors';
+import { quotaError, spaceLabel } from './selectors';
 import { t as tr } from '../i18n/core.js';
 
 export const MAX_FILE_SIZE = 250 * 1024 * 1024; // per-file upload limit in the browser-only demo (IndexedDB)
@@ -14,6 +14,10 @@ export const maxFileSize = () => (isServerMode() ? (bootInfo().maxUploadMb || 10
 // File bytes are kept in IndexedDB; only short text is also kept inline (see INLINE_TEXT_MAX).
 
 const UploadCtx = createContext(null);
+
+/** Files sent at the same time; the rest wait their turn. */
+export const MAX_PARALLEL_UPLOADS = 3;
+const FINAL = new Set(['done', 'error', 'cancelled']);
 
 const readAs = (file, kind) => new Promise((resolve, reject) => {
   const r = new FileReader();
@@ -74,15 +78,67 @@ export function UploadProvider({ children }) {
   const [panelOpen, setPanelOpen] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const timers = useRef({});
-  const starts = useRef({}); // pending start timeouts for queued entries
+  const starts = useRef({}); // entries waiting for their turn: id -> true
+  const waiting = useRef([]); // entries waiting for a free slot, in order
+  const active = useRef(new Set()); // ids of entries being sent (at most MAX_PARALLEL_UPLOADS)
+  const runRef = useRef(null);
   const statusOf = useRef({}); // entry id -> current status, readable from timers without stale closures
+  // Several files uploaded together get one activity entry for the batch (not one per file).
+  const batches = useRef({}); // batch id -> { pending: Set(entry ids), done, parentId, space }
+  const batchOf = useRef({}); // entry id -> batch id
   const stateRef = useRef(state);
   stateRef.current = state;
 
+  /** An entry of a batch finished (ok or not): when the batch is complete, log it once. */
+  const settleBatch = (id, ok) => {
+    const bid = batchOf.current[id];
+    const b = bid && batches.current[bid];
+    if (!b || !b.pending.has(id)) return;
+    b.pending.delete(id);
+    if (ok) b.done++;
+    if (b.pending.size) return;
+    delete batches.current[bid];
+    if (!b.done) return;
+    const s = stateRef.current;
+    const where = b.parentId ? s.items[b.parentId]?.name || '' : spaceLabel(s, b.space);
+    api.logEvent('Files uploaded', `${b.done} file${b.done === 1 ? '' : 's'}`, where ? `into "${where}"` : '', { teamId: b.space?.startsWith('t') ? b.space : undefined, ...(b.parentId ? { itemId: b.parentId } : {}) });
+  };
+  /** Created files of an open batch aren't logged one by one (settleBatch logs the batch). */
+  const inBatch = (id) => !!batches.current[batchOf.current[id]]?.pending.has(id);
+
   const patch = (id, p) => {
-    if (p.status) statusOf.current[id] = p.status;
+    if (p.status) {
+      statusOf.current[id] = p.status;
+      if (FINAL.has(p.status)) settleBatch(id, p.status === 'done');
+    }
     setQueue((q) => q.map((x) => (x.id === id ? { ...x, ...p } : x)));
   };
+
+  /** Start waiting entries while there are free slots. */
+  const pump = () => {
+    while (active.current.size < MAX_PARALLEL_UPLOADS && waiting.current.length) {
+      const e = waiting.current.shift();
+      delete starts.current[e.id];
+      if (statusOf.current[e.id] === 'cancelled' && !e.retrying) continue;
+      active.current.add(e.id);
+      runRef.current(e);
+    }
+  };
+  /** A slot is free again (the entry finished, failed or was cancelled). */
+  const release = (id) => { if (active.current.delete(id)) pump(); };
+  const enqueue = (list) => {
+    for (const e of list) { starts.current[e.id] = true; waiting.current.push(e); }
+    pump();
+  };
+
+  // Leaving the page cancels uploads still on their way: ask first.
+  const busy = queue.some((x) => x.status === 'uploading' || x.status === 'queued');
+  useEffect(() => {
+    if (!busy) return undefined;
+    const warn = (e) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [busy]);
 
   const finish = useCallback(async (entry) => {
     const { file, parentId, space } = entry;
@@ -97,11 +153,11 @@ export function UploadProvider({ children }) {
       else patch(entry.id, { status: 'error', progress: 0, error: tr('Could not replace (locked, removed, or not enough storage)'), retryable: true });
       return;
     }
-    const opts = { name: file.name, size: file.size, parentId, space, mime: file.type, uploaded: true, ...extras };
+    const opts = { name: file.name, size: file.size, parentId, space, mime: file.type, uploaded: true, silent: inBatch(entry.id), ...extras };
     const created = api.createFile(opts);
     registerBlob(created.id, file);
     patch(entry.id, { status: 'done', progress: 100, itemId: created.id, finalName: created.name });
-  }, [api]);
+  }, [api]); // eslint-disable-line react-hooks/exhaustive-deps -- patch only uses refs and setters
 
   /**
    * Server mode: send the bytes for real (resumable, in pieces) and show their actual progress. A new file is
@@ -133,7 +189,7 @@ export function UploadProvider({ children }) {
       await uploadBlob(key, entry.file);
       if (!live()) return;
       const extras = await readUploadExtras(entry.file);
-      const created = api.createFile({ id: key, name: entry.file.name, size: entry.file.size, parentId: entry.parentId, space: entry.space, mime: entry.file.type, uploaded: true, ...extras });
+      const created = api.createFile({ id: key, name: entry.file.name, size: entry.file.size, parentId: entry.parentId, space: entry.space, mime: entry.file.type, uploaded: true, silent: inBatch(entry.id), ...extras });
       registerUploadedBlob(created.id, entry.file);
       patch(entry.id, { status: 'done', progress: 100, itemId: created.id, finalName: created.name, note: null });
     } catch (e) {
@@ -146,9 +202,9 @@ export function UploadProvider({ children }) {
 
   const run = useCallback((entry) => {
     delete starts.current[entry.id];
-    if (statusOf.current[entry.id] && !['queued', 'cancelled', 'error'].includes(statusOf.current[entry.id])) return;
-    if (statusOf.current[entry.id] === 'cancelled' && !entry.retrying) return;
-    if (isServerMode()) { runServer(entry); return; }
+    if ((statusOf.current[entry.id] && !['queued', 'cancelled', 'error'].includes(statusOf.current[entry.id]))
+      || (statusOf.current[entry.id] === 'cancelled' && !entry.retrying)) { release(entry.id); return; }
+    if (isServerMode()) { runServer(entry).finally(() => release(entry.id)); return; }
     // Simulated network transfer: speed scales with size so progress is visible.
     const total = Math.max(600, Math.min(6000, entry.file.size / 40000));
     const start = Date.now();
@@ -159,10 +215,11 @@ export function UploadProvider({ children }) {
       if (p >= 99) {
         clearInterval(timers.current[entry.id]);
         delete timers.current[entry.id];
-        finish(entry);
+        finish(entry).finally(() => release(entry.id));
       }
     }, 120);
-  }, [finish, runServer]);
+  }, [finish, runServer]); // eslint-disable-line react-hooks/exhaustive-deps
+  runRef.current = run;
 
   /**
    * files: File[] (may carry webkitRelativePath / relativePath for folder uploads, and `emptyDirs`).
@@ -176,7 +233,9 @@ export function UploadProvider({ children }) {
       const conflicts = findUploadConflicts(stateRef.current, files, parentId || null, space);
       if (conflicts.length) { openDialog('uploadConflicts', { files, parentId: parentId || null, space, conflicts }); return; }
     }
-    for (const dir of emptyDirs) api.ensureFolderPath(dir.split('/').filter(Boolean), parentId || null, space);
+    // A batch's folders and files get one activity entry together (see settleBatch).
+    const many = files.length + emptyDirs.length > 1;
+    for (const dir of emptyDirs) api.ensureFolderPath(dir.split('/').filter(Boolean), parentId || null, space, { silent: many });
     // Bytes this batch has already claimed, checked against My Folders or the team folder's quota.
     let claimed = 0;
     const entries = [];
@@ -187,7 +246,7 @@ export function UploadProvider({ children }) {
       const rel = file.webkitRelativePath || file.relativePath;
       if (rel && rel.includes('/')) {
         const segs = rel.split('/').slice(0, -1);
-        pid = api.ensureFolderPath(segs, parentId || null, space);
+        pid = api.ensureFolderPath(segs, parentId || null, space, { silent: many });
       }
       const replaceId = decision === 'replace' ? opts.replaceIds?.[index] : null;
       let error = null;
@@ -205,29 +264,36 @@ export function UploadProvider({ children }) {
     setPanelOpen(true);
     setMinimized(false);
     entries.forEach((e) => { statusOf.current[e.id] = e.status; });
-    entries.filter((e) => !e.error).forEach((e, i) => { starts.current[e.id] = setTimeout(() => run(e), i * 150); });
-    const ok = entries.filter((e) => !e.error).length;
+    const startable = entries.filter((e) => !e.error);
+    if (startable.length > 1) {
+      const bid = uid('ub');
+      batches.current[bid] = { pending: new Set(startable.map((e) => e.id)), done: 0, parentId: parentId || null, space };
+      startable.forEach((e) => { batchOf.current[e.id] = bid; });
+    }
+    enqueue(startable); // at most MAX_PARALLEL_UPLOADS at a time
+    const ok = startable.length;
     const bad = entries.length - ok;
     if (bad && !ok) toast(tr('{n, plural, one {# file could not be uploaded} other {# files could not be uploaded}}', { n: bad }), { type: 'error' });
-  }, [api, run, toast, openDialog]);
+  }, [api, toast, openDialog]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cancel = useCallback((id) => {
     const server = timers.current[id]?.server;
     if (server) cancelUpload(server);
     clearInterval(timers.current[id]);
     delete timers.current[id];
-    clearTimeout(starts.current[id]);
     delete starts.current[id];
+    waiting.current = waiting.current.filter((e) => e.id !== id);
     patch(id, { status: 'cancelled' });
-  }, []);
+    release(id);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Try a cancelled or failed upload again (not ones that are too big or over quota). */
   const retry = useCallback((id) => {
     const e = queue.find((x) => x.id === id);
     if (!e || (e.status === 'error' && !e.retryable)) return;
     patch(id, { error: null, status: 'queued' });
-    run({ ...e, retrying: true });
-  }, [queue, run]);
+    enqueue([{ ...e, retrying: true }]);
+  }, [queue]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Cancel everything that hasn't finished, including files still waiting their turn. */
   const cancelAll = useCallback(() => {

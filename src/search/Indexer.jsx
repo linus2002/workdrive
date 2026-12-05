@@ -1,18 +1,32 @@
 import { useEffect, useRef } from 'react';
 import { useDrive, blobRegistry } from '../store/DriveStore';
 import { getFileType } from '../utils/fileTypes';
-import { extractText } from './extract';
+import { extractText, extractNeedsBytes, INDEX_FETCH_MAX } from './extract';
+import { isServerMode } from '../data/storage/mode';
 import { loadIndex, getEntry, setEntry, removeEntry, allEntries, setStatus, indexStatus, useSearchIndex } from './searchIndex';
 import { suggestFor } from './suggest';
 import { shutdownOcr } from './ocr';
 
 const OCR_TYPES = new Set(['image', 'pdf']);
 
+// Server mode: the index is built in this browser from files on the server, so it is kept gentle. Files are
+// read one at a time with a pause between downloads, at most this many bytes are downloaded per session
+// (the rest waits for the next one; the index is saved in between), nothing downloaded is kept, and text is
+// only read out of pictures (OCR) when the person turned that on (settings.indexOcr).
+export const SERVER_INDEX_BUDGET = 200 * 1024 * 1024;
+const SERVER_PAUSE_MS = 400;
+
+/** Read text out of images and scanned PDFs for the search index? */
+export const ocrIndexing = (state) => state.org.policies.ocr !== false && (!isServerMode() || state.settings?.indexOcr === true);
+
+/** Bytes are available for the item (here, or on the server in server mode). */
+const bytesThere = (item) => (isServerMode() ? blobRegistry.known(item.id) : blobRegistry.has(item.id));
+
 /** Changes whenever the file's content (or whether OCR applies to it) changes, so it gets re-indexed. */
 export function indexKey(item, ocrOn) {
   const cat = getFileType(item.ext).category;
   // The third part is a placeholder (it was the modified time, which renames change too); see sameKey.
-  return `${item.version || 1}|${item.size}|0|${blobRegistry.has(item.id) ? 'b' : ''}${OCR_TYPES.has(cat) && ocrOn ? '|o' : ''}`;
+  return `${item.version || 1}|${item.size}|0|${bytesThere(item) ? 'b' : ''}${OCR_TYPES.has(cat) && ocrOn ? '|o' : ''}`;
 }
 
 /** Same contents and flags, ignoring the third part (old keys had the modified time there). */
@@ -46,8 +60,12 @@ export default function Indexer() {
     if (state.signedOut || state.org.policies.ocr === false) shutdownOcr();
   }, [state.signedOut, state.org.policies.ocr]);
 
+  const budget = useRef(SERVER_INDEX_BUDGET); // bytes this session may still download for the index (server mode)
+
   useEffect(() => {
-    if (state.signedOut || !blobsVersion || !indexStatus().loaded || running.current) return;
+    const server = isServerMode();
+    // Browser mode waits for saved file bytes to be loaded from this browser (blobsVersion); server mode doesn't.
+    if (state.signedOut || (!server && !blobsVersion) || !indexStatus().loaded || running.current) return;
     for (const id of [...allEntries().keys()]) if (!state.items[id]) removeEntry(id); // permanently deleted
     running.current = true;
     (async () => {
@@ -57,19 +75,27 @@ export default function Indexer() {
       for (;;) {
         const s = stateRef.current;
         if (s.signedOut) break;
-        const ocrOn = s.org.policies.ocr !== false;
+        const ocrOn = ocrIndexing(s);
+        // Server mode: reading this file means downloading it (only files up to INDEX_FETCH_MAX are; bigger ones are found by name).
+        const download = (x) => server && (x.size || 0) <= INDEX_FETCH_MAX && !blobRegistry.peek(x.id) && extractNeedsBytes(x, { ocr: ocrOn });
         if (!queue.length) {
-          queue = Object.values(s.items).filter((i) => needsIndex(i, ocrOn)).sort((a, b) => cost(a) - cost(b)).map((i) => i.id);
+          queue = Object.values(s.items).filter((i) => needsIndex(i, ocrOn) && !(budget.current <= 0 && download(i))).sort((a, b) => cost(a) - cost(b)).map((i) => i.id);
           if (!queue.length) break;
         }
         setStatus({ pending: queue.length });
         const item = s.items[queue.shift()];
         if (!item || !needsIndex(item, ocrOn)) continue;
+        // Server mode: a download counts against this session's budget; once it's used up, the rest waits for the next session.
+        const fetched = download(item);
+        if (fetched) {
+          if (budget.current < (item.size || 0)) { budget.current = 0; queue = queue.filter((id) => s.items[id] && !download(s.items[id])); continue; }
+          budget.current -= item.size || 0;
+        }
         setStatus({ current: item.id });
         const key = indexKey(item, ocrOn);
         let text = '';
         try {
-          const r = await extractText(item, { ocr: ocrOn }); // eslint-disable-line no-await-in-loop
+          const r = await extractText(item, { ocr: ocrOn, forIndex: server }); // eslint-disable-line no-await-in-loop
           text = r?.text || '';
           setEntry(item.id, r ? { ...r, key, at: Date.now() } : { key, text: '', source: 'none', at: Date.now() });
         } catch (e) {
@@ -85,12 +111,12 @@ export default function Indexer() {
             api.applySuggestions(fresh.id, { labelIds: sug.labels.map((l) => l.label.id), meta: sug.template ? { templateId: sug.template.tpl.id, values: sug.template.values } : null }, { auto: true });
           } else api.markAutoLabeled(fresh.id);
         }
-        await new Promise((r) => setTimeout(r, 25)); // eslint-disable-line no-await-in-loop
+        await new Promise((r) => setTimeout(r, fetched ? SERVER_PAUSE_MS : 25)); // eslint-disable-line no-await-in-loop
       }
       setStatus({ current: null, pending: 0 });
       running.current = false;
     })();
-  }, [state.items, state.signedOut, state.org.policies.ocr, blobsVersion, indexVersion, api]);
+  }, [state.items, state.signedOut, state.org.policies.ocr, state.settings?.indexOcr, blobsVersion, indexVersion, api]);
 
   return null;
 }

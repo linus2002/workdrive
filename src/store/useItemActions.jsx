@@ -6,7 +6,9 @@ import {
   Tag, Palette, ListPlus, Pin, PinOff, Inbox, CornerUpRight, FileArchive, CheckSquare, BadgeCheck, ShieldAlert, GitCompare, PenTool,
 } from 'lucide-react';
 import { signWaitingForMe } from '../signatures/signing';
-import { useDrive, blobRegistry, registerBlob, blobsReady, loadBlob, newLinkToken } from './DriveStore';
+import { useDrive, blobRegistry, registerBlob, blobsReady, loadBlob, newLinkToken, downloadUrl, canShareItem, canDeleteTree } from './DriveStore';
+import { isServerMode } from '../data/storage';
+import { formatSize } from '../utils/format';
 import { linkPath } from '../utils/sharing';
 import { useUI } from './UIContext';
 import { accessOf, canEdit, folderRoute, parentRoute, liveDescendantIds, ancestors, isTrashedDeep, lockedByOther, lockedInside, canForceUnlock, openCommentCount, isPinned, shortcutTarget, uniqueName, canCommentAccess, blocksPermanentDelete, canManage, canDownload, quotaError, shareActive } from './selectors';
@@ -16,6 +18,21 @@ import { sampleSheet, sampleText, sampleSlides, sampleArchive } from '../utils/s
 import { readZip, safeZipPath, ZipError } from '../utils/zip';
 import { readUploadExtras } from './UploadContext';
 import { useT } from '../i18n';
+import { featureAvailable } from '../components/common/availability';
+
+/** A folder (or selection) download is put together as a .zip in memory: refused above this size. */
+export const ZIP_MAX_BYTES = 500 * 1024 * 1024;
+
+/** Start a browser download of a server address (streamed to disk by the browser, not held in memory). */
+function downloadFromUrl(url) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = '';
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
 
 // Time of the last folder open, shared by every list/grid so a double-click can't chain into a second folder.
 const FOLDER_OPEN_GUARD_MS = 500;
@@ -89,7 +106,7 @@ export function useItemActions() {
   const { state, api } = useDrive();
   const ui = useUI();
   const navigate = useNavigate();
-  const { toast, openDialog, openPreview, setDetailsId, requestDetailsTab } = ui;
+  const { toast, updateToast, openDialog, openPreview, setDetailsId, requestDetailsTab } = ui;
   const t = useT();
   const lockHolder = useCallback((item) => state.users.find((u) => u.id === item.lock?.by)?.name || t('another user'), [state.users, t]);
 
@@ -137,6 +154,14 @@ export function useItemActions() {
     try {
       if (list.length === 1 && list[0].type === 'file') {
         const it = list[0];
+        // Server mode: a file stored on the server downloads straight from there (any size, with the browser's own progress).
+        const direct = !blobRegistry.peek(it.id) && downloadUrl(it.id);
+        if (direct) {
+          downloadFromUrl(direct);
+          api.logEvent('File downloaded', it.name, '', { itemId: it.id });
+          toast(t('Downloading "{name}"', { name: it.name }), { type: 'success' });
+          return;
+        }
         const blob = await fileBlob(it);
         api.logEvent('File downloaded', it.name, '', { itemId: it.id });
         if (blob) {
@@ -149,35 +174,47 @@ export function useItemActions() {
         else { saveBlob(placeholderBlob(it), `${it.name}.txt`); toast(t('"{name}" is a sample file, so a text placeholder was downloaded', { name: it.name }), { type: 'info' }); }
         return;
       }
-      // Folders or multiple items -> ZIP
-      toast(t('Preparing ZIP archive…'));
+      // Folders or multiple items -> ZIP (built in memory, so there's a size limit)
       const s = api.get();
-      const entries = [];
-      const addFile = async (it, path) => {
-        const blob = (await fileBlob(it)) || placeholderBlob(it);
-        entries.push({ path, data: new Uint8Array(await blob.arrayBuffer()) });
-      };
+      const files = []; // [{ it, path }]
+      const empty = [];
       for (const it of list) {
-        if (it.type === 'file') await addFile(it, it.name);
+        if (it.type === 'file') files.push({ it, path: it.name });
         else {
           const ids = liveDescendantIds(s.items, it.id); // not trashed subfolders' contents either
           for (const id of ids) {
             const d = s.items[id];
             if (d.type !== 'file') continue;
             const rel = ancestors(s.items, id).slice(ancestors(s.items, it.id).length).map((a) => a.name).join('/');
-            await addFile(d, rel);
+            files.push({ it: d, path: rel });
           }
-          if (!ids.length) entries.push({ path: `${it.name}/`, data: new Uint8Array() });
+          if (!ids.length) empty.push(`${it.name}/`);
         }
       }
+      const total = files.reduce((n, f) => n + (f.it.size || 0), 0);
+      if (total > ZIP_MAX_BYTES) {
+        toast(t('This selection is {size}, too much to put in one .zip here (the limit is {max}). Download fewer files, or download big files on their own.', { size: formatSize(total), max: formatSize(ZIP_MAX_BYTES) }), { type: 'error', duration: 9000 });
+        return;
+      }
+      const tid = toast(t('Preparing ZIP archive…'), { duration: 20000 });
+      const entries = [];
+      let done = 0;
+      for (const f of files) {
+        const blob = (await fileBlob(f.it)) || placeholderBlob(f.it); // eslint-disable-line no-await-in-loop
+        entries.push({ path: f.path, data: new Uint8Array(await blob.arrayBuffer()) }); // eslint-disable-line no-await-in-loop
+        done++;
+        if (files.length > 1) updateToast?.(tid, t('Preparing ZIP archive… {done} of {total} files', { done, total: files.length }));
+      }
+      for (const path of empty) entries.push({ path, data: new Uint8Array() });
       const name = list.length === 1 ? `${list[0].name}.zip` : `WorkDrive-${list.length}-items.zip`;
       saveBlob(makeZip(entries), name);
+      ui.dismissToast(tid);
       api.logEvent('File downloaded', name, `${entries.length} file(s)`);
       toast(t('Downloaded {name}', { name }), { type: 'success' });
     } catch (e) {
       toast(e?.message?.includes('aren’t available') ? t(e.message) : t('Download failed. Please try again.'), { type: 'error' });
     }
-  }, [api, toast, state, t]);
+  }, [api, toast, updateToast, ui, state, t]);
 
   /** Unpack a .zip next to it, into a new folder named after the archive. */
   const extractZip = useCallback(async (item) => {
@@ -196,11 +233,11 @@ export function useItemActions() {
       const folderName = uniqueName(api.get(), item.name.replace(/\.zip$/i, '') || 'Extracted', item.parentId, item.space);
       const folderId = api.createFolder(folderName, item.parentId, item.space);
       const folder = { id: folderId, space: item.space, name: folderName };
-      for (const d of dirs) api.ensureFolderPath(safeZipPath(d.path), folderId, item.space);
+      for (const d of dirs) api.ensureFolderPath(safeZipPath(d.path), folderId, item.space, { silent: true }); // one activity entry for the whole archive
       for (const e of files) {
         const parts = safeZipPath(e.path);
         const name = parts.pop();
-        const parentId = parts.length ? api.ensureFolderPath(parts, folderId, item.space) : folderId;
+        const parentId = parts.length ? api.ensureFolderPath(parts, folderId, item.space, { silent: true }) : folderId;
         const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
         const file = new File([e.data], name, { type: MIME[ext] || 'application/octet-stream', lastModified: e.date || Date.now() });
         const created = api.createFile({ name, size: file.size, parentId, space: item.space, mime: file.type, silent: true, ...(await readUploadExtras(file)) }); // eslint-disable-line no-await-in-loop
@@ -218,7 +255,8 @@ export function useItemActions() {
   const copyLink = useCallback(async (item) => {
     const s = api.get();
     const live = item.link?.enabled && !(item.link.expires && item.link.expires < Date.now());
-    const manage = canEdit(accessOf(s, item)) || item.ownerId === s.meId;
+    // Same rule as the server: only owners and managers can turn on a link (editors can't change sharing).
+    const manage = canShareItem(s, item);
     let url; let msg; let action = null;
     if (live) {
       url = `${window.location.origin}${linkPath(item)}`;
@@ -290,7 +328,8 @@ export function useItemActions() {
       message: items.length === 1 ? t('"{name}" will be deleted forever. This action cannot be undone.', { name: items[0].name }) : t('{n} items will be deleted forever. This action cannot be undone.', { n: items.length }),
       confirmLabel: t('Delete forever'), cancelLabel: t('Cancel'), danger: true,
       onConfirm: () => {
-        const { deleted, held, locked } = api.deleteForever(items.map((i) => i.id));
+        const { deleted, held, locked, denied } = api.deleteForever(items.map((i) => i.id));
+        if (denied) toast(t('{n, plural, one {# item can only be deleted permanently by its owner, so it stays in Trash} other {# items can only be deleted permanently by their owners, so they stay in Trash}}', { n: denied }), { type: 'warning', duration: 6000 });
         if (deleted) toast(deleted === 1 ? t('Permanently deleted') : t('{n} items permanently deleted', { n: deleted }), { type: 'success' });
         if (locked) toast(t('{n, plural, one {# item contains a file someone else has checked out, so it wasn\'t deleted} other {# items contain files someone else has checked out, so they weren\'t deleted}}', { n: locked }), { type: 'warning', duration: 6000 });
         if (held) toast(t('{n, plural, one {# item is on legal hold and can\'t be permanently deleted} other {# items are on legal hold and can\'t be permanently deleted}}', { n: held }), { type: 'warning', duration: 6000 });
@@ -336,11 +375,13 @@ export function useItemActions() {
     if (!items.length) return [];
     const single = items.length === 1 ? items[0] : null;
     if (context === 'trash') {
+      // Only owners and managers may delete permanently (the server refuses anyone else).
+      const deletable = items.filter((i) => canDeleteTree(state, i.id));
       return [
         { label: t('Restore'), icon: RotateCcw, onClick: () => restore(items) },
         items.some((i) => blocksPermanentDelete(state, i.id))
-          ? { label: items.length === 1 ? t('On legal hold — can’t delete') : t('Some items are on legal hold'), icon: ShieldAlert, disabled: items.every((i) => blocksPermanentDelete(state, i.id)), onClick: () => deleteForever(items) }
-          : { label: t('Delete permanently'), icon: XCircle, danger: true, onClick: () => deleteForever(items) },
+          ? { label: items.length === 1 ? t('On legal hold — can’t delete') : t('Some items are on legal hold'), icon: ShieldAlert, disabled: items.every((i) => blocksPermanentDelete(state, i.id)) || !deletable.length, onClick: () => deleteForever(deletable) }
+          : { label: t('Delete permanently'), icon: XCircle, danger: true, onClick: () => deleteForever(deletable), disabled: !deletable.length, hint: deletable.length ? undefined : t('Only the owner can delete this permanently') },
         single && { divider: true },
         single && { label: t('View details'), icon: Info, onClick: () => showDetails(single) },
       ].filter(Boolean);
@@ -350,11 +391,10 @@ export function useItemActions() {
       // A shortcut has its own small menu: act on the original, or manage the shortcut itself.
       const target = shortcutTarget(state, single);
       const own = canEdit(accessOf(state, single));
-      const tAccess = target ? accessOf(state, target) : 'none';
       return [
         { label: target?.type === 'folder' ? t('Open folder') : t('Open'), icon: ExternalLink, onClick: () => open(single), disabled: !target, shortcut: 'Enter' },
         target && { label: t('Show original location'), icon: FolderOpen, onClick: () => showInFolder(target) },
-        target && { label: t('Share original'), icon: Share2, onClick: () => openDialog('share', { id: target.id }), disabled: !(canEdit(tAccess) || tAccess === 'owner') },
+        target && { label: t('Share original'), icon: Share2, onClick: () => openDialog('share', { id: target.id }), disabled: !canShareItem(state, target) },
         target?.type === 'file' && { label: t('Download'), icon: Download, onClick: () => download([single]) },
         { divider: true },
         { label: t('Rename shortcut'), icon: PenLine, onClick: () => openDialog('rename', { id: single.id }), disabled: !own, shortcut: 'F2' },
@@ -389,10 +429,10 @@ export function useItemActions() {
       single && !isFolder && { label: t('Preview'), icon: Eye, onClick: () => open(single, extra.siblings), shortcut: 'Space' },
       single && !extra.inFolder && { label: t('Show in folder'), icon: FolderOpen, onClick: () => showInFolder(single) },
       isFolder && editable && { label: t('Create subfolder'), icon: FolderPlus, onClick: () => openDialog('createFolder', { parentId: single.id, space: single.space }) },
-      isFolder && editable && state.org.policies.fileRequests && { label: t('Request files'), icon: Inbox, onClick: () => openDialog('fileRequest', { folderId: single.id }) },
+      isFolder && editable && state.org.policies.fileRequests && featureAvailable('fileRequests') && { label: t('Request files'), icon: Inbox, onClick: () => openDialog('fileRequest', { folderId: single.id }) },
       isFolder && (canManage(accesses[0]) || state.users.find((u) => u.id === state.meId)?.role === 'Admin') && { label: t('Restore to a date…'), icon: History, onClick: () => openDialog('restoreFolder', { folderId: single.id }) },
       { divider: true },
-      { label: t('Share'), icon: Share2, onClick: () => openDialog('share', { id: items[0].id }), disabled: !single || !(editable || accesses[0] === 'owner'), hint: !single ? t('Select one item to share') : !(editable || accesses[0] === 'owner') ? t('Only owners and editors can share') : undefined },
+      { label: t('Share'), icon: Share2, onClick: () => openDialog('share', { id: items[0].id }), disabled: !single || !canShareItem(state, single), hint: !single ? t('Select one item to share') : !canShareItem(state, single) ? t('Only the owner or a manager can share this') : undefined },
       { label: t('Copy link'), icon: Link2, onClick: () => copyLink(items[0]), disabled: !single, hint: !single ? t('Select one item') : undefined },
       { label: t('Download'), icon: Download, onClick: () => download(items), disabled: !items.some((i) => canDownload(state, i)) },
       singleFile?.ext === 'zip' && { label: t('Extract here'), icon: FileArchive, onClick: () => extractZip(singleFile), disabled: !parentEditable },
@@ -415,7 +455,7 @@ export function useItemActions() {
       singleFile && { label: t('Version history'), icon: History, onClick: () => showDetails(singleFile, 'versions') },
       singleFile?.versions?.length > 0 && { label: t('Compare versions'), icon: GitCompare, onClick: () => openDialog('compareVersions', { itemId: singleFile.id }) },
       mySign && { label: t('Sign document'), icon: PenTool, onClick: () => openDialog('signDocument', { requestId: mySign.id, signerId: mySign.mySigner.id }) },
-      isPdf && !mySign && { label: t('Request signature'), icon: PenTool, onClick: () => openDialog('signRequest', { itemId: singleFile.id }), disabled: !editable },
+      isPdf && !mySign && featureAvailable('signatures') && { label: t('Request signature'), icon: PenTool, onClick: () => openDialog('signRequest', { itemId: singleFile.id }), disabled: !editable },
       lockEntry || null,
       single && canCommentAccess(accesses[0]) && { label: t('Add task'), icon: CheckSquare, onClick: () => openDialog('task', { itemId: single.id }) },
       singleFile && editable && (pendingApproval
@@ -425,10 +465,19 @@ export function useItemActions() {
       { divider: true },
       sharedWithMe
         ? { label: t('Remove from Shared with Me'), icon: UserMinus, danger: true, onClick: () => {
+          if (isServerMode()) {
+            // Only the owner can change who an item is shared with: hide it from your own Shared with Me instead.
+            api.hideShared(ids, true);
+            toast(items.length === 1 ? t('Removed "{name}" from Shared with Me', { name: items[0].name }) : t('Removed {n} items from Shared with Me', { n: items.length }), {
+              type: 'success', duration: 8000, action: { label: t('Undo'), onClick: () => api.hideShared(ids, false) },
+            });
+            return;
+          }
           const before = items.map((i) => ({ id: i.id, shares: i.sharedWith }));
           items.forEach((i) => api.removeMyAccess(i.id));
           toast(items.length === 1 ? t('Removed "{name}" from Shared with Me. You no longer have access.', { name: items[0].name }) : t('Removed {n} items. You no longer have access.', { n: items.length }), {
-            type: 'success', duration: 8000, action: { label: t('Undo'), onClick: () => before.forEach((b) => api.setShares(b.id, b.shares)) },
+            // Put back only your own entry (the owner may have changed other people's access meanwhile).
+            type: 'success', duration: 8000, action: { label: t('Undo'), onClick: () => before.forEach((b) => { const mine = (b.shares || []).find((x) => x.userId === api.get().meId); const cur = api.get().items[b.id]?.sharedWith || []; if (mine && !cur.some((x) => x.userId === mine.userId)) api.setShares(b.id, [...cur, mine]); }) },
           });
         } }
         : { label: t('Move to Trash'), icon: Trash2, danger: true, onClick: () => trash(items), disabled: !modifiable, hint: modifiable ? undefined : why, shortcut: 'Del' },

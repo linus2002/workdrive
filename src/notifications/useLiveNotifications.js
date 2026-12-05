@@ -76,7 +76,7 @@ export default function useLiveNotifications() {
     if (p.desktop && !(visible && document.hasFocus()) && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       for (const n of fresh.slice(0, 3)) {
         try {
-          const dn = new Notification('WorkVault Drive', { body: notificationText(s, n), tag: n.id, icon: '/icon-192.png' });
+          const dn = new Notification(s.org?.name ? `${s.org.name} · WorkDrive` : 'WorkDrive', { body: notificationText(s, n), tag: n.id, icon: '/icon-192.png' });
           dn.onclick = () => { window.focus(); open(n); dn.close(); };
         } catch { /* some browsers only allow notifications from a service worker */ }
       }

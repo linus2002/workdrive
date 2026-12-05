@@ -1,4 +1,9 @@
 // Realistic sample data for the prototype. All names/brands are fictional.
+import { LABELS, DATA_TEMPLATES, BRANDING, ORG, TEMPLATES, normalizeLink } from './defaults.js';
+
+// Re-exported so existing imports keep working; new code should import them from ./defaults.js.
+export { LABELS, DATA_TEMPLATES, BRANDING, ORG, TEMPLATES, normalizeLink };
+
 const NOW = Date.now();
 const H = 3600 * 1000, D = 24 * H;
 const ago = (days, hours = 0) => NOW - days * D - hours * H;
@@ -229,38 +234,6 @@ add({ name: 'Vendor payment details.txt', ext: 'txt', size: 412, age: 3, content
 add({ name: 'Payroll export - November.txt', ext: 'txt', size: 980, space: 't-finance', ownerId: 'u5', age: 1, content: 'Payroll export - November 2026\n\nName | TIN | SSS | Email | Mobile\nAna Reyes | 123-456-789-000 | 34-1234567-8 | ana.reyes@getmeds.ph | 0917 123 4567\nBen Cruz | 234-567-890-000 | 34-2345678-9 | ben.cruz@getmeds.ph | 0918 234 5678\nCara Lim | 345-678-901-000 | 34-3456789-0 | cara.lim@getmeds.ph | 0919 345 6789\nDan Santos | 456-789-012-000 | 34-4567890-1 | dan.santos@getmeds.ph | 0920 456 7890\nEla Garcia | 567-890-123-000 | 34-5678901-2 | ela.garcia@getmeds.ph | 0921 567 8901\nFinn Tan | 678-901-234-000 | 34-6789012-3 | finn.tan@getmeds.ph | 0922 678 9012' });
 
 // ---------- Organization seeds: labels, folder colours, custom fields ----------
-export const LABELS = [
-  { id: 'lb-confidential', name: 'Confidential', color: '#DC2626' },
-  { id: 'lb-approved', name: 'Approved', color: '#16A34A' },
-  { id: 'lb-draft', name: 'Draft', color: '#A16207' },
-  { id: 'lb-urgent', name: 'Urgent', color: '#EA580C' },
-  { id: 'lb-client', name: 'Client-facing', color: '#1686D9' },
-  { id: 'lb-review', name: 'Needs review', color: '#7C3AED' },
-];
-
-export const DATA_TEMPLATES = [
-  { id: 'dt-invoice', name: 'Invoice', description: 'Payables and receivables.', fields: [
-    { id: 'f-invno', name: 'Invoice no.', type: 'text' },
-    { id: 'f-vendor', name: 'Vendor', type: 'text' },
-    { id: 'f-amount', name: 'Amount', type: 'number' },
-    { id: 'f-due', name: 'Due date', type: 'date' },
-    { id: 'f-status', name: 'Status', type: 'select', options: ['Unpaid', 'Paid', 'Overdue'] },
-  ] },
-  { id: 'dt-contract', name: 'Contract', description: 'Agreements with partners, vendors and clients.', fields: [
-    { id: 'f-party', name: 'Counterparty', type: 'text' },
-    { id: 'f-start', name: 'Start date', type: 'date' },
-    { id: 'f-end', name: 'End date', type: 'date' },
-    { id: 'f-value', name: 'Contract value', type: 'number' },
-    { id: 'f-cstatus', name: 'Status', type: 'select', options: ['Draft', 'Under review', 'Signed', 'Expired'] },
-  ] },
-  { id: 'dt-filing', name: 'Regulatory filing', description: 'Registrations, permits and agency submissions.', fields: [
-    { id: 'f-agency', name: 'Agency', type: 'text' },
-    { id: 'f-ref', name: 'Reference no.', type: 'text' },
-    { id: 'f-submitted', name: 'Submitted on', type: 'date' },
-    { id: 'f-fstatus', name: 'Status', type: 'select', options: ['Preparing', 'Submitted', 'Approved', 'Rejected'] },
-  ] },
-];
-
 const isoDay = (daysFromNow) => new Date(NOW + daysFromNow * D).toISOString().slice(0, 10);
 const ORGANIZE = {
   'Projects': { color: '#6366F1' },
@@ -287,14 +260,6 @@ for (const it of items) {
 }
 
 // ---------- Sharing seeds: link options, link access logs, file requests ----------
-/** Fill in link options added later (view-only, download limit, watermark, password). */
-export const normalizeLink = (link) => {
-  if (!link) return null;
-  // Passwords are stored hashed (secretHash, see src/data/storage/secrets.js); a plain `secret` only
-  // survives until the start-up migration hashes it.
-  const { secret, ...rest } = link;
-  return { allowDownload: true, maxDownloads: null, downloads: 0, watermark: false, secretHash: null, ...rest, ...(secret ? { secret } : {}) };
-};
 
 /** PBKDF2 digest of the sample link password "getmeds2026" (so the seed holds no plain-text password). */
 export const SAMPLE_LINK_SECRET_HASH = { alg: 'pbkdf2-sha256', iter: 150000, salt: 'TMfAY+4tNM2KgphgSuBp/w==', hash: 'mIJAUVcn8zfPKpPVDeGraNoUX7+5X4xrGqTUODUH9co=' };
@@ -563,59 +528,5 @@ export const AUDIT = AUDIT_ACTIONS.map(([actorId, action, target, details], i) =
   id: `a${i}`, actorId, action, target, details, at: ago(Math.floor(i / 2), i * 3), ip: `10.0.${i + 2}.${40 + i * 7}`,
 }));
 
-// Look of public pages (shared links, file requests, embeds). Logo null = product logo.
-export const BRANDING = {
-  enabled: true, logo: null, displayName: '', headerColor: '#FFFFFF', accentColor: '#1686D9', background: 'tint',
-  welcomeLink: 'Hi! {sender} from {org} shared this with you. If you have any questions, just reply to their email.',
-  welcomeRequest: 'Thanks for helping us out. Files you upload go straight to {sender} at {org} and stay private.',
-  footerText: 'Getmeds · Trusted healthcare supply partner', supportEmail: 'support@getmeds.ph', poweredBy: true,
-};
 
-export const ORG = {
-  name: 'Getmeds',
-  domain: 'getmeds.ph',
-  quota: 1024 ** 4, // 1 TB org pool
-  userQuota: 1024 ** 3, // 1 GB per user (kept small so the meter is meaningful)
-  policies: {
-    externalSharing: true,
-    publicLinks: true,
-    linkPasswordRequired: false,
-    linkExpiryDays: 30,
-    downloadRestriction: false,
-    allowedDomains: 'getmeds.ph',
-    twoFactor: false,
-    sessionTimeout: 60,
-    trashRetentionDays: 60,
-    maxVersions: 25, // older file versions beyond this are discarded
-    ocr: true, // read text in images and scanned PDFs so it's searchable
-    smartLabels: 'suggest', // 'off' | 'suggest' | 'auto' — rule-based label & field suggestions from file text
-    // Data loss prevention. action: 'monitor' (report only) | 'warn' | 'block'; detectors: { id: false } turns one off.
-    dlp: { enabled: true, action: 'warn', minSeverity: 'medium', publicLinks: true, external: true, detectors: {} },
-    watermarkPublicLinks: false, // force a watermark on every "anyone with the link" share
-    fileRequests: true, // members may create upload-only file request links
-    guestAccessDays: 30, // new access for people outside the organization expires after this many days (0 = never)
-  },
-  labels: LABELS,
-  dataTemplates: DATA_TEMPLATES,
-  branding: BRANDING,
-};
 
-export const TEMPLATES = [
-  { id: 'tp1', name: 'Project Proposal', ext: 'docx', category: 'Documents', description: 'Scope, timeline, budget and sign-off sections.', content: 'Project Proposal\n\n1. Overview\n\n2. Objectives\n\n3. Scope\n\n4. Timeline\n\n5. Budget\n\n6. Approval' },
-  { id: 'tp2', name: 'Meeting Minutes', ext: 'docx', category: 'Documents', description: 'Attendees, agenda, decisions and action items.', content: 'Meeting Minutes\n\nDate:\nAttendees:\n\nAgenda\n- \n\nDecisions\n- \n\nAction Items\n- ' },
-  { id: 'tp3', name: 'Weekly Status Report', ext: 'docx', category: 'Documents', description: 'Progress, risks and next steps for your team.', content: 'Weekly Status Report\n\nHighlights\n\nRisks & Blockers\n\nNext Week' },
-  { id: 'tp9', name: 'Resume', ext: 'docx', category: 'Documents', description: 'Experience, education and skills on one page.', content: 'Your Name\n\nemail@example.com · +63 900 000 0000 · City\n\nExperience\nCompany — Job Title (2023–Present)\n- Key achievement\n- Key achievement\n\nEducation\nSchool — Degree (2019–2023)\n\nSkills\n- Skill one\n- Skill two' },
-  { id: 'tp10', name: 'Business Letter', ext: 'docx', category: 'Documents', description: 'Formal letter with sender, recipient and sign-off.', content: 'Your Company\n\nStreet Address · City · Phone\n\nDate\n\nRecipient Name\nCompany\nAddress\n\nDear Recipient,\n\nWrite the purpose of your letter here.\n\nSincerely,\n\nYour Name' },
-  { id: 'tp11', name: 'Report', ext: 'docx', category: 'Documents', description: 'Introduction, findings and recommendations.', content: 'Report Title\n\nPrepared by · Date\n\nIntroduction\n\nFindings\n\nRecommendations\n\nConclusion' },
-  { id: 'tp4', name: 'Budget Tracker', ext: 'xlsx', category: 'Spreadsheets', description: 'Monthly income, expense categories and variance.', sheet: [['Category', 'Budget', 'Actual', 'Variance'], ['Salaries', '42000', '41500', '500'], ['Software', '3200', '3560', '-360'], ['Travel', '2500', '1980', '520']] },
-  { id: 'tp5', name: 'Project Timeline', ext: 'xlsx', category: 'Spreadsheets', description: 'Tasks, owners, start and due dates.', sheet: [['Task', 'Owner', 'Start', 'Due', 'Status'], ['Kickoff', 'Naresh', 'Nov 3', 'Nov 3', 'Done'], ['Design', 'Sofia', 'Nov 4', 'Nov 14', 'In progress']] },
-  { id: 'tp6', name: 'Invoice', ext: 'xlsx', category: 'Spreadsheets', description: 'Itemized invoice with tax and totals.', sheet: [['Item', 'Qty', 'Rate', 'Amount'], ['Consulting', '10', '150', '1500']] },
-  { id: 'tp12', name: 'To-do List', ext: 'xlsx', category: 'Spreadsheets', description: 'Tasks with due dates and a done column.', sheet: [['Done', 'Task', 'Due', 'Notes'], ['', 'Plan the week', 'Mon', ''], ['', 'Send the report', 'Wed', ''], ['', 'Team check-in', 'Fri', '']] },
-  { id: 'tp13', name: 'Monthly Budget', ext: 'xlsx', category: 'Spreadsheets', description: 'Planned and actual income and expenses.', sheet: [['Category', 'Planned', 'Actual', 'Difference'], ['Income', '50000', '52000', '2000'], ['Rent', '15000', '15000', '0'], ['Food', '8000', '7400', '-600'], ['Transport', '3000', '3350', '350']] },
-  { id: 'tp14', name: 'Sales Tracker', ext: 'xlsx', category: 'Spreadsheets', description: 'Deals by customer, stage and value.', sheet: [['Customer', 'Product', 'Stage', 'Value'], ['Acme Pharmacy', 'Supplies', 'Proposal', '120000'], ['City Clinic', 'Equipment', 'Won', '85000']] },
-  { id: 'tp7', name: 'Pitch Deck', ext: 'pptx', category: 'Presentations', description: 'Problem, solution, market and team slides.', slides: [{ title: 'Company Name', body: 'One-line pitch' }, { title: 'The Problem', body: 'What pain are we solving?' }, { title: 'Our Solution', body: 'How we solve it' }] },
-  { id: 'tp8', name: 'Quarterly Review', ext: 'pptx', category: 'Presentations', description: 'KPIs, highlights and goals for next quarter.', slides: [{ title: 'Quarterly Review', body: 'Q4 2026' }, { title: 'Highlights', body: '• Revenue up 14%\n• Retention 93%' }] },
-  { id: 'tp15', name: 'Project Kickoff', ext: 'pptx', category: 'Presentations', description: 'Goals, team, timeline and next steps.', slides: [{ title: 'Project Kickoff', body: 'Project name · Date' }, { title: 'Goals', body: '• Goal one\n• Goal two' }, { title: 'Timeline', body: '• Phase 1\n• Phase 2\n• Launch' }] },
-  { id: 'tp16', name: 'Training Session', ext: 'pptx', category: 'Presentations', description: 'Agenda, lessons and a recap.', slides: [{ title: 'Training Session', body: 'Topic · Trainer' }, { title: 'Agenda', body: '• Introduction\n• Lesson\n• Practice\n• Q&A' }] },
-  { id: 'tp17', name: 'Product Launch', ext: 'pptx', category: 'Presentations', description: 'Product, audience, pricing and launch plan.', slides: [{ title: 'Product Launch', body: 'Introducing our newest product' }, { title: 'Who it’s for', body: 'Target customers' }, { title: 'Launch Plan', body: '• Announce\n• Promote\n• Sell' }] },
-];

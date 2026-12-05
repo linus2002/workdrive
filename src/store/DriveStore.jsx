@@ -4,9 +4,13 @@ import { computeStatus, SIGNER_COLORS } from '../signatures/status';
 import { uid } from '../utils/format';
 import { simulateEvent, wantsNotification } from '../notifications/simulate';
 import { clearThumbs } from '../data/storage/thumbStore';
+import { clearIndex } from '../search/searchIndex';
+import { nextBatch, exitBodies, MAX_BATCH_OPS } from './opBatches';
+import { withAudit, withNotification, withJournal } from './listLimits';
 import { descendantIds, childIds, lockedInside, isTrashedDeep, uniqueName, ancestors, lockedByOther, canForceUnlock, canManage, holdOn, blocksPermanentDelete, accessOf, canEdit, teamRoleOf, quotaError, activeHolds, canDownload } from './selectors';
 import { deviceLabel, sessionIp } from '../utils/sharing';
 import { DEFAULT_OFFBOARD } from '../offboard/offboard';
+import { canShareItem } from '../sharing/canShare';
 
 // ---- This browser's sign-in session id (localStorage when "keep me signed in", else this tab session) ----
 const SID_KEY = 'workvault-drive:sid';
@@ -38,7 +42,6 @@ import { t as tr } from '../i18n/core.js';
 import { diffState, applyChanges, getEntity, mergeEntity, rebase } from '../data/sync/core';
 
 const SESSION_KEY = 'workvault-drive:session';
-const NOTIF_MAX = 200;
 
 export const DEFAULT_SETTINGS = {
   theme: 'default', // default (navy sidebar) | light (light sidebar) | dark | system (default or dark, following the device)
@@ -360,8 +363,13 @@ export function portableState(s) {
   return rest;
 }
 
-/** Files up to this size are fetched from the server as soon as something shows them; larger ones stream from their URL. */
-const AUTO_FETCH_MAX = 25 * 1024 * 1024;
+/**
+ * Files up to this size are fetched from the server as soon as something shows them (grid cards, thumbnails);
+ * larger ones stream from their URL, or are downloaded when a viewer asks for their bytes (load / loadBlob).
+ */
+const AUTO_FETCH_MAX = 2 * 1024 * 1024;
+/** A download the server refused (404, 403, ...) isn't tried again for this long (unless the file changes). */
+const FAILED_RETRY_MS = 60 * 1000;
 const itemIdOf = (key) => String(key).split('@')[0];
 
 /**
@@ -369,37 +377,50 @@ const itemIdOf = (key) => String(key).split('@')[0];
  * Browser mode: a plain Map, filled from IndexedDB at start-up.
  * Server mode (`remote` set by the store): bytes stay on the server until needed. get() returns the entry when
  * the bytes are here; otherwise, if the server stores bytes for the key, a stand-in { blob: null, url } whose url
- * is the server address (so images, video and PDFs show straight away) and, for files that aren't huge, starts
+ * is the server address (so images, video and PDFs show straight away) and, for small files, starts
  * downloading them (screens re-render when they arrive, see blobsVersion). has() only counts bytes that are here.
  */
 class BlobRegistry extends Map {
   remote = null; // { stored(key) -> etag|null, sizeOf(key), urlFor(key), onLoaded() }
   loading = new Map();
   stubs = new Map();
+  /** key -> { etag, until }: downloads that failed recently (not retried on every render). */
+  failed = new Map();
+  /** Keys whose server bytes are about to be deleted (a saved edit replaced them): treated as gone. */
+  hidden = new Set();
   /** The entry if the bytes are in this browser (never fetches). */
   peek(key) { return super.get(key); }
+  /** The etag of the bytes the server stores for this key, or null. */
+  storedEtag(key) { return this.remote && !this.hidden.has(key) ? this.remote.stored(key) || null : null; }
+  /** A download of this version of the bytes failed a moment ago. */
+  failedRecently(key, etag) {
+    const f = this.failed.get(key);
+    if (!f) return false;
+    if (f.etag === etag && f.until > Date.now()) return true;
+    this.failed.delete(key);
+    return false;
+  }
   get(key) {
     const e = super.get(key);
     if (e || !this.remote) return e;
-    const etag = this.remote.stored(key);
+    const etag = this.storedEtag(key);
     if (!etag) return undefined;
-    if ((this.remote.sizeOf(key) || 0) <= AUTO_FETCH_MAX) this.load(key).catch(() => {});
+    if ((this.remote.sizeOf(key) || 0) <= AUTO_FETCH_MAX && !this.failedRecently(key, etag)) this.load(key).catch(() => {});
     let stub = this.stubs.get(key);
     if (!stub || stub.etag !== etag) { stub = { blob: null, url: this.remote.urlFor(key), remote: true, etag }; this.stubs.set(key, stub); }
     return stub;
   }
   /** Bytes exist for this key, here or on the server. */
-  known(key) { return super.has(key) || !!this.remote?.stored(key); }
+  known(key) { return super.has(key) || !!this.storedEtag(key); }
   /** Fetch the bytes from the server (once at a time per key). Resolves to the entry, or undefined. */
   load(key) {
     const have = super.get(key);
-    if (have || !this.remote || !this.remote.stored(key)) return Promise.resolve(have);
+    const etag = this.storedEtag(key);
+    if (have || !etag || this.failedRecently(key, etag)) return Promise.resolve(have);
     if (!this.loading.has(key)) {
-      const etag = this.remote.stored(key);
-      const p = fetch(this.remote.urlFor(key), { credentials: 'same-origin' })
-        .then((r) => (r.ok ? r.blob() : undefined))
+      const p = this.download(key, etag)
         .then((blob) => {
-          if (!blob || this.remote?.stored(key) !== etag) return super.get(key);
+          if (!blob || this.storedEtag(key) !== etag) return super.get(key);
           if (!super.has(key)) { super.set(key, { blob, url: URL.createObjectURL(blob), etag }); this.remote?.onLoaded(); }
           return super.get(key);
         })
@@ -408,12 +429,34 @@ class BlobRegistry extends Map {
     }
     return this.loading.get(key);
   }
+  /** The bytes as a Blob, or undefined (a refusal is remembered for a minute, see failedRecently). */
+  download(key, etag) {
+    return fetch(this.remote.urlFor(key), { credentials: 'same-origin' })
+      .then((r) => {
+        if (r.ok) return r.blob();
+        this.failed.set(key, { etag, until: Date.now() + FAILED_RETRY_MS });
+        return undefined;
+      }, () => { this.failed.set(key, { etag, until: Date.now() + FAILED_RETRY_MS / 4 }); return undefined; });
+  }
+  /**
+   * The bytes of a key for one-off use (e.g. reading text out of it for search), without keeping them here or
+   * re-rendering the app. Resolves undefined when there are none, they're bigger than maxBytes, or the download fails.
+   */
+  async fetchOnce(key, maxBytes = Infinity) {
+    const have = super.get(key);
+    if (have?.blob) return have.blob;
+    const etag = this.storedEtag(key);
+    if (!etag || this.failedRecently(key, etag)) return undefined;
+    if ((this.remote.sizeOf(key) || 0) > maxBytes) return undefined;
+    if (this.loading.has(key)) return (await this.loading.get(key))?.blob;
+    return this.download(key, etag);
+  }
   /** Forget loaded bytes whose server copy changed (someone uploaded a new version). Returns how many. */
   dropStale() {
     if (!this.remote) return 0;
     let n = 0;
     for (const [key, e] of [...super.entries()]) {
-      if (!e.etag || this.remote.stored(key) === e.etag) continue; // no etag: uploaded from this browser
+      if (!e.etag || this.storedEtag(key) === e.etag) continue; // no etag: uploaded from this browser
       super.delete(key);
       if (![...super.values()].includes(e)) URL.revokeObjectURL(e.url);
       n++;
@@ -428,6 +471,17 @@ export async function loadBlob(key) {
   const e = blobRegistry.peek(key);
   if (e) return e;
   return blobRegistry.load(key);
+}
+
+/**
+ * Server mode: an address that downloads the stored bytes of a key as a file (the browser streams it to disk,
+ * nothing is held in memory). null when the bytes aren't (only) on the server, or the item came from a share link.
+ */
+export function downloadUrl(key) {
+  if (!isServerMode() || !blobRegistry.remote || !blobRegistry.storedEtag(key)) return null;
+  const url = blobRegistry.remote.urlFor(key);
+  if (!url.startsWith('/api/files/')) return null; // through a share link: downloads are counted by the caller
+  return `${url}?download=1`;
 }
 
 /**
@@ -523,8 +577,6 @@ export const __test = { mergeStates };
 
 // ---- Change journal: what each item looked like before every change (powers "restore a folder to a date") ----
 const JOURNAL_FIELDS = ['name', 'parentId', 'space', 'trashed', 'version'];
-const JOURNAL_MAX = 5000;
-const JOURNAL_DAYS = 180;
 const journalSnapshot = (it) => ({ name: it.name, parentId: it.parentId, space: it.space, trashed: !!it.trashed, version: it.version || 1, type: it.type, ext: it.ext, size: it.size });
 
 /**
@@ -537,38 +589,104 @@ function journalChanges(s, ns) {
   let entries = ns.__journal || null;
   if (entries) { ns = { ...ns }; delete ns.__journal; } // eslint-disable-line no-param-reassign
   else if (ns.items !== s.items && s.items && ns.items) {
-    const at = Date.now();
-    entries = [];
-    for (const id of new Set([...Object.keys(s.items), ...Object.keys(ns.items)])) {
-      const a = s.items[id]; const b = ns.items[id];
-      if (a === b) continue;
-      if (!a) entries.push({ id: uid('j'), at, itemId: id, kind: 'create', actorId: ns.meId, before: null });
-      else if (!b) entries.push({ id: uid('j'), at, itemId: id, kind: 'delete', actorId: ns.meId, before: journalSnapshot(a) });
-      else if (JOURNAL_FIELDS.some((f) => (a[f] ?? null) !== (b[f] ?? null) && !(f === 'version' && (a.version || 1) === (b.version || 1)) && !(f === 'trashed' && !!a.trashed === !!b.trashed))) {
-        entries.push({ id: uid('j'), at, itemId: id, kind: 'change', actorId: ns.meId, before: journalSnapshot(a) });
-      }
-    }
+    entries = journalEntries(s, ns);
   }
   if (!entries?.length) return ns;
-  const cutoff = Date.now() - JOURNAL_DAYS * 86400000;
-  return { ...ns, journal: [...(ns.journal || []), ...entries].filter((e) => e.at >= cutoff).slice(-JOURNAL_MAX) };
+  return { ...ns, journal: withJournal(ns.journal, entries, isServerMode()) };
+}
+
+/**
+ * Journal entries for the item changes from s to ns. Items that only went along with a folder (their space
+ * changed because a folder above them moved; deleted together with a deleted folder) get no entry of their
+ * own: the folder's entry covers them, and moving a big folder doesn't add thousands of entries.
+ */
+export function journalEntries(s, ns, at = Date.now()) {
+  const entries = [];
+  const deletedNow = (id) => !!id && !!s.items[id] && !ns.items[id];
+  for (const id of new Set([...Object.keys(s.items), ...Object.keys(ns.items)])) {
+    const a = s.items[id]; const b = ns.items[id];
+    if (a === b) continue;
+    if (!a) entries.push({ id: uid('j'), at, itemId: id, kind: 'create', actorId: ns.meId, before: null });
+    else if (!b) {
+      if (deletedNow(a.parentId)) continue; // went with its folder
+      entries.push({ id: uid('j'), at, itemId: id, kind: 'delete', actorId: ns.meId, before: journalSnapshot(a) });
+    } else {
+      const changed = JOURNAL_FIELDS.filter((f) => (a[f] ?? null) !== (b[f] ?? null) && !(f === 'version' && (a.version || 1) === (b.version || 1)) && !(f === 'trashed' && !!a.trashed === !!b.trashed));
+      if (!changed.length) continue;
+      if (changed.length === 1 && changed[0] === 'space' && b.parentId) continue; // carried along by a moved folder
+      entries.push({ id: uid('j'), at, itemId: id, kind: 'change', actorId: ns.meId, before: journalSnapshot(a) });
+    }
+  }
+  return entries;
 }
 
 /** Blob key for an older version of a file. */
 export const versionKey = (id, no) => `${id}@v${no}`;
 const MAX_VERSIONS = 25;
 
-function unregisterBlob(id) {
+/** Let go of the copy of a key's bytes held in this browser (the stored bytes are not touched). */
+function forgetBlob(id) {
   const prev = blobRegistry.peek(id);
-  if (!prev) {
-    // Server mode: the bytes may only be on the server.
-    if (isServerMode() && blobRegistry.known(id)) fileStore.delete(id).catch(() => {});
-    return;
-  }
+  if (!prev) return;
   // Copies share the same entry; only revoke when no other id still uses it.
   blobRegistry.delete(id);
   if (![...blobRegistry.values()].includes(prev)) URL.revokeObjectURL(prev.url);
-  fileStore.delete(id).catch(() => {});
+}
+
+/**
+ * Browser mode: delete a key's bytes (here and in IndexedDB).
+ * Server mode: only the copy here. Bytes on the server are never deleted ahead of the change that makes them
+ * unneeded: when an item is deleted the server removes its bytes itself, and bytes a saved edit replaced are
+ * deleted once the server accepted that edit (see dropServerBytes).
+ */
+function unregisterBlob(id) {
+  forgetBlob(id);
+  if (!isServerMode()) fileStore.delete(id).catch(() => {});
+}
+
+/**
+ * Server mode: callbacks waiting for an item change to be accepted. itemId -> [{ ready(sentItem), ok, fail }].
+ * After each request, entries whose change (ready() true for the state the request was made from) was
+ * accepted run ok(); refused ones run fail().
+ */
+const afterSave = new Map();
+function whenSaved(itemId, ready, ok, fail = () => {}) {
+  if (!isServerMode()) { ok(); return; }
+  afterSave.set(itemId, [...(afterSave.get(itemId) || []), { ready, ok, fail }]);
+}
+/** Run the callbacks for the items in a request that was just answered. */
+function settleSaved(ops, rejected, sent) {
+  const refused = new Set((rejected || []).filter((r) => r.c === 'items').map((r) => String(r.id)));
+  for (const op of ops) {
+    if (op.c !== 'items' || !afterSave.has(op.id)) continue;
+    const list = afterSave.get(op.id);
+    const it = sent.items[op.id];
+    const due = list.filter((x) => it && x.ready(it));
+    if (!due.length) continue;
+    const rest = list.filter((x) => !due.includes(x));
+    if (rest.length) afterSave.set(op.id, rest); else afterSave.delete(op.id);
+    for (const x of due) { try { (refused.has(op.id) ? x.fail : x.ok)(); } catch { /* a callback's problem */ } }
+  }
+}
+
+/**
+ * Server mode: delete bytes on the server once the change that replaced them is accepted. They count as gone
+ * here straight away (so screens show the edited contents, not the old bytes); if the change is refused they
+ * count again. readyFn: see whenSaved.
+ */
+function dropServerBytes(itemId, keys, readyFn) {
+  if (!keys.length) return;
+  keys.forEach((k) => { forgetBlob(k); blobRegistry.hidden.add(k); });
+  whenSaved(itemId, readyFn,
+    // The key stays hidden until the server's list of the item's bytes no longer has it (pruneHidden). Also when
+    // the server refuses the delete (it only lets owners and managers delete bytes): the accepted change made
+    // those bytes outdated either way.
+    () => keys.forEach((k) => fileStore.delete(k).catch(() => {})),
+    () => keys.forEach((k) => blobRegistry.hidden.delete(k)));
+}
+/** Forget hidden keys the server no longer lists. */
+function pruneHidden() {
+  for (const k of [...blobRegistry.hidden]) if (!blobRegistry.remote?.stored(k)) blobRegistry.hidden.delete(k);
 }
 
 /** Replace a registry entry with bytes read back from IndexedDB (revoking the old URL if nothing shares it). */
@@ -579,6 +697,29 @@ function replaceRegistered(id, blob) {
 }
 
 const ORPHAN_GRACE_MS = 15000;
+
+// ---- Who may do what (the same rules the server applies, server/lib/workspace.js) ----
+
+/** May the signed-in person permanently delete this item? Owners and managers (owner, team admin/organizer). */
+export function canDeleteForever(s, it) {
+  return !!it && (canManage(accessOf(s, it)) || it.ownerId === s.meId);
+}
+/** canDeleteForever for an item and everything inside it (each is deleted, and checked, on its own). */
+export function canDeleteTree(s, id) {
+  return [id, ...descendantIds(s.items, id)].every((d) => canDeleteForever(s, s.items[d]));
+}
+/** May the signed-in person change sharing (people, links) of this item? Owners and managers (src/sharing/canShare.js). */
+export { canShareItem };
+/** Items in Trash that "Empty Trash" permanently deletes for the signed-in person (not held, not locked, theirs to delete). */
+export function trashDeletable(s) {
+  return Object.values(s.items).filter((i) => i.trashed && (i.ownerId === s.meId || i.trashedBy === s.meId) && canDeleteTree(s, i.id)
+    && !blocksPermanentDelete(s, i.id) && !lockedInside(s, i.id));
+}
+/** Did the signed-in person remove this item from their Shared with Me (api.hideShared)? */
+export const isHiddenShared = (s, id) => (s.settings?.hiddenShared || []).includes(id);
+/** Waits before trying to open a share link again after a network error. */
+const LINK_RETRIES = [500, 1500, 4000, 8000];
+const isOrgAdmin = (s) => s.users.find((u) => u.id === s.meId)?.role === 'Admin';
 
 const StoreCtx = createContext(null);
 
@@ -699,7 +840,11 @@ export function DriveStoreProvider({ children }) {
   // Persist (debounced), with a synchronous flush when the page is hidden/unloaded
   const persistNow = useRef(null);
   useEffect(() => {
-    const flush = () => (server ? flushOnExit() : persistNow.current?.());
+    const flush = (e) => {
+      if (!server) { persistNow.current?.(); return; }
+      // Changes that can't all be sent while the page closes (too many, offline, server unreachable): ask first.
+      if (!flushOnExit() && e.type === 'beforeunload') { e.preventDefault(); e.returnValue = ''; }
+    };
     window.addEventListener('pagehide', flush);
     window.addEventListener('beforeunload', flush);
     return () => { window.removeEventListener('pagehide', flush); window.removeEventListener('beforeunload', flush); };
@@ -776,6 +921,12 @@ export function DriveStoreProvider({ children }) {
     blobRegistry.forEach((v) => URL.revokeObjectURL(v.url));
     blobRegistry.clear();
     blobRegistry.stubs.clear();
+    blobRegistry.failed.clear();
+    blobRegistry.hidden.clear();
+    afterSave.clear();
+    // Text read out of files for search, and preview images, must not stay on a shared computer.
+    clearIndex();
+    clearThumbs();
     linkTokens.current.clear();
     lastLink.current = null;
     setState(blankState());
@@ -790,41 +941,62 @@ export function DriveStoreProvider({ children }) {
     if (lastLink.current) mergeLink(lastLink.current); // eslint-disable-line no-use-before-define
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** Undo the local change to one entity (it goes back to what the server last confirmed). */
+  const dropLocal = useCallback((op) => {
+    const base = baseRef.current;
+    if (!base) return;
+    setState((cur) => (cur.signedOut ? cur : applyChanges(cur, [{ c: op.c, id: op.id, v: getEntity(base, op.c, op.id) ?? null }])));
+  }, []);
+
   const flushRef = useRef(null);
   flushRef.current = async () => {
     const sy = sync.current;
     if (!server || sy.inFlight || !baseRef.current) return;
     const sent = stateRef.current;
     if (sent.signedOut) return;
-    const ops = diffState(baseRef.current, sent, sent.meId);
-    if (!ops.length) return;
+    const all = diffState(baseRef.current, sent, sent.meId);
+    if (!all.length) { sy.pending = false; return; }
+    // Big changes go in several requests (the server takes a limited number of operations per request).
+    const ops = nextBatch(all, { maxOps: sy.maxOps || MAX_BATCH_OPS });
+    sy.pending = true;
     sy.inFlight = true;
     let again = 0;
     try {
       const r = await serverApi.ops(ops);
       takeChanges(normalizeChanges(r.changes), sent);
+      settleSaved(ops, r.rejected, sent);
       setSyncError(r.rejected?.length ? tr('Some changes couldn’t be saved: {reason}', { reason: tr(String(r.rejected[0].reason)) }) : null);
       sy.retry = 0;
+      if (sy.maxOps && sy.maxOps < MAX_BATCH_OPS) sy.maxOps = Math.min(MAX_BATCH_OPS, sy.maxOps * 2);
     } catch (e) {
       if (e.status === 401 || e.status === 403) {
         // Signed out elsewhere, or the account was deactivated.
         if (e.status === 401 || /not active/i.test(e.serverMessage || e.message)) { endLocal('revoked'); return; }
       }
-      if (e.status >= 400 && e.status < 500 && e.status !== 429) {
-        // The server refused the whole batch: drop these changes and start again from what it has (keeping them
-        // would only send the same refused batch again and again).
-        setSyncError(tr('Your last change couldn’t be saved: {error}', { error: e.message }));
-        serverApi.state().then((d) => { const next = fromServer(d.state, d.me); baseRef.current = next; setState(next); }).catch(() => {});
+      if (e.status >= 400 && e.status < 500 && e.status !== 429 && e.status !== 408) {
+        // The server refused the whole request. Never throw away unrelated changes because of it: send fewer
+        // operations at a time until the one it refuses is found, then undo only that one change.
+        if (ops.length > 1) {
+          sy.maxOps = Math.max(1, Math.floor(ops.length / 2));
+        } else {
+          dropLocal(ops[0]);
+          settleSaved(ops, [{ c: ops[0].c, id: ops[0].id }], sent);
+          again = 250; // after the undo has rendered
+          const name = ops[0].c === 'items' ? (sent.items[ops[0].id]?.name || baseRef.current?.items?.[ops[0].id]?.name) : null;
+          setSyncError(name
+            ? tr('A change to “{name}” couldn’t be saved and was undone: {error}', { name, error: e.message })
+            : tr('Your last change couldn’t be saved: {error}', { error: e.message }));
+        }
       } else {
         sy.retry++;
         again = Math.min(30000, 1000 * 2 ** sy.retry);
-        setSyncError(tr('Can’t reach the WorkDrive server. Your changes will be saved when the connection is back.'));
+        setSyncError(e.status === 429 ? tr('The server is busy. Your changes will be saved in a moment.') : tr('Can’t reach the WorkDrive server. Your changes will be saved when the connection is back.'));
       }
     } finally {
       sy.inFlight = false;
     }
     if (again) setTimeout(() => flushRef.current(), again);
-    else if (baseRef.current && stateRef.current !== sent) setTimeout(() => flushRef.current(), 0);
+    else if (baseRef.current && (stateRef.current !== sent || ops.length < all.length || sy.maxOps)) setTimeout(() => flushRef.current(), 0);
   };
   // Send changes shortly after they happen (several quick changes go in one request).
   useEffect(() => {
@@ -832,15 +1004,21 @@ export function DriveStoreProvider({ children }) {
     const t = setTimeout(() => flushRef.current(), 120);
     return () => clearTimeout(t);
   }, [state, server]);
-  /** Leaving the page: send what's left (best effort; small changes only). */
+  /**
+   * Leaving the page: send what's left (best effort). Requests sent while a page closes may carry about 64 KB
+   * in all, so only that much goes. Returns true when everything was handed over (nothing would be lost).
+   */
   const flushOnExit = () => {
     const base = baseRef.current; const cur = stateRef.current;
-    if (!base || cur.signedOut) return;
+    if (!base || cur.signedOut) return true;
     const ops = diffState(base, cur, cur.meId);
-    if (!ops.length) return;
-    const body = JSON.stringify({ ops });
-    if (body.length > 60000) return;
-    try { fetch('/api/ops', { method: 'POST', keepalive: true, credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-workdrive': '1' }, body }); } catch { /* leaving anyway */ }
+    if (!ops.length) return true;
+    const { bodies, complete } = exitBodies(ops);
+    for (const body of bodies) {
+      try { fetch('/api/ops', { method: 'POST', keepalive: true, credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-workdrive': '1' }, body }); } catch { /* leaving anyway */ }
+    }
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    return complete && !offline && !sync.current.retry;
   };
 
   // Live updates: a server-sent event stream with the full workspace first, then changes as they happen.
@@ -879,7 +1057,11 @@ export function DriveStoreProvider({ children }) {
   }, [server, state.signedOut, takeChanges, takeSnapshot, endLocal]);
 
   // Someone else replaced a file's bytes: drop the copy loaded here so the new one is fetched.
-  useEffect(() => { if (server && blobRegistry.dropStale()) setBlobsVersion((v) => v + 1); }, [server, state.items]);
+  useEffect(() => {
+    if (!server) return;
+    pruneHidden();
+    if (blobRegistry.dropStale()) setBlobsVersion((v) => v + 1);
+  }, [server, state.items]);
 
   /** Show items from a share link (and their owner) next to whatever this user already has. */
   const mergeLink = (r) => {
@@ -926,10 +1108,17 @@ export function DriveStoreProvider({ children }) {
     requestPersistence();
   }, [state.signedOut]);
 
+  // Server mode: the server records who did it and from which address, and keeps the log to its own size
+  // (cutting the list here would delete older entries on the server, see listLimits.js).
   const log = (s, action, target, details = '', extra = {}) => ({
     ...s,
-    audit: [{ id: uid('a'), actorId: s.meId, action, target, details, at: Date.now(), ip: '10.0.1.24', ...extra }, ...s.audit].slice(0, 500),
+    audit: withAudit(s.audit, { id: uid('a'), actorId: s.meId, action, target, details, at: Date.now(), ...(server ? {} : { ip: '10.0.1.24' }), ...extra }, server),
   });
+  /** Notifications made in this browser: server mode only keeps ones for the signed-in person (the server makes the rest). */
+  const notify = (s, list) => {
+    if (!list.length || server) return s;
+    return { ...s, notifications: list.reduceRight((acc, n) => withNotification(acc, n, false), s.notifications) };
+  };
 
   const patchItems = (s, patches) => {
     const items = { ...s.items };
@@ -970,18 +1159,26 @@ export function DriveStoreProvider({ children }) {
       };
     };
 
-    /** Push `snap` onto the history, apply `patch` as the new current version, and trim old versions. */
-    const commitVersion = (id, snap, patch, action, details, note = '') => {
+    /**
+     * Push `snap` onto the history, apply `patch` as the new current version, and trim old versions.
+     * replaced: blob keys whose bytes this change makes unneeded (e.g. the file's own bytes after an in-place
+     * edit). Browser mode: deleted now. Server mode: deleted once the server accepted the change (see dropServerBytes).
+     * Returns the new version number.
+     */
+    const commitVersion = (id, snap, patch, action, details, note = '', replaced = []) => {
       const it = get().items[id];
       const all = [snap, ...(it.versions || [])];
       // Retention policy caps how many old versions are kept; nothing is discarded while a legal hold applies.
       const keep = holdOn(get(), id) ? Infinity : (get().org.policies.maxVersions || MAX_VERSIONS);
-      all.slice(keep).forEach((v) => unregisterBlob(versionKey(id, v.no)));
       const nextNo = (it.version || 1) + 1;
+      const unneeded = [...replaced, ...all.slice(keep).map((v) => versionKey(id, v.no))].filter((k) => blobRegistry.known(k));
+      if (isServerMode()) dropServerBytes(id, unneeded, (sentItem) => (sentItem.version || 1) >= nextNo);
+      else unneeded.forEach((k) => unregisterBlob(k));
       update((s) => log(
         patchItems(s, { [id]: { ...patch, version: nextNo, versionNote: note, versions: all.slice(0, keep), modifiedAt: Date.now(), modifiedBy: s.meId } }),
         action, it.name, `Version ${nextNo}${details ? ` · ${details}` : ''}`, { itemId: id },
       ));
+      return nextNo;
     };
 
     const mentionsIn = (s, text) => s.users.filter((u) => text.includes(`@${u.name}`)).map((u) => u.id);
@@ -1059,10 +1256,12 @@ export function DriveStoreProvider({ children }) {
         setPersistError(r.slim ? tr('Some uploaded file contents are too large to keep after reload.') : null);
       },
 
-      createFolder(name, parentId, space) {
+      /** opts.silent: not logged (the caller logs one entry for a whole batch, e.g. a folder upload). */
+      createFolder(name, parentId, space, { silent = false } = {}) {
         const id = uid('d');
         update((s) => {
           const it = newItem(s, { id, name, parentId, space, type: 'folder' });
+          if (silent) return { ...s, items: { ...s.items, [it.id]: it } };
           return log({ ...s, items: { ...s.items, [it.id]: it } }, 'Folder created', it.name, '', { teamId: space?.startsWith('t') ? space : undefined });
         });
         return id;
@@ -1080,8 +1279,8 @@ export function DriveStoreProvider({ children }) {
         return created;
       },
 
-      /** Ensure a nested folder path exists (for folder uploads). Returns the leaf folder id. */
-      ensureFolderPath(segments, parentId, space) {
+      /** Ensure a nested folder path exists (for folder uploads). Returns the leaf folder id. opts: see createFolder. */
+      ensureFolderPath(segments, parentId, space, opts = {}) {
         let pid = parentId || null;
         for (const seg of segments) {
           const key = `${space}|${pid}|${seg}`;
@@ -1096,7 +1295,7 @@ export function DriveStoreProvider({ children }) {
           const existing = cacheOk ? cached
             : Object.values(items).find((i) => i.type === 'folder' && !isTrashedDeep(items, i.id) && i.name === seg && i.parentId === pid && (pid ? true : i.space === space))?.id;
           if (!existing) {
-            pid = o.createFolder(seg, pid, space);
+            pid = o.createFolder(seg, pid, space, opts);
             pendingFolders.add(pid);
           } else pid = existing;
           folderCache.set(key, pid);
@@ -1336,17 +1535,21 @@ export function DriveStoreProvider({ children }) {
 
       /**
        * Permanently delete items. Anything covered by a legal hold, or holding a file someone else has
-       * checked out, is kept. Returns { deleted, held, locked }.
+       * checked out, is kept, and so is anything the signed-in person may not delete permanently (only owners
+       * and managers may). Returns { deleted, held, locked, denied }.
+       * Server mode: the server deletes the stored bytes when it accepts the deletion; nothing is deleted from here.
        */
       deleteForever(requested, { reason = '' } = {}) {
         const snap = get();
         const present = requested.filter((id) => snap.items[id]);
-        const heldIds = present.filter((id) => blocksPermanentDelete(snap, id));
-        const lockedIds = present.filter((id) => !heldIds.includes(id) && lockedInside(snap, id));
-        const ids = present.filter((id) => !heldIds.includes(id) && !lockedIds.includes(id));
+        const deniedIds = present.filter((id) => !canDeleteTree(snap, id));
+        const heldIds = present.filter((id) => !deniedIds.includes(id) && blocksPermanentDelete(snap, id));
+        const lockedIds = present.filter((id) => !deniedIds.includes(id) && !heldIds.includes(id) && lockedInside(snap, id));
+        const ids = present.filter((id) => !deniedIds.includes(id) && !heldIds.includes(id) && !lockedIds.includes(id));
         const held = heldIds.length;
         const locked = lockedIds.length;
-        if (!ids.length) return { deleted: 0, held, locked };
+        const denied = deniedIds.length;
+        if (!ids.length) return { deleted: 0, held, locked, denied };
         for (const id of ids) for (const d of [id, ...descendantIds(snap.items, id)]) (snap.items[d]?.versions || []).forEach((v) => unregisterBlob(versionKey(d, v.no)));
         const all = ids.flatMap((id) => [id, ...descendantIds(snap.items, id)]);
         all.forEach((d) => unregisterBlob(d));
@@ -1362,13 +1565,18 @@ export function DriveStoreProvider({ children }) {
           const ns = cancelRequestsFor({ ...s, items }, all, 'The document was permanently deleted');
           return log(ns, 'Permanently deleted', names.length === 1 ? names[0] : `${names.length} items`, reason);
         });
-        return { deleted: ids.length, held, locked };
+        return { deleted: ids.length, held, locked, denied };
       },
 
-      /** Returns { deleted, held, locked }. */
+      /**
+       * Permanently delete what's in Trash that the signed-in person may delete. Returns { deleted, held, locked, kept }:
+       * kept = items left in Trash because only their owner (or a manager) can delete them.
+       */
       emptyTrash() {
-        const ids = Object.values(get().items).filter((i) => i.trashed && (i.ownerId === get().meId || i.trashedBy === get().meId)).map((i) => i.id);
-        return o.deleteForever(ids);
+        const s = get();
+        const mine = Object.values(s.items).filter((i) => i.trashed && (i.ownerId === s.meId || i.trashedBy === s.meId));
+        const kept = mine.filter((i) => !canDeleteTree(s, i.id)).length;
+        return { ...o.deleteForever(mine.filter((i) => canDeleteTree(s, i.id)).map((i) => i.id)), kept };
       },
 
       // ---- Data retention ----
@@ -1379,13 +1587,20 @@ export function DriveStoreProvider({ children }) {
         const old = Object.values(s.items).filter((i) => i.trashed && i.trashedAt && i.trashedAt < now - days * 86400000);
         return { due: old.filter((i) => !blocksPermanentDelete(s, i.id)), held: old.filter((i) => blocksPermanentDelete(s, i.id)) };
       },
-      /** Permanently delete expired Trash items. Returns { deleted, held }. */
+      /**
+       * Permanently delete expired Trash items. Returns { deleted, held }.
+       * Only items the signed-in person may delete permanently are touched (anything else would be refused by
+       * the server). Server mode: an admin's browser cleans up what they may delete, everyone else's only their
+       * own files; nothing is deleted on someone else's behalf.
+       */
       runRetention({ manual = false } = {}) {
+        const s = get();
         const { due, held } = o.retentionCandidates();
-        if (!due.length) return { deleted: 0, held: held.length };
-        const days = get().org.policies.trashRetentionDays;
-        const res = o.deleteForever(due.map((i) => i.id), { reason: `Trash retention: older than ${days} days` });
-        update((s) => log(s, 'Retention cleanup', `${res.deleted} item${res.deleted === 1 ? '' : 's'}`, `${manual ? 'Run manually' : 'Automatic'} · ${held.length} kept for legal hold`));
+        const allowed = due.filter((i) => canDeleteTree(s, i.id) && !lockedInside(s, i.id) && (!isServerMode() || isOrgAdmin(s) || i.ownerId === s.meId));
+        if (!allowed.length) return { deleted: 0, held: held.length };
+        const days = s.org.policies.trashRetentionDays;
+        const res = o.deleteForever(allowed.map((i) => i.id), { reason: `Trash retention: older than ${days} days` });
+        if (res.deleted) update((st) => log(st, 'Retention cleanup', `${res.deleted} item${res.deleted === 1 ? '' : 's'}`, `${manual ? 'Run manually' : 'Automatic'} · ${held.length} kept for legal hold`));
         return { deleted: res.deleted, held: held.length };
       },
 
@@ -1428,6 +1643,7 @@ export function DriveStoreProvider({ children }) {
         return live.length;
       },
       touchSession(id) {
+        if (isServerMode()) return; // the server keeps track of when each session was last used
         update((s) => ({ ...s, sessions: (s.sessions || []).map((x) => (x.id === id ? { ...x, lastActive: Date.now() } : x)) }));
       },
       /** Make sure this browser has a live session record (e.g. data saved before sessions existed). */
@@ -1447,7 +1663,9 @@ export function DriveStoreProvider({ children }) {
         update((s) => patchItems(s, Object.fromEntries(ids.map((id) => [id, { favorite: value }]))));
       },
 
+      /** Returns false when the signed-in person can't change this item's sharing (the server would refuse it). */
       setShares(id, sharedWith) {
+        if (isServerMode() && !canShareItem(get(), get().items[id])) return false;
         update((s) => {
           const prev = s.items[id]?.sharedWith || [];
           const added = sharedWith.filter((x) => !prev.find((p) => p.userId === x.userId));
@@ -1457,7 +1675,9 @@ export function DriveStoreProvider({ children }) {
         });
       },
 
+      /** Returns false when the signed-in person can't change this item's sharing (the server would refuse it). */
       setLink(id, rawLink) {
+        if (isServerMode() && !canShareItem(get(), get().items[id])) return false;
         // Links are addressed by a random token, never the item id (which can be guessed).
         const normalized = rawLink ? normalizeLink({ ...rawLink, token: rawLink.token || get().items[id]?.link?.token || newLinkToken() }) : normalizeLink(rawLink);
         update((s) => {
@@ -1568,10 +1788,26 @@ export function DriveStoreProvider({ children }) {
         return n;
       },
 
+      /**
+       * Browser mode (demo): take yourself off an item's sharing. Server mode only the owner can change sharing;
+       * use hideShared there.
+       */
       removeMyAccess(id) {
         update((s) => {
           const it = s.items[id];
           return patchItems(s, { [id]: { sharedWith: it.sharedWith.filter((x) => x.userId !== s.meId) } });
+        });
+      },
+      /**
+       * "Remove from Shared with Me": hide (hidden=true) or show again items in the signed-in person's Shared with
+       * Me. A personal setting (settings.hiddenShared), so it works for everyone: the owner's sharing is not changed
+       * and the person keeps their access (a link or search still opens the item). See isHiddenShared.
+       */
+      hideShared(ids, hidden = true) {
+        update((s) => {
+          const cur = s.settings.hiddenShared || [];
+          const next = (hidden ? [...new Set([...cur, ...ids])] : cur.filter((x) => !ids.includes(x))).filter((x) => s.items[x]);
+          return { ...s, settings: { ...s.settings, hiddenShared: next } };
         });
       },
 
@@ -1583,9 +1819,9 @@ export function DriveStoreProvider({ children }) {
         const it = get().items[id];
         if (!it || lockedByOther(get(), it)) return false;
         const snap = snapshotVersion(it);
-        // The edited body becomes the source of truth; the previous bytes (if any) move to the version.
-        if (blobRegistry.known(id)) unregisterBlob(id);
-        commitVersion(id, snap, patch, 'New version', note || 'Edited', note || 'Edited');
+        // The edited body becomes the source of truth; the previous bytes (if any) move to the version and the
+        // file's own copy goes (server mode: once the server has accepted the edit).
+        commitVersion(id, snap, patch, 'New version', note || 'Edited', note || 'Edited', [id]);
         return true;
       },
 
@@ -1598,12 +1834,16 @@ export function DriveStoreProvider({ children }) {
         if (!it || lockedByOther(get(), it)) return false;
         if (quotaError(get(), it.space, Math.max(0, file.size - (it.size || 0)))) return false;
         const snap = snapshotVersion(it);
+        if (staged) registerUploadedBlob(id, file);
+        else registerBlob(id, file);
+        const no = commitVersion(id, snap, { size: file.size, mime: file.type || it.mime, content, html: null, book: null, deck: null, dataUrl, sheet: null, slides: null }, 'New version uploaded', file.name, note || `Uploaded ${file.name}`);
         if (staged) {
-          registerUploadedBlob(id, file);
-          fileStore.copy(staged, id).catch((e) => reportBlobWriteError(e));
-          fileStore.delete(staged).catch(() => {});
-        } else registerBlob(id, file);
-        commitVersion(id, snap, { size: file.size, mime: file.type || it.mime, content, html: null, book: null, deck: null, dataUrl, sheet: null, slides: null }, 'New version uploaded', file.name, note || `Uploaded ${file.name}`);
+          // The uploaded bytes take the file's place only once the server accepted the new version (the current
+          // bytes were copied to the old version first; both run in order, see fileStore).
+          whenSaved(id, (sentItem) => (sentItem.version || 1) >= no,
+            () => { fileStore.copy(staged, id).catch((e) => reportBlobWriteError(e)).finally(() => fileStore.delete(staged).catch(() => {})); },
+            () => { forgetBlob(id); fileStore.delete(staged).catch(() => {}); });
+        }
         return true;
       },
 
@@ -1614,8 +1854,20 @@ export function DriveStoreProvider({ children }) {
         const v = it?.versions?.find((x) => x.id === versionId);
         if (!it || !v || lockedByOther(get(), it)) return false;
         const snap = snapshotVersion(it);
-        if (blobRegistry.known(versionKey(id, v.no))) copyBlob(versionKey(id, v.no), id); else unregisterBlob(id);
-        commitVersion(id, snap, { size: v.size, mime: v.mime ?? it.mime, content: v.content, html: v.html ?? null, book: v.book ?? null, deck: v.deck ?? null, sheet: v.sheet, slides: v.slides, dataUrl: v.dataUrl }, 'Version restored', `Restored version ${v.no}`, `Restored from version ${v.no}`);
+        const vkey = versionKey(id, v.no);
+        const fromBytes = blobRegistry.known(vkey);
+        const patch = { size: v.size, mime: v.mime ?? it.mime, content: v.content, html: v.html ?? null, book: v.book ?? null, deck: v.deck ?? null, sheet: v.sheet, slides: v.slides, dataUrl: v.dataUrl };
+        if (!isServerMode()) {
+          if (fromBytes) copyBlob(vkey, id); else unregisterBlob(id);
+          commitVersion(id, snap, patch, 'Version restored', `Restored version ${v.no}`, `Restored from version ${v.no}`);
+          return true;
+        }
+        // Server mode: the stored bytes change only once the server accepted the restore.
+        const no = commitVersion(id, snap, patch, 'Version restored', `Restored version ${v.no}`, `Restored from version ${v.no}`, fromBytes ? [] : [id]);
+        if (fromBytes) {
+          forgetBlob(id);
+          whenSaved(id, (sentItem) => (sentItem.version || 1) >= no, () => { copyBlob(vkey, id); }, () => forgetBlob(id));
+        }
         return true;
       },
 
@@ -1624,7 +1876,9 @@ export function DriveStoreProvider({ children }) {
         const v = it?.versions?.find((x) => x.id === versionId);
         if (!v || holdOn(get(), id)) return false;
         if (!canManage(accessOf(get(), it)) || lockedByOther(get(), it)) return null; // not allowed (the UI hides it)
-        unregisterBlob(versionKey(id, v.no));
+        const vkey = versionKey(id, v.no);
+        if (isServerMode()) dropServerBytes(id, blobRegistry.known(vkey) ? [vkey] : [], (sentItem) => !(sentItem.versions || []).some((x) => x.id === versionId));
+        else unregisterBlob(vkey);
         update((s) => log(patchItems(s, { [id]: { versions: (s.items[id].versions || []).filter((x) => x.id !== versionId) } }), 'Version deleted', it.name, `Version ${v.no}`, { itemId: id }));
       },
 
@@ -1910,11 +2164,11 @@ export function DriveStoreProvider({ children }) {
           const folder = s.items[r.folderId];
           const who = name || email || 'Someone';
           const route = folder?.space?.startsWith('t') ? `/team-folders/${folder.space}/${folder.id}` : `/folders/${r.folderId}`;
-          const ns = {
+          // The notification is for the person who made the request (not whoever is signed in here).
+          const ns = notify({
             ...s,
             fileRequests: s.fileRequests.map((x) => (x.id === id ? { ...x, uploads: [upload, ...x.uploads] } : x)),
-            notifications: [{ id: uid('n'), type: 'upload', actorId: null, text: `${who} uploaded ${fileNames.length} file${fileNames.length === 1 ? '' : 's'} to your request "${r.title}"`, link: `${route}?highlight=${fileIds[0]}`, at: Date.now(), read: false }, ...s.notifications],
-          };
+          }, [{ id: uid('n'), type: 'upload', actorId: null, text: `${who} uploaded ${fileNames.length} file${fileNames.length === 1 ? '' : 's'} to your request "${r.title}"`, link: `${route}?highlight=${fileIds[0]}`, at: Date.now(), read: false }]);
           return log(ns, 'Files received via request', r.title, `${fileNames.length} file(s) from ${who}${email && name ? ` <${email}>` : ''}`, { itemId: r.folderId });
         });
       },
@@ -2021,7 +2275,7 @@ export function DriveStoreProvider({ children }) {
             fields: fields.map((f) => ({ id: uid('fd'), signerId: list[f.signerIndex].id, kind: f.kind, page: f.page, x: f.x, y: f.y, w: f.w, h: f.h, value: null })),
             events: [{ at: now, kind: 'created', by: s.meId, detail: `${list.length} signer${list.length === 1 ? '' : 's'}${sequential ? ', in order' : ''}` }],
           };
-          return log({ ...s, signRequests: [r, ...(s.signRequests || [])] }, 'Signature requested', it.name, `From ${list.map((x) => x.name).join(', ')}`, { itemId, teamId: it.space?.startsWith('t') ? it.space : undefined });
+          return log({ ...s, signRequests: [r, ...(s.signRequests || [])] }, 'Signature requested', it.name, `To ${list.map((x) => x.name).join(', ')}`, { itemId, teamId: it.space?.startsWith('t') ? it.space : undefined });
         });
         return id;
       },
@@ -2036,7 +2290,7 @@ export function DriveStoreProvider({ children }) {
           const nr = { ...r, signers, status: computeStatus(signers, r.status), events: [...r.events, { at: Date.now(), kind: 'viewed', signerId }] };
           let ns = { ...s, signRequests: s.signRequests.map((x) => (x.id === reqId ? nr : x)) };
           if (r.createdBy === s.meId && sg.userId !== s.meId) {
-            ns = { ...ns, notifications: [{ id: uid('n'), type: 'signature', actorId: sg.userId, text: `${sg.userId ? '' : `${sg.name} `}viewed "${s.items[r.itemId]?.name}" for signing`, link: '/signatures?tab=sent', at: Date.now(), read: false }, ...ns.notifications] };
+            ns = notify(ns, [{ id: uid('n'), type: 'signature', actorId: sg.userId, text: `${sg.userId ? '' : `${sg.name} `}viewed "${s.items[r.itemId]?.name}" for signing`, link: '/signatures?tab=sent', at: Date.now(), read: false }]);
           }
           return log(ns, 'Signature request viewed', s.items[r.itemId]?.name || '', sg.name, { itemId: r.itemId, actorId: sg.userId });
         });
@@ -2072,7 +2326,7 @@ export function DriveStoreProvider({ children }) {
           if (status === 'signed' && r.createdBy === s.meId) notes.push(`Everyone has signed "${it?.name}". The signed copy is ready.`);
           const nextUp = r.sequential && signers.find((x) => x.status === 'sent' && x.userId === s.meId && x.id !== signerId);
           if (nextUp) notes.push(`It's your turn to sign "${it?.name}"`);
-          if (notes.length) ns = { ...ns, notifications: [...notes.map((text, i) => ({ id: uid('n'), type: 'signature', actorId: i === 0 && !text.startsWith('Everyone') && !text.startsWith("It's") ? sg.userId : null, text, link: '/signatures', at: now, read: false })), ...ns.notifications] };
+          ns = notify(ns, notes.map((text, i) => ({ id: uid('n'), type: 'signature', actorId: i === 0 && !text.startsWith('Everyone') && !text.startsWith("It's") ? sg.userId : null, text, link: '/signatures', at: now, read: false })));
           const teamId = it?.space?.startsWith('t') ? it.space : undefined;
           ns = log(ns, 'Document signed', it?.name || '', sg.name, { itemId: r.itemId, teamId, actorId: sg.userId });
           return status === 'signed' ? log(ns, 'Signature request completed', it?.name || '', `${signers.length} signer${signers.length === 1 ? '' : 's'}`, { itemId: r.itemId, teamId }) : ns;
@@ -2091,7 +2345,7 @@ export function DriveStoreProvider({ children }) {
           const nr = { ...r, signers, status: 'declined', events: [...r.events, { at: now, kind: 'declined', signerId, detail: reason.trim() }] };
           let ns = { ...s, signRequests: s.signRequests.map((x) => (x.id === reqId ? nr : x)) };
           if (r.createdBy === s.meId && sg.userId !== s.meId) {
-            ns = { ...ns, notifications: [{ id: uid('n'), type: 'signature', actorId: sg.userId, text: `${sg.userId ? '' : `${sg.name} `}declined to sign "${s.items[r.itemId]?.name}": "${reason.trim()}"`, link: '/signatures?tab=closed', at: now, read: false }, ...ns.notifications] };
+            ns = notify(ns, [{ id: uid('n'), type: 'signature', actorId: sg.userId, text: `${sg.userId ? '' : `${sg.name} `}declined to sign "${s.items[r.itemId]?.name}": "${reason.trim()}"`, link: '/signatures?tab=closed', at: now, read: false }]);
           }
           return log(ns, 'Signature declined', s.items[r.itemId]?.name || '', `${sg.name}: “${reason.trim()}”`, { itemId: r.itemId, actorId: sg.userId });
         });
@@ -2149,6 +2403,7 @@ export function DriveStoreProvider({ children }) {
         const inTeam = Object.values(snap.items).filter((v) => v.space === id);
         const held = inTeam.filter((v) => holdOn(snap, v.id)).length + (activeHolds(snap).some((h) => h.spaces?.includes(id)) ? 1 : 0);
         if (held) return { deleted: false, held };
+        // Server mode: the server deletes the bytes of the items it deletes (unregisterBlob only lets go of the copy here).
         for (const v of inTeam) { unregisterBlob(v.id); (v.versions || []).forEach((x) => unregisterBlob(versionKey(v.id, x.no))); }
         update((s) => {
           const items = Object.fromEntries(Object.entries(s.items).filter(([, v]) => v.space !== id));
@@ -2333,8 +2588,15 @@ export function DriveStoreProvider({ children }) {
       removeNotification(id) {
         update((s) => ({ ...s, notifications: s.notifications.filter((n) => n.id !== id) }));
       },
-      pushNotification(n) {
-        update((s) => (wantsNotification(s, n) ? { ...s, notifications: [{ id: uid('n'), at: Date.now(), read: false, actorId: null, ...n }, ...s.notifications].slice(0, NOTIF_MAX) } : s));
+      /**
+       * Add a notification for the signed-in person. n.to: who it's for (default: the signed-in person).
+       * Server mode: the server stores every notification made here as the signed-in person's own, so ones meant
+       * for someone else (n.to), or about something the signed-in person just did (actorId = them, e.g. "added
+       * X to a team"), are not made here; the server sends those to the right people itself.
+       */
+      pushNotification({ to, ...n }) {
+        if (isServerMode() && ((to && to !== get().meId) || (n.actorId && n.actorId === get().meId))) return;
+        update((s) => (wantsNotification(s, n) ? { ...s, notifications: withNotification(s.notifications, { id: uid('n'), at: Date.now(), read: false, actorId: null, ...n }, isServerMode()) } : s));
       },
       /** A teammate does something on the workspace (comment, share, upload, task) and you're notified. */
       simulateActivity() {
@@ -2344,7 +2606,7 @@ export function DriveStoreProvider({ children }) {
           const r = simulateEvent(s);
           if (!r) return s;
           const n = { id: uid('n'), at: Date.now(), read: false, actorId: null, ...r.notification };
-          return wantsNotification(r.state, n) ? { ...r.state, notifications: [n, ...r.state.notifications].slice(0, NOTIF_MAX) } : r.state;
+          return wantsNotification(r.state, n) ? { ...r.state, notifications: withNotification(r.state.notifications, n, false) } : r.state;
         });
       },
 
@@ -2380,12 +2642,20 @@ export function DriveStoreProvider({ children }) {
       },
       /** Server mode: open a share link (token). Resolves to { itemId, allowed } or null when the link doesn't work. */
       async openLink(token) {
-        try {
-          const r = await serverApi.openLink(token);
-          lastLink.current = { ...r, token };
-          mergeLink(lastLink.current);
-          return { itemId: r.itemId, allowed: r.allowed };
-        } catch { return null; }
+        // A brief network problem (or a server restarting) must not make a working link look broken: try again
+        // a few times, waiting longer each time. A real "no" from the server (404, 403, ...) is final.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            const r = await serverApi.openLink(token); // eslint-disable-line no-await-in-loop
+            lastLink.current = { ...r, token };
+            mergeLink(lastLink.current);
+            return { itemId: r.itemId, allowed: r.allowed };
+          } catch (e) {
+            const transient = !e?.status || e.status >= 500 || e.status === 429 || e.status === 408;
+            if (!transient || attempt >= LINK_RETRIES.length) return null;
+            await new Promise((res) => setTimeout(res, LINK_RETRIES[attempt])); // eslint-disable-line no-await-in-loop
+          }
+        }
       },
       /** Server mode: try a share-link password. Resolves to '' when right, otherwise the error to show. */
       async unlockLink(token, password) {
@@ -2409,7 +2679,15 @@ export function DriveStoreProvider({ children }) {
           // Send any unsaved change first, then end the session on the server.
           const base = baseRef.current; const cur = get();
           const ops = base && !cur.signedOut ? diffState(base, cur, cur.meId) : [];
-          (ops.length ? serverApi.ops(ops).catch(() => {}) : Promise.resolve()).then(() => serverApi.logout()).catch(() => {});
+          const sendAll = async (left) => {
+            while (left.length) {
+              const batch = nextBatch(left);
+              await serverApi.ops(batch); // eslint-disable-line no-await-in-loop
+              const done = new Set(batch);
+              left = left.filter((op) => !done.has(op)); // eslint-disable-line no-param-reassign
+            }
+          };
+          sendAll(ops).catch(() => {}).then(() => serverApi.logout()).catch(() => {});
           endLocal(reason);
           return;
         }
@@ -2427,7 +2705,7 @@ export function DriveStoreProvider({ children }) {
       },
     };
     return o;
-  }, [update, endLocal]);
+  }, [update, endLocal]); // eslint-disable-line react-hooks/exhaustive-deps -- log/notify only use constants of this provider
 
   // Trash retention runs on start-up and every 30 minutes while the app is open.
   useEffect(() => {

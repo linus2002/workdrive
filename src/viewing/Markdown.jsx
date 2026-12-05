@@ -1,11 +1,28 @@
 // Safe Markdown renderer (CommonMark/GFM subset) that builds React elements directly — no HTML strings,
 // so file contents can never inject markup or scripts. Links only allow http(s)/mailto; images http(s)/data:image.
-import { Fragment } from 'react';
+// Images from other sites aren't loaded until the reader asks (a remote image tells its server that, and when,
+// the file was opened, like a tracking pixel in an email).
+import { Fragment, useState } from 'react';
 import { CodeBlock } from './CodeView';
 import { t } from '../i18n';
 
 const SAFE_LINK = /^(https?:|mailto:|#)/i;
 const SAFE_IMG = /^(https?:|data:image\/(png|jpe?g|gif|webp);)/i;
+const REMOTE_IMG = /^https?:/i;
+
+/** An image from another site: a placeholder until the reader chooses to load it. */
+function RemoteImage({ src, alt, title }) {
+  const [show, setShow] = useState(false);
+  if (show) return <img src={src} alt={alt} title={title} className="md-img" loading="lazy" referrerPolicy="no-referrer" />;
+  let host = '';
+  try { host = new URL(src).host; } catch { /* shown without a host */ }
+  return (
+    <button type="button" className="md-remote-img" title={src} onClick={() => setShow(true)}
+      style={{ display: 'inline-flex', gap: 6, alignItems: 'center', padding: '4px 10px', border: '1px dashed currentColor', borderRadius: 4, background: 'none', color: 'inherit', font: 'inherit', cursor: 'pointer', opacity: 0.8 }}>
+      {alt ? t('Image: {name}', { name: alt }) : t('Image')}{host ? ` · ${host}` : ''} · {t('Load external image')}
+    </button>
+  );
+}
 const LANG_ALIAS = { javascript: 'js', jsx: 'js', ts: 'js', typescript: 'js', tsx: 'js', python: 'py', py: 'py', bash: 'sh', shell: 'sh', sh: 'sh', zsh: 'sh', json: 'json', html: 'html', xml: 'html', css: 'css', scss: 'css', sql: 'sql', yaml: 'yaml', yml: 'yaml', toml: 'yaml', go: 'c', rust: 'c', java: 'c', c: 'c', cpp: 'c', csharp: 'c', cs: 'c', php: 'c', ruby: 'py', rb: 'py', kotlin: 'c', swift: 'c' };
 
 /* ---------------- inline ---------------- */
@@ -24,7 +41,9 @@ function inline(text, key = 'i') {
   const RULES = [
     [/^\\([\\`*_{}[\]()#+\-.!~|>])/, (m) => m[1]],
     [/^(`+)(?!`)([\s\S]*?[^`])\1(?!`)/, (m) => <code className="md-code">{m[2].replace(/^ (.*\S.*) $/, '$1')}</code>],
-    [/^!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"([^"]*)")?\s*\)/, (m) => (SAFE_IMG.test(m[2]) ? <img src={m[2]} alt={m[1]} title={m[3]} className="md-img" loading="lazy" /> : t('[image: {name}]', { name: m[1] || m[2] }))],
+    [/^!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"([^"]*)")?\s*\)/, (m) => (!SAFE_IMG.test(m[2]) ? t('[image: {name}]', { name: m[1] || m[2] })
+      : REMOTE_IMG.test(m[2]) ? <RemoteImage src={m[2]} alt={m[1]} title={m[3]} />
+        : <img src={m[2]} alt={m[1]} title={m[3]} className="md-img" loading="lazy" />)],
     [/^\[([^\]]+)\]\(\s*([^)\s]+)(?:\s+"([^"]*)")?\s*\)/, (m) => (SAFE_LINK.test(m[2])
       ? <a href={m[2]} title={m[3]} target={m[2].startsWith('#') ? undefined : '_blank'} rel="noreferrer noopener">{inline(m[1], `${key}l${n}`)}</a>
       : inline(m[1], `${key}l${n}`))],

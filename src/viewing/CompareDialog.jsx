@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { GitCompare, ChevronsUpDown } from 'lucide-react';
-import { useDrive, blobRegistry, versionKey } from '../store/DriveStore';
+import { useDrive, blobRegistry, versionKey, loadBlob } from '../store/DriveStore';
 import { versionNo } from '../store/selectors';
 import { getFileType, genThumb } from '../utils/fileTypes';
 import { formatDateTime } from '../utils/format';
@@ -30,12 +30,13 @@ async function loadComparable(it) {
   if (cat === 'spreadsheet') {
     if (it.ext === 'csv' && !it.sheet && it.mime && !reg) return { kind: 'none', note: tr("This version's contents aren't available in this browser.") };
     if (it.sheet || (!reg && !it.dataUrl)) return { kind: 'sheet', rows: sampleSheet(it) };
-    if (it.ext === 'csv' && reg) return { kind: 'sheet', rows: parseCsv(await reg.blob.text()) };
+    if (it.ext === 'csv' && reg) { const b = reg.blob || (await loadBlob(it.id))?.blob; return b ? { kind: 'sheet', rows: parseCsv(await b.text()) } : { kind: 'none', note: tr("This version's contents aren't available in this browser.") }; }
   }
   if (cat === 'presentation' && (it.slides || !reg)) {
     return { kind: 'text', text: sampleSlides(it).map((s, i) => `── ${tr('Slide {n}', { n: i + 1 })} ──\n${s.title}\n${s.body}`).join('\n\n') };
   }
-  if (cat === 'text') return { kind: 'text', text: it.content ?? (reg ? await reg.blob.text() : '') };
+  // On a server `reg` may be a stand-in without bytes yet: download them first.
+  if (cat === 'text') return { kind: 'text', text: it.content ?? (reg ? (await (reg.blob || (await loadBlob(it.id))?.blob)?.text()) ?? '' : '') };
   if (['document', 'pdf', 'spreadsheet', 'presentation'].includes(cat)) {
     const r = await extractText(it, { ocr: false });
     if (r) return { kind: 'text', text: r.text, note: cat === 'pdf' || reg ? tr('Compared as extracted text; formatting is not compared.') : '' };
