@@ -17,4 +17,5 @@ coverage
 Dockerfile
 .dockerignore
 DEPLOY.md
+SELF-HOSTING.md
 /*.png

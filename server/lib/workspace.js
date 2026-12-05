@@ -7,12 +7,12 @@
  * settings, and so on. Changes arrive as field-level operations (see src/data/sync/core.js); each one is
  * checked against the user's permissions and against concurrent edits before it is applied.
  */
-import { accessOf, audienceOf, adoptChildIndex, shareActive, canEdit, canManage, canCommentAccess, isTrashedDeep, ancestors, teamRoleOf, blocksPermanentDelete, canForceUnlock, descendantIds } from '../../src/store/selectors.js';
+import { accessOf, audienceOf, adoptChildIndex, shareActive, canEdit, canManage, canCommentAccess, isTrashedDeep, ancestors, teamRoleOf, blocksPermanentDelete, canForceUnlock, descendantIds, activeHolds } from '../../src/store/selectors.js';
 import { hashValue, entityKey, LIST_COLLECTIONS } from '../../src/data/sync/core.js';
-import { ORG } from '../../src/data/mockData.js';
+import { ORG, LABELS, DATA_TEMPLATES, BRANDING } from '../../src/data/defaults.js';
 import { randomToken } from './auth.js';
 import { employeeIdOwner } from './users.js';
-import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem } from './validate.js';
+import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem, labelsProblem, templatesProblem } from './validate.js';
 
 export class Reject extends Error {
   constructor(reason, status = 409) { super(reason); this.status = status; }
@@ -21,9 +21,12 @@ export class Reject extends Error {
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 /** A stored list, or an empty one if the value isn't a list (old or malformed data must never break a request). */
 const arr = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
-const READER_FIELDS = new Set(['lastOpened', 'favorite', 'linkLog']);
+const READER_FIELDS = new Set(['lastOpened', 'favorite']);
 const COMMENT_FIELDS = new Set(['comments', 'annotations']);
-const MANAGE_FIELDS = new Set(['sharedWith', 'link', 'ownerId']);
+// linkLog: written by the server only (share-link visits); the owner may clear it.
+const MANAGE_FIELDS = new Set(['sharedWith', 'link', 'ownerId', 'linkLog']);
+/** An item's contents: frozen while a legal hold covers it (held data can't be rewritten or emptied). */
+const HELD_FIELDS = new Set(['content', 'html', 'book', 'deck', 'sheet', 'slides', 'dataUrl', 'versions']);
 const SERVER_FIELDS = new Set(['favoriteBy', 'openedBy']);
 /** Set by the server on each item it sends: { blobKey: etag } for the bytes it stores (read-only for clients). */
 export const BYTES_FIELD = '_bytes';
@@ -36,9 +39,13 @@ const NEWEST_FIRST = new Set(['notifications', 'audit', 'sessions', 'tasks', 'ap
 const LIST_LIMITS = { audit: 20000, journal: 5000, notifications: 50000 };
 /** Notifications kept per person (one person's flood can't push out anyone else's). */
 const NOTES_PER_USER = 500;
-/** Audit entries a browser may add: per request, and per person per hour. */
-const AUDIT_PER_REQUEST = 50;
-const AUDIT_PER_HOUR = 1000;
+/**
+ * Audit entries a browser may add: per request, and per person per hour. Generous enough for uploading a folder
+ * tree of thousands of files; bounded so one browser can't flood the log (which keeps its newest LIST_LIMITS.audit).
+ */
+const AUDIT_PER_REQUEST = 1000;
+const AUDIT_PER_HOUR = 5000;
+const AUDIT_ENTRY_BYTES = 8 * 1024;
 const USER_FIELDS_SELF = new Set(['name', 'title', 'dept', 'color', 'avatar', 'phone', 'timeZone', 'language', 'location']);
 const ROLES = ['Admin', 'Member', 'Guest'];
 const STATUSES = ['active', 'disabled', 'invited'];
@@ -52,7 +59,21 @@ function hashOf(o) {
   return h;
 }
 
-export const defaultOrg = () => JSON.parse(JSON.stringify({ ...ORG, legalHolds: [] }));
+/**
+ * A new installation's organization: the demo's policies and generic labels and templates, but none of the sample
+ * company's details. Its name comes from first-run setup, its domain from the first admin's email (see
+ * adoptDomain); an empty allowed-domains list means sharing with outsiders isn't limited to particular domains.
+ */
+export const defaultOrg = (name = '') => JSON.parse(JSON.stringify({
+  ...ORG,
+  name: String(name || '').trim().slice(0, 120) || 'My organization',
+  domain: '',
+  policies: { ...ORG.policies, allowedDomains: '' },
+  labels: LABELS,
+  dataTemplates: DATA_TEMPLATES,
+  branding: { ...BRANDING, footerText: '', supportEmail: '' },
+  legalHolds: [],
+}));
 
 // JSON of each stored item without the fields that differ from person to person, cached until the item changes
 // (stored items are replaced, never changed in place). A sign-in then mostly glues cached text together.
@@ -175,6 +196,7 @@ export class Workspace {
   noteItem(id, prev) {
     if (!this.pend.items.has(id)) this.pend.items.set(id, prev);
     if (this.batch && !this.batch.has(id)) this.batch.set(id, prev);
+    if (this.opPrev && !this.opPrev.has(id)) this.opPrev.set(id, prev);
   }
   noteList(c, id, prev) {
     if (c === 'teams' && !this.pend.teamsBefore) this.pend.teamsBefore = this.array('teams');
@@ -569,20 +591,29 @@ export class Workspace {
     if (!actor || actor.status !== 'active') throw new Reject('Your account is not active', 403);
     // Lists are copied on write, so the maps as they are now stay as "before"; items record their old values in batch.
     const before = { lists: new Map([...this.lists].map(([c, l]) => [c, l.map])) };
-    const ctx = { userId, admin: actor.role === 'Admin', ip, dirty: new Set(), moved: new Set(), removedBlobs: [], usersChanged: false, prefs: null, sessionsChanged: false, notes: [], prev: new Map() };
+    const ctx = { userId, admin: actor.role === 'Admin', ip, dirty: new Set(), moved: new Set(), removedBlobs: [], superseded: [], droppedBlobs: [], usersChanged: false, prefs: null, sessionsChanged: false, notes: [], prev: new Map() };
     this.batch = ctx.prev;
     const touched = [];
     const rejected = [];
     for (const op of Array.isArray(ops) ? ops : []) {
-      if (!op || typeof op.c !== 'string' || op.id == null) continue;
-      const id = String(op.id);
+      if (!op || typeof op !== 'object' || typeof op.c !== 'string' || op.id == null || typeof op.id === 'object') continue;
+      const id = String(op.id).slice(0, 200);
       touched.push([op.c, id]);
+      // What this one operation may change, so a failure part-way through undoes just this operation.
+      this.opPrev = new Map();
+      const listsBefore = new Map([...this.lists].map(([c, l]) => [c, l.map]));
+      const orgBefore = this.org;
       try {
         this.applyOne(ctx, { ...op, id });
       } catch (e) {
-        if (!(e instanceof Reject)) { this.batch = null; this.load(); throw e; } // a bug: drop half-made changes
-        rejected.push({ c: op.c, id, reason: e.message });
-      }
+        if (!(e instanceof Reject)) {
+          // Malformed input that got past the checks (a bug): refuse this operation only, never take the whole
+          // workspace (or everyone's live updates) down with it.
+          console.error('Refused an operation that failed', op.c, id, e);
+          this.undoOp(listsBefore, orgBefore);
+          rejected.push({ c: op.c, id, reason: 'This change couldn’t be applied' });
+        } else rejected.push({ c: op.c, id, reason: e.message });
+      } finally { this.opPrev = null; }
     }
     try {
       this.fixSpaces(ctx);
@@ -609,7 +640,16 @@ export class Workspace {
       seen.add(k);
       changes.push(this.entityFor(userId, c, id, S, sees));
     }
-    return { changes, rejected, removedBlobs: ctx.removedBlobs, changed: ctx.dirty.size > 0 || ctx.usersChanged || !!ctx.prefs || ctx.sessionsChanged, accountsChanged: ctx.usersChanged || ctx.sessionsChanged };
+    return { changes, rejected, removedBlobs: ctx.removedBlobs, superseded: ctx.superseded, droppedBlobs: ctx.droppedBlobs, changed: ctx.dirty.size > 0 || ctx.usersChanged || !!ctx.prefs || ctx.sessionsChanged, accountsChanged: ctx.usersChanged || ctx.sessionsChanged };
+  }
+
+  /** Put back what one failed operation changed (items it touched, lists, the organization settings). */
+  undoOp(listsBefore, orgBefore) {
+    const prev = this.opPrev;
+    this.opPrev = null;
+    for (const [id, it] of prev || []) { if (it === undefined) this.removeItem(id); else this.setItem(it); }
+    for (const [c, m] of listsBefore) { const l = this.lists.get(c); if (l.map !== m) { l.map = m; this.arrays.delete(c); } }
+    this.org = orgBefore;
   }
 
   /** One entity as userId sees it now: { c, id, v, pos } (v null when gone or not theirs to see). */
@@ -691,7 +731,9 @@ export class Workspace {
       const parentId = v.parentId || null;
       const space = parentId ? this.items[parentId]?.space : (v.space === 'user' || !v.space ? 'my' : v.space);
       if (!this.canWriteTo(S, parentId, space, userId)) throw new Reject('You can’t add items here', 403);
-      const it = { ...v, parentId, space, ownerId: userId, favoriteBy: v.favorite ? { [userId]: true } : {}, openedBy: v.lastOpened ? { [userId]: v.lastOpened } : {} };
+      // A new item starts with the creator's own comments and markup only, and no visit log (the server keeps that).
+      if (arr(v.comments).some((c) => c.userId !== userId) || arr(v.annotations).some((a) => a.by != null && a.by !== userId)) throw new Reject('A new item can’t carry other people’s comments', 400);
+      const it = { ...v, parentId, space, ownerId: userId, linkLog: [], favoriteBy: v.favorite ? { [userId]: true } : {}, openedBy: v.lastOpened ? { [userId]: v.lastOpened } : {} };
       delete it.favorite; delete it.lastOpened; delete it[BYTES_FIELD];
       for (const f of SERVER_FIELDS) if (!(f in it)) it[f] = {};
       if (it.link) it.link = this.sanitizeLink(it.link, null, it.id);
@@ -725,14 +767,38 @@ export class Workspace {
     const view = this.viewItem(cur, S, userId);
     this.checkBase({ ...op, set, unset }, view);
     const locked = cur.lock && cur.lock.by !== userId;
+    const manager = canManage(access) || cur.ownerId === userId;
+    const held = blocksPermanentDelete(S, cur.id);
     for (const f of [...Object.keys(set), ...unset]) {
       if (f === 'id' || SERVER_FIELDS.has(f)) throw new Reject(`Field ${f} can’t be changed`, 400);
       if (READER_FIELDS.has(f)) continue;
-      if (COMMENT_FIELDS.has(f)) { if (!canCommentAccess(access) && !(f === 'comments' && canEdit(access))) throw new Reject('You can’t comment on this item', 403); continue; }
-      if (MANAGE_FIELDS.has(f)) {
-        if (!(canManage(access) || cur.ownerId === userId)) throw new Reject('Only the owner can change sharing', 403);
-        if (f === 'sharedWith') this.checkSharePolicy(cur.sharedWith, set.sharedWith);
+      if (COMMENT_FIELDS.has(f)) {
+        if (!canCommentAccess(access) && !(f === 'comments' && canEdit(access))) throw new Reject('You can’t comment on this item', 403);
+        if (f === 'comments') set.comments = this.checkComments(userId, manager, cur.comments, set.comments);
+        else set.annotations = this.checkAnnotations(userId, manager, cur.annotations, set.annotations);
         continue;
+      }
+      if (MANAGE_FIELDS.has(f)) {
+        if (!manager) throw new Reject('Only the owner can change sharing', 403);
+        if (f === 'sharedWith') this.checkSharePolicy(cur.sharedWith, set.sharedWith);
+        // The owner may clear the visit log (or drop entries), never add to it.
+        if (f === 'linkLog') {
+          const had = new Set(arr(cur.linkLog).map((x) => x.id));
+          if ('linkLog' in set && !arr(set.linkLog).every((x) => had.has(x.id))) throw new Reject('The link log is kept by the server', 400);
+          if ('linkLog' in set) set.linkLog = arr(cur.linkLog).filter((x) => new Set(arr(set.linkLog).map((y) => y.id)).has(x.id));
+        }
+        continue;
+      }
+      if (f === 'versions' && !manager) {
+        // Editors don't delete history: older versions drop off only when the list is at the organization's limit.
+        const keep = new Set(arr(set.versions).map((v) => v.id));
+        const max = Number(this.org?.policies?.maxVersions) || 25;
+        if (arr(cur.versions).some((v) => !keep.has(v.id)) && arr(set.versions).length < max) throw new Reject('Only the owner can delete versions', 403);
+      }
+      if (held && HELD_FIELDS.has(f)) {
+        // A version list may grow (a new version keeps the old contents), but nothing held may be removed or rewritten.
+        const keepsVersions = f === 'versions' && 'versions' in set && arr(cur.versions).every((v) => arr(set.versions).some((x) => x.id === v.id && hashValue(x) === hashValue(v)));
+        if (!keepsVersions) throw new Reject('This item is under a legal hold', 403);
       }
       if (f === 'lock') {
         if (!canEdit(access)) throw new Reject('You can’t edit this item', 403);
@@ -767,15 +833,28 @@ export class Workspace {
     const movesRoot = !target && viewSpace !== view.space && viewSpace !== 'user';
     if (movesParent || movesRoot) {
       if (!canEdit(access)) throw new Reject('You can’t move this item', 403);
+      let owner; // whose files it is among after the move: a team folder, or someone's My Folders
       if (target) {
         if (target === cur.id || descendantIds(this.items, cur.id).includes(target)) throw new Reject('Can’t move a folder into itself', 400);
         if (!this.canWriteTo(S, target, null, userId)) throw new Reject('You can’t move items into that folder', 403);
         next.parentId = target; next.space = this.items[target].space;
+        owner = isTeamSpace(next.space) ? next.space : `my:${this.driveOwner(this.items[target])}`;
       } else {
         const space = viewSpace === 'user' ? 'my' : viewSpace;
         if (space === 'my' && cur.ownerId !== userId) throw new Reject('Only the owner can move this to their own folders', 403);
         if (!this.canWriteTo(S, null, space, userId)) throw new Reject('You can’t move items there', 403);
         next.parentId = null; next.space = space;
+        owner = isTeamSpace(space) ? space : `my:${cur.ownerId}`;
+      }
+      // Moving something to another team folder or into someone else's My Folders hands it (and everything inside)
+      // to new owners: only someone who manages it may do that. Editors move things around within the same place.
+      const ownerNow = isTeamSpace(cur.space) ? cur.space : `my:${this.driveOwner(cur)}`;
+      if (owner !== ownerNow && !canManage(access)) throw new Reject('Only the owner can move this somewhere else', 403);
+      // Held data stays where the hold can see it: a move must not take it out from under any hold that covers it.
+      const holdsBefore = this.holdsAt(cur.space, [cur.id, ...ancestors(this.items, cur.id).map((a) => a.id)]);
+      if (holdsBefore.size) {
+        const holdsAfter = this.holdsAt(next.space, [cur.id, ...(target ? [target, ...ancestors(this.items, target).map((a) => a.id)] : [])]);
+        if ([...holdsBefore].some((h) => !holdsAfter.has(h))) throw new Reject('This item is under a legal hold', 403);
       }
       if (next.space !== cur.space || next.parentId !== cur.parentId) ctx.moved.add(cur.id);
     }
@@ -785,6 +864,73 @@ export class Workspace {
     if (big) throw new Reject(big, 413);
     this.setItem(next);
     ctx.dirty.add(entityKey('items', cur.id));
+    // Stored bytes that this change makes outdated (handled by the server once the change is saved): a new version
+    // means the current bytes are now the old version's; versions taken off the list take their bytes along.
+    if ((Number(next.version) || 1) > (Number(cur.version) || 1)) ctx.superseded.push({ id: cur.id, oldNo: Number(cur.version) || 1 });
+    if ('versions' in set) {
+      const kept = new Set(arr(next.versions).map((v) => v.no));
+      for (const v of arr(cur.versions)) if (Number.isInteger(v.no) && !kept.has(v.no) && v.no < (Number(next.version) || 1)) ctx.droppedBlobs.push(`${cur.id}@v${v.no}`);
+    }
+  }
+
+  /** The active legal holds that cover a place: a space, and a chain of item ids (an item and the folders above it). */
+  holdsAt(space, chain) {
+    const ids = new Set(chain);
+    const out = new Set();
+    activeHolds({ org: this.org }).forEach((h, i) => {
+      if ((Array.isArray(h.spaces) && h.spaces.includes(space)) || (Array.isArray(h.itemIds) && h.itemIds.some((x) => ids.has(x)))) out.add(h.id ?? `#${i}`);
+    });
+    return out;
+  }
+
+  /**
+   * A changed comment list from someone who may comment: new comments are always theirs (the server, not the
+   * browser, says who wrote them); people edit and delete only their own (the item's owner and managers may
+   * delete anyone's); anyone may resolve or reopen. Returns the list to store.
+   */
+  checkComments(userId, manager, oldList, list) {
+    const old = arr(oldList);
+    const byId = new Map(old.map((c) => [c.id, c]));
+    const keep = new Set(list.map((c) => c.id));
+    const gone = new Set(old.filter((c) => !keep.has(c.id)).map((c) => c.id));
+    const mayDelete = (c) => manager || c.userId === userId;
+    for (const id of gone) {
+      const c = byId.get(id);
+      if (mayDelete(c)) continue;
+      // Replies go with their thread when its author deletes it.
+      if (c.parentId && gone.has(c.parentId) && byId.get(c.parentId) && mayDelete(byId.get(c.parentId))) continue;
+      throw new Reject('You can only delete your own comments', 403);
+    }
+    const RESOLVE = ['resolved', 'resolvedBy', 'resolvedAt'];
+    return list.map((c) => {
+      const was = byId.get(c.id);
+      if (!was) return c.userId === userId && (c.resolvedBy == null || c.resolvedBy === userId) ? c : { ...c, userId, resolvedBy: c.resolvedBy == null ? c.resolvedBy : userId };
+      if (hashValue(was) === hashValue(c)) return was;
+      const own = was.userId === userId;
+      for (const k of new Set([...Object.keys(was), ...Object.keys(c)])) {
+        if (hashValue(was[k]) === hashValue(c[k])) continue;
+        if (RESOLVE.includes(k)) { if (k === 'resolvedBy' && c.resolvedBy != null && c.resolvedBy !== userId) throw new Reject('Invalid comment change', 400); continue; }
+        if (own && ['text', 'editedAt', 'mentions'].includes(k)) continue;
+        throw new Reject('You can only edit your own comments', 403);
+      }
+      return c;
+    });
+  }
+
+  /** Markup marks follow the same rules as comments (their author is `by`); marks can't be resolved. */
+  checkAnnotations(userId, manager, oldList, list) {
+    const old = arr(oldList);
+    const byId = new Map(old.map((a) => [a.id, a]));
+    const keep = new Set(list.map((a) => a.id));
+    const mine = (a) => a.by == null || a.by === userId;
+    for (const a of old) if (!keep.has(a.id) && !manager && !mine(a)) throw new Reject('You can only remove your own markup', 403);
+    return list.map((a) => {
+      const was = byId.get(a.id);
+      if (!was) return a.by === userId ? a : { ...a, by: userId };
+      if (hashValue(was) === hashValue(a)) return was;
+      if (!mine(was) || (a.by ?? null) !== (was.by ?? null)) throw new Reject('You can only change your own markup', 403);
+      return a;
+    });
   }
 
   /** After moves: everything inside a moved folder takes the folder's space. */
@@ -804,13 +950,48 @@ export class Workspace {
     const set = isObj(op.set) ? op.set : {};
     const unset = Array.isArray(op.unset) ? op.unset : [];
     if (!ctx.admin && [...Object.keys(set), ...unset].some((f) => !['labels', 'dataTemplates'].includes(f))) throw new Reject('Only admins can change organization settings', 403);
+    if (!ctx.admin && unset.length) throw new Reject('Only admins can change organization settings', 403);
     this.checkBase({ ...op, set, unset }, this.org);
     const next = { ...this.org, ...set };
     for (const f of unset) delete next[f];
+    for (const [f, check] of [['labels', labelsProblem], ['dataTemplates', templatesProblem]]) {
+      if (!(f in set)) continue;
+      const why = check(set[f]);
+      if (why) throw new Reject(why, 400);
+      if (JSON.stringify(set[f]).length > 2 * 1024 * 1024) throw new Reject(`${f} is too large`, 413);
+      if (!ctx.admin) next[f] = this.memberListChange(ctx.userId, this.org[f], set[f]);
+    }
     if ('domain' in set) next.domainSetByAdmin = true;
     this.org = next;
     this.pend.org = true;
     ctx.dirty.add(entityKey('org', 'org'));
+  }
+
+  /**
+   * Labels or templates changed by someone who isn't an admin: they may add new ones (marked as theirs) and change
+   * or remove only the ones they added; everyone else's stay exactly as they are.
+   */
+  memberListChange(userId, oldList, list) {
+    const old = arr(oldList);
+    const byId = new Map(old.map((x) => [x.id, x]));
+    const keep = new Set(list.map((x) => x.id));
+    for (const x of old) if (!keep.has(x.id) && x.createdBy !== userId) throw new Reject('Only admins can remove this', 403);
+    return list.map((x) => {
+      const was = byId.get(x.id);
+      if (!was) return { ...x, createdBy: userId };
+      if (hashValue(was) === hashValue(x)) return was;
+      if (was.createdBy !== userId) throw new Reject('Only admins can change this', 403);
+      return { ...x, createdBy: userId };
+    });
+  }
+
+  /** First-run setup names the organization. */
+  setOrgName(name) {
+    const n = String(name || '').trim().slice(0, 120);
+    if (!n) return;
+    this.org = { ...this.org, name: n };
+    this.db.putEntity('org', 'org', 0, this.org);
+    this.pend.org = true;
   }
 
   /** Two-factor settings, changed by /api/auth/2fa only. */
@@ -905,12 +1086,134 @@ export class Workspace {
         if (kind === 'put') return this.userRows.get(userId)?.role !== 'Guest';
         return ['admin', 'organizer'].includes(teamRoleOf(S, e.id, userId));
       }
-      case 'tasks': return e.createdBy === userId || e.assigneeId === userId || (kind !== 'del' && sees(e.itemId)) || (kind === 'del' && canManage(accessOf(S, this.items[e.itemId])));
-      case 'approvals': return e.requestedBy === userId || arr(e.approvers).some((a) => a.userId === userId) || (kind === 'put' && sees(e.itemId));
-      case 'signRequests': return e.createdBy === userId || arr(e.signers).some((s) => s.userId === userId) || (kind === 'put' && sees(e.itemId));
+      // Tasks: anyone who can see the file may add one; its creator and assignee change it; its creator (or the
+      // file's manager) deletes it.
+      case 'tasks':
+        if (kind === 'put') return sees(e.itemId);
+        if (kind === 'del') return e.createdBy === userId || (!!this.items[e.itemId] && canManage(accessOf(S, this.items[e.itemId])));
+        return e.createdBy === userId || e.assigneeId === userId;
+      case 'approvals':
+        if (kind === 'put') return sees(e.itemId);
+        if (kind === 'del') return e.requestedBy === userId;
+        return e.requestedBy === userId || arr(e.approvers).some((a) => a.userId === userId);
+      case 'signRequests':
+        if (kind === 'put') return sees(e.itemId);
+        if (kind === 'del') return e.createdBy === userId;
+        return e.createdBy === userId || this.signerOf(e, userId) !== null;
       case 'fileRequests': return e.createdBy === userId || (kind === 'put' && sees(e.folderId) && canEdit(accessOf(S, this.items[e.folderId])));
       default: return false;
     }
+  }
+
+  /** The signer entry of a signature request that is userId (by account, or by their email address), or null. */
+  signerOf(r, userId) {
+    const email = String(this.userRows.get(userId)?.email || '').toLowerCase();
+    return arr(r.signers).find((s) => s.userId === userId || (!s.userId && email && String(s.email || '').toLowerCase() === email)) || null;
+  }
+
+  /**
+   * A new task, approval request, signature or file request: who made it is the person sending it (only an admin
+   * may record one for someone else), and it starts undecided — nobody can create one that's already approved
+   * or signed.
+   */
+  newListEntry(ctx, c, v) {
+    const { userId, admin } = ctx;
+    const by = (f) => { if (!admin || !v[f]) v[f] = userId; };
+    if (c === 'tasks') by('createdBy');
+    if (c === 'fileRequests') { by('createdBy'); if (!admin) v.uploads = []; }
+    if (c === 'approvals') {
+      by('requestedBy');
+      if (!Array.isArray(v.approvers) || v.approvers.length > 200 || !v.approvers.every((a) => isObj(a) && typeof a.userId === 'string')) throw new Reject('Invalid approval request', 400);
+      if (!admin) {
+        if (v.approvers.some((a) => a.userId === userId)) throw new Reject('You can’t approve your own request', 400);
+        v.approvers = v.approvers.map((a) => ({ ...a, decision: 'pending', at: null }));
+        v.status = 'pending'; v.decidedAt = null;
+      }
+    }
+    if (c === 'signRequests') {
+      by('createdBy');
+      if (!Array.isArray(v.signers) || v.signers.length > 100 || !v.signers.every(isObj)) throw new Reject('Invalid signature request', 400);
+      if (!admin) {
+        v.signers = v.signers.map((x) => ({ ...x, status: x.status === 'waiting' ? 'waiting' : 'sent', signedAt: null, declinedAt: null }));
+        v.fields = arr(v.fields).map((f) => ({ ...f, value: null }));
+        v.status = 'sent'; v.completedAt = null; v.signedFileId = null;
+      }
+    }
+    return v;
+  }
+
+  /**
+   * What each participant may change in a task, approval or signature request (admins may change anything).
+   * Returns the entry to store: decisions are recomputed here, never taken from the browser.
+   */
+  listPatch(ctx, c, cur, next) {
+    const { userId, admin } = ctx;
+    if (admin) return next;
+    const changed = [...new Set([...Object.keys(cur), ...Object.keys(next)])].filter((k) => hashValue(cur[k]) !== hashValue(next[k]));
+    const only = (keys, why = 'You can’t change this') => { if (changed.some((k) => !keys.includes(k))) throw new Reject(why, 403); };
+    if (c === 'tasks') {
+      if (cur.createdBy === userId) { only(Object.keys(next).filter((k) => k !== 'createdBy')); return next; }
+      only(['status', 'completedAt', 'completedBy']);
+      if (next.completedBy != null && next.completedBy !== userId) throw new Reject('Invalid change', 400);
+      return next;
+    }
+    if (c === 'approvals') {
+      const mine = arr(cur.approvers).find((a) => a.userId === userId);
+      if (cur.requestedBy === userId && !(mine && changed.includes('approvers'))) {
+        // The requester can cancel or reword their request; deciding is for the approvers.
+        only(['status', 'decidedAt', 'message', 'due']);
+        if (changed.includes('status') && !(next.status === 'cancelled' && cur.status === 'pending')) throw new Reject('Only approvers can decide', 403);
+        return next;
+      }
+      if (!mine || cur.requestedBy === userId) throw new Reject('You can’t approve your own request', 403);
+      only(['approvers', 'status', 'decidedAt']);
+      if (cur.status !== 'pending') throw new Reject('This request is already decided', 409);
+      const was = arr(cur.approvers); const now = arr(next.approvers);
+      if (now.length !== was.length) throw new Reject('Invalid change', 400);
+      let decision = null;
+      for (let i = 0; i < was.length; i++) {
+        if (was[i].userId !== userId) { if (hashValue(was[i]) !== hashValue(now[i])) throw new Reject('You can only record your own decision', 403); continue; }
+        if (now[i].userId !== userId || was[i].decision !== 'pending' || !['approved', 'rejected'].includes(now[i].decision)) throw new Reject('Invalid decision', 400);
+        const extra = Object.keys({ ...was[i], ...now[i] }).filter((k) => !['decision', 'at', 'comment'].includes(k) && hashValue(was[i][k]) !== hashValue(now[i][k]));
+        if (extra.length || (now[i].comment != null && (typeof now[i].comment !== 'string' || now[i].comment.length > 5000))) throw new Reject('Invalid decision', 400);
+        now[i] = { ...now[i], at: Date.now() };
+        decision = now[i].decision;
+      }
+      if (!decision) throw new Reject('Invalid decision', 400);
+      // "Any one approver": the first decision decides. "Everyone": one rejection rejects, all approvals approve.
+      const status = cur.mode === 'any' ? decision
+        : now.some((a) => a.decision === 'rejected') ? 'rejected' : now.every((a) => a.decision === 'approved') ? 'approved' : 'pending';
+      return { ...next, approvers: now, status, decidedAt: status === 'pending' ? null : Date.now() };
+    }
+    if (c === 'signRequests') {
+      const appendOnly = (k) => { const a = arr(cur[k]); const b = arr(next[k]); if (b.length < a.length || a.some((x, i) => hashValue(x) !== hashValue(b[i]))) throw new Reject('Invalid change', 400); };
+      if (changed.includes('events')) appendOnly('events');
+      if (cur.createdBy === userId && !this.signerOf(cur, userId)) {
+        only(['status', 'events', 'title', 'message', 'due', 'signers']);
+        if (changed.includes('status') && next.status !== 'cancelled') throw new Reject('Only signers can sign', 403);
+        // Reminders may touch when a signer was last asked; never anyone's signature.
+        const was = arr(cur.signers); const now = arr(next.signers);
+        if (now.length !== was.length || now.some((x, i) => ['status', 'signedAt', 'declinedAt', 'userId', 'email', 'id'].some((k) => hashValue(x?.[k]) !== hashValue(was[i][k])))) throw new Reject('Only signers can sign', 403);
+        return next;
+      }
+      const me = this.signerOf(cur, userId);
+      if (!me) throw new Reject('You can’t change this', 403);
+      only(['signers', 'fields', 'events', 'status', 'completedAt', 'signedFileId']);
+      if (next.status === 'cancelled') throw new Reject('Only the sender can cancel', 403);
+      const was = arr(cur.signers); const now = arr(next.signers);
+      if (now.length !== was.length) throw new Reject('Invalid change', 400);
+      now.forEach((x, i) => {
+        if (hashValue(x) === hashValue(was[i])) return;
+        if (was[i].id === me.id) { if (x.id !== me.id || x.userId !== was[i].userId || x.email !== was[i].email) throw new Reject('Invalid change', 400); return; }
+        // Signing in order hands over to the next signer.
+        const keys = Object.keys({ ...x, ...was[i] }).filter((k) => hashValue(x[k]) !== hashValue(was[i][k]));
+        if (!(was[i].status === 'waiting' && x.status === 'sent' && keys.every((k) => ['status', 'sentAt'].includes(k)))) throw new Reject('You can only sign for yourself', 403);
+      });
+      const wf = arr(cur.fields); const nf = arr(next.fields);
+      if (nf.length !== wf.length || nf.some((f, i) => hashValue(f) !== hashValue(wf[i]) && (wf[i].signerId !== me.id || Object.keys({ ...f, ...wf[i] }).some((k) => k !== 'value' && hashValue(f[k]) !== hashValue(wf[i][k]))))) throw new Reject('You can only fill in your own fields', 403);
+      return next;
+    }
+    return next;
   }
 
   applyList(ctx, op) {
@@ -923,11 +1226,14 @@ export class Workspace {
       if (!isObj(op.v) || String(op.v.id) !== op.id) throw new Reject('Invalid entry', 400);
       if (cur) { if (hashValue(cur.v) === hashValue(op.v)) return; throw new Reject('An entry with this id already exists'); }
       let v = { ...op.v };
-      // Who did it is decided by the server, not the browser.
+      // Who did it (and from where) is decided by the server, not the browser.
       if (c === 'notifications') v.userId = userId;
-      if (c === 'audit') v = { ...v, actorId: userId, ip: ctx.ip || v.ip };
+      if (c === 'audit') {
+        v = { ...v, actorId: userId, ip: ctx.ip || '' };
+        if (JSON.stringify(v).length > AUDIT_ENTRY_BYTES) throw new Reject('This activity entry is too large', 413);
+      }
       if (c === 'journal') v.actorId = v.actorId && ctx.admin ? v.actorId : userId;
-      if (c === 'tasks' && !v.createdBy) v.createdBy = userId;
+      v = this.newListEntry(ctx, c, v);
       if (!this.listAllowed(ctx, c, v, S, 'put')) throw new Reject('You can’t add this', 403);
       if (c === 'teams') {
         const why = teamProblem(v); if (why) throw new Reject(why, 400);
@@ -951,6 +1257,9 @@ export class Workspace {
       return;
     }
     if (!cur) { if (op.op === 'del') return; throw new Reject('This entry no longer exists', 404); }
+    // The activity log is append-only, for everyone: a delete (e.g. a browser trimming its copy) leaves the entry
+    // where it is — the answer carries it back to that browser — and nothing is ever rewritten.
+    if (c === 'audit') { if (op.op === 'del') return; throw new Reject('The activity log can’t be changed', 403); }
     const sees = (id) => !!this.items[id] && accessOf(S, this.items[id]) !== 'none';
     if (!this.listVisible(c, cur.v, userId, ctx.admin, sees, S)) throw new Reject('Not found', 404);
     if (!this.listAllowed(ctx, c, cur.v, S, op.op === 'del' ? 'del' : 'patch')) throw new Reject('You can’t change this', 403);
@@ -966,9 +1275,10 @@ export class Workspace {
     if ('id' in set || unset.includes('id')) throw new Reject('Invalid change', 400);
     if (c === 'notifications' && ('userId' in set || unset.includes('userId'))) throw new Reject('Invalid change', 400);
     this.checkBase({ ...op, set, unset }, cur.v);
-    const v = { ...cur.v, ...set };
+    let v = { ...cur.v, ...set };
     for (const f of unset) delete v[f];
     if (c === 'teams') { const why = teamProblem(v); if (why) throw new Reject(why, 400); }
+    v = this.listPatch(ctx, c, cur.v, v);
     this.noteList(c, op.id, cur.v);
     l.map = new Map(l.map).set(op.id, { ord: cur.ord, v });
     this.arrays.delete(c);
@@ -987,29 +1297,38 @@ export class Workspace {
     };
     for (const k of ctx.dirty) {
       const i = k.indexOf('|'); const c = k.slice(0, i); const id = k.slice(i + 1);
-      if (c === 'items') {
-        const was = ctx.prev.has(id) ? ctx.prev.get(id) : this.items[id]; const now = this.items[id];
-        if (!now) continue;
-        const preview = now.type === 'folder' ? `/shared-with-me?highlight=${id}` : `/shared-with-me?highlight=${id}&preview=${id}`;
-        const had = new Set(arr(was?.sharedWith).map((s) => s.userId));
-        for (const s of arr(now.sharedWith)) if (!had.has(s.userId)) notify(s.userId, { type: 'share', text: `shared "${now.name}" with you (${s.role})`, link: preview });
-        const oldC = new Set((was?.comments || []).map((x) => x.id));
-        for (const cm of now.comments || []) {
-          if (oldC.has(cm.id) || cm.userId !== userId) continue;
-          const S = this.stateFor(now.ownerId);
-          const mentioned = new Set((cm.mentions || []).filter((u) => this.items[id] && accessOf({ ...S, meId: u }, now) !== 'none'));
-          for (const u of mentioned) notify(u, { type: 'comment', text: `mentioned you on "${now.name}": "${String(cm.text || '').slice(0, 80)}"`, link: `/folders?preview=${id}` });
-          if (!mentioned.has(now.ownerId)) notify(now.ownerId, { type: 'comment', text: `commented on "${now.name}": "${String(cm.text || '').slice(0, 80)}"`, link: `/folders?preview=${id}` });
+      // Notifications are a courtesy: one that can't be worked out never fails the change itself.
+      try {
+        if (c === 'items') {
+          const was = ctx.prev.has(id) ? ctx.prev.get(id) : this.items[id]; const now = this.items[id];
+          if (!now) continue;
+          const preview = now.type === 'folder' ? `/shared-with-me?highlight=${id}` : `/shared-with-me?highlight=${id}&preview=${id}`;
+          const had = new Set(arr(was?.sharedWith).map((s) => s.userId));
+          for (const s of arr(now.sharedWith)) if (!had.has(s.userId)) notify(s.userId, { type: 'share', text: `shared "${now.name}" with you (${s.role})`, link: preview });
+          const oldC = new Set(arr(was?.comments).map((x) => x.id));
+          for (const cm of arr(now.comments)) {
+            if (oldC.has(cm.id) || cm.userId !== userId) continue;
+            const S = this.stateFor(now.ownerId);
+            const mentioned = new Set((Array.isArray(cm.mentions) ? cm.mentions : []).filter((u) => typeof u === 'string' && this.items[id] && accessOf({ ...S, meId: u }, now) !== 'none'));
+            for (const u of mentioned) notify(u, { type: 'comment', text: `mentioned you on "${now.name}": "${String(cm.text || '').slice(0, 80)}"`, link: `/folders?preview=${id}` });
+            if (!mentioned.has(now.ownerId)) notify(now.ownerId, { type: 'comment', text: `commented on "${now.name}": "${String(cm.text || '').slice(0, 80)}"`, link: `/folders?preview=${id}` });
+          }
+        } else if (c === 'tasks' && !before.lists.get('tasks').has(id)) {
+          const t = this.lists.get('tasks').map.get(id)?.v;
+          const it = t && this.items[t.itemId];
+          if (t) notify(t.assigneeId, { type: 'task', text: `assigned you a task${it ? ` on "${it.name}"` : ''}: "${t.title}"`, link: '/tasks' });
+        } else if (c === 'approvals' && !before.lists.get('approvals').has(id)) {
+          const a = this.lists.get('approvals').map.get(id)?.v;
+          const it = a && this.items[a.itemId];
+          for (const ap of arr(a?.approvers)) notify(ap.userId, { type: 'approval', text: `asked you to approve "${it?.name || 'a file'}"`, link: '/approvals' });
+        } else if (c === 'teams') {
+          // Someone added to a team folder hears about it (the browser's own notification goes to whoever added them).
+          const t = this.lists.get('teams').map.get(id)?.v;
+          if (!t) continue;
+          const had = new Set(arr(before.lists.get('teams').get(id)?.v?.members).map((m) => m.userId));
+          for (const m of arr(t.members)) if (!had.has(m.userId)) notify(m.userId, { type: 'team', text: `added you to the team folder "${String(t.name || '').slice(0, 200)}"`, link: `/team-folders/${id}` });
         }
-      } else if (c === 'tasks' && !before.lists.get('tasks').has(id)) {
-        const t = this.lists.get('tasks').map.get(id)?.v;
-        const it = t && this.items[t.itemId];
-        if (t) notify(t.assigneeId, { type: 'task', text: `assigned you a task${it ? ` on "${it.name}"` : ''}: "${t.title}"`, link: '/tasks' });
-      } else if (c === 'approvals' && !before.lists.get('approvals').has(id)) {
-        const a = this.lists.get('approvals').map.get(id)?.v;
-        const it = a && this.items[a.itemId];
-        for (const ap of arr(a?.approvers)) notify(ap.userId, { type: 'approval', text: `asked you to approve "${it?.name || 'a file'}"`, link: '/approvals' });
-      }
+      } catch (e) { console.error('Could not work out notifications for', k, e); }
     }
     if (!ctx.notes.length) return;
     const l = this.lists.get('notifications');
@@ -1060,6 +1379,28 @@ export class Workspace {
       this.load(); // keep memory and database in step
       throw e;
     }
+  }
+
+  /**
+   * Trash retention: items in Trash longer than the organization's trashRetentionDays are deleted for good (with
+   * everything inside them), except what a legal hold covers. Returns the ids removed (their bytes go too).
+   */
+  purgeTrash(now = Date.now()) {
+    const days = Number(this.org?.policies?.trashRetentionDays) || 0;
+    if (days <= 0) return [];
+    const cutoff = now - days * 86400000;
+    const S = this.stateFor(null);
+    const out = [];
+    for (const it of Object.values(this.items)) {
+      if (!it.trashed || !(Number(it.trashedAt) < cutoff)) continue;
+      if (it.parentId && isTrashedDeep(this.items, it.parentId)) continue; // goes with the folder it was trashed in
+      if (blocksPermanentDelete(S, it.id)) continue;
+      out.push(it.id, ...descendantIds(this.items, it.id));
+    }
+    if (!out.length) return out;
+    this.db.tx(() => { for (const id of out) this.db.deleteEntity('items', id); });
+    for (const id of out) this.removeItem(id);
+    return out;
   }
 
   /** Add an entry to a list on the server's own behalf (e.g. an audit record for a sign-in). */

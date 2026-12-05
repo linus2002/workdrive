@@ -14,7 +14,33 @@ const DAY = 86400000;
 const REMEMBER_MS = 30 * DAY; // "Keep me signed in"
 const SESSION_MS = DAY; // otherwise: a day without activity, and the cookie ends with the browser
 
+/**
+ * Password hashing (scrypt, PBKDF2) is deliberately slow and runs on libuv's small thread pool, which file reads
+ * and writes share. Only a few run at once; a short queue waits, and beyond that requests are turned away at
+ * once (HTTP 503) — so a flood of sign-in or link-password attempts can't stall every upload and download.
+ */
+const HASH_ACTIVE = 2;
+const HASH_QUEUE = 100;
+let hashRunning = 0;
+const hashWaiting = [];
+export class BusyError extends Error {
+  constructor() { super('The server is busy. Try again in a moment.'); this.status = 503; }
+}
+async function hashSlot(fn) {
+  if (hashRunning >= HASH_ACTIVE) {
+    if (hashWaiting.length >= HASH_QUEUE) throw new BusyError();
+    await new Promise((resolve) => hashWaiting.push(resolve));
+  } else hashRunning++;
+  try { return await fn(); } finally {
+    const next = hashWaiting.shift();
+    if (next) next(); else hashRunning--;
+  }
+}
+
 export async function hashPassword(plain) {
+  return hashSlot(() => hashPasswordNow(plain));
+}
+async function hashPasswordNow(plain) {
   const salt = crypto.randomBytes(16);
   const hash = await scrypt(String(plain), salt, SCRYPT.keylen, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p, maxmem: 64 * 1024 * 1024 });
   return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString('base64')}$${hash.toString('base64')}`;
@@ -25,14 +51,15 @@ export async function verifyPassword(plain, stored) {
   const [alg, n, r, p, salt, hash] = stored.split('$');
   if (alg !== 'scrypt' || !salt || !hash) return false;
   const want = Buffer.from(hash, 'base64');
-  const got = await scrypt(String(plain), Buffer.from(salt, 'base64'), want.length, { N: Number(n), r: Number(r), p: Number(p), maxmem: 64 * 1024 * 1024 });
+  if (String(plain ?? '').length > 1000) return false;
+  const got = await hashSlot(() => scrypt(String(plain), Buffer.from(salt, 'base64'), want.length, { N: Number(n), r: Number(r), p: Number(p), maxmem: 64 * 1024 * 1024 }));
   return got.length === want.length && crypto.timingSafeEqual(got, want);
 }
 
 /** Check a password against nothing, taking as long as a real check (no "which emails exist" timing hint). */
 let dummyHash = null;
 export async function burnTime(plain) {
-  dummyHash ||= await hashPassword('not-a-real-password');
+  dummyHash ||= await hashPasswordNow('not-a-real-password');
   await verifyPassword(plain, dummyHash);
 }
 
@@ -115,6 +142,15 @@ export function createRateLimiter({ max = 8, windowMs = 15 * 60000 } = {}) {
       return null;
     },
     fail(...keys) { for (const k of keys) { const r = recent(k); r.push(Date.now()); fails.set(k, r); } },
+    /**
+     * Count an attempt before checking it (the check takes time, and requests sent all at once must not all slip
+     * through before the first failure is counted). Returns a function that takes the attempt back (it succeeded).
+     */
+    reserve(...keys) {
+      const at = Date.now();
+      for (const k of keys) { const r = recent(k); r.push(at); fails.set(k, r); }
+      return () => { for (const k of keys) { const r = fails.get(k); const i = r ? r.lastIndexOf(at) : -1; if (i >= 0) r.splice(i, 1); } };
+    },
     clear(k) { fails.delete(k); },
   };
 }
@@ -132,6 +168,7 @@ export async function verifyLinkSecret(plain, stored) {
   if (typeof stored === 'string') return safeEqual(String(plain), stored);
   if (stored.alg !== 'pbkdf2-sha256' || !stored.salt || !stored.hash) return false;
   const want = Buffer.from(stored.hash, 'base64');
-  const got = await promisify(crypto.pbkdf2)(String(plain), Buffer.from(stored.salt, 'base64'), stored.iter || 150000, want.length, 'sha256');
+  if (String(plain ?? '').length > 1000) return false;
+  const got = await hashSlot(() => promisify(crypto.pbkdf2)(String(plain), Buffer.from(stored.salt, 'base64'), stored.iter || 150000, want.length, 'sha256'));
   return got.length === want.length && crypto.timingSafeEqual(got, want);
 }

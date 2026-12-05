@@ -16,7 +16,11 @@ export function employeeIdOwner(db, employeeId, exceptId) {
   return db.users().find((u) => u.id !== exceptId && String(u.profile?.employeeId || '').trim().toLowerCase() === want) || null;
 }
 
-export async function createUser(db, { name, email, password, role = 'Member', title = '', dept = '', employeeId = '' }) {
+/**
+ * mustChangePassword: the password was chosen by someone else (an admin adding the account): the person must pick
+ * their own at the first sign-in before they can do anything else.
+ */
+export async function createUser(db, { name, email, password, role = 'Member', title = '', dept = '', employeeId = '' }, { mustChangePassword = false } = {}) {
   const n = String(name || '').trim();
   const e = String(email || '').trim();
   if (!n) throw new InputError('Name is required');
@@ -32,7 +36,7 @@ export async function createUser(db, { name, email, password, role = 'Member', t
   const id = newId('u');
   const now = Date.now();
   db.insertUser({
-    id, email: e, name: n, role, status: 'active', passwordHash: await hashPassword(password), createdAt: now,
+    id, email: e, name: n, role, status: 'active', passwordHash: await hashPassword(password), createdAt: now, mustChangePassword,
     profile: { ...(emp ? { employeeId: emp } : {}), title: String(title || '').slice(0, 120), dept: String(dept || '').slice(0, 120), color: COLORS[db.userCount() % COLORS.length], joined: now },
   });
   return id;

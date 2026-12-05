@@ -1,7 +1,7 @@
 // Organization policies and account safety enforced by the server, not only by the browser.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer, addUser, client, newItem } from './helpers.js';
+import { startServer, addUser, client, newItem, liveStream } from './helpers.js';
 import { hashValue } from '../../src/data/sync/core.js';
 import { newTotpSecret, totpCode } from '../../src/utils/totp.js';
 
@@ -31,17 +31,51 @@ describe('policies', () => {
     await a.ops([{ c: 'prefs', id: annId, op: 'patch', set: { settings: { security: { twoFactor: true, totpSecret: secret } } } }]);
     assert.equal(s.app.ws.prefsOf(annId).settings?.security?.twoFactor, undefined);
 
-    assert.equal((await a.post('/api/auth/2fa', { action: 'enable', secret, code: '000000' === (await totpCode(secret)) ? '111111' : '000000' })).status, 400);
-    assert.equal((await a.post('/api/auth/2fa', { action: 'enable', secret, code: await totpCode(secret) })).status, 200);
+    const wrong = '000000' === (await totpCode(secret)) ? '111111' : '000000';
+    assert.equal((await a.post('/api/auth/2fa', { action: 'enable', secret, code: wrong, password: 'password123' })).status, 400);
+    // Turning it on needs the account password too (a borrowed session can't lock the owner out).
+    const noPw = await a.post('/api/auth/2fa', { action: 'enable', secret, code: await totpCode(secret) });
+    assert.equal(noPw.status, 400);
+    assert.equal(noPw.data.code, 'password_required');
+    assert.equal((await a.post('/api/auth/2fa', { action: 'enable', secret, code: await totpCode(secret), password: 'wrong-password' })).data.code, 'wrong_password');
+    assert.equal((await a.post('/api/auth/2fa', { action: 'enable', secret, code: await totpCode(secret), password: 'password123' })).status, 200);
     assert.equal((await a.ops([{ c: 'items', id: 'f_p0', op: 'put', v: newItem({ id: 'f_p0', ownerId: annId }) }])).status, 200);
 
+    // Replacing the secret needs a code from the current one as well.
+    const other = newTotpSecret();
+    const swap = await a.post('/api/auth/2fa', { action: 'enable', secret: other, code: await totpCode(other), password: 'password123' });
+    assert.equal(swap.data.code, 'current_code_required');
+    assert.equal(s.app.ws.prefsOf(annId).settings.security.totpSecret, secret);
+
     // Can't be turned off while the org requires it, nor wiped through settings.
-    assert.equal((await a.post('/api/auth/2fa', { action: 'disable', code: await totpCode(secret) })).status, 403);
+    const next = await totpCode(secret, Date.now() + 30000); // the code just used to turn it on can't be used again
+    assert.equal((await a.post('/api/auth/2fa', { action: 'disable', code: next })).status, 403);
     await a.ops([{ c: 'prefs', id: annId, op: 'patch', set: { settings: { security: {} } } }]);
     assert.equal(s.app.ws.prefsOf(annId).settings.security.totpSecret, secret);
     setPolicies({ twoFactor: false });
-    assert.equal((await a.post('/api/auth/2fa', { action: 'disable', code: await totpCode(secret) })).status, 200);
+    assert.equal((await a.post('/api/auth/2fa', { action: 'disable', code: await totpCode(secret) })).status, 400, 'a code is good for one use only');
+    assert.equal((await a.post('/api/auth/2fa', { action: 'disable', code: next })).status, 200);
     assert.equal(s.app.ws.prefsOf(annId).settings.security.twoFactor, false);
+  });
+
+  test('two-factor required: until it is set up, the app gets the person’s own account and settings only', async () => {
+    const it = newItem({ id: 'f_p2fa', ownerId: annId });
+    assert.deepEqual((await a.ops([{ c: 'items', id: it.id, op: 'put', v: it }])).data.rejected, []);
+    const team = { id: 't_p2fa', name: 'Secret team', members: [{ userId: annId, role: 'admin' }, { userId: boId, role: 'viewer' }] };
+    assert.deepEqual((await a.ops([{ c: 'teams', id: team.id, op: 'put', v: team }])).data.rejected, []);
+    const b = client(s.base); await b.login('bo@example.com');
+    setPolicies({ twoFactor: true });
+    try {
+      const r = await b.get('/api/state');
+      assert.equal(r.status, 200);
+      assert.equal(r.data.needs2fa, true);
+      assert.deepEqual(r.data.state.items, {});
+      assert.deepEqual(r.data.state.teams, []);
+      assert.deepEqual(r.data.state.users.map((u) => u.id), [boId]);
+      assert.equal(r.data.state.org.policies.twoFactor, true);
+      const live = await liveStream(s.base, b);
+      live.close();
+    } finally { setPolicies({ twoFactor: false }); }
   });
 
   test('external sharing off: new shares only go to people at the organization domain', async () => {
@@ -68,12 +102,22 @@ describe('policies', () => {
     setPolicies({ sessionTimeout: 0 });
   });
 
-  test('a browser can add only a limited number of activity entries at once', async () => {
-    const ops = Array.from({ length: 60 }, (_, i) => ({ c: 'audit', id: `a_p${i}`, op: 'put', v: { id: `a_p${i}`, action: 'x', at: Date.now() } }));
+  test('a browser can add only a limited number of activity entries at once; nobody can remove them', async () => {
+    const ops = Array.from({ length: 1010 }, (_, i) => ({ c: 'audit', id: `a_p${i}`, op: 'put', v: { id: `a_p${i}`, action: 'x', at: Date.now(), ip: '10.0.1.24' } }));
     const r = await a.ops(ops);
     assert.equal(r.status, 200);
-    assert.ok(r.data.rejected.length >= 10);
-    assert.equal((await a.ops(Array.from({ length: 2001 }, () => ({ c: 'prefs' })))).status, 413);
+    assert.equal(r.data.rejected.length, 10);
+    const entry = s.app.ws.lists.get('audit').map.get('a_p0').v;
+    assert.notEqual(entry.ip, '10.0.1.24', 'the server records the address itself');
+    // Deleting entries (a browser trimming its copy) changes nothing; the answer carries the entry back.
+    const del = await a.ops([{ c: 'audit', id: 'a_p0', op: 'del' }, { c: 'audit', id: 'a_p1', op: 'patch', set: { action: 'rewritten' } }]);
+    assert.equal(del.status, 200);
+    assert.ok(s.app.ws.lists.get('audit').map.has('a_p0'));
+    assert.equal(del.data.changes.find((ch) => ch.id === 'a_p0').v.id, 'a_p0');
+    assert.equal(s.app.ws.lists.get('audit').map.get('a_p1').v.action, 'x');
+    // Big batches (moving a folder of thousands of files) are fine; there is still a limit.
+    assert.equal((await a.ops(Array.from({ length: 5000 }, () => ({ c: 'prefs' })))).status, 200);
+    assert.equal((await a.ops(Array.from({ length: 20001 }, () => ({ c: 'prefs' })))).status, 413);
   });
 
   test('a deleted team’s folder id can’t be taken by a new team while it still has files', async () => {

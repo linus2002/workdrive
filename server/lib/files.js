@@ -11,6 +11,23 @@ import crypto from 'node:crypto';
 export const KEY_RE = /^[A-Za-z0-9_-]{1,80}(@v\d{1,6})?$/;
 export const itemIdOf = (key) => String(key).split('@')[0];
 
+/**
+ * FNV-1a over the bytes, as the browser computes presentation media ids when it has no WebCrypto (plain http):
+ * see hashOf() in src/slides/media.js. Keep the two identical.
+ */
+function fnvHasher() {
+  let a = 0x811c9dc5; let b = 0x01000193; let len = 0;
+  return {
+    update(u) {
+      for (let i = 0; i < u.length; i++) { a ^= u[i]; a = Math.imul(a, 16777619) >>> 0; b = Math.imul(b ^ u[i], 2246822519) >>> 0; }
+      len += u.length;
+    },
+    digest: () => `f${a.toString(16)}${b.toString(16)}${len.toString(16)}`,
+  };
+}
+
+const tooLarge = () => { const e = new Error('File is too large'); e.code = 'TOO_LARGE'; return e; };
+
 export function createFileStore(dataDir) {
   const root = path.join(dataDir, 'files');
   const tmp = path.join(dataDir, 'tmp');
@@ -23,12 +40,15 @@ export function createFileStore(dataDir) {
   return {
     pathOf,
     /**
-     * Stream `req` to disk under `key`. Resolves to { size, etag }; rejects with err.code 'TOO_LARGE' when
-     * more than `limit` bytes arrive (nothing is kept then).
+     * Stream `req` to disk under `key`. Resolves to { size, etag } (etag: the first 16 bytes of the SHA-256, in
+     * hex); rejects with err.code 'TOO_LARGE' when more than `limit` bytes arrive (nothing is kept then).
+     * opts.fnv also works out the browser's fallback content id; opts.verify({ size, etag, fnv }) must return true
+     * for the bytes to be kept (otherwise err.code 'MISMATCH').
      */
-    async write(key, req, limit) {
+    async write(key, req, limit, opts = {}) {
       const tmpFile = path.join(tmp, `${crypto.randomBytes(12).toString('hex')}.part`);
       const hash = crypto.createHash('sha256');
+      const fnv = opts.fnv ? fnvHasher() : null;
       let size = 0;
       await new Promise((resolve, reject) => {
         const out = fs.createWriteStream(tmpFile);
@@ -43,8 +63,9 @@ export function createFileStore(dataDir) {
         };
         req.on('data', (chunk) => {
           size += chunk.length;
-          if (size > limit) { const e = new Error('File is too large'); e.code = 'TOO_LARGE'; fail(e); return; }
+          if (size > limit) { fail(tooLarge()); return; }
           hash.update(chunk);
+          fnv?.update(chunk);
         });
         req.on('error', fail);
         req.on('aborted', () => fail(new Error('Upload was interrupted')));
@@ -52,10 +73,35 @@ export function createFileStore(dataDir) {
         out.on('finish', () => { if (!failed) resolve(); });
         req.pipe(out);
       });
+      const r = { size, etag: hash.digest('hex').slice(0, 32), fnv: fnv?.digest() };
+      if (opts.verify && !opts.verify(r)) {
+        await fsp.rm(tmpFile, { force: true });
+        const e = new Error('The bytes don’t match their id'); e.code = 'MISMATCH'; throw e;
+      }
       const dest = pathOf(key);
       await fsp.mkdir(path.dirname(dest), { recursive: true });
       await fsp.rename(tmpFile, dest);
-      return { size, etag: hash.digest('hex').slice(0, 32) };
+      return r;
+    },
+    /** Read `req` through without storing it: { size, etag, fnv } (to check bytes against a content id). */
+    async digest(req, limit, opts = {}) {
+      const hash = crypto.createHash('sha256');
+      const fnv = opts.fnv ? fnvHasher() : null;
+      let size = 0;
+      await new Promise((resolve, reject) => {
+        let failed = false;
+        req.on('data', (chunk) => {
+          if (failed) return;
+          size += chunk.length;
+          if (size > limit) { failed = true; req.resume(); reject(tooLarge()); return; }
+          hash.update(chunk);
+          fnv?.update(chunk);
+        });
+        req.on('end', () => { if (!failed) resolve(); });
+        req.on('error', (e) => { if (!failed) { failed = true; reject(e); } });
+        req.on('aborted', () => { if (!failed) { failed = true; reject(new Error('Upload was interrupted')); } });
+      });
+      return { size, etag: hash.digest('hex').slice(0, 32), fnv: fnv?.digest() };
     },
     /**
      * Resumable uploads: bytes arrive in pieces (appendPart) into a temporary file; finishPart moves it into place.
@@ -67,24 +113,42 @@ export function createFileStore(dataDir) {
       fs.writeFileSync(file, '');
       return { file, size: 0, hash: crypto.createHash('sha256') };
     },
+    /**
+     * Add the next piece: streamed straight to the part file (never held in memory). A piece that is too large or
+     * doesn't arrive completely leaves the part exactly as it was (the file is cut back to its old length).
+     */
     async appendPart(part, req, maxLen) {
-      const chunks = [];
+      const hash = part.hash.copy();
       let len = 0;
-      let over = false;
-      await new Promise((resolve, reject) => {
-        req.on('data', (c) => {
-          len += c.length;
-          if (len > maxLen + 64 * 1024 * 1024) { req.destroy(); return; } // far too much: hang up
-          if (len > maxLen) { over = true; chunks.length = 0; return; } // keep reading (and dropping) so the answer still reaches the browser
-          chunks.push(c);
+      const out = fs.createWriteStream(part.file, { flags: 'a' });
+      try {
+        await new Promise((resolve, reject) => {
+          let failed = false; let over = false;
+          const fail = (e) => { if (failed) return; failed = true; req.unpipe?.(out); out.destroy(); reject(e); };
+          req.on('data', (c) => {
+            len += c.length;
+            if (over) { if (len > maxLen + 64 * 1024 * 1024) req.destroy(); return; } // far too much: hang up
+            if (len > maxLen) {
+              // Stop storing, but read (and drop) the rest so the answer still reaches the browser.
+              over = true; req.unpipe?.(out); out.destroy(); req.resume();
+              return;
+            }
+            hash.update(c);
+          });
+          req.on('end', () => { if (over) fail(tooLarge()); });
+          req.on('error', fail);
+          req.on('aborted', () => fail(new Error('Upload was interrupted')));
+          req.on('close', () => { if (!req.complete) fail(new Error('Upload was interrupted')); });
+          out.on('error', fail);
+          out.on('finish', () => { if (!failed) resolve(); });
+          req.pipe(out);
         });
-        req.on('end', () => { if (over) { const e = new Error('Too much data'); e.code = 'TOO_LARGE'; reject(e); } else resolve(); });
-        req.on('error', reject);
-        req.on('close', () => { if (!req.complete) reject(new Error('Upload was interrupted')); });
-      });
-      const buf = Buffer.concat(chunks, len);
-      await fsp.appendFile(part.file, buf);
-      part.hash.update(buf);
+      } catch (e) {
+        await new Promise((r) => (out.closed ? r() : out.once('close', r)));
+        await fsp.truncate(part.file, part.size).catch(() => {});
+        throw e;
+      }
+      part.hash = hash;
       part.size += len;
       return part.size;
     },
@@ -101,6 +165,13 @@ export function createFileStore(dataDir) {
       await fsp.copyFile(pathOf(fromKey), dest);
     },
     async remove(key) { await fsp.rm(pathOf(key), { force: true }); },
+    /** Give stored bytes a new key at once (a rename on disk: instant, whatever the size). */
+    moveSync(fromKey, toKey) {
+      const dest = pathOf(toKey);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.renameSync(pathOf(fromKey), dest);
+    },
+    removeSync(key) { fs.rmSync(pathOf(key), { force: true }); },
     exists: (key) => fs.existsSync(pathOf(key)),
     /** Clear half-finished uploads left by a crash. */
     async cleanTmp() {

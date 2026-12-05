@@ -13,7 +13,7 @@
 import { applyOps as applyBookOps, transformOps as transformBookOps, ensureSheetIds, MACROS as BOOK_MACROS } from '../../src/sheet/collab.js';
 import { applyDeckOps } from '../../src/slides/collab.js';
 import { applyDocOps, docHtml } from '../../src/editor/docCollab.js';
-import { accessOf, canEdit } from '../../src/store/selectors.js';
+import { accessOf, canEdit, blocksPermanentDelete } from '../../src/store/selectors.js';
 
 // Each kind: how its content is read from the file (load: null = the first editor provides it), written back
 // (save), and changed (apply, transform).
@@ -70,9 +70,10 @@ let epochN = 0;
 
 /**
  * ws: the Workspace; send(connId, data): deliver a 'room' event to one live connection; changed(): items changed
- * (broadcast them). Members are keyed by connection and the browser's own id for that open file (`cid`).
+ * (broadcast them); bytesSuperseded(itemId, oldNo, droppedKeys): the file's stored bytes became version oldNo
+ * (null: unchanged) and these version keys left the history. Members are keyed by connection and the browser's own id for that open file (`cid`).
  */
-export function createRooms({ ws, send, changed }) {
+export function createRooms({ ws, send, changed, bytesSuperseded = () => {} }) {
   const rooms = new Map(); // itemId -> room
 
   const access = (userId, itemId) => {
@@ -80,6 +81,20 @@ export function createRooms({ ws, send, changed }) {
     if (!it || isTrashedUp(ws.items, it)) return 'none';
     return accessOf(ws.stateFor(userId), it);
   };
+  /**
+   * May this person change the file live? Edit access, and the file isn't checked out by someone else or under
+   * a legal hold (held contents can't be rewritten, the same rule as for changes sent any other way).
+   */
+  const editable = (userId, itemId, a = access(userId, itemId)) => !whyNot(userId, itemId, a);
+  /** Why this person can't change the file live (a RoomError), or null when they can. */
+  const whyNot = (userId, itemId, a = access(userId, itemId)) => {
+    if (!canEdit(a)) return new RoomError('You can’t edit this file', 403);
+    const it = ws.items[itemId];
+    if (it?.lock && it.lock.by !== userId) return new RoomError('Someone else has checked this file out. You can edit it once they check it in.', 403, { code: 'locked' });
+    if (blocksPermanentDelete(ws.stateFor(userId), itemId)) return new RoomError('This file is under a legal hold and can’t be changed', 403, { code: 'legal_hold' });
+    return null;
+  };
+  const mustEdit = (userId, itemId) => { const e = whyNot(userId, itemId); if (e) throw e; };
   const keyOf = (conn, cid) => `${conn}|${cid || ''}`;
 
   function open(itemId, kind) {
@@ -122,24 +137,33 @@ export function createRooms({ ws, send, changed }) {
     const saved = room.k.save(JSON.parse(JSON.stringify(room.content)));
     const by = room.lastBy;
     const derived = room.derived || {};
+    // The file's stored bytes (an uploaded .xlsx/.docx/.pptx) no longer match what was edited live: they become
+    // the previous version (kept), and the file no longer has bytes of its own — so downloads are made from the
+    // edited content (the item's `_bytes` stops listing the item's own key).
+    const hasBytes = !!ws.bytesOf(room.itemId)[room.itemId];
+    let supersededNo = null; let droppedKeys = [];
     const next = ws.patchItem(room.itemId, (it) => {
       const now = Date.now();
       let n = { ...it, ...saved, modifiedAt: now, modifiedBy: by || it.modifiedBy, ...derived };
       if (!n.size || derived.size == null) n.size = JSON.stringify(saved).length + 4096;
       // An automatic version: the content as it was when this round of editing started.
       const since = it.autoVersionAt || 0;
-      if (it[field] && now - since >= VERSION_EVERY_MS) {
+      if (hasBytes || (it[field] && now - since >= VERSION_EVERY_MS)) {
         const v = {
           id: `v_${now.toString(36)}`, no: it.version || 1, at: it.modifiedAt, by: it.modifiedBy || it.ownerId, size: it.size, note: '',
           content: it.content ?? null, html: it.html || null, book: it.book || null, deck: it.deck || null, sheet: it.sheet || null, slides: it.slides || null,
-          dataUrl: null, mime: it.mime || null, hasBlob: false, auto: true,
+          dataUrl: null, mime: it.mime || null, hasBlob: hasBytes, auto: true,
         };
         const keep = ws.org?.policies?.maxVersions || MAX_VERSIONS;
-        n = { ...n, version: (it.version || 1) + 1, versions: [v, ...(it.versions || [])].slice(0, keep), autoVersionAt: now };
+        const all = [v, ...(Array.isArray(it.versions) ? it.versions : [])];
+        droppedKeys = all.slice(keep).filter((x) => Number.isInteger(x?.no)).map((x) => `${it.id}@v${x.no}`);
+        if (hasBytes) supersededNo = it.version || 1;
+        n = { ...n, version: (it.version || 1) + 1, versions: all.slice(0, keep), autoVersionAt: now };
       }
       return n;
     });
     if (next) room.savedRef = next[field];
+    if (supersededNo != null || droppedKeys.length) bytesSuperseded(room.itemId, supersededNo, droppedKeys);
     changed();
   }
   const schedule = (room) => {
@@ -180,9 +204,10 @@ export function createRooms({ ws, send, changed }) {
       const room = open(itemId, kind);
       clearTimeout(room.closeTimer);
       const key = keyOf(conn, cid);
-      room.members.set(key, { conn, cid, userId, cursor: null, at: Date.now(), canEdit: canEdit(a) });
+      const can = editable(userId, itemId, a);
+      room.members.set(key, { conn, cid, userId, cursor: null, at: Date.now(), canEdit: can });
       relay(room, key, { type: 'join', conn, cid, userId });
-      const base = { seq: room.seq, epoch: room.epoch, members: membersOf(room), canEdit: canEdit(a) };
+      const base = { seq: room.seq, epoch: room.epoch, members: membersOf(room), canEdit: can };
       const first = room.log[0]?.seq ?? room.seq + 1;
       if (epoch && epoch === room.epoch && Number.isInteger(since) && since <= room.seq && (since >= first - 1 || since === room.seq)) {
         return { ...base, catchup: room.log.filter((e) => e.seq > since).map((e) => (e.reset ? { seq: e.seq, reset: true, content: room.content } : { seq: e.seq, ops: e.ops, bid: e.bid || null })) };
@@ -195,7 +220,7 @@ export function createRooms({ ws, send, changed }) {
       const room = rooms.get(itemId);
       if (!room) throw new RoomError('Open the file again', 409, { rejoin: true });
       member(room, conn, cid, userId);
-      if (!canEdit(access(userId, itemId))) throw new RoomError('You can’t edit this file', 403);
+      mustEdit(userId, itemId);
       if (room.content) return { seq: room.seq, content: room.content, epoch: room.epoch };
       room.content = room.k.prepare(content);
       if (!room.content) throw new RoomError('Invalid content', 400);
@@ -216,7 +241,7 @@ export function createRooms({ ws, send, changed }) {
       if (!room) throw new RoomError('Open the file again', 409, { rejoin: true });
       member(room, conn, cid, userId);
       if (bid && room.bids.has(bid)) return room.bids.get(bid); // sent again after a lost answer or a reconnect
-      if (!canEdit(access(userId, itemId))) throw new RoomError('You can’t edit this file', 403);
+      mustEdit(userId, itemId);
       if (!room.content) throw new RoomError('Open the file again', 409, { rejoin: true });
       if (!Array.isArray(ops) || ops.length > MAX_OPS) throw new RoomError('Invalid changes', 400);
       if (!ops.length) {
@@ -282,7 +307,7 @@ export function createRooms({ ws, send, changed }) {
         for (const [key, m] of [...room.members]) {
           const a = access(m.userId, room.itemId);
           if (a === 'none') { send(m.conn, { itemId: room.itemId, type: 'closed' }); leave(m.conn, m.cid, room.itemId); continue; }
-          const can = canEdit(a);
+          const can = editable(m.userId, room.itemId, a);
           if (can !== m.canEdit) { m.canEdit = can; send(m.conn, { itemId: room.itemId, type: 'access', canEdit: can }); }
           void key;
         }

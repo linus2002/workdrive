@@ -13,10 +13,16 @@ npm run server                     # http://localhost:8787 (app + API on one por
 ```
 
 Instead of the command, you can open the app with no accounts yet: it shows a one-time **Set up WorkDrive**
-screen that creates the first admin. Everyone else is added by an admin in **Admin Console → Users → Add user**
-(name, email, role, temporary password). There is no email server: the admin passes the password on
-(⋮ → *Copy sign-in details*), and resets forgotten passwords with ⋮ → *Reset password…*. People change their own
-password in Settings → Security.
+screen that creates the first admin and names the organization. It asks for the **setup token** the server
+prints in its log at start-up (`First-run setup token: …`; set your own with `SETUP_TOKEN`), so whoever happens to
+open a new installation first can't make themselves its admin. Everyone else is added by an admin in
+**Admin Console → Users → Add user** (name, email, role, temporary password). There is no email server: the admin
+passes the password on (⋮ → *Copy sign-in details*), and resets forgotten passwords with ⋮ → *Reset password…*.
+A password set by an admin is temporary: at the next sign-in the person must choose their own before they can do
+anything else. People change their own password in Settings → Security.
+
+`create-admin` against a running server: the account is picked up at the next request (no restart). Resetting an
+existing account ends its sessions.
 
 Development: `npm run dev:full` runs the server (restarting on changes) and Vite together; open
 http://localhost:5173. Vite proxies `/api` to the server. Plain `npm run dev` without a server still gives the
@@ -25,7 +31,11 @@ browser-only demo (sample data, demo account) — the app checks `GET /api/healt
 
 Settings (environment variables): `PORT` (8787), `HOST` (0.0.0.0), `DATA_DIR` (./data), `MAX_UPLOAD_MB`
 (1024), `COOKIE_SECURE=1` when served over HTTPS (put a TLS reverse proxy in front for the pilot),
-`TRUST_PROXY=1` to log client addresses from `X-Forwarded-For`.
+`TRUST_PROXY=1` to take client addresses from `X-Forwarded-For` — believed only on requests that come from a
+proxy: `TRUSTED_PROXIES` (comma-separated addresses / CIDR ranges; listed proxies at the end of the header are
+skipped) or, when unset, any loopback or private-network address (then only the last entry is used). Use
+`TRUST_PROXY=0` whenever the port is reachable without the proxy. `SETUP_TOKEN` (first-run setup token, default: a
+random one in the log), `USER_QUOTA_MB` (bytes each person may upload in total, default 0 = no limit).
 
 ## Data and backups
 
@@ -68,25 +78,67 @@ and preferences, and the audit/journal/task entries about items they can see (ad
 Operations are checked against that:
 
 - viewers can only change their own favourite/recent marks; commenters add comments; editors edit, move and
-  trash; owners/managers change sharing and links and delete permanently; legal holds block deletion; items
-  checked out by someone else can't be edited;
+  trash; owners/managers change sharing and links and delete permanently; items checked out by someone else
+  can't be edited;
+- moving: editors move things within the same place (the same team folder, or the same person's My Folders);
+  moving something to another team folder or into someone else's My Folders hands it to new owners, so it needs
+  owner/manager rights. Nothing can be moved out from under a legal hold that covers it;
+- legal holds: held items can't be deleted for good, moved out of the hold, or have their contents (text,
+  workbook, deck, version history, stored bytes) rewritten or removed — in a change, a live editing room or a
+  byte upload;
+- comments and markup: a new comment is always the sender's (the server sets its author); people edit and delete
+  only their own; the item's owner and managers may delete anyone's; anyone who may comment can resolve/reopen;
+- tasks, approvals, signature and file requests: who created them is the sender; approvers record only their
+  own decision (the server works out the request's status; nobody approves their own request); signers fill in
+  only their own fields; assignees only complete or reopen a task;
+- the share-link visit log is written by the server only (the owner may clear it); the activity log is
+  append-only for everyone — deleting an entry changes nothing (the entry comes back in the answer), and the
+  server records the address itself;
 - favourites and "last opened" are stored per user;
-- only admins change users and organization settings (members can add labels/templates); nobody can demote
-  or deactivate the last admin; who did something (owner, audit actor, notification recipient) is set by the
-  server, not the browser.
+- only admins change users and organization settings; members may add labels and data templates and change or
+  remove only the ones they added; nobody can demote or deactivate the last admin; who did something (owner,
+  audit actor, notification recipient) is set by the server, not the browser.
 
-File bytes (`/api/files/<key>`) follow the item's access: no access → 404, a user can't read, replace or delete
-bytes of items they can't see/edit. Uploads stream to disk (limit `MAX_UPLOAD_MB`); bytes are served with
-`nosniff`, a sandbox CSP, and as downloads for HTML/SVG/XML.
+`POST /api/ops` answers `{ changes, rejected }`: each refused operation is listed in `rejected` with its reason and
+`changes` carries the server's current value, so the browser puts its copy back; the rest of the batch is applied.
+A batch may hold up to 20,000 operations (32 MB). A malformed operation is refused on its own; it never restarts the
+workspace. A browser may add up to 1,000 activity entries per request and 5,000 per hour.
+
+File bytes (`/api/files/<key>`) follow the item's access: no access → 404, a user can't read or replace bytes of
+items they can't see/edit, and deleting stored bytes takes the right to delete the file for good (owner or
+manager; never under a hold). Copying bytes counts as downloading them. When an accepted change makes a new
+version of a file, its current bytes are kept under the old version's key and the file's own copy goes (unless
+newer bytes were uploaded first); versions taken off the history take their bytes along; editors can't remove
+versions (except the oldest ones past the organization's version limit). Uploads stream to disk (limit
+`MAX_UPLOAD_MB`; resumable pieces too), bytes for items that don't exist yet are limited per person (5,000 files,
+4 GB or twice `MAX_UPLOAD_MB`) and removed after a day, and `USER_QUOTA_MB` caps what one person may store. Bytes
+are served with `nosniff`, a sandbox CSP, and as downloads for HTML/SVG/XML.
+
+Presentation media (`/api/media/<id>`): the id is the content's hash (as the browser computes it); bytes that don't
+match their id are refused, and media no deck refers to is removed a day after upload.
+
+Trash older than the organization's retention period (`trashRetentionDays`) is emptied by the server every few
+hours (never what a legal hold covers).
 
 Share links use a random 24-character token (`/link/<token>`), never the item id. The server enforces
 on/off, audience (anyone / signed-in members / restricted), expiry, the organization's public-link policy,
 password (PBKDF2 digest checked on the server; it never reaches browsers; a correct password sets a cookie for
-that link only, with retry limits) and the download limit. A visitor only gets the shared item (and, for a
-folder, what's inside) without comments, sharing details or history.
+that link only, with retry limits that also hold for guesses sent all at once) and downloads: asking for the
+bytes as a download (`/api/links/<token>/files/<key>?download=1`) is refused with 403
+`{ code: 'link_download_off' | 'link_download_limit' }` when the link doesn't allow it, and counted on the server
+(a download already counted through `/log` isn't counted twice). A visitor only gets the shared item (and, for a
+folder, what's inside) without comments, sharing details or history, and only the organization policies the link
+page needs. A link that is off or expired answers 404 with nothing about the file; before a visitor may open a
+link (password, sign-in), not even the file's name or owner is sent. Visits are written to the item at most every
+few seconds (anonymous visitors can't make the server rewrite big items over and over).
 
-When someone is shared with, mentioned, assigned a task or asked for an approval, the server adds an in-app
-notification for them. Inviting an email address with no account says that an admin must create the account
+**Honest limit:** viewing needs the bytes, so a "view only" link (or a viewer under the organization's
+"restrict downloads" policy) still sends the file to the browser to preview it, and a determined visitor can
+save what they are shown. The download setting and limit stop the download button and counted downloads, not
+copying what is displayed.
+
+When someone is shared with, mentioned, assigned a task, asked for an approval or added to a team folder, the
+server adds an in-app notification for them. Inviting an email address with no account says that an admin must create the account
 first (no email is sent).
 
 ## Sign-in security
@@ -94,15 +146,28 @@ first (no email is sent).
 scrypt password hashes; a random session token in an `HttpOnly; SameSite=Lax` cookie (only its SHA-256 is
 stored); 30-day sessions with "Keep me signed in", otherwise a browser session; sign-out, remote sign-out
 (Settings / Admin → Sessions) and deactivation end sessions immediately (live connections are closed);
-8 failed sign-ins per account and 50 per IP address per 15 minutes; authenticator-app 2FA when a user turned it
-on. Every non-GET API call must carry an `x-workdrive: 1` header and a same-origin `Origin` (CSRF guard).
+8 failed sign-ins per account and 50 per IP address per 15 minutes, counted before the password is checked (so
+attempts sent all at once are limited too); at most two password checks run at once and 100 wait, beyond that
+the server answers 503 (a flood can't starve uploads and downloads); authenticator-app 2FA when a user turned it
+on — each code is good once, turning it on needs the account password and replacing it a code from the current
+app. When the organization requires 2FA, someone who hasn't set it up gets only their own account and settings
+(`needs2fa: true`) until they do. A password set by an admin must be changed first: until then every call except
+`/api/me`, `/api/auth/password`, `/api/auth/logout` and `/api/health` answers 403
+`{ code: 'password_change_required' }`. Open live streams are re-checked every 20 seconds: an ended, expired or
+idle session (the organization's timeout), or a deactivated account, closes them. At most 10 live streams per
+person and 30 per address. JSON bodies are limited (1 MB for most calls) and all requests together may hold at
+most 256 MB of JSON in memory. Every non-GET API call must carry an `x-workdrive: 1` header and a same-origin `Origin` (CSRF guard).
 
 ## Tests
 
 `npm run test:server` (also part of `npm test`): sign-in, setup, rate limiting, CSRF, admin-only account
 management, permissions (private items invisible, 403/404 on bytes, viewers can't edit, personal
 notifications/favourites), concurrent edits, live updates over SSE, share links (token, anonymous access,
-password, expiry, disable, download limit, org-only) and persistence across a restart.
+password, expiry, disable, download limit, org-only) and persistence across a restart. `security.test.js` covers
+the pre-launch fixes: moves and ownership, legal holds on moves/contents/bytes/rooms, comment and markup
+authorship, approvals/tasks, labels, link downloads and limits, temporary passwords, setup token, parallel
+rate limits, 2FA replay and setup-only state, stream limits and re-checks, version bytes, trash retention and the
+proxy address rules.
 
 ## Live updates and load
 
@@ -130,8 +195,11 @@ Server memory stays around 250 MB. A typical sign-in downloads about 0.1 MB (com
 - One server process (state is held in memory and written through to SQLite); measured comfortable at 500 people
   and 100,000 files (see above). Running several servers side by side would need shared storage (Postgres + Redis).
 - Files ≤ 25 MB are downloaded into the browser when shown (for previews and search); bigger ones stream from
-  their URL. "View only" links still send the bytes to the browser to preview them; the download limit is
-  enforced on the download action.
+  their URL. "View only" links still send the bytes to the browser to preview them (see share links above).
+- The activity log keeps its newest 20,000 entries; a member adding entries as fast as allowed (5,000 an hour)
+  could push older ones out in a few hours. Export it regularly if you need a longer history.
+- An installation set up before this version keeps the sample organization's name, domain and branding until an
+  admin changes them in Admin Console.
 - Not yet on the server: public file-request uploads (`/request/…`), public signing pages (`/sign/…`) and embeds
   (`/embed/…`) — they work only in the browser-only demo; restoring a backup zip into the server (back up the
   data folder instead); server-side DLP checks for public links (the browser check still runs); offboarding

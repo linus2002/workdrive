@@ -12,15 +12,16 @@ import { Workspace, Reject } from './lib/workspace.js';
 import { createFileStore, KEY_RE, itemIdOf } from './lib/files.js';
 import {
   COOKIE, parseCookies, cookieHeader, createSessions, createRateLimiter, verifyPassword, burnTime, hashPassword,
-  passwordProblem, deviceOf, sign, safeEqual, verifyLinkSecret, randomToken,
+  passwordProblem, deviceOf, sign, safeEqual, verifyLinkSecret, randomToken, BusyError,
 } from './lib/auth.js';
+import { createProxyTrust } from './lib/proxy.js';
 import { PAGE_HEADERS, EMBED_HEADERS, HSTS } from './lib/securityHeaders.js';
 import { createUser, InputError } from './lib/users.js';
 import { createRooms, RoomError } from './lib/rooms.js';
-import { accessOf, isTrashedDeep, descendantIds, canEdit, canDownload } from '../src/store/selectors.js';
+import { accessOf, isTrashedDeep, descendantIds, canEdit, canManage, canDownload, blocksPermanentDelete, teamRoleOf } from '../src/store/selectors.js';
 import { linkStatus } from '../src/utils/sharing.js';
 import { hashValue } from '../src/data/sync/core.js';
-import { verifyTotp } from '../src/utils/totp.js';
+import { totpCode } from '../src/utils/totp.js';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -31,6 +32,20 @@ const MIME = {
 // Types a browser would run as a page (scripts) if opened directly: always served as downloads.
 const ACTIVE_TYPES = /^(text\/html|application\/xhtml|image\/svg|text\/xml|application\/xml|text\/javascript|application\/javascript)/i;
 const LINK_EVENTS = new Set(['viewed', 'downloaded', 'blocked-expired', 'blocked-dlp', 'blocked-limit']);
+const MB = 1024 * 1024;
+/** Largest JSON body of an ordinary request; the few that carry documents say how much they take. */
+const JSON_LIMIT = 1 * MB;
+/** Changes sent at once (moving a folder of thousands of files is a couple of changes per file). */
+const MAX_OPS = 20000;
+/** JSON bodies being read at once, all requests together: beyond this, new ones wait their turn (HTTP 503). */
+const JSON_BUDGET = 256 * MB;
+/** Live-update streams: per account (tabs and devices) and per address. */
+const STREAMS_PER_USER = 10;
+const STREAMS_PER_IP = 30;
+/** Bytes sent before the item they belong to exists (an upload racing the change that creates the item). */
+const PENDING_BLOBS = 5000;
+/** Things a person who must change their (temporary) password may still do. */
+const PASSWORD_CHANGE_REQUIRED = 'password_change_required';
 
 class HttpError extends Error {
   constructor(status, msg, extra = {}) { super(msg); this.status = status; this.extra = extra; }
@@ -42,10 +57,16 @@ export function createApp(config = {}) {
   const distDir = path.resolve(config.distDir || 'dist');
   const maxUpload = (config.maxUploadMb ?? Number(process.env.MAX_UPLOAD_MB || 1024)) * 1024 * 1024;
   const secureCookies = config.secureCookies ?? process.env.COOKIE_SECURE === '1';
+  // Storage each person may fill with uploads (0 = no limit); and how much may wait for its item to arrive.
+  const userQuota = (config.userQuotaMb ?? Number(process.env.USER_QUOTA_MB || 0)) * MB;
+  const pendingMax = Math.max(4096 * MB, 2 * maxUpload);
   const db = openDb(path.join(dataDir, 'workdrive.db'));
   let secret = db.metaGet('cookie_secret');
   if (!secret) { secret = randomToken(32); db.metaSet('cookie_secret', secret); }
   const ws = new Workspace(db);
+  // First-run setup needs a one-time token printed in the server's log (or SETUP_TOKEN), so whoever happens to
+  // open a new installation first can't make themselves its admin. Tests turn this off.
+  const setupToken = db.userCount() > 0 || config.requireSetupToken === false ? null : (config.setupToken || process.env.SETUP_TOKEN || randomToken(18));
   const files = createFileStore(dataDir);
   files.cleanTmp();
   // Signing in and out changes the sessions list admins see (Admin Console -> Sessions): note it for live updates.
@@ -60,14 +81,17 @@ export function createApp(config = {}) {
   const loginLimit = createRateLimiter({ max: config.loginMax ?? 8, windowMs: 15 * 60000 });
   const ipLimit = createRateLimiter({ max: config.loginIpMax ?? 50, windowMs: 15 * 60000 });
   const linkLimit = createRateLimiter({ max: 10, windowMs: 15 * 60000 });
-  const logLimit = createRateLimiter({ max: 120, windowMs: 60000 });
+  const linkIpLimit = createRateLimiter({ max: 100, windowMs: 15 * 60000 }); // wrong link passwords per address, all links
+  const logLimit = createRateLimiter({ max: 60, windowMs: 60000 });
+  const setupLimit = createRateLimiter({ max: 10, windowMs: 15 * 60000 });
   const conns = new Set(); // live update streams: { id, userId, sessionId, res }
   const connById = new Map();
 
   // ---- helpers ----
   // Behind a proxy, the address it saw is the last one in X-Forwarded-For (anything before it came from the client
-  // and can be made up).
-  const ipOf = (req) => (config.trustProxy ?? process.env.TRUST_PROXY === '1' ? String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean).pop() || '' : '') || req.socket.remoteAddress || '';
+  // and can be made up) — but only when the request really came from a proxy we trust (see lib/proxy.js).
+  const proxyTrust = createProxyTrust(config.trustProxy ?? process.env.TRUST_PROXY === '1', config.trustedProxies ?? process.env.TRUSTED_PROXIES);
+  const ipOf = (req) => proxyTrust.clientIp(req.socket.remoteAddress || '', req.headers['x-forwarded-for']);
   const wantsGzip = (req) => /\bgzip\b/.test(String(req?.headers['accept-encoding'] || ''));
   const send = (res, status, body, headers = {}) => sendJson(res, status, body === undefined ? '' : JSON.stringify(body), headers);
   /** send() for an answer that is already JSON text. */
@@ -85,18 +109,38 @@ export function createApp(config = {}) {
     res.writeHead(status, head);
     res.end(data);
   };
-  const readJson = (req, limit = 64 * 1024 * 1024) => new Promise((resolve, reject) => {
-    let size = 0; const chunks = [];
-    req.on('data', (c) => { size += c.length; if (size > limit) { reject(new HttpError(413, 'Request is too large')); req.destroy(); } else chunks.push(c); });
-    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new HttpError(400, 'Invalid JSON')); } });
-    req.on('error', reject);
+  let jsonInFlight = 0; // bytes of JSON bodies being read right now
+  const readJson = (req, limit = JSON_LIMIT) => new Promise((resolve, reject) => {
+    const declared = Number(req.headers['content-length'] || 0);
+    if (declared > limit) { req.resume(); reject(new HttpError(413, 'Request is too large')); return; }
+    let size = 0; const chunks = []; let done = false;
+    const finish = () => { if (!done) { done = true; jsonInFlight -= size; } };
+    req.on('data', (c) => {
+      if (done) return;
+      size += c.length; jsonInFlight += c.length;
+      if (size > limit) { finish(); reject(new HttpError(413, 'Request is too large')); req.destroy(); return; }
+      if (jsonInFlight > JSON_BUDGET) { finish(); reject(new HttpError(503, 'The server is busy. Try again in a moment.')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (done) return;
+      finish();
+      try {
+        const v = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+        resolve(v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+      } catch { reject(new HttpError(400, 'Invalid JSON')); }
+    });
+    req.on('error', (e) => { finish(); reject(e); });
+    req.on('close', () => { if (!done) { finish(); reject(new HttpError(400, 'The request was interrupted')); } });
   });
   const sessionOf = (req) => {
     const s = sessions.resolve(parseCookies(req.headers.cookie)[COOKIE], (Number(ws.org?.policies?.sessionTimeout) || 0) * 60000);
     if (!s) return null;
     const user = db.userById(s.user_id);
     if (!user || user.status !== 'active') return null;
-    if (!ws.userRows.has(user.id)) ws.reloadUsers(); // added by the create-admin command while running
+    // Accounts changed outside this process (the create-admin command run against a live server): pick them up.
+    const known = ws.userRows.get(user.id);
+    if (!known || known.updated_at !== user.updated_at) ws.reloadUsers();
     return { session: s, user };
   };
   /** The organization requires two-factor sign-in and this person hasn't set it up yet. */
@@ -105,13 +149,17 @@ export function createApp(config = {}) {
     const sec = ws.prefsOf(user.id).settings?.security || {};
     return !(sec.twoFactor && sec.totpSecret);
   };
+  /** An admin set this person's password (new account, or a reset): they must choose their own first. */
+  const mustChange = (user) => !!user?.must_change_password;
   /**
    * The signed-in user. When the organization requires two-factor sign-in and they haven't set it up, only what
-   * setting it up needs is allowed (`setup`: loading the app, their own settings, the 2FA endpoint).
+   * setting it up needs is allowed (`setup`: their own settings, the 2FA endpoint). Someone signed in with a
+   * temporary password may only change it (`passwordChange`), see /api/me and sign out.
    */
-  const requireUser = (req, { setup = false } = {}) => {
+  const requireUser = (req, { setup = false, passwordChange = false } = {}) => {
     const a = sessionOf(req);
     if (!a) throw new HttpError(401, 'Sign in to continue');
+    if (!passwordChange && mustChange(a.user)) throw new HttpError(403, 'Choose a new password to continue.', { code: PASSWORD_CHANGE_REQUIRED });
     if (!setup && needs2fa(a.user)) throw new HttpError(403, 'Set up two-factor authentication to continue (Settings → Security).', { needs2fa: true });
     return a;
   };
@@ -121,6 +169,37 @@ export function createApp(config = {}) {
     return a;
   };
   const meOf = (user) => ws.publicUser(user);
+  /**
+   * Two-factor codes are good for one use: the time step of the last accepted code is remembered per person, and
+   * that code (or an older one) is refused afterwards — a code seen over someone's shoulder can't be used again.
+   */
+  const totpUsed = new Map(); // userId -> last accepted time step
+  const useTotp = async (key, secret, code) => {
+    const c = String(code || '');
+    if (!secret || !/^\d{6}$/.test(c)) return false;
+    const now = Date.now();
+    for (const d of [0, -1, 1]) {
+      const step = Math.floor(now / 30000) + d;
+      if (await totpCode(secret, step * 30000) !== c) continue; // eslint-disable-line no-await-in-loop
+      if (step <= (totpUsed.get(key) ?? -Infinity)) return false;
+      totpUsed.set(key, step);
+      return true;
+    }
+    return false;
+  };
+  /**
+   * What someone who must still set up two-factor sign-in gets instead of the workspace: themselves, their own
+   * settings and sessions, and the organization's name, look and policies (so the app can show the setup screen).
+   */
+  const limitedStateJson = (userId) => {
+    const st = ws.snapshotRest(userId, ws.stateFor(userId), new Set());
+    const org = ws.org || {};
+    const out = { items: {}, org: { name: org.name, domain: org.domain, branding: org.branding, policies: org.policies, labels: [], dataTemplates: [], legalHolds: [] } };
+    for (const k of Object.keys(st)) if (Array.isArray(st[k])) out[k] = [];
+    Object.assign(out, { users: ws.users().filter((u) => u.id === userId), sessions: st.sessions.filter((x) => x.userId === userId), settings: st.settings, recentSearches: st.recentSearches });
+    return JSON.stringify(out);
+  };
+  const stateJsonFor = (user) => (needs2fa(user) ? limitedStateJson(user.id) : ws.snapshotJson(user.id));
   const audit = (actorId, action, target, details = '', ip = '') => {
     ws.record('audit', { id: `a_${randomToken(9)}`, actorId, action, target, details, at: Date.now(), ip });
   };
@@ -153,6 +232,13 @@ export function createApp(config = {}) {
         // piling up memory here; their browser reconnects and gets a fresh snapshot.
         if (c.res.writableLength + (c.raw?.writableLength || 0) > 32 * 1024 * 1024) { closeConn(c); continue; }
         if (resync.has(c.userId)) { sendSnapshot(c); continue; }
+        if (c.limited) {
+          // Waiting for two-factor setup: only their own settings change; once it's set up, the whole workspace.
+          if (!needs2fa(ws.userRows.get(c.userId))) { sendSnapshot(c); continue; }
+          const own = (out.get(c.userId) || []).filter((ch) => ch.c === 'prefs');
+          if (own.length) writeRaw(c.res, 'delta', JSON.stringify({ changes: own }));
+          continue;
+        }
         const changes = out.get(c.userId);
         if (!changes?.length) continue;
         if (!payload.has(c.userId)) payload.set(c.userId, JSON.stringify({ changes }));
@@ -163,13 +249,16 @@ export function createApp(config = {}) {
   const sendSnapshot = (c) => {
     const user = ws.userRows.get(c.userId);
     if (!user) return;
-    writeRaw(c.res, 'snapshot', `{"state":${ws.snapshotJson(c.userId)},"me":${JSON.stringify(meOf(user))},"sessionId":${JSON.stringify(c.sessionId)},"connId":${JSON.stringify(c.id)}}`);
+    c.limited = needs2fa(user);
+    writeRaw(c.res, 'snapshot', `{"state":${stateJsonFor(user)},"me":${JSON.stringify(meOf(user))},"sessionId":${JSON.stringify(c.sessionId)},"connId":${JSON.stringify(c.id)},"needs2fa":${c.limited}}`);
   };
   // Live co-editing: room events go to one connection (one open tab), see server/lib/rooms.js.
   const rooms = createRooms({
     ws,
     send: (connId, data) => { const c = connById.get(connId); if (c) writeEvent(c.res, 'room', data); },
     changed: () => broadcast(),
+    // Live edits saved over an uploaded file: its bytes become the old version (see settleBytes).
+    bytesSuperseded: (id, oldNo, dropped) => settleBytes(oldNo != null ? [{ id, oldNo }] : [], dropped),
   });
   const writeRaw = (res, event, json) => { try { res.write(`event: ${event}\ndata: ${json}\n\n`); } catch { /* closed */ } };
   const writeEvent = (res, event, data) => { try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* closed */ } };
@@ -177,21 +266,94 @@ export function createApp(config = {}) {
   const closeConn = (c, event) => { if (event) writeEvent(c.res, event, {}); dropConn(c); try { c.res.end(); } catch { /* closed */ } };
   const endSessionStreams = (pred) => { for (const c of [...conns]) if (pred(c)) closeConn(c, 'signout'); };
   // A real event (not a comment) so browsers can tell a live stream from one a proxy left hanging.
-  const heartbeat = setInterval(() => { for (const c of conns) { try { c.res.write('event: ping\ndata: {}\n\n'); } catch { dropConn(c); } } }, 20000);
+  const heartbeat = setInterval(() => { revalidateStreams(); for (const c of conns) { try { c.res.write('event: ping\ndata: {}\n\n'); } catch { dropConn(c); } } }, 20000);
+  /**
+   * An open stream outlives the request that opened it: every heartbeat, streams whose session has ended, expired
+   * or gone quiet for longer than the organization's timeout (or whose account was deactivated) are closed.
+   */
+  function revalidateStreams() {
+    const idleMs = (Number(ws.org?.policies?.sessionTimeout) || 0) * 60000;
+    const now = Date.now();
+    let ended = false;
+    for (const c of [...conns]) {
+      const s = db.sessionById(c.sessionId);
+      const u = ws.userRows.get(c.userId);
+      const idle = s && idleMs > 0 && now - s.last_seen > idleMs + 60000;
+      if (idle && !s.ended_at) { db.endSession(s.id, null); ended = true; }
+      if (!s || s.ended_at || s.expires_at < now || idle || !u || u.status !== 'active') closeConn(c, 'signout');
+    }
+    if (ended) { ws.touchSessions(); broadcast(); }
+  }
   // "Last active" times in the sessions list move once a minute while people work.
   const sessionTicker = setInterval(() => { if (conns.size) { ws.touchSessions(); broadcast(); } }, 60000);
   sessionTicker.unref?.();
   heartbeat.unref?.();
-  const sweeper = setInterval(() => { db.pruneSessions(Date.now() - 90 * 86400000); cleanOrphanBlobs(); }, 6 * 3600000);
+  const sweeper = setInterval(() => { db.pruneSessions(Date.now() - 90 * 86400000); cleanOrphanBlobs(); purgeTrash(); }, 6 * 3600000);
   sweeper.unref?.();
+  const firstSweep = setTimeout(() => purgeTrash(), 60000);
+  firstSweep.unref?.();
 
-  /** Bytes uploaded for an item that never arrived (upload abandoned): removed after a day. */
+  /**
+   * Bytes uploaded for an item that never arrived (upload abandoned): removed after a day. So is presentation
+   * media that no deck (or deck version) refers to a day after it was uploaded.
+   */
   function cleanOrphanBlobs() {
     const cutoff = Date.now() - 86400000;
+    let usedMedia = null;
     for (const b of db.allBlobs()) {
-      // Presentation media (item '~media') belongs to decks, not to one item: never an orphan here.
-      if (b.item_id !== '~media' && b.created_at < cutoff && !ws.items[b.item_id]) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); ws.bytesChanged(b.item_id); }
+      if (b.created_at >= cutoff) continue;
+      if (b.item_id === '~media') {
+        if (!usedMedia) {
+          usedMedia = new Set();
+          for (const it of Object.values(ws.items)) if (it.deck || it.versions) for (const m of JSON.stringify(it).matchAll(/wdmedia:([\w-]+)/g)) usedMedia.add(m[1]);
+        }
+        const id = b.key.slice('media_'.length);
+        if (!usedMedia.has(id) && !recentMedia.has(id)) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); }
+        continue;
+      }
+      if (!ws.items[b.item_id]) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); ws.bytesChanged(b.item_id); }
     }
+  }
+  /**
+   * Bytes made outdated by an accepted change. A new version of a file (an edit saved in place, a new upload, a
+   * restore) turns its current bytes into the old version's: they're kept under the old version's key (if the
+   * browser hasn't copied them there already) and the file's own copy goes — unless newer bytes were uploaded
+   * after the old version was kept (an upload sent before the change), which are the new version. Without this,
+   * other people would go on seeing the old bytes after an editor's change (only owners may delete bytes).
+   * Versions taken off the history lose their bytes too.
+   */
+  // Synchronous on purpose (renames and unlinks are instant): it also runs while the server shuts down.
+  function settleBytes(superseded = [], dropped = []) {
+    for (const { id, oldNo } of superseded) {
+      const cur = db.blob(id);
+      if (!cur) continue;
+      const vKey = `${id}@v${oldNo}`;
+      const kept = db.blob(vKey);
+      if (kept && cur.created_at >= kept.created_at) continue;
+      try {
+        if (!kept) {
+          files.moveSync(id, vKey);
+          db.putBlob({ key: vKey, itemId: id, size: cur.size, mime: cur.mime, etag: cur.etag, uploader: cur.uploader });
+        } else files.removeSync(id);
+        db.deleteBlob(id);
+      } catch (e) { console.error('Could not keep the old version’s bytes', id, e); }
+      ws.bytesChanged(id);
+    }
+    for (const k of dropped) {
+      if (!db.blob(k)) continue;
+      db.deleteBlob(k);
+      try { files.removeSync(k); } catch { /* already gone */ }
+      ws.bytesChanged(itemIdOf(k));
+    }
+  }
+  /** Trash retention (the organization's trashRetentionDays): removes old Trash and its bytes. */
+  async function purgeTrash() {
+    try {
+      const ids = ws.purgeTrash();
+      if (!ids.length) return;
+      await removeItemBlobs(ids);
+      broadcast();
+    } catch (e) { console.error('Emptying old Trash failed', e); }
   }
   async function removeItemBlobs(ids) {
     for (const id of ids) {
@@ -203,13 +365,61 @@ export function createApp(config = {}) {
   // ---- share links ----
   const unlockCookieName = (token) => `wdl_${crypto.createHash('sha256').update(token).digest('hex').slice(0, 16)}`;
   const unlockValue = (token, it) => sign(secret, `${token}|${hashValue(it.link?.secretHash || null)}`);
+
+  /**
+   * Visits to a link (and wrong passwords) are logged on the item, which rewrites the whole item: so anonymous
+   * visitors can't make the server rewrite big documents over and over, entries are collected and written at most
+   * once every few seconds. Download counts waiting here count already (see downloadsOf).
+   */
+  const LINK_LOG_EVERY = 5000;
+  const linkLogQueue = new Map(); // itemId -> { entries (newest first), downloads }
+  let linkLogTimer = null;
+  function flushLinkLog(quiet = false) {
+    if (!linkLogQueue.size) return;
+    const queued = [...linkLogQueue];
+    linkLogQueue.clear();
+    for (const [id, q] of queued) {
+      ws.patchItem(id, (it) => ({
+        ...it,
+        linkLog: [...q.entries, ...(Array.isArray(it.linkLog) ? it.linkLog : [])].slice(0, 300),
+        ...(q.downloads && it.link ? { link: { ...it.link, downloads: (it.link.downloads || 0) + q.downloads } } : {}),
+      }));
+    }
+    if (!quiet) broadcast();
+  }
+  const linkLogTick = () => { linkLogTimer = null; if (linkLogQueue.size) { flushLinkLog(); linkLogTimer = setTimeout(linkLogTick, LINK_LOG_EVERY); } };
+  function queueLinkLog(itemId, entry, download = false) {
+    let q = linkLogQueue.get(itemId);
+    if (!q) linkLogQueue.set(itemId, q = { entries: [], downloads: 0 });
+    q.entries.unshift(entry);
+    if (q.entries.length > 300) q.entries.length = 300;
+    if (download) q.downloads++;
+    // The first entry is written at once; more arriving soon after wait for the next write.
+    if (!linkLogTimer) { flushLinkLog(); linkLogTimer = setTimeout(linkLogTick, LINK_LOG_EVERY); }
+  }
+  const downloadsOf = (it) => (it.link?.downloads || 0) + (linkLogQueue.get(it.id)?.downloads || 0);
+  /** linkStatus(), counting downloads not written yet. */
+  const statusOf = (it) => linkStatus({ org: ws.org }, it?.link ? { ...it, link: { ...it.link, downloads: downloadsOf(it) } } : it);
+  const logEntry = (req, la, event, extra = {}) => ({
+    id: `la_${randomToken(6)}`, at: Date.now(), event, ip: ipOf(req), device: deviceOf(req.headers['user-agent']),
+    who: la.who ? { name: la.who.user.name, email: la.who.user.email } : null, ...extra,
+  });
+  /**
+   * A download counted through /log (the app asks before saving a file) lets the same visitor fetch that file's
+   * bytes with ?download=1 once in the next two minutes without counting it a second time.
+   */
+  const downloadPasses = new Map(); // `${token}|${fileId}|${ip}` -> expires at
+  const passKey = (token, fileId, req) => `${token}|${fileId}|${ipOf(req)}`;
+
   /** What a visitor may do with the link right now. */
   function linkAccess(req, token) {
     const id = ws.tokens.get(token);
     const it = id && ws.items[id];
     if (!it || isTrashedDeep(ws.items, id) || it.link?.token !== token) return null;
-    const who = sessionOf(req);
-    const st = linkStatus({ org: ws.org }, it);
+    // Someone who must still change their password or set up two-factor sign-in visits like anyone else.
+    const signedIn = sessionOf(req);
+    const who = signedIn && !mustChange(signedIn.user) && !needs2fa(signedIn.user) ? signedIn : null;
+    const st = statusOf(it);
     const hasAccess = !!who && accessOf(ws.stateFor(who.user.id), it) !== 'none';
     const unlocked = safeEqual(parseCookies(req.headers.cookie)[unlockCookieName(token)] || '', unlockValue(token, it));
     let allowed = false;
@@ -226,22 +436,39 @@ export function createApp(config = {}) {
     if (it.type === 'folder') for (const d of descendantIds(ws.items, it.id)) if (!isTrashedDeep(ws.items, d) && ws.items[d].type !== 'shortcut') ids.push(d);
     return ids;
   }
-  const CONTENT = ['content', 'html', 'book', 'deck', 'sheet', 'slides', 'dataUrl', 'thumb'];
-  /** An item as a link visitor sees it: no sharing details, comments or history; contents only once allowed. */
-  function publicItem(it, root, full) {
+  /** The link settings a visitor's page needs (never the password digest). */
+  const publicLink = (link) => {
+    if (!link) return null;
+    const out = { ...link, secretHash: link.secretHash || link.secret ? { alg: 'hidden' } : null };
+    delete out.secret;
+    return out;
+  };
+  /** An item as a link visitor sees it: no sharing details, comments or history. */
+  function publicItem(it, root) {
     const v = { ...it };
     for (const f of ['favoriteBy', 'openedBy', 'lock', 'meta', 'description', 'annotations']) delete v[f];
     Object.assign(v, { favorite: false, lastOpened: null, sharedWith: [], comments: [], linkLog: [], versions: [], labels: [] });
-    if (!full) for (const f of CONTENT) delete v[f];
     const own = ws.bytesOf(it.id);
-    v._bytes = full && own[it.id] ? { [it.id]: own[it.id] } : {};
+    v._bytes = own[it.id] ? { [it.id]: own[it.id] } : {};
     if (it.id === root.id) {
       v.parentId = null;
-      v.link = it.link ? { ...it.link, secretHash: it.link.secretHash || it.link.secret ? { alg: 'hidden' } : null } : null;
-      delete v.link?.secret;
+      v.link = publicLink(it.link);
     } else v.link = null;
     return v;
   }
+  /** Before a visitor may open the link (password, sign-in): only what the gate page needs — not even the name. */
+  const lockedItem = (it) => ({
+    id: it.id, type: it.type, ext: it.type === 'file' ? it.ext : undefined, name: '', parentId: null, space: 'user', trashed: false,
+    favorite: false, lastOpened: null, sharedWith: [], comments: [], linkLog: [], versions: [], labels: [], _bytes: {}, link: publicLink(it.link),
+  });
+  /** The organization as a link visitor's page needs it: its name and look, and the policies that decide what links do. */
+  const linkOrg = () => {
+    const o = ws.org || {}; const p = o.policies || {};
+    return {
+      name: o.name, domain: o.domain, branding: o.branding, labels: [], dataTemplates: [], legalHolds: [],
+      policies: { publicLinks: p.publicLinks, linkPasswordRequired: p.linkPasswordRequired, downloadRestriction: p.downloadRestriction, watermarkPublicLinks: p.watermarkPublicLinks, dlp: p.dlp },
+    };
+  };
 
   // ---- routes ----
   const routes = [];
@@ -251,18 +478,31 @@ export function createApp(config = {}) {
     routes.push({ method, re, keys, handler });
   };
 
-  route('GET', '/api/health', (req, res) => send(res, 200, { ok: true, mode: 'server', setup: db.userCount() === 0, maxUploadMb: Math.round(maxUpload / 1048576) }));
+  route('GET', '/api/health', (req, res) => {
+    const setup = db.userCount() === 0;
+    // signedIn: whether this request carries a live session (so a signed-out page needn't ask /api/me and get a 401).
+    send(res, 200, { ok: true, mode: 'server', setup, setupTokenRequired: setup && !!setupToken, signedIn: !setup && !!sessionOf(req), maxUploadMb: Math.round(maxUpload / 1048576) });
+  });
 
-  // First run: create the first admin from the browser (only while there are no users at all).
+  // First run: create the first admin from the browser (only while there are no users at all), with the setup
+  // token from the server's log (or SETUP_TOKEN). Body: { name, email, password, setupToken, orgName }.
   let settingUp = false; // two first-run requests at once must not both create an admin
   route('POST', '/api/setup', async (req, res) => {
     if (db.userCount() > 0 || settingUp) throw new HttpError(409, 'Setup is already done. Sign in instead.');
-    const body = await readJson(req);
+    const ip = ipOf(req);
+    const wait = setupLimit.check(`ip:${ip}`);
+    if (wait) throw new HttpError(429, `Too many attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`, { retryAfter: wait });
+    const body = await readJson(req, 64 * 1024);
     if (db.userCount() > 0 || settingUp) throw new HttpError(409, 'Setup is already done. Sign in instead.');
+    if (setupToken && !safeEqual(String(body.setupToken || '').trim(), setupToken)) {
+      setupLimit.fail(`ip:${ip}`);
+      throw new HttpError(403, body.setupToken ? 'That setup token isn’t right. Copy it from the server’s log.' : 'Enter the setup token from the server’s log.', { code: 'setup_token_invalid' });
+    }
     settingUp = true;
     let id;
     try { id = await createUser(db, { ...body, role: 'Admin' }); } finally { settingUp = false; }
     ws.reloadUsers();
+    ws.setOrgName(body.orgName);
     const { token, session } = sessions.create(id, { remember: true, device: deviceOf(req.headers['user-agent']), ip: ipOf(req) });
     audit(id, 'Workspace set up', body.email, 'First admin account created', ipOf(req));
     send(res, 200, { user: meOf(db.userById(id)), sessionId: session.id }, { 'Set-Cookie': cookieHeader(COOKIE, token, { maxAge: sessions.maxAge(true), secure: secureCookies }) });
@@ -275,29 +515,31 @@ export function createApp(config = {}) {
     const ip = ipOf(req);
     const wait = loginLimit.check(`e:${email}`) || ipLimit.check(`ip:${ip}`);
     if (wait) throw new HttpError(429, `Too many sign-in attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`, { retryAfter: wait });
+    // Counted before the (slow) password check, so many attempts sent at once can't all get past the limit.
+    const giveBack = loginLimit.reserve(`e:${email}`);
+    const giveBackIp = ipLimit.reserve(`ip:${ip}`);
     const user = db.userByEmail(email);
     const ok = user ? await verifyPassword(body.password, user.password_hash) : (await burnTime(body.password), false);
     if (!ok || !user) {
-      loginLimit.fail(`e:${email}`); ipLimit.fail(`ip:${ip}`);
       if (user) audit(user.id, 'Sign-in failed', user.email, 'Wrong password', ip);
       throw new HttpError(401, 'Wrong email or password.');
     }
     if (user.status !== 'active') throw new HttpError(403, 'This account is deactivated. Ask your WorkDrive admin.');
     const sec = ws.prefsOf(user.id).settings?.security || {};
     if (sec.twoFactor && sec.totpSecret) {
-      if (!body.code) { send(res, 200, { needCode: true }); return; }
-      if (!/^\d{6}$/.test(String(body.code)) || !(await verifyTotp(sec.totpSecret, String(body.code)))) {
-        loginLimit.fail(`e:${email}`); ipLimit.fail(`ip:${ip}`);
+      if (!body.code) { giveBack(); giveBackIp(); send(res, 200, { needCode: true }); return; }
+      if (!(await useTotp(user.id, sec.totpSecret, body.code))) {
         audit(user.id, 'Sign-in failed', user.email, 'Wrong two-factor code', ip);
         throw new HttpError(401, 'That code isn’t right. Check your authenticator app and try again.', { needCode: true });
       }
     }
+    giveBackIp();
     loginLimit.clear(`e:${email}`);
     const remember = body.remember !== false;
     const device = deviceOf(req.headers['user-agent']);
     const { token, session } = sessions.create(user.id, { remember, device, ip });
     audit(user.id, 'Signed in', user.email, `${device} · ${remember ? 'Kept signed in' : 'This session only'}`, ip);
-    send(res, 200, { user: meOf(user), sessionId: session.id }, { 'Set-Cookie': cookieHeader(COOKIE, token, { maxAge: sessions.maxAge(remember), secure: secureCookies }) });
+    send(res, 200, { user: meOf(user), sessionId: session.id, mustChangePassword: mustChange(user) }, { 'Set-Cookie': cookieHeader(COOKIE, token, { maxAge: sessions.maxAge(remember), secure: secureCookies }) });
     broadcast();
   });
 
@@ -315,28 +557,35 @@ export function createApp(config = {}) {
   route('GET', '/api/me', (req, res) => {
     const a = sessionOf(req);
     if (!a) { send(res, 401, { error: 'Not signed in', setup: db.userCount() === 0 }); return; }
-    send(res, 200, { user: meOf(a.user), sessionId: a.session.id });
+    send(res, 200, { user: meOf(a.user), sessionId: a.session.id, mustChangePassword: mustChange(a.user), needs2fa: needs2fa(a.user) });
   });
+
+  /** Check the signed-in person's password (limited like sign-in: counted before the slow check). */
+  const checkOwnPassword = async (user, password) => {
+    const wait = loginLimit.check(`pw:${user.id}`);
+    if (wait) throw new HttpError(429, 'Too many attempts. Try again later.');
+    const giveBack = loginLimit.reserve(`pw:${user.id}`);
+    const ok = await verifyPassword(password, user.password_hash);
+    if (ok) giveBack();
+    return ok;
+  };
 
   route('POST', '/api/auth/verify-password', async (req, res) => {
     const { user } = requireUser(req, { setup: true });
     const body = await readJson(req, 64 * 1024);
-    const wait = loginLimit.check(`pw:${user.id}`);
-    if (wait) throw new HttpError(429, 'Too many attempts. Try again later.');
-    const ok = await verifyPassword(body.password, user.password_hash);
-    if (!ok) loginLimit.fail(`pw:${user.id}`);
-    send(res, 200, { ok });
+    send(res, 200, { ok: await checkOwnPassword(user, body.password) });
   });
 
+  // Body: { current, next }. Also how someone signed in with a temporary password picks their own.
   route('POST', '/api/auth/password', async (req, res) => {
-    const { user, session } = requireUser(req, { setup: true });
+    const { user, session } = requireUser(req, { setup: true, passwordChange: true });
     const body = await readJson(req, 64 * 1024);
-    const wait = loginLimit.check(`pw:${user.id}`);
-    if (wait) throw new HttpError(429, 'Too many attempts. Try again later.');
-    if (!(await verifyPassword(body.current, user.password_hash))) { loginLimit.fail(`pw:${user.id}`); throw new HttpError(400, 'Your current password is wrong'); }
+    if (!(await checkOwnPassword(user, body.current))) throw new HttpError(400, 'Your current password is wrong', { code: 'wrong_password' });
     const problem = passwordProblem(body.next);
     if (problem) throw new HttpError(400, problem);
-    db.setPassword(user.id, await hashPassword(body.next));
+    if (mustChange(user) && body.next === body.current) throw new HttpError(400, 'Choose a password different from the temporary one', { code: 'same_password' });
+    db.setPassword(user.id, await hashPassword(body.next), false);
+    ws.reloadUsers();
     // Other devices must sign in again with the new password.
     for (const s of db.recentSessions(0)) if (s.user_id === user.id && s.id !== session.id && !s.ended_at) db.endSession(s.id, user.id);
     ws.touchSessions();
@@ -347,6 +596,9 @@ export function createApp(config = {}) {
   });
 
   // ---- Two-factor sign-in: turned on or off only with a valid code (never through ordinary settings changes) ----
+  // Body: { action: 'enable', secret, code, password, currentCode? } or { action: 'disable', code }.
+  // Turning it on needs the account password (a borrowed session can't lock the owner out with a new secret);
+  // replacing an existing secret also needs a code from the current one.
   route('POST', '/api/auth/2fa', async (req, res) => {
     const { user } = requireUser(req, { setup: true });
     const body = await readJson(req, 4096);
@@ -359,11 +611,18 @@ export function createApp(config = {}) {
     if (body.action === 'enable') {
       const secret = String(body.secret || '');
       if (!/^[A-Z2-7]{16,64}$/.test(secret)) throw new HttpError(400, 'Invalid secret');
-      if (!(await verifyTotp(secret, code))) { loginLimit.fail(`2fa:${user.id}`); throw new HttpError(400, 'That code isn’t right'); }
+      if (typeof body.password !== 'string' || !body.password) throw new HttpError(400, 'Enter your current password', { code: 'password_required' });
+      if (!(await checkOwnPassword(user, body.password))) throw new HttpError(400, 'Your current password is wrong', { code: 'wrong_password' });
+      if (sec.twoFactor && sec.totpSecret) {
+        if (!/^\d{6}$/.test(String(body.currentCode || ''))) throw new HttpError(400, 'Enter a code from your current authenticator app', { code: 'current_code_required' });
+        if (!(await useTotp(user.id, sec.totpSecret, body.currentCode))) { loginLimit.fail(`2fa:${user.id}`); throw new HttpError(400, 'The code from your current authenticator app isn’t right', { code: 'current_code_invalid' }); }
+      }
+      if (!(await useTotp(`new:${user.id}`, secret, code))) { loginLimit.fail(`2fa:${user.id}`); throw new HttpError(400, 'That code isn’t right'); }
+      totpUsed.set(user.id, totpUsed.get(`new:${user.id}`)); totpUsed.delete(`new:${user.id}`);
       next = { ...sec, twoFactor: true, totpSecret: secret, twoFactorSince: Date.now() };
     } else if (body.action === 'disable') {
       if (ws.org?.policies?.twoFactor) throw new HttpError(403, 'Your organization requires two-factor authentication');
-      if (!sec.totpSecret || !(await verifyTotp(sec.totpSecret, code))) { loginLimit.fail(`2fa:${user.id}`); throw new HttpError(400, 'That code isn’t right'); }
+      if (!sec.totpSecret || !(await useTotp(user.id, sec.totpSecret, code))) { loginLimit.fail(`2fa:${user.id}`); throw new HttpError(400, 'That code isn’t right'); }
       next = { ...sec, twoFactor: false, totpSecret: null };
     } else throw new HttpError(400, 'Unknown action');
     ws.setSecurity(user.id, next);
@@ -373,10 +632,11 @@ export function createApp(config = {}) {
   });
 
   // ---- Admin Console: accounts ----
+  // Accounts an admin creates (one by one or imported) start with a temporary password the person must change.
   route('POST', '/api/admin/users', async (req, res) => {
     const { user } = requireAdmin(req);
     const body = await readJson(req, 64 * 1024);
-    const id = await createUser(db, body);
+    const id = await createUser(db, body, { mustChangePassword: true });
     ws.reloadUsers();
     audit(user.id, 'User added', body.name, `${body.email} · Role: ${body.role || 'Member'}`, ipOf(req));
     send(res, 200, { user: meOf(db.userById(id)) });
@@ -393,7 +653,7 @@ export function createApp(config = {}) {
     if (list.length > 500) throw new HttpError(400, 'Send at most 500 users at a time');
     const results = [];
     for (const u of list) {
-      try { results.push({ email: u?.email, ok: true, id: await createUser(db, u || {}) }); }
+      try { results.push({ email: u?.email, ok: true, id: await createUser(db, u && typeof u === 'object' ? u : {}, { mustChangePassword: true }) }); }
       catch (e) { if (!(e instanceof InputError)) throw e; results.push({ email: u?.email, ok: false, error: e.message }); }
     }
     const added = results.filter((r) => r.ok).length;
@@ -412,7 +672,9 @@ export function createApp(config = {}) {
     const body = await readJson(req, 64 * 1024);
     const problem = passwordProblem(body.password);
     if (problem) throw new HttpError(400, problem);
-    db.setPassword(target.id, await hashPassword(body.password));
+    // Someone else's new password is a temporary one: they choose their own at their next sign-in.
+    db.setPassword(target.id, await hashPassword(body.password), target.id !== user.id);
+    ws.reloadUsers();
     if (target.id !== user.id) { db.endUserSessions(target.id, user.id); ws.touchSessions(); endSessionStreams((c) => c.userId === target.id); }
     audit(user.id, 'Password reset', target.name, `${target.email} · signed out everywhere`, ipOf(req));
     send(res, 200, { ok: true });
@@ -420,19 +682,25 @@ export function createApp(config = {}) {
   });
 
   // ---- workspace state ----
+  // Someone who must still set up two-factor sign-in gets only their own account and settings (needs2fa: true).
   route('GET', '/api/state', (req, res) => {
     const { user, session } = requireUser(req, { setup: true });
-    sendJson(res, 200, `{"state":${ws.snapshotJson(user.id)},"me":${JSON.stringify(meOf(user))},"sessionId":${JSON.stringify(session.id)}}`);
+    sendJson(res, 200, `{"state":${stateJsonFor(user)},"me":${JSON.stringify(meOf(user))},"sessionId":${JSON.stringify(session.id)},"needs2fa":${needs2fa(user)}}`);
   });
 
   route('GET', '/api/events', (req, res) => {
     const { user, session } = requireUser(req, { setup: true });
+    const ip = ipOf(req);
+    let mine = 0; let fromIp = 0;
+    for (const c of conns) { if (c.userId === user.id) mine++; if (c.ip === ip) fromIp++; }
+    if (mine >= STREAMS_PER_USER) throw new HttpError(429, 'Too many open windows. Close some WorkDrive tabs and try again.');
+    if (fromIp >= STREAMS_PER_IP) throw new HttpError(429, 'Too many live connections from this address.');
     const gzip = wantsGzip(req);
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', Vary: 'Accept-Encoding', ...(gzip ? { 'Content-Encoding': 'gzip' } : {}) });
     // Compressed streams flush after every event so changes still arrive at once.
     let out = res;
     if (gzip) { out = zlib.createGzip({ flush: zlib.constants.Z_SYNC_FLUSH }); out.pipe(res); out.on('error', () => res.destroy()); }
-    const c = { id: randomToken(12), userId: user.id, sessionId: session.id, res: out, raw: res };
+    const c = { id: randomToken(12), userId: user.id, sessionId: session.id, res: out, raw: res, ip, limited: needs2fa(user) };
     out.write('retry: 3000\n\n');
     sendSnapshot(c);
     conns.add(c);
@@ -447,9 +715,9 @@ export function createApp(config = {}) {
     if (!c || c.userId !== user.id) throw new HttpError(409, 'Reconnecting… try again in a moment', { rejoin: true });
     return c;
   };
-  const roomCall = (fn) => async (req, res, p) => {
+  const roomCall = (fn, limit = 4 * MB) => async (req, res, p) => {
     const { user } = requireUser(req);
-    const body = await readJson(req, 32 * 1024 * 1024);
+    const body = await readJson(req, limit);
     const c = connOf(user, body.conn);
     try { send(res, 200, fn(c, user, p, body) ?? { ok: true }); } catch (e) {
       if (e instanceof RoomError) throw new HttpError(e.status, e.message, e.extra);
@@ -458,17 +726,19 @@ export function createApp(config = {}) {
   };
   const cidOf = (b) => String(b.cid || '').slice(0, 80);
   route('POST', '/api/rooms/:id/join', roomCall((c, user, p, b) => rooms.join(c.id, cidOf(b), user.id, p.id, String(b.kind || ''), Number.isInteger(b.since) ? b.since : null, typeof b.epoch === 'string' ? b.epoch : null)));
-  route('POST', '/api/rooms/:id/seed', roomCall((c, user, p, b) => rooms.seed(c.id, cidOf(b), user.id, p.id, b.content)));
+  route('POST', '/api/rooms/:id/seed', roomCall((c, user, p, b) => rooms.seed(c.id, cidOf(b), user.id, p.id, b.content), 32 * MB));
   route('POST', '/api/rooms/:id/ops', roomCall((c, user, p, b) => rooms.ops(c.id, cidOf(b), user.id, p.id, Number(b.base), b.ops, b.derived, b.bid ? String(b.bid).slice(0, 120) : null)));
   route('POST', '/api/rooms/:id/presence', roomCall((c, user, p, b) => { rooms.presence(c.id, cidOf(b), user.id, p.id, b.cursor); }));
   route('POST', '/api/rooms/:id/leave', roomCall((c, user, p, b) => { rooms.leave(c.id, cidOf(b), p.id); }));
 
 
+  // Answers { changes, rejected }: a refused change is listed in `rejected` with its reason, and `changes` carries
+  // what the server has for it, so the browser puts its copy back; the rest of the batch still goes through.
   route('POST', '/api/ops', async (req, res) => {
     const { user } = requireUser(req, { setup: true });
-    const body = await readJson(req);
+    const body = await readJson(req, 32 * MB);
     if (!Array.isArray(body.ops)) throw new HttpError(400, 'ops must be a list');
-    if (body.ops.length > 2000) throw new HttpError(413, 'Too many changes at once');
+    if (body.ops.length > MAX_OPS) throw new HttpError(413, 'Too many changes at once');
     if (needs2fa(user) && body.ops.some((o) => o?.c !== 'prefs' && o?.c !== 'sessions')) throw new HttpError(403, 'Set up two-factor authentication to continue (Settings → Security).', { needs2fa: true });
     let r;
     try {
@@ -478,6 +748,7 @@ export function createApp(config = {}) {
       throw e;
     }
     if (r.removedBlobs.length) await removeItemBlobs(r.removedBlobs);
+    settleBytes(r.superseded, r.droppedBlobs);
     send(res, 200, { changes: r.changes, rejected: r.rejected });
     // Deactivated users and ended sessions lose their live streams (checked only when accounts or sessions changed).
     if (r.accountsChanged) {
@@ -488,20 +759,44 @@ export function createApp(config = {}) {
   });
 
   // ---- file bytes ----
-  /** Can this user read / write the bytes stored under key? */
-  function fileAccess(userId, key, write) {
+  /** Can this user read the bytes stored under key? */
+  function canReadBytes(userId, key) {
+    const it = ws.items[itemIdOf(key)];
+    if (!it) return db.blob(key)?.uploader === userId; // bytes that arrived before their item: the uploader's only
+    return accessOf(ws.stateFor(userId), it) !== 'none';
+  }
+  /** Bytes this person sent for items that don't exist (yet): { count, bytes }. */
+  const pendingOf = (userId) => {
+    let count = 0; let bytes = 0;
+    for (const b of db.blobsOfUploader(userId)) if (b.item_id !== '~media' && !ws.items[b.item_id]) { count++; bytes += b.size; }
+    return { count, bytes };
+  };
+  /** Refuse when storing `adding` more bytes would take this person over the storage limit (USER_QUOTA_MB). */
+  const checkQuota = (userId, adding) => {
+    if (userQuota > 0 && db.bytesOfUploader(userId) + Math.max(0, adding) > userQuota) {
+      throw new HttpError(413, `You’ve used your storage space (${Math.round(userQuota / MB)} MB). Delete some files or ask your admin for more.`, { code: 'quota_exceeded' });
+    }
+  };
+  /**
+   * May this user store (or replace) the bytes under key? Throws the reason when not: no edit access, checked out
+   * by someone else, under a legal hold (held contents are never replaced), or too much waiting for items that
+   * haven't arrived. Returns 'ok', or 'pending' for bytes that arrive just before their item (an upload racing the
+   * change that creates it).
+   */
+  function checkWrite(userId, key, adding = 0) {
     const itemId = itemIdOf(key);
     const it = ws.items[itemId];
     const blob = db.blob(key);
     if (!it) {
-      // Bytes can arrive just before the item does (upload races the change that creates it).
-      if (!blob) return write ? 'pending' : null;
-      return blob.uploader === userId ? 'pending' : null;
+      if (blob && blob.uploader !== userId) throw new HttpError(403, 'You can’t change this file');
+      const p = pendingOf(userId);
+      if (p.count >= PENDING_BLOBS || p.bytes + adding > pendingMax) throw new HttpError(429, 'Too many uploads are waiting for their files to be saved. Try again in a moment.', { code: 'too_many_pending' });
+      return 'pending';
     }
     const S = ws.stateFor(userId);
-    const a = accessOf(S, it);
-    if (a === 'none') return null;
-    if (write) return canEdit(a) ? 'ok' : null;
+    if (!canEdit(accessOf(S, it))) throw new HttpError(403, 'You can’t change this file');
+    if (it.lock && it.lock.by !== userId) throw new HttpError(409, 'Someone else has checked this file out', { code: 'locked' });
+    if (blob && blocksPermanentDelete(S, itemId)) throw new HttpError(403, 'This file is under a legal hold', { code: 'legal_hold' });
     return 'ok';
   }
 
@@ -516,6 +811,7 @@ export function createApp(config = {}) {
   // POST /api/uploads { key, size, type } starts one; PUT /api/uploads/:id?offset=N adds the next piece (at most
   // PART_MAX bytes) and answers the new length; GET /api/uploads/:id answers the length so far (to resume after a
   // dropped connection); POST /api/uploads/:id/finish stores the file. Unfinished uploads expire after a day.
+  // Pieces go straight to a file on disk (never held in memory).
   const PART_MAX = 16 * 1024 * 1024;
   const uploads = new Map(); // id -> { key, userId, total, mime, part, busy, at }
   const uploadOf = (req, id) => {
@@ -533,7 +829,8 @@ export function createApp(config = {}) {
     if (!KEY_RE.test(key)) throw new HttpError(400, 'Invalid file key');
     if (!Number.isSafeInteger(total) || total < 0) throw new HttpError(400, 'Invalid size');
     if (total > maxUpload) throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`);
-    if (!fileAccess(user.id, key, true)) throw new HttpError(403, 'You can’t change this file');
+    checkWrite(user.id, key, total);
+    checkQuota(user.id, total);
     if ([...uploads.values()].filter((x) => x.userId === user.id).length >= 50) throw new HttpError(429, 'Too many uploads at once. Wait for some to finish.');
     const id = randomToken(18);
     uploads.set(id, { key, userId: user.id, total, mime: String(body.type || 'application/octet-stream').slice(0, 200), part: files.newPart(), busy: false, at: Date.now() });
@@ -553,7 +850,7 @@ export function createApp(config = {}) {
     try {
       await files.appendPart(u.part, req, room);
     } catch (e) {
-      if (e.code === 'TOO_LARGE') throw new HttpError(413, 'This piece is larger than the file');
+      if (e.code === 'TOO_LARGE') throw new HttpError(413, 'This piece is larger than the file', { offset: u.part.size });
       throw new HttpError(400, 'The piece didn’t arrive completely', { offset: u.part.size });
     } finally { u.busy = false; }
     send(res, 200, { offset: u.part.size });
@@ -562,7 +859,7 @@ export function createApp(config = {}) {
     const { user, u } = uploadOf(req, p.id);
     if (u.busy) throw new HttpError(409, 'A piece of this upload is still arriving');
     if (u.part.size !== u.total) throw new HttpError(409, 'The upload isn’t complete yet', { offset: u.part.size });
-    if (!fileAccess(user.id, u.key, true)) { uploads.delete(p.id); await files.dropPart(u.part); throw new HttpError(403, 'You can’t change this file'); }
+    try { checkWrite(user.id, u.key); } catch (e) { uploads.delete(p.id); await files.dropPart(u.part); throw e; }
     uploads.delete(p.id);
     const r = await files.finishPart(u.part, u.key);
     db.putBlob({ key: u.key, itemId: itemIdOf(u.key), size: r.size, mime: u.mime, etag: r.etag, uploader: user.id });
@@ -585,9 +882,9 @@ export function createApp(config = {}) {
     const { user } = requireUser(req);
     const key = p.key;
     if (!KEY_RE.test(key)) throw new HttpError(400, 'Invalid file key');
-    if (!fileAccess(user.id, key, true)) throw new HttpError(403, 'You can’t change this file');
     const len = Number(req.headers['content-length'] || 0);
     if (len > maxUpload) { req.resume(); throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`); }
+    try { checkWrite(user.id, key, len); checkQuota(user.id, len); } catch (e) { req.resume(); throw e; }
     let r;
     try { r = await files.write(key, req, maxUpload); } catch (e) {
       if (e.code === 'TOO_LARGE') throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`);
@@ -600,14 +897,18 @@ export function createApp(config = {}) {
     broadcast();
   });
 
+  // Copying bytes is reading them: viewers who may not download (org policy) can't copy them either.
   route('POST', '/api/files/:key/copy', async (req, res, p) => {
     const { user } = requireUser(req);
     const body = await readJson(req, 4096);
     const from = String(body.from || '');
     if (!KEY_RE.test(p.key) || !KEY_RE.test(from)) throw new HttpError(400, 'Invalid file key');
-    if (!fileAccess(user.id, from, false) || !fileAccess(user.id, p.key, true)) throw new HttpError(403, 'You can’t copy this file');
+    const srcItem = ws.items[itemIdOf(from)];
+    if (!canReadBytes(user.id, from) || (srcItem && !canDownload(ws.stateFor(user.id), srcItem))) throw new HttpError(403, 'You can’t copy this file');
     const src = db.blob(from);
     if (!src) throw new HttpError(404, 'No stored contents');
+    checkWrite(user.id, p.key, src.size);
+    checkQuota(user.id, src.size);
     await files.copy(from, p.key);
     db.putBlob({ key: p.key, itemId: itemIdOf(p.key), size: src.size, mime: src.mime, etag: src.etag, uploader: user.id });
     ws.bytesChanged(itemIdOf(p.key));
@@ -615,14 +916,31 @@ export function createApp(config = {}) {
     broadcast();
   });
 
+  /**
+   * Deleting stored bytes destroys the file's contents (or one of its versions) for everyone: only someone who
+   * may delete the file for good may do it — its owner or a manager — and never while a legal hold covers it.
+   * Bytes whose item never arrived belong to whoever uploaded them.
+   */
   route('DELETE', '/api/files/:key', async (req, res, p) => {
     const { user } = requireUser(req);
     if (!KEY_RE.test(p.key)) throw new HttpError(400, 'Invalid file key');
-    if (!db.blob(p.key)) { send(res, 200, { ok: true }); return; }
-    if (!fileAccess(user.id, p.key, true)) throw new HttpError(403, 'You can’t change this file');
+    const blob = db.blob(p.key);
+    if (!blob) { send(res, 200, { ok: true }); return; }
+    const itemId = itemIdOf(p.key);
+    const it = ws.items[itemId];
+    if (!it) {
+      if (blob.uploader !== user.id) throw new HttpError(403, 'You can’t change this file');
+    } else {
+      const S = ws.stateFor(user.id);
+      const a = accessOf(S, it);
+      const teamRole = it.space?.startsWith('t') ? teamRoleOf(S, it.space, user.id) : null;
+      if (!(canManage(a) || it.ownerId === user.id || ['admin', 'organizer'].includes(teamRole))) throw new HttpError(403, 'Only the owner can delete this file’s contents', { code: 'not_owner' });
+      if (blocksPermanentDelete(S, itemId)) throw new HttpError(403, 'This file is under a legal hold', { code: 'legal_hold' });
+      if (it.lock && it.lock.by !== user.id) throw new HttpError(409, 'Someone else has checked this file out', { code: 'locked' });
+    }
     db.deleteBlob(p.key);
     await files.remove(p.key);
-    ws.bytesChanged(itemIdOf(p.key));
+    ws.bytesChanged(itemId);
     send(res, 200, { ok: true });
     broadcast();
   });
@@ -657,30 +975,48 @@ export function createApp(config = {}) {
   route('GET', '/api/files/:key', (req, res, p) => {
     const { user } = requireUser(req);
     if (!KEY_RE.test(p.key)) throw new HttpError(400, 'Invalid file key');
-    if (!fileAccess(user.id, p.key, false)) throw new HttpError(404, 'Not found');
+    if (!canReadBytes(user.id, p.key)) throw new HttpError(404, 'Not found');
     const it = ws.items[itemIdOf(p.key)];
     const dl = new URL(req.url, 'http://x').searchParams.get('download') === '1';
-    if (dl && it && !canDownload(ws.stateFor(user.id), it)) throw new HttpError(403, 'Downloads are turned off for viewers');
+    if (dl && it && !canDownload(ws.stateFor(user.id), it)) throw new HttpError(403, 'Downloads are turned off for viewers', { code: 'download_restricted' });
     streamBlob(req, res, p.key, { download: dl, name: it?.name });
   });
 
   // ---- presentation media (pictures, video, audio, original .pptx packages) ----
   // Decks keep large media out of their JSON as "wdmedia:<content id>" references; the bytes live here, shared
-  // by everyone who can open a deck that uses them. A media file never changes once stored (content-addressed),
-  // so a second upload of the same id is ignored and nobody can replace someone else's media.
-  const MEDIA_RE = /^[\w-]{4,80}$/;
+  // by everyone who can open a deck that uses them. The id is the content's own hash, worked out the way the
+  // browser does (src/slides/media.js: the first 16 bytes of its SHA-256 in hex, or an FNV-1a fallback starting
+  // with "f" on pages without WebCrypto), and checked here: an upload whose bytes don't match its id is refused,
+  // so nobody can store different bytes under someone's id, and uploading bytes again only proves you have them.
+  const MEDIA_RE = /^([0-9a-f]{32}|f[0-9a-f]{3,40})$/;
   const mediaKey = (id) => `media_${id}`;
   const recentMedia = new Map(); // id → user id: lets the uploader read it back before their deck is saved
   const usesMedia = (items, ref) => items.some((it) => it && (it.deck || it.versions) && JSON.stringify(it).includes(ref));
+  const mediaMatches = (id, r) => (id.startsWith('f') && id.length !== 32 ? r.fnv === id : r.etag === id);
 
   route('PUT', '/api/media/:id', async (req, res, p) => {
     const { user } = requireUser(req);
-    if (!MEDIA_RE.test(p.id)) throw new HttpError(400, 'Invalid media id');
+    if (!MEDIA_RE.test(p.id)) { req.resume(); throw new HttpError(400, 'Invalid media id'); }
     const key = mediaKey(p.id);
-    if (db.blob(key) && files.exists(key)) { req.resume(); recentMedia.set(p.id, user.id); send(res, 200, { ok: true, existed: true }); return; }
+    const len = Number(req.headers['content-length'] || 0);
+    if (len > maxUpload) { req.resume(); throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`); }
+    const fnv = p.id.startsWith('f') && p.id.length !== 32;
     let r;
-    try { r = await files.write(key, req, maxUpload); } catch (e) {
+    try {
+      if (db.blob(key) && files.exists(key)) {
+        // Already stored: read the bytes only to check them (then the uploader may read the media back).
+        r = await files.digest(req, maxUpload, { fnv });
+        if (!mediaMatches(p.id, r)) throw new HttpError(400, 'The media doesn’t match its id', { code: 'media_mismatch' });
+        recentMedia.set(p.id, user.id);
+        send(res, 200, { ok: true, existed: true });
+        return;
+      }
+      checkQuota(user.id, len);
+      r = await files.write(key, req, maxUpload, { fnv, verify: (x) => mediaMatches(p.id, x) });
+    } catch (e) {
       if (e.code === 'TOO_LARGE') throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`);
+      if (e.code === 'MISMATCH') throw new HttpError(400, 'The media doesn’t match its id', { code: 'media_mismatch' });
+      if (!(e instanceof HttpError)) req.resume();
       throw e;
     }
     const mime = String(req.headers['content-type'] || 'application/octet-stream').slice(0, 200);
@@ -708,34 +1044,45 @@ export function createApp(config = {}) {
   });
 
   // ---- share links (work without an account where the link allows it) ----
+  // A link that is off, expired or otherwise not working answers 404 { ok: false, reason: 'unavailable' } to anyone
+  // who can't open the item anyway: nothing about the file, its owner or the link's settings.
   route('GET', '/api/links/:token', (req, res, p) => {
     const la = linkAccess(req, p.token);
-    if (!la) { send(res, 404, { ok: false, reason: 'off' }); return; }
+    if (!la || (!la.hasAccess && !la.st.ok)) { send(res, 404, { ok: false, reason: 'unavailable', error: 'This link is no longer available' }); return; }
     const { it, allowed, who } = la;
     const ids = allowed ? linkItems(it) : [it.id];
-    const items = Object.fromEntries(ids.map((id) => [id, publicItem(ws.items[id], it, allowed)]));
-    const owner = ws.userRows.get(it.ownerId);
+    const items = Object.fromEntries(ids.map((id) => [id, allowed ? publicItem(ws.items[id], it) : lockedItem(it)]));
+    const owner = allowed ? ws.userRows.get(it.ownerId) : null;
     const users = owner ? [{ id: owner.id, name: owner.name, email: who ? owner.email : '', role: owner.role, status: 'active', color: owner.profile?.color }] : [];
-    const org = { ...ws.org, legalHolds: [] };
-    send(res, 200, { ok: true, itemId: it.id, allowed, state: { items, users, org, teams: [] }, me: who ? meOf(who.user) : null });
+    send(res, 200, { ok: true, itemId: it.id, allowed, state: { items, users, org: linkOrg(), teams: [] }, me: who ? meOf(who.user) : null });
   });
 
   route('POST', '/api/links/:token/unlock', async (req, res, p) => {
     const ip = ipOf(req);
-    const wait = linkLimit.check(`l:${p.token}:${ip}`);
+    const wait = linkLimit.check(`l:${p.token}:${ip}`) || linkIpLimit.check(`ip:${ip}`);
     if (wait) throw new HttpError(429, `Too many wrong passwords. Try again in ${Math.ceil(wait / 60)} minute(s).`);
     const la = linkAccess(req, p.token);
     if (!la || !la.st.ok) throw new HttpError(404, 'This link is no longer available');
     const body = await readJson(req, 4096);
+    // Counted before the (slow) check, so many guesses sent at once can't all get past the limit.
+    const giveBack = linkLimit.reserve(`l:${p.token}:${ip}`);
+    const giveBackIp = linkIpLimit.reserve(`ip:${ip}`);
     const ok = await verifyLinkSecret(body.password, la.it.link.secretHash || la.it.link.secret);
     if (!ok) {
-      linkLimit.fail(`l:${p.token}:${ip}`);
-      ws.patchItem(la.it.id, (it) => ({ ...it, linkLog: [{ id: `la_${randomToken(6)}`, at: Date.now(), event: 'password-failed', who: la.who ? { name: la.who.user.name, email: la.who.user.email } : null, ip, device: deviceOf(req.headers['user-agent']) }, ...(it.linkLog || [])].slice(0, 300) }));
-      broadcast();
+      queueLinkLog(la.it.id, logEntry(req, la, 'password-failed'));
       throw new HttpError(401, 'That password is not correct.');
     }
+    giveBack(); giveBackIp();
     send(res, 200, { ok: true }, { 'Set-Cookie': cookieHeader(unlockCookieName(p.token), unlockValue(p.token, la.it), { secure: secureCookies }) });
   });
+
+  /** Refuse a counted download through a link when the link doesn't allow it (now). */
+  const checkLinkDownload = (la) => {
+    const st = statusOf(ws.items[la.it.id]);
+    if (!st.ok || !st.canDownload) {
+      throw new HttpError(403, st.limitReached ? 'The download limit for this link has been reached' : 'Downloads are turned off for this link', { limitReached: !!st.limitReached, code: st.limitReached ? 'link_download_limit' : 'link_download_off' });
+    }
+  };
 
   route('POST', '/api/links/:token/log', async (req, res, p) => {
     const ip = ipOf(req);
@@ -750,31 +1097,44 @@ export function createApp(config = {}) {
     if (event === 'downloaded') {
       if (!la.allowed) throw new HttpError(403, 'You can’t download from this link');
       // Someone who already has access isn't counted against the link's limit.
-      if (!la.hasAccess) {
-        const st = linkStatus({ org: ws.org }, ws.items[la.it.id]);
-        if (!st.ok || !st.canDownload) throw new HttpError(403, st.limitReached ? 'The download limit for this link has been reached' : 'Downloads are turned off for this link', { limitReached: !!st.limitReached });
-      }
+      if (!la.hasAccess) checkLinkDownload(la);
     }
     if (event === 'viewed' && !la.allowed) throw new HttpError(403, 'Not allowed');
-    const entry = {
-      id: `la_${randomToken(6)}`, at: Date.now(), event, ip, device: deviceOf(req.headers['user-agent']),
-      who: la.who ? { name: la.who.user.name, email: la.who.user.email } : null, file: file?.name || null, via: body.via === 'qr' ? 'qr' : null,
-    };
-    ws.patchItem(la.it.id, (it) => ({
-      ...it,
-      linkLog: [entry, ...(it.linkLog || [])].slice(0, 300),
-      ...(event === 'downloaded' && !la.hasAccess && it.link ? { link: { ...it.link, downloads: (it.link.downloads || 0) + 1 } } : {}),
-    }));
+    const counted = event === 'downloaded' && !la.hasAccess;
+    queueLinkLog(la.it.id, logEntry(req, la, event, { file: file?.name || null, via: body.via === 'qr' ? 'qr' : null }), counted);
+    if (counted && file) {
+      if (downloadPasses.size > 5000) downloadPasses.clear();
+      downloadPasses.set(passKey(p.token, file.id, req), Date.now() + 120000);
+    }
     send(res, 200, { ok: true });
-    broadcast();
   });
 
+  /**
+   * Bytes through a link. Viewing (previews) needs the bytes, so a link that allows viewing serves them; asking
+   * for a download (?download=1) is held to the link's download settings and counted against its limit here, on
+   * the server (once per download: a download already counted through /log isn't counted again).
+   * Refused downloads answer 403 { error, code: 'link_download_off' | 'link_download_limit', limitReached }.
+   */
   route('GET', '/api/links/:token/files/:key', (req, res, p) => {
     const la = linkAccess(req, p.token);
     if (!la || !la.allowed || !KEY_RE.test(p.key)) throw new HttpError(404, 'Not found');
     const itemId = itemIdOf(p.key);
     if (p.key !== itemId || !linkItems(la.it).includes(itemId)) throw new HttpError(404, 'Not found');
-    streamBlob(req, res, p.key, { name: ws.items[itemId]?.name });
+    const dl = new URL(req.url, 'http://x').searchParams.get('download') === '1';
+    const it = ws.items[itemId];
+    if (dl && la.hasAccess && !canDownload(ws.stateFor(la.who.user.id), it)) throw new HttpError(403, 'Downloads are turned off for viewers', { code: 'download_restricted' });
+    // A resumed download (a later byte range) isn't a new one.
+    const fresh = !/^bytes=0*[1-9]/.test(String(req.headers.range || '')) && req.method !== 'HEAD';
+    if (dl && !la.hasAccess && fresh) {
+      const k = passKey(p.token, itemId, req);
+      const pass = downloadPasses.get(k);
+      if (pass && pass > Date.now()) downloadPasses.delete(k);
+      else {
+        checkLinkDownload(la);
+        queueLinkLog(la.it.id, logEntry(req, la, 'downloaded', { file: it?.name || null }), true);
+      }
+    }
+    streamBlob(req, res, p.key, { name: it?.name, download: dl });
   });
 
   // ---- static app ----
@@ -843,7 +1203,7 @@ export function createApp(config = {}) {
       serveStatic(req, res, pathname);
     } catch (e) {
       if (res.headersSent) { res.destroy(); return; }
-      if (e instanceof HttpError || e instanceof InputError) { send(res, e.status, { error: e.message, ...(e.extra || {}) }); return; }
+      if (e instanceof HttpError || e instanceof InputError || e instanceof BusyError) { send(res, e.status, { error: e.message, ...(e.extra || {}) }); return; }
       console.error(e);
       send(res, 500, { error: 'Something went wrong on the server' });
     }
@@ -851,9 +1211,17 @@ export function createApp(config = {}) {
 
   return {
     server, db, ws, sessions, rooms,
+    /** The one-time first-run setup token (null once an account exists, or when not required): printed at start. */
+    get setupToken() { return db.userCount() === 0 ? setupToken : null; },
+    /** Write waiting share-link visits now (tests; shutdown). */
+    flushLinkLog,
+    cleanOrphanBlobs,
+    purgeTrash,
+    revalidateStreams,
     close() {
       rooms.flushAll();
-      clearInterval(heartbeat); clearInterval(sweeper); clearInterval(sessionTicker); clearInterval(uploadSweeper);
+      clearTimeout(linkLogTimer); flushLinkLog(true);
+      clearInterval(heartbeat); clearInterval(sweeper); clearTimeout(firstSweep); clearInterval(sessionTicker); clearInterval(uploadSweeper);
       for (const c of conns) { try { c.res.end(); } catch { /* closed */ } }
       conns.clear();
       return new Promise((resolve) => { server.close(() => { db.close(); resolve(); }); server.closeAllConnections?.(); });

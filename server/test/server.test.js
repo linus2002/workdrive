@@ -2,6 +2,7 @@
 // Run with `npm run test:server` (node:test, no browser needed).
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { startServer, addUser, client, newItem } from './helpers.js';
 import { hashValue } from '../../src/data/sync/core.js';
 
@@ -251,10 +252,13 @@ describe('shared workspace', () => {
     // Expired and disabled links stop working.
     view = (await A.state()).items[it.id];
     await A.ops([patch('items', it.id, view, { link: { ...view.link, expires: Date.now() - 1000 } })]);
-    assert.equal((await anon2.get(`/api/links/${token}`)).data.allowed, false);
+    // Nothing about the file, its owner or the link's settings: just "not available".
+    const expired = await anon2.get(`/api/links/${token}`);
+    assert.equal(expired.status, 404);
+    assert.deepEqual(Object.keys(expired.data).sort(), ['error', 'ok', 'reason']);
     view = (await A.state()).items[it.id];
     await A.ops([patch('items', it.id, view, { link: { ...view.link, expires: null, enabled: false } })]);
-    assert.equal((await anon2.get(`/api/links/${token}`)).data.allowed, false);
+    assert.equal((await anon2.get(`/api/links/${token}`)).status, 404);
     assert.equal((await anon2.get(`/api/links/${token}/files/${it.id}`)).status, 404);
   });
 
@@ -300,8 +304,9 @@ describe('presentation media', () => {
   after(() => s.close());
 
   test('media is readable by people who can open a deck that uses it, and can never be replaced', async () => {
-    const id = 'abcdef0123456789';
-    assert.equal((await A.put(`/api/media/${id}`, new TextEncoder().encode('video bytes'), 'video/mp4')).status, 200);
+    const bytes = new TextEncoder().encode('video bytes');
+    const id = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 32); // as the browser names it
+    assert.equal((await A.put(`/api/media/${id}`, bytes, 'video/mp4')).status, 200);
     assert.equal((await A.get(`/api/media/${id}`)).data.toString(), 'video bytes', 'the uploader can read it back');
     assert.equal((await B.get(`/api/media/${id}`)).status, 404, 'nobody else can before a deck they see uses it');
     const deck = newItem({ name: 'Pitch.pptx', sharedWith: [{ userId: bId, role: 'viewer' }] });
@@ -309,7 +314,45 @@ describe('presentation media', () => {
     await A.ops([{ c: 'items', id: deck.id, op: 'put', v: deck }]);
     assert.equal((await B.get(`/api/media/${id}`)).data.toString(), 'video bytes', 'a viewer of the deck can read it');
     assert.equal((await C.get(`/api/media/${id}`)).status, 404, 'someone without access to the deck cannot');
-    await C.put(`/api/media/${id}`, new TextEncoder().encode('replaced'), 'video/mp4');
+    // Different bytes under someone's id are refused; sending the same bytes again doesn't open it to the sender
+    // unless they really have them.
+    assert.equal((await C.put(`/api/media/${id}`, new TextEncoder().encode('replaced'), 'video/mp4')).status, 400);
+    assert.equal((await C.get(`/api/media/${id}`)).status, 404, 'claiming an id without its bytes grants nothing');
     assert.equal((await B.get(`/api/media/${id}`)).data.toString(), 'video bytes', 'a second upload does not replace it');
+    assert.equal((await C.put(`/api/media/${id}`, bytes, 'video/mp4')).data.existed, true);
+    assert.equal((await C.get(`/api/media/${id}`)).status, 200, 'someone who has the very bytes may read them back');
+    // A new id whose bytes don't match is never stored.
+    assert.equal((await A.put(`/api/media/${'0'.repeat(32)}`, bytes, 'video/mp4')).status, 400);
+    assert.equal(s.app.db.blob(`media_${'0'.repeat(32)}`), null);
+    // The fallback id (FNV-1a, pages without WebCrypto) is checked the same way.
+    let a1 = 0x811c9dc5; let b1 = 0x01000193;
+    for (const u of bytes) { a1 ^= u; a1 = Math.imul(a1, 16777619) >>> 0; b1 = Math.imul(b1 ^ u, 2246822519) >>> 0; }
+    const fid = `f${a1.toString(16)}${b1.toString(16)}${bytes.length.toString(16)}`;
+    assert.equal((await A.put(`/api/media/${fid}`, bytes, 'video/mp4')).status, 200);
+  });
+
+  test('media nothing uses is removed a day after it was uploaded', async () => {
+    const put = async (text) => {
+      const bytes = new TextEncoder().encode(text);
+      const id = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 32);
+      assert.equal((await A.put(`/api/media/${id}`, bytes, 'image/png')).status, 200);
+      return id;
+    };
+    const unused = await put('orphan media'); const used = await put('used media');
+    const deck = newItem({ name: 'Uses.pptx' });
+    deck.deck = { slides: [{ shapes: [{ type: 'image', src: `wdmedia:${used}` }] }] };
+    await A.ops([{ c: 'items', id: deck.id, op: 'put', v: deck }]);
+    const age = (id) => { const r = s.app.db.blob(`media_${id}`); s.app.db.putBlob({ key: r.key, itemId: '~media', size: r.size, mime: r.mime, etag: r.etag, uploader: r.uploader, createdAt: Date.now() - 2 * 86400000 }); };
+    age(unused); age(used);
+    s.app.cleanOrphanBlobs();
+    assert.ok(s.app.db.blob(`media_${unused}`), 'kept while its uploader may still be about to save the deck (this run)');
+    assert.ok(s.app.db.blob(`media_${used}`));
+    // After a restart nobody is about to save it any more.
+    const dir = s.dataDir;
+    await s.close();
+    s = await startServer(dir);
+    s.app.cleanOrphanBlobs();
+    assert.equal(s.app.db.blob(`media_${unused}`), null);
+    assert.ok(s.app.db.blob(`media_${used}`));
   });
 });

@@ -28,10 +28,42 @@ export function shareProblem(list) {
   return null;
 }
 
+const optStr = (v, max = 200) => v === undefined || v === null || str(v, max);
+const idStr = (v) => typeof v === 'string' && v.length > 0 && v.length <= 80;
+
+/** One comment (or reply) on an item. Everything the server and other browsers read from it must be well formed. */
+export function commentProblem(c) {
+  if (!isObj(c) || !idStr(c.id)) return 'Invalid comment';
+  if (!optStr(c.userId, 80) || !optStr(c.parentId, 80) || !optStr(c.resolvedBy, 80)) return 'Invalid comment';
+  if (typeof c.text !== 'string' || c.text.length > 20000) return 'Invalid comment text';
+  if (!optNum(c.at) || !optNum(c.resolvedAt) || !optNum(c.editedAt)) return 'Invalid comment';
+  if (c.resolved !== undefined && typeof c.resolved !== 'boolean') return 'Invalid comment';
+  if (c.mentions !== undefined && c.mentions !== null && (!Array.isArray(c.mentions) || c.mentions.length > 200 || !c.mentions.every((m) => idStr(m)))) return 'Invalid mentions';
+  return null;
+}
+
+/** One mark of the markup layer (pen, box, sticky note…) on a PDF or picture. */
+export function annotationProblem(a) {
+  if (!isObj(a) || !idStr(a.id) || !optStr(a.by, 80) || !optNum(a.at)) return 'Invalid markup';
+  return null;
+}
+
 /** One field of an item as a browser sets it. */
 export function itemFieldProblem(f, v) {
   if (v === undefined) return null;
   if (f === 'sharedWith') return shareProblem(v);
+  if (f === 'comments') {
+    if (!Array.isArray(v) || v.length > 5000) return 'comments must be a list';
+    const ids = new Set();
+    for (const c of v) { const why = commentProblem(c); if (why) return why; if (ids.has(c.id)) return 'Duplicate comment'; ids.add(c.id); }
+    return null;
+  }
+  if (f === 'annotations') {
+    if (!Array.isArray(v) || v.length > 5000) return 'annotations must be a list';
+    const ids = new Set();
+    for (const a of v) { const why = annotationProblem(a); if (why) return why; if (ids.has(a.id)) return 'Duplicate markup'; ids.add(a.id); }
+    return null;
+  }
   if (f === 'lock') return v === null || (isObj(v) && str(v.by, 80)) ? null : 'Invalid lock';
   if (f === 'link' || f === 'meta') return v === null || isObj(v) ? null : `Invalid ${f}`;
   if (ARRAY_FIELDS.has(f)) return Array.isArray(v) && v.every((x) => x === null || typeof x !== 'function') ? null : `${f} must be a list`;
@@ -66,6 +98,41 @@ export function teamProblem(t) {
     if (!isObj(m) || !str(m.userId, 80) || !m.userId) return 'Invalid team member';
     if (typeof m.role !== 'string' || !TEAM_ROLES.has(m.role.toLowerCase())) return 'Unknown team role';
     if (!optNum(m.expires)) return 'Invalid member expiry';
+  }
+  return null;
+}
+
+/** Organization labels: a short list of { id, name, color }. */
+export function labelsProblem(list) {
+  if (!Array.isArray(list)) return 'Labels must be a list';
+  if (list.length > 300) return 'Too many labels';
+  const ids = new Set();
+  for (const l of list) {
+    if (!isObj(l) || !idStr(l.id) || ids.has(l.id)) return 'Invalid label';
+    ids.add(l.id);
+    if (typeof l.name !== 'string' || !l.name.trim() || l.name.length > 80) return 'Invalid label name';
+    if (!optStr(l.color, 40) || !optStr(l.createdBy, 80)) return 'Invalid label';
+    if (JSON.stringify(l).length > 2000) return 'Invalid label';
+  }
+  return null;
+}
+
+/** Custom-field templates: { id, name, description, fields: [{ id, name, type, options? }] }. */
+export function templatesProblem(list) {
+  if (!Array.isArray(list)) return 'Templates must be a list';
+  if (list.length > 200) return 'Too many templates';
+  const ids = new Set();
+  for (const t of list) {
+    if (!isObj(t) || !idStr(t.id) || ids.has(t.id)) return 'Invalid template';
+    ids.add(t.id);
+    if (typeof t.name !== 'string' || !t.name.trim() || t.name.length > 120) return 'Invalid template name';
+    if (!optStr(t.description, 1000) || !optStr(t.createdBy, 80)) return 'Invalid template';
+    if (!Array.isArray(t.fields) || t.fields.length > 100) return 'Invalid template fields';
+    for (const f of t.fields) {
+      if (!isObj(f) || !idStr(f.id) || typeof f.name !== 'string' || f.name.length > 120 || !str(f.type, 20)) return 'Invalid template field';
+      if (f.options !== undefined && f.options !== null && (!Array.isArray(f.options) || f.options.length > 200 || !f.options.every((o) => str(o, 200)))) return 'Invalid template field';
+    }
+    if (JSON.stringify(t).length > 100000) return 'Template is too large';
   }
   return null;
 }

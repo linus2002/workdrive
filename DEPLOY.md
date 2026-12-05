@@ -4,6 +4,8 @@ WorkDrive ships as one Docker image that runs the **WorkDrive server** (Node 24)
 API on port **8080** and keeps all company data (accounts, the workspace, uploaded files) in **`/app/data`**.
 Coolify's proxy (Traefik or Caddy) sits in front and handles the domain and HTTPS.
 
+> Hosting on your own hardware instead of Coolify? See [SELF-HOSTING.md](SELF-HOSTING.md).
+
 > **The one setting you must not skip: a persistent volume on `/app/data`.** Without it, every redeploy or restart
 > of the container starts with an empty WorkDrive, and every uploaded file is gone.
 
@@ -38,7 +40,10 @@ Coolify's proxy (Traefik or Caddy) sits in front and handles the domain and HTTP
    | Variable | Default | Meaning |
    |---|---|---|
    | `COOKIE_SECURE` | `1` | Sign-in cookies only travel over HTTPS. Keep it at `1` behind Coolify. |
-   | `TRUST_PROXY` | `1` | Take the visitor's address from the proxy (for sign-in limits and the activity log). |
+   | `TRUST_PROXY` | `1` | Take the visitor's address from the proxy (for sign-in limits and the activity log). Only believed on requests from a proxy address (`TRUSTED_PROXIES`, default: loopback and private networks such as Coolify's Docker network). Set `0` if the container's port is reachable without the proxy. |
+   | `TRUSTED_PROXIES` | *(unset)* | Optional: the proxy addresses / CIDR ranges, comma-separated, if you want to name them. |
+   | `SETUP_TOKEN` | *(random)* | Optional: the token the first-run setup screen asks for. Without it, one is printed in the log. |
+   | `USER_QUOTA_MB` | `0` | Optional: most each person may upload in total (0 = no limit). |
    | `MAX_UPLOAD_MB` | `1024` | Largest single upload. |
    | `PORT`, `DATA_DIR` | `8080`, `/app/data` | Don't change these unless you change the port and volume too. |
 
@@ -49,15 +54,20 @@ Coolify's proxy (Traefik or Caddy) sits in front and handles the domain and HTTP
 ## First sign-in
 
 Open your domain. With no accounts yet, WorkDrive shows a one-time **Set up WorkDrive** screen that creates the first
-admin. **Do this straight after the first deploy**: until then, anyone who opens the address could create that admin.
-Everyone else is added by the admin in **Admin Console → Users → Add user**. There is no email: the admin passes the
-temporary password on.
+admin and names your organization. It asks for the **setup token** from the container's log (Coolify → your app →
+**Logs**, the line `First-run setup token: …`; a new one is printed at each start until setup is done), or the value
+you put in `SETUP_TOKEN`. Without the token nobody can take over a fresh installation, but still do the setup straight
+after the first deploy. Everyone else is added by the admin in **Admin Console → Users → Add user**. There is no email:
+the admin passes the temporary password on, and the person must choose their own at their first sign-in.
 
 Alternatively, create the admin from Coolify's **Terminal** for the container before opening the site:
 
 ```bash
 node server/create-admin.js --email you@company.com --name "Your Name"
 ```
+
+Running it while the server is up is fine: the server picks the account up at the next request. For an existing
+email it resets the password, makes the account an active admin and signs it out everywhere.
 
 ## Backups
 
@@ -71,11 +81,13 @@ Restore = put the folder back into the volume and start the container.
 
 ```bash
 docker build -t workdrive .
-docker run --rm -p 8080:8080 -v workdrive-data:/app/data -e COOKIE_SECURE=0 workdrive
-# open http://localhost:8080 (set up the first admin), and check http://localhost:8080/healthz returns "ok"
+docker run --rm -p 8080:8080 -v workdrive-data:/app/data -e COOKIE_SECURE=0 -e TRUST_PROXY=0 workdrive
+# copy the setup token from the output, open http://localhost:8080 (set up the first admin),
+# and check http://localhost:8080/healthz returns "ok"
 ```
 
-`COOKIE_SECURE=0` is only for this plain-HTTP local test. Without Docker, `npm run build && npm run server` runs the
+`COOKIE_SECURE=0` is only for this plain-HTTP local test. `TRUST_PROXY=0` because nothing sits in front of the
+port here: with `1`, anyone reaching the port directly could claim any address in `X-Forwarded-For`. Without Docker, `npm run build && npm run server` runs the
 same server at http://localhost:8787.
 
 ## What the server does for the app's pages

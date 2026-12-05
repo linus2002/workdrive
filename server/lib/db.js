@@ -4,7 +4,8 @@
  *
  * Tables
  *   meta      key/value settings of the installation (cookie signing key, schema version)
- *   users     accounts: email, name, role, status, scrypt password hash, other profile fields as JSON
+ *   users     accounts: email, name, role, status, scrypt password hash, other profile fields as JSON, and whether
+ *             the password is a temporary one that must be changed at the next sign-in
  *   sessions  sign-in sessions (only a SHA-256 of the cookie token is stored)
  *   entities  the shared workspace, one row per entity: (coll, id) -> JSON, plus a sort key for lists
  *   prefs     each user's private settings + recent searches (JSON)
@@ -33,6 +34,7 @@ CREATE TABLE IF NOT EXISTS blobs (
   uploader TEXT, created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS blobs_item ON blobs(item_id);
+CREATE INDEX IF NOT EXISTS blobs_uploader ON blobs(uploader);
 `;
 
 const json = (s, fallback = null) => { try { return s == null ? fallback : JSON.parse(s); } catch { return fallback; } };
@@ -41,6 +43,9 @@ export function openDb(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
+  // Columns added after the first release (older databases get them here).
+  const userCols = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
+  if (!userCols.has('must_change_password')) db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
   const q = (sql) => db.prepare(sql);
   const st = {
     metaGet: q('SELECT value FROM meta WHERE key = ?'),
@@ -50,9 +55,9 @@ export function openDb(file) {
     userById: q('SELECT * FROM users WHERE id = ?'),
     userByEmail: q('SELECT * FROM users WHERE email = ? COLLATE NOCASE'),
     userCount: q('SELECT COUNT(*) AS n FROM users'),
-    userInsert: q('INSERT INTO users (id, email, name, role, status, password_hash, profile, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    userInsert: q('INSERT INTO users (id, email, name, role, status, password_hash, profile, created_at, updated_at, must_change_password) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     userUpdate: q('UPDATE users SET email = ?, name = ?, role = ?, status = ?, profile = ?, updated_at = ? WHERE id = ?'),
-    userSetPassword: q('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?'),
+    userSetPassword: q('UPDATE users SET password_hash = ?, must_change_password = ?, updated_at = ? WHERE id = ?'),
     userDelete: q('DELETE FROM users WHERE id = ?'),
 
     sessionInsert: q('INSERT INTO sessions (token_hash, id, user_id, created_at, last_seen, expires_at, device, ip, remember) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
@@ -78,6 +83,8 @@ export function openDb(file) {
     blobDelete: q('DELETE FROM blobs WHERE key = ?'),
     blobsOfItem: q('SELECT * FROM blobs WHERE item_id = ?'),
     blobAll: q('SELECT key, item_id, size, etag, uploader, created_at FROM blobs'),
+    blobsOfUploader: q('SELECT key, item_id, size, created_at FROM blobs WHERE uploader = ?'),
+    bytesOfUploader: q('SELECT COALESCE(SUM(size), 0) AS n FROM blobs WHERE uploader = ?'),
   };
 
   const userRow = (r) => (r ? { ...r, profile: json(r.profile, {}) } : null);
@@ -98,9 +105,10 @@ export function openDb(file) {
     userById: (id) => userRow(st.userById.get(id)),
     userByEmail: (email) => userRow(st.userByEmail.get(String(email || '').trim())),
     userCount: () => st.userCount.get().n,
-    insertUser: (u) => st.userInsert.run(u.id, u.email, u.name, u.role, u.status, u.passwordHash || null, JSON.stringify(u.profile || {}), u.createdAt, u.createdAt),
+    insertUser: (u) => st.userInsert.run(u.id, u.email, u.name, u.role, u.status, u.passwordHash || null, JSON.stringify(u.profile || {}), u.createdAt, u.createdAt, u.mustChangePassword ? 1 : 0),
     updateUser: (u) => st.userUpdate.run(u.email, u.name, u.role, u.status, JSON.stringify(u.profile || {}), Date.now(), u.id),
-    setPassword: (id, hash) => st.userSetPassword.run(hash, Date.now(), id),
+    /** mustChange: the person has to pick a new password at their next sign-in (a temporary one set by an admin). */
+    setPassword: (id, hash, mustChange = false) => st.userSetPassword.run(hash, mustChange ? 1 : 0, Date.now(), id),
     deleteUser: (id) => { st.sessionDeleteUser.run(id); st.prefsDelete.run(id); st.userDelete.run(id); },
 
     insertSession: (s) => st.sessionInsert.run(s.tokenHash, s.id, s.userId, s.createdAt, s.createdAt, s.expiresAt, s.device || '', s.ip || '', s.remember ? 1 : 0),
@@ -124,5 +132,7 @@ export function openDb(file) {
     deleteBlob: (key) => st.blobDelete.run(key),
     blobsOfItem: (itemId) => st.blobsOfItem.all(itemId),
     allBlobs: () => st.blobAll.all(),
+    blobsOfUploader: (userId) => st.blobsOfUploader.all(userId),
+    bytesOfUploader: (userId) => st.bytesOfUploader.get(userId).n,
   };
 }
