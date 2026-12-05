@@ -7,6 +7,12 @@ export async function imageToDataUrl(file, maxW = 1200) {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('This picture can’t be read.')); i.src = url; });
+    // An animated GIF drawn on a canvas keeps only its first frame: a GIF small enough is kept exactly as it is.
+    if (file.type === 'image/gif' && file.size <= MAX_IMAGE_BYTES) {
+      const src = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(new Error('This picture can’t be read.')); fr.readAsDataURL(file); });
+      const nw = img.naturalWidth || 400; const nh = img.naturalHeight || 300;
+      return { src, width: Math.min(nw, maxW, 600), natW: nw, natH: nh };
+    }
     const scale = Math.min(1, maxW / (img.naturalWidth || maxW));
     const w = Math.max(1, Math.round((img.naturalWidth || 400) * scale));
     const h = Math.max(1, Math.round((img.naturalHeight || 300) * scale));

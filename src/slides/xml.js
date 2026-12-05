@@ -59,7 +59,7 @@ class XDocument extends XElement {
   get documentElement() { return this.firstElementChild; }
 }
 
-/** Parse XML text. Throws on badly broken markup (unclosed tags at the end are closed silently). */
+/** Parse XML text. Damaged markup is read as far as it goes, and the document's `broken` says what was wrong (else undefined). */
 export function parseXml(src) {
   const text = String(src || '');
   const doc = new XDocument(text);
@@ -83,7 +83,7 @@ export function parseXml(src) {
       // close up to the matching element (tolerates a stray close tag)
       let el = cur;
       while (el && el !== doc && el.tagName !== name) el = el.parentNode;
-      if (el && el !== doc) { el.end = e < 0 ? n : e + 1; cur = el.parentNode; }
+      if (el && el !== doc) { if (el !== cur) doc.broken = 'mismatched tags'; el.end = e < 0 ? n : e + 1; cur = el.parentNode; } else doc.broken = 'a stray closing tag';
       i = e < 0 ? n : e + 1;
       continue;
     }
@@ -124,6 +124,9 @@ export function parseXml(src) {
   }
   // unclosed elements end at the end of the text
   for (let el = cur; el && el !== doc; el = el.parentNode) if (!el.end) el.end = n;
+  // A cut-off or damaged part (unclosed elements, no root, several roots): readers check `broken` before trusting it.
+  if (cur !== doc) doc.broken = 'the part is cut off';
+  else if (doc.children.length !== 1) doc.broken = doc.children.length ? 'more than one root element' : 'no root element';
   return doc;
 }
 

@@ -37,7 +37,7 @@ import { hashSecret, verifySecret } from '../data/storage/secrets';
 import { Spin, PageSetupDialog, ParagraphDialog, ColumnsDialog, SelectionPane, CM } from './layoutTools';
 import { saveBlob, makeZip } from '../utils/exporters';
 import { xlsxGrid } from '../search/extract';
-import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useRibbonFit, useF6Regions, useTipPlacement, tabListKeys } from './ribbon';
+import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useRibbonFit, useF6Regions, useTipPlacement, tabListKeys, useDrags, onDrag, offDrag } from './ribbon';
 import { NavigationPane, HRuler, VRuler, ZoomDialog, ReadMode } from './viewUI';
 import {
   validView, validImmersive, COLUMN_WIDTHS, PAGE_COLORS, LINE_FOCUS, LEVEL_LABELS, levelOfTag, tagOfLevel, shiftLevel, outlineRows,
@@ -196,7 +196,40 @@ const setupKey = (s) => JSON.stringify(UNDO_KEYS.map((k) => s[k]));
  * Word-style editor for documents. `html` is the stored document (page setup + body) and is only read when the
  * editor opens; every change is reported through `onChange(html)`.
  */
-export default function DocEditor({ html, onChange, name = 'Document', onSave, toast = () => {}, author = 'You', onCreateDoc, flushRef, collab = null, peers = [] }) {
+/** The zoom the page is drawn at (its CSS zoom; phones override the zoom setting). */
+const pageZoom = (page, fallback = 1) => {
+  const z = page && typeof getComputedStyle === 'function' ? parseFloat(getComputedStyle(page).zoom) : NaN;
+  return z > 0 ? z : fallback || 1;
+};
+/**
+ * Pictures in pasted HTML that point at a website (http/https) can't be kept as links (the document holds its pictures
+ * itself): each is fetched and embedded when the site allows it (CORS), within the picture size limit. Returns the
+ * HTML with those embedded, and how many couldn't be (they are left out by the sanitizer).
+ */
+async function inlineWebPictures(html) {
+  if (!/<img[^>]*\ssrc\s*=\s*["']?https?:/i.test(html) || typeof DOMParser === 'undefined') return { html, failed: 0 };
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const imgs = [...doc.querySelectorAll('img')].filter((im) => /^https?:/i.test(im.getAttribute('src') || '')).slice(0, 20);
+  let failed = 0;
+  await Promise.all(imgs.map(async (im) => {
+    try {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 8000);
+      const r = await fetch(im.getAttribute('src'), { mode: 'cors', credentials: 'omit', signal: ctl.signal }).finally(() => clearTimeout(timer));
+      const blob = r.ok ? await r.blob() : null;
+      if (!blob || !/^image\//.test(blob.type) || blob.size > 20 * 1024 * 1024) throw new Error('not a picture');
+      const { src } = await imageToDataUrl(new File([blob], 'picture', { type: blob.type }));
+      im.setAttribute('src', src);
+    } catch { failed += 1; im.remove(); }
+  }));
+  return { html: doc.body.innerHTML, failed };
+}
+
+const HISTORY_STEPS = 300;
+const HISTORY_BYTES = 24 * 1024 * 1024; // as the presentation editor's undo (src/slides/history.js)
+
+export default function DocEditor({ html, onChange, name = 'Document', onSave, toast = () => {}, author = 'You', onCreateDoc, flushRef, collab = null, peers = [], onPending }) {
+  const drags = useDrags();
   usePageCss();
   const docTitle = name.replace(/\.[^.]+$/, '') || 'Document';
   const ed = useRef(null);
@@ -369,29 +402,40 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const lastEmitted = useRef(null);
   const emitTimer = useRef(0);
   const liveRef = useRef(null); // live co-editing (server mode), see ./docLive.js
+  // onPending(true) while typing hasn't been reported yet (the file's status then says "Saving…", not "All changes saved").
+  const onPendingRef = useRef(onPending);
+  onPendingRef.current = onPending;
+  const pendingOn = useRef(false);
+  const setPending = useCallback((on) => { if (pendingOn.current !== on) { pendingOn.current = on; onPendingRef.current?.(on); } }, []);
   const emit = useCallback(() => {
+    emitTimer.current = 0;
+    setPending(false);
     if (!ed.current) return;
     lastEmitted.current = joinDoc(setupRef.current, ed.current.innerHTML);
     onChangeRef.current?.(lastEmitted.current);
     liveRef.current?.sync();
-  }, []);
+  }, [setPending]);
   // Save / Cancel / close ask the editor to report anything not yet reported (only if it really changed).
   if (flushRef) flushRef.current = () => { clearTimeout(emitTimer.current); if (ed.current && joinDoc(setupRef.current, ed.current.innerHTML) !== lastEmitted.current) emit(); };
   const syncHist = () => { const h = hist.current; setHistState({ undo: h.i > 0, redo: h.i < h.stack.length - 1 }); };
   // Undo covers the page setup and design too (margins, size, orientation, columns, watermark, page colour, header
   // and footer, style set…), not Track Changes, protection, mail merge or sources.
   const snapOf = (sel = saveOffsets()) => ({ html: ed.current.innerHTML, sel, setup: setupKey(setupRef.current), layout: pickUndo(setupRef.current) });
+  // Each step is a whole copy of the page, so the history is capped by size as well as by count (a large document
+  // with pictures would otherwise use gigabytes). Co-editing has its own undo (docLive), so no copies are kept then.
   const pushHistory = () => {
     const el = ed.current;
     if (!el) return;
     clearTimeout(typingTimer.current);
     typingTimer.current = 0;
+    if (collab) return;
     const h = hist.current;
     const snap = snapOf();
     if (h.stack[h.i]?.html === snap.html && h.stack[h.i]?.setup === snap.setup) { h.stack[h.i].sel = snap.sel; return; }
     h.stack = h.stack.slice(0, h.i + 1);
     h.stack.push(snap);
-    if (h.stack.length > 300) h.stack.shift();
+    let bytes = h.stack.reduce((n, x) => n + x.html.length * 2, 0);
+    while (h.stack.length > 1 && (h.stack.length > HISTORY_STEPS || bytes > HISTORY_BYTES)) bytes -= h.stack.shift().html.length * 2;
     h.i = h.stack.length - 1;
     syncHist();
   };
@@ -522,8 +566,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       text += n.nodeValue.replace(/\u200B/g, '');
     }
     const words = (text.match(/[\p{L}\p{N}'’-]+/gu) || []).length;
-    // Measured on screen (zoomed), then scaled back to page units.
-    const z = zoomRef.current;
+    // Measured on screen (zoomed), then scaled back to page units — by the zoom the page really has (phones show
+    // the text reflowed at 100% whatever the zoom setting, which used to count a one-line document as 2 pages).
+    const z = pageZoom(page, zoomRef.current);
     const ph = pageInches(setupRef.current).h * pxPerIn;
     const box = page.getBoundingClientRect();
     // From the text's own height (the page is drawn as whole pages, so its height can't be used).
@@ -587,7 +632,11 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   zoomRef.current = zoom;
   // Live co-editing: changes go to the room as paragraphs; others' come back without disturbing the paragraph
   // being typed in; their carets are drawn in their colour with their name.
-  const live = useDocLive({ ed, setupRef, setSetup: setSetupState, collab, readOnly: false });
+  // Others' changes re-measure the word and page counts (and the rest of the status bar) like typing does.
+  const appliedRef = useRef(null);
+  appliedRef.current = () => { scheduleCounts(); refresh(); };
+  const onApplied = useCallback(() => appliedRef.current?.(), []);
+  const live = useDocLive({ ed, setupRef, setSetup: setSetupState, collab, readOnly: false, onApplied });
   liveRef.current = collab ? live : null;
   useEffect(() => { if (collab) setHistState(live.hist); }, [collab, live.hist]);
   useEffect(() => {
@@ -597,7 +646,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     return () => document.removeEventListener('selectionchange', send);
   }, [collab, live.caret]); // eslint-disable-line react-hooks/exhaustive-deps
   const [carets, setCarets] = useState([]);
-  useLayoutEffect(() => { setCarets(collab ? peerCarets(ed.current, peers, zoom) : []); }, [collab, peers, live.tick, zoom]);
+  useLayoutEffect(() => { setCarets(collab ? peerCarets(ed.current, peers, pageZoom(pageRef.current, zoom), pageRef.current) : []); }, [collab, peers, live.tick, zoom, effMode]);
 
   /* ----- Mount ----- */
   useLayoutEffect(() => {
@@ -646,8 +695,33 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       beforeInputRef.current?.(e); // Track Changes and Restrict Editing
     };
     el.addEventListener('beforeinput', onBefore);
-    return () => { document.removeEventListener('selectionchange', onSel); el.removeEventListener('beforeinput', onBefore); cancelAnimationFrame(refreshFrame.current); clearTimeout(countTimer.current); clearTimeout(typingTimer.current); };
+    return () => {
+      document.removeEventListener('selectionchange', onSel); el.removeEventListener('beforeinput', onBefore);
+      cancelAnimationFrame(refreshFrame.current); clearTimeout(countTimer.current); clearTimeout(typingTimer.current);
+      clearTimeout(syncTimer.current); clearTimeout(emitTimer.current);
+      if (idleRef.current && window.cancelIdleCallback) window.cancelIdleCallback(idleRef.current);
+      idleRef.current = 0;
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Closing the editor (or the file): report the last keystrokes still waiting for the batched report, so the
+  // final ~¼ s of typing is never lost. A layout-effect cleanup runs before the room (useCoEdit) closes.
+  const unsentRef = useRef(() => false);
+  unsentRef.current = () => !!ed.current && joinDoc(setupRef.current, ed.current.innerHTML) !== lastEmitted.current;
+  useLayoutEffect(() => () => {
+    clearTimeout(emitTimer.current);
+    try { if (unsentRef.current()) emit(); } catch { /* the page is already gone */ }
+  }, [emit]);
+  // Closing the tab with keystrokes not yet reported: report them now, and let the browser ask (they may still be on their way).
+  useEffect(() => {
+    const onUnload = (e) => {
+      if (!unsentRef.current()) return;
+      clearTimeout(emitTimer.current);
+      emit();
+      e.preventDefault(); e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => window.removeEventListener('beforeunload', onUnload);
+  }, [emit]);
 
   // Close menus on outside click / Escape.
   useEffect(() => {
@@ -2637,35 +2711,71 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const sel = document.getSelection();
     const picked = sel?.rangeCount && inEditor(sel.getRangeAt(0).commonAncestorContainer) ? sel.toString() : '';
     if (picked && picked.length < 100 && !picked.includes('\n')) setFindText(picked);
-    setFind({ open: true, replace });
+    setFind({ open: true, replace: replace && !blockedEdit() }); // Restrict Editing: find only
     setFindIdx(0);
     setTimeout(() => { findInput.current?.focus(); findInput.current?.select(); }, 0);
   };
   const closeFind = () => { setFind({ open: false, replace: false }); ed.current?.focus({ preventScroll: true }); restoreSel(); };
   const stepFind = (d) => { if (findCount) setFindIdx((i) => (((i + d) % findCount) + findCount) % findCount); };
+  /**
+   * Matches that may be replaced: not in a locked field (table of contents, citation, merge field, index entry —
+   * anything contenteditable="false"), and not in text already marked deleted. Restrict Editing blocks replacing.
+   */
+  const lockedAt = (n) => { const el = elOf(n); const lock = el?.closest('[contenteditable="false"]'); return !!(lock && lock !== ed.current && ed.current?.contains(lock)) || !!el?.closest('del.rev-del'); };
+  const replaceable = (r) => {
+    if (lockedAt(r.startContainer) || lockedAt(r.endContainer)) return false;
+    const frag = r.cloneContents();
+    return !frag.querySelector?.('[contenteditable="false"], del.rev-del');
+  };
+  const replaceBlocked = () => {
+    if (!blockedEdit()) return false;
+    toast(`This document is protected (${PROTECT_MODES[setupRef.current.review.protect.mode]}). Replace isn’t available.`, { type: 'info' });
+    return true;
+  };
+  /** Replace one match; with Track Changes on, the old text is marked deleted and the new text inserted. */
+  const replaceRange = (r, text) => {
+    if (!setupRef.current.review.track) {
+      r.deleteContents();
+      if (text) r.insertNode(document.createTextNode(text));
+      return;
+    }
+    const res = trackDelete(r, author, ed.current);
+    if (!text) return;
+    const at = document.createRange();
+    if (res?.last?.isConnected) at.setStartAfter(res.last); else at.setStart(r.startContainer, r.startOffset);
+    at.collapse(true);
+    const ins = revEl(document, 'ins', author);
+    ins.textContent = text;
+    at.insertNode(ins);
+  };
   const replaceOne = () => {
+    if (replaceBlocked()) return;
     const list = matches();
     if (!list.length) return;
     const i = ((findIdx % list.length) + list.length) % list.length;
-    pushHistory();
     const r = list[i];
-    r.deleteContents();
-    if (replText) r.insertNode(document.createTextNode(replText));
+    if (!replaceable(r)) { toast('This match is in a field or in deleted text and can’t be replaced. Moving to the next one.', { type: 'info' }); setFindIdx(i + 1); return; }
+    pushHistory();
+    replaceRange(r, replText);
     ed.current.normalize();
     changed();
-    paintFind(i);
+    paintFind(setupRef.current.review.track ? i + 1 : i); // tracked: the old text is still there (marked deleted)
     if (document.activeElement === document.body) findInput.current?.focus();
   };
   const replaceAll = () => {
+    if (replaceBlocked()) return;
     const list = matches();
     if (!list.length) { toast('No matches to replace', { type: 'info' }); return; }
+    const ok = list.filter(replaceable);
+    const skipped = list.length - ok.length;
+    if (!ok.length) { toast(`None of the ${list.length} matches can be replaced (they’re in fields or in deleted text)`, { type: 'info' }); return; }
     pushHistory();
-    [...list].reverse().forEach((r) => { r.deleteContents(); if (replText) r.insertNode(document.createTextNode(replText)); });
+    [...ok].reverse().forEach((r) => replaceRange(r, replText));
     ed.current.normalize();
     changed();
     paintFind(0, false);
     findInput.current?.focus();
-    toast(`Replaced ${list.length} occurrence${list.length === 1 ? '' : 's'}`, { type: 'success' });
+    toast(`Replaced ${ok.length} occurrence${ok.length === 1 ? '' : 's'}${setupRef.current.review.track ? ' (tracked)' : ''}${skipped ? ` · ${skipped} in fields or deleted text left as they are` : ''}`, { type: 'success' });
   };
 
   /* ----- Events in the page ----- */
@@ -2679,6 +2789,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     // Report typing in batches (serialising a long document on every key is slow); Save flushes the rest.
     clearTimeout(emitTimer.current);
     emitTimer.current = setTimeout(emit, 250);
+    setPending(true);
     refresh();
     if (find.open) paintFind(findIdx, false);
   };
@@ -2757,15 +2868,26 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const dt = e.clipboardData;
     if (!dt) return;
     if (blockedEdit()) { e.preventDefault(); return; }
-    if (setupRef.current.review.track) { e.preventDefault(); const tx = dt.getData('text/plain'); if (tx) replaceSelection(tx); return; } // tracked pastes go in as text
+    if (setupRef.current.review.track) {
+      // Tracked pastes go in as text: say so when the clipboard also held pictures (they aren't pasted).
+      e.preventDefault();
+      const tx = dt.getData('text/plain');
+      if (tx) replaceSelection(tx);
+      if ([...dt.files].some((f) => f.type.startsWith('image/')) || /<img/i.test(dt.getData('text/html'))) toast('Pictures can’t be pasted while Track Changes is on — only the text was pasted. Turn Track Changes off to paste pictures.', { type: 'warning', duration: 7000 });
+      return;
+    }
     const file = [...dt.files].find((f) => f.type.startsWith('image/'));
-    const html = dt.getData('text/html');
+    let html = dt.getData('text/html');
     const text = dt.getData('text/plain');
     e.preventDefault();
     if (file && !html) { await insertPicture(file); return; }
     if (html && !plainPaste.current) {
+      // Pictures from web pages point at their website: bring them in when that site allows it, else say so.
+      const web = await inlineWebPictures(html);
+      html = web.html;
       // Word adds a lot of its own markup; only the formatting the editor understands is kept.
       insertHtmlInline(sanitizeHtml(html.replace(/<!--\[if[\s\S]*?endif\]-->/g, '').replace(/^[\s\S]*<!--StartFragment-->|<!--EndFragment-->[\s\S]*$/g, '')));
+      if (web.failed) toast(`${web.failed} picture${web.failed === 1 ? '' : 's'} from the web couldn’t be pasted (the website doesn’t allow copying ${web.failed === 1 ? 'it' : 'them'}). Save ${web.failed === 1 ? 'it' : 'them'} to your computer, then use Insert → Pictures.`, { type: 'warning', duration: 8000 });
     } else insertText(text);
     plainPaste.current = false;
   };
@@ -3040,8 +3162,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     e.preventDefault();
     const box = stageRef.current.getBoundingClientRect();
     const move = (ev) => setSplitAt(Math.min(0.85, Math.max(0.15, (ev.clientY - box.top) / box.height)));
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
-    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    const up = () => { offDrag(drags, move, up); };
+    onDrag(drags, move, up);
   };
   const rulerMargin = (side, inches) => {
     const m = [...marginsOf(setupRef.current)];
@@ -3675,7 +3797,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       <Group label="Tracking">
         <Drop id="tracking" {...P} big icon={FilePenLine} label="Tracking" active={rv.track}>
           <MenuItem icon={FilePenLine} label="Track Changes" detail={rv.track ? 'On: your edits are marked (Ctrl+Shift+E)' : 'Off (Ctrl+Shift+E)'} active={rv.track} onClick={toggleTrack} />
-          <MenuItem icon={Lock} label={rv.lock ? 'Unlock Tracking…' : 'Lock Tracking…'} onClick={() => { setMenu(null); setDlg({ kind: 'lock', locked: !!rv.lock }); }} />
+          <MenuItem icon={Lock} label={rv.lock ? 'Unlock Tracking…' : 'Lock Tracking…'} detail="Keeps Track Changes on in this editor (not a security control)" onClick={() => { setMenu(null); setDlg({ kind: 'lock', locked: !!rv.lock }); }} />
           <div className="wd-sep" />
           <MenuItem icon={CheckCircle} label="Accept and Move to Next" onClick={() => settleRevs(true, 'this')} />
           <MenuItem label="Accept All Changes Shown" onClick={() => settleRevs(true, 'all')} />
@@ -3696,7 +3818,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       </Group>
       <Group label="Protect">
         <Drop id="protect" {...P} big icon={Lock} label="Protect" active={protMode !== 'none'}>
-          <MenuItem icon={Lock} label="Restrict Editing…" detail={protMode === 'none' ? 'Allow only certain kinds of changes' : `On: ${PROTECT_MODES[protMode]}`} onClick={() => { setMenu(null); setDlg({ kind: 'restrict' }); }} />
+          <MenuItem icon={Lock} label="Restrict Editing…" detail={protMode === 'none' ? 'Ask others to make only certain kinds of changes (not a security control)' : `On: ${PROTECT_MODES[protMode]} (not enforced outside this editor)`} onClick={() => { setMenu(null); setDlg({ kind: 'restrict' }); }} />
         </Drop>
       </Group>
       <Group label="Ink">
@@ -4239,14 +4361,14 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
                   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFind(); }
-                  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') { e.preventDefault(); setFind({ open: true, replace: true }); }
+                  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') { e.preventDefault(); if (!replaceBlocked()) setFind({ open: true, replace: true }); }
                 }} />
               <span className="wd-find-count" role="status" aria-live="polite">{findText ? (findCount ? `${(((findIdx % findCount) + findCount) % findCount) + 1} of ${findCount}` : 'No results') : ''}</span>
               <button type="button" className="icon-btn sm" onClick={() => stepFind(-1)} disabled={!findCount} aria-label="Previous match"><ChevronUp size={16} /></button>
               <button type="button" className="icon-btn sm" onClick={() => stepFind(1)} disabled={!findCount} aria-label="Next match"><ChevronDown size={16} /></button>
               <button type="button" className="icon-btn sm" onClick={closeFind} aria-label="Close find"><X size={16} /></button>
             </div>
-            {find.replace && (
+            {find.replace && !blockedEdit() && (
               <div className="wd-find-row">
                 <Replace size={15} aria-hidden="true" />
                 <input className="input" value={replText} placeholder="Replace with" aria-label="Replace with" onChange={(e) => setReplText(e.target.value)}
@@ -4258,7 +4380,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
             <div className="wd-find-opts">
               <label><input type="checkbox" checked={matchCase} onChange={(e) => setMatchCase(e.target.checked)} /> Match case</label>
               <label><input type="checkbox" checked={wholeWord} onChange={(e) => setWholeWord(e.target.checked)} /> Whole words only</label>
-              {!find.replace && <button type="button" className="link-btn" onClick={() => setFind({ open: true, replace: true })}>Replace…</button>}
+              {!find.replace && !blockedEdit() && <button type="button" className="link-btn" onClick={() => setFind({ open: true, replace: true })}>Replace…</button>}
             </div>
           </div>
         )}

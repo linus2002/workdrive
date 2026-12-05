@@ -2,6 +2,8 @@
 // <table class="pp-tbl ts-… tb-hdr tb-band …">. The style and option classes are drawn by TABLE_CSS; the row,
 // column and cell commands work on the table element being edited (browser DOM).
 
+import { xmlEsc } from './pptxParts';
+
 export const TABLE_STYLES = {
   plain: 'No Style, Table Grid',
   light1: 'Light Style 1 - Accent 1',
@@ -280,7 +282,7 @@ export function setBorders(table, cells, kind, css) {
 
 /* ---------------- .pptx export ---------------- */
 
-const xe = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const xe = (t) => xmlEsc(t);
 const hx = (c) => { const m = /#?([0-9a-f]{6})/i.exec(c || ''); return m ? m[1].toUpperCase() : null; };
 const cssColor = (v) => {
   const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(v || '');

@@ -78,13 +78,44 @@ async function hashOf(blob) {
   return `f${a.toString(16)}${b.toString(16)}${u.length.toString(16)}`;
 }
 const notify = () => listeners.forEach((f) => f());
+/**
+ * The in-memory cache is bounded: media already stored (IndexedDB / server) is dropped least-recently-used first once
+ * the cache passes MEM_BUDGET, and its object URL revoked; it is simply loaded again when shown. Held media (an import
+ * not yet stored) is never dropped — it is the only copy.
+ */
+export const MEM_BUDGET = 256 * 1024 * 1024;
+let memBytes = 0;
+const drop = (id) => {
+  const e = mem.get(id);
+  if (!e) return;
+  if (e.url && typeof URL !== 'undefined' && URL.revokeObjectURL) URL.revokeObjectURL(e.url);
+  memBytes -= e.blob?.size || 0;
+  mem.delete(id);
+};
+const touch = (id, e) => { mem.delete(id); mem.set(id, e); }; // most recently used last
+const trim = (keep) => {
+  if (memBytes <= MEM_BUDGET) return;
+  for (const [id, e] of [...mem]) {
+    if (memBytes <= MEM_BUDGET) break;
+    if (e.stored && id !== keep) drop(id); // never the entry just asked for
+  }
+};
 const remember = (id, blob, stored) => {
   const e = mem.get(id);
-  if (e) { if (stored) e.stored = true; return e; }
+  if (e) { if (stored) e.stored = true; touch(id, e); return e; }
   const n = { blob, url: '', stored };
   mem.set(id, n);
+  memBytes += blob?.size || 0;
+  trim(id);
   return n;
 };
+/**
+ * Free the memory of media this browser has stored (an editor or viewer closing): object URLs are revoked and the
+ * blobs dropped; anything still shown is loaded again. Held (unsaved) media stays.
+ */
+export function releaseMedia() {
+  for (const [id, e] of [...mem]) if (e.stored) drop(id);
+}
 
 /** Keep bytes in memory and return their reference (nothing is written until persistMedia). */
 export async function holdMedia(blob, id) {
@@ -99,6 +130,7 @@ export async function putMedia(blob) {
   if (!e.stored) {
     if (isServerMode()) { await upload(id, blob); cacheLocally(id, blob); } else await tx('readwrite', (s) => s.put(blob, id));
     e.stored = true;
+    trim(id);
   }
   return MEDIA_PREFIX + id;
 }
@@ -109,12 +141,13 @@ export async function persistMedia(ref) {
   if (!e || e.stored) return;
   if (isServerMode()) { await upload(idOf(ref), e.blob); cacheLocally(idOf(ref), e.blob); } else await tx('readwrite', (s) => s.put(e.blob, idOf(ref)));
   e.stored = true;
+  trim(idOf(ref));
 }
 /** Is this reference only in memory (not yet stored)? */
 export const isHeld = (ref) => !!(isMediaRef(ref) && mem.get(idOf(ref)) && !mem.get(idOf(ref)).stored);
 
 async function load(id) {
-  if (mem.has(id)) return mem.get(id);
+  if (mem.has(id)) { const e = mem.get(id); touch(id, e); return e; }
   if (!waiting.has(id)) {
     const local = tx('readonly', (s) => s.get(id)).catch(() => null);
     const fetched = isServerMode() ? local.then((b) => b || download(id).then((d) => { if (d) cacheLocally(id, d); return d; })) : local;
@@ -140,6 +173,7 @@ export function mediaUrl(src) {
   if (!isMediaRef(src)) return src;
   const e = mem.get(idOf(src));
   if (!e) { load(idOf(src)); return ''; }
+  touch(idOf(src), e);
   if (!e.url && typeof URL !== 'undefined' && URL.createObjectURL) e.url = URL.createObjectURL(e.blob);
   return e.url;
 }

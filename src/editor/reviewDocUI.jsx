@@ -206,7 +206,7 @@ export function RestrictDialog({ current, onStart, onStop, onCancel }) {
         <label className="wd-dlg-field">Re-enter password<input className="input" type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} autoComplete="new-password" /></label>
       </div>
       {mismatch && pw2 && <p className="wd-dlg-note warn">The passwords don’t match.</p>}
-      <p className="wd-dlg-note">This stops changes in the editor. It isn’t encryption: anyone who can download the file can still open it.</p>
+      <p className="wd-dlg-note warn">This asks people not to make other changes, and this editor follows it. It is not a security control: anyone with edit access can still change the file (for example by downloading it, or with another app), and the password only stops this editor’s Stop Protection. To really stop someone editing, change their access in Share.</p>
     </Shell>
   );
 }
@@ -219,7 +219,8 @@ export function LockTrackingDialog({ locked, onOk, onCancel }) {
   return (
     <Shell title={locked ? 'Unlock Tracking' : 'Lock Tracking'} width={400} onCancel={onCancel} okDisabled={!locked && (pw !== pw2 || !pw)}
       onOk={async () => { const ok = await onOk(pw); if (ok === false) setErr('The password is incorrect.'); }}>
-      <p className="wd-dlg-note">{locked ? 'Enter the password to let people turn off Track Changes.' : 'Prevent other authors from turning off Track Changes.'}</p>
+      <p className="wd-dlg-note">{locked ? 'Enter the password to let people turn off Track Changes.' : 'Ask other authors to keep Track Changes on: this editor won’t turn it off without the password.'}</p>
+      {!locked && <p className="wd-dlg-note">This is not a security control: people with edit access can still change the file without tracking (for example in another app).</p>}
       <label className="wd-dlg-field">{locked ? 'Password' : 'Enter password (optional)'}<input className="input" type="password" value={pw} autoFocus onChange={(e) => { setPw(e.target.value); setErr(''); }} /></label>
       {!locked && <label className="wd-dlg-field">Re-enter to confirm<input className="input" type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} /></label>}
       {err && <p className="wd-dlg-note warn">{err}</p>}

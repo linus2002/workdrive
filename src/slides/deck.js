@@ -8,7 +8,7 @@
 
 import { sanitizeHtml, htmlToText } from '../editor/richText';
 import { validAnims } from './anim';
-import { applyVariant, validBg, validHf, validSections, validShow, validCustomShows, validComments } from './extras';
+import { applyVariant, validBg, validHf, validSections, validShow, validCustomShows, validComments, embedUrl, safeMediaSrc, safeLink } from './extras';
 import { isMediaRef } from './media';
 
 export const SIZES = {
@@ -153,15 +153,39 @@ const AUDIO_DATA = /^data:audio\/[\w.+-]+(;[\w=.-]+)*;base64,/;
 const PATH = /^[\w./-]{1,200}$/;
 /** Transition: the type, duration, direction, sound and advance settings that are valid. */
 const validTransition = (t) => ({ type: 'none', dur: 0.6, ...(t && typeof t === 'object' ? t : {}) });
+const ID = /^[\w-]{1,80}$/;
+/**
+ * A stored shape made safe to draw: ids are plain words (they end up in CSS selectors), text is sanitized, and every
+ * address is checked — online videos must be a known video player, pictures and media stored or embedded data, links
+ * web / mail addresses. Anything else is dropped (the shape stays, without it).
+ */
+export function validShape(sh, extra = {}) {
+  const o = { rot: 0, ...sh, ...extra, id: ID.test(sh?.id || '') ? sh.id : uid('sh') };
+  if (o.html) o.html = sanitizeHtml(o.html);
+  if (o.kind === 'media' && o.media === 'online') { const u = embedUrl(o.src); if (u) o.src = u; else delete o.src; } else if ('src' in o) { const u = safeMediaSrc(o.src, { web: o.kind === 'image' }); if (u) o.src = u; else delete o.src; }
+  ['poster', 'png', 'preview'].forEach((k) => { if (k in o) { const u = safeMediaSrc(o[k]); if (u) o[k] = u; else delete o[k]; } });
+  if ('link' in o) { const l = safeLink(o.link); if (l) o.link = l; else delete o.link; }
+  if ('slideId' in o && !ID.test(String(o.slideId || ''))) delete o.slideId;
+  return o;
+}
+const validLayers = (layers) => {
+  const out = {};
+  Object.entries(layers).slice(0, 200).forEach(([k, v]) => {
+    if (!PATH.test(k) || !v || typeof v !== 'object') return;
+    out[k] = { ...(v.hideMaster ? { hideMaster: true } : {}), ...(v.bg ? { bg: validBg(v.bg) } : {}),
+      master: (Array.isArray(v.master) ? v.master : []).map((sh) => validShape(sh)), layout: (Array.isArray(v.layout) ? v.layout : []).map((sh) => validShape(sh)) };
+  });
+  return out;
+};
 export function normalizeDeck(d) {
   const deck = { size: SIZES[d?.size] ? d.size : '16:9', theme: THEMES[d?.theme] ? d.theme : 'office', slides: (d?.slides || []).map((s) => ({
-    id: s.id || uid('sl'), layout: s.layout || 'blank', bg: validBg(s.bg), hidden: !!s.hidden, notes: s.notes || '',
+    id: ID.test(s.id || '') ? s.id : uid('sl'), layout: s.layout || 'blank', bg: validBg(s.bg), hidden: !!s.hidden, notes: s.notes || '',
     ...(s.hideGraphics ? { hideGraphics: true } : {}), comments: s.comments, ...(s.hf ? { hf: validHf(s.hf) } : {}),
     ...(typeof s.narration === 'string' && (AUDIO_DATA.test(s.narration) || isMediaRef(s.narration)) ? { narration: s.narration } : {}),
     // where the slide came from in an opened .pptx (its layout is kept when saving)
     ...(PATH.test(s.src || '') ? { src: s.src } : {}), ...(PATH.test(s.srcLayout || '') ? { srcLayout: s.srcLayout } : {}), ...(isMediaRef(s.srcPkg) ? { srcPkg: s.srcPkg } : {}),
     transition: validTransition(s.transition),
-    shapes: (s.shapes || []).map((sh) => ({ id: sh.id || uid('sh'), rot: 0, ...sh, html: sh.html ? sanitizeHtml(sh.html) : sh.html })),
+    shapes: (s.shapes || []).map((sh) => validShape(sh)),
     anims: s.anims,
   })) };
   deck.slides.forEach((sl) => { sl.anims = validAnims(sl.anims, sl.shapes); sl.comments = validComments(sl.comments, sl.shapes); });
@@ -170,14 +194,14 @@ export function normalizeDeck(d) {
   if (d?.final) deck.final = true; // File → Info → Mark as Final
   if (!deck.custom) delete deck.custom;
   // Slide Master: objects shown on every slide (behind the slide's own), and an optional background for all slides.
-  deck.master = { shapes: (d?.master?.shapes || []).map((sh) => ({ id: sh.id || uid('sh'), rot: 0, ...sh, ph: null, html: sh.html ? sanitizeHtml(sh.html) : sh.html })), bg: validBg(d?.master?.bg) };
+  deck.master = { shapes: (d?.master?.shapes || []).map((sh) => validShape(sh, { ph: null })), bg: validBg(d?.master?.bg) };
   deck.hf = validHf(d?.hf);
   deck.show = validShow(d?.show);
   deck.sections = validSections(d?.sections, deck.slides);
   deck.customShows = validCustomShows(d?.customShows, deck.slides);
   // An opened .pptx: the original file (kept as media) and its master / layout objects shown behind the slides.
   if (d?.pkg && isMediaRef(d.pkg.ref)) deck.pkg = { ref: d.pkg.ref, size: Number(d.pkg.size) || 0 };
-  if (deck.pkg && d?.layers && typeof d.layers === 'object') deck.layers = d.layers;
+  if (deck.pkg && d?.layers && typeof d.layers === 'object') deck.layers = validLayers(d.layers);
   if (!deck.slides.length) deck.slides.push(newSlide(deck, 'title'));
   return deck;
 }

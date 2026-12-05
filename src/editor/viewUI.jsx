@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { X, Search, ChevronRight, ChevronDown, ChevronLeft, BookOpen } from 'lucide-react';
 import { Shell } from './insertTools';
+import { useDrags, onDrag, offDrag } from './ribbon';
 import { headingTree, rulerTicks, snapIn, readPages, READ_WIDTHS, PAGE_COLORS } from './docView';
 
 const PX = 96;
@@ -94,6 +95,7 @@ export function NavigationPane({ headings, current, onGoHeading, pages, curPage,
  * Double-click opens Page Setup.
  */
 export function HRuler({ pageW, mar, zoom, indents, onMargin, onIndent, onSetup }) {
+  const drags = useDrags();
   const ppi = PX * zoom;
   const [drag, setDrag] = useState(null); // { kind, at } while dragging
   const ticks = useMemo(() => rulerTicks(pageW, mar[3], ppi), [pageW, mar[3], ppi]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -118,7 +120,7 @@ export function HRuler({ pageW, mar, zoom, indents, onMargin, onIndent, onSetup 
     let at = pos[kind];
     const move = (ev) => { at = snapIn((ev.clientX - box.left) / ppi, range[0], range[1]); setDrag({ kind, at }); };
     const up = () => {
-      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+      offDrag(drags, move, up);
       setDrag(null);
       if (kind === 'marginL') onMargin(3, at);
       else if (kind === 'marginR') onMargin(1, pageW - at);
@@ -126,7 +128,7 @@ export function HRuler({ pageW, mar, zoom, indents, onMargin, onIndent, onSetup 
       else if (kind === 'first') onIndent('first', at - textL - indents.left);
       else onIndent('left', at - textL);
     };
-    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    onDrag(drags, move, up);
     setDrag({ kind, at });
   };
   const x = (inches) => `${inches * ppi}px`;

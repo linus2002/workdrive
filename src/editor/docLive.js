@@ -2,7 +2,10 @@
 // in what others changed without disturbing the paragraph being typed in, undoes only this person's own changes,
 // and works out where the others' carets are. See ./docCollab.js for the operations.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { joinDoc, splitDoc, sanitizeHtml, htmlToText } from './richText';
+import { joinDoc, splitDoc, sanitizeHtml, htmlToText, htmlToDocx } from './richText';
+
+/** The size the file list shows: that of the Word file a download makes (not of the HTML kept for editing). */
+const docSize = (html) => { try { return htmlToDocx(html).size; } catch { return new Blob([html]).size; } };
 import { diffDoc, applyDocOps, docHtml } from './docCollab';
 
 const newBid = () => `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -43,14 +46,56 @@ export function htmlToDocContent(html) {
     if (n.nodeType === 3) { if (n.nodeValue.trim()) { const p = document.createElement('p'); root.insertBefore(p, n); p.appendChild(n); } else n.remove(); } else if (n.nodeType !== 1) n.remove();
   }
   if (!root.firstElementChild) root.appendChild(document.createElement('p')).appendChild(document.createElement('br'));
-  const seen = new Set();
-  const blocks = [...root.children].map((el) => {
-    let id = el.getAttribute('data-bid');
-    if (!id || seen.has(id)) { id = newBid(); el.setAttribute('data-bid', id); }
-    seen.add(id);
-    return { id, html: el.outerHTML };
-  });
+  fixBids([...root.children]);
+  const blocks = [...root.children].map((el) => ({ id: el.getAttribute('data-bid'), html: el.outerHTML }));
   return { head, blocks };
+}
+
+/**
+ * Give every block a unique id. When the browser copied an id onto a new paragraph (Enter copies the paragraph's
+ * attributes, at its start the copy is even the one before), the id stays with the paragraph that still holds what
+ * that id was known to hold (`known(id)`: its last HTML), and the other copies get new ids — so others' changes and
+ * carets keep landing in the right paragraph. Exported for tests.
+ */
+export function fixBids(els, known = () => null, fresh = newBid) {
+  const groups = new Map();
+  for (const el of els) {
+    const id = el.getAttribute('data-bid');
+    if (!id || !/^[\w-]{1,40}$/.test(id)) { el.setAttribute('data-bid', fresh()); continue; }
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(el);
+  }
+  const used = new Set(groups.keys());
+  for (const [id, list] of groups) {
+    if (list.length < 2) continue;
+    const prev = known(id);
+    let keep = list[0];
+    if (prev != null) {
+      const exact = list.find((el) => el.outerHTML === prev);
+      if (exact) keep = exact;
+      else {
+        const want = textOfHtml(prev);
+        let best = -1;
+        for (const el of list) { const sc = likeness(el.textContent || '', want); if (sc > best) { best = sc; keep = el; } }
+      }
+    }
+    for (const el of list) {
+      if (el === keep) continue;
+      let n = fresh();
+      while (used.has(n)) n = fresh();
+      used.add(n);
+      el.setAttribute('data-bid', n);
+    }
+  }
+}
+const textOfHtml = (h) => String(h).replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+/** How alike two texts are: their common start plus common end (an empty paragraph is like nothing). */
+function likeness(a, b) {
+  if (!a || !b) return a === b ? 0.5 : 0;
+  const max = Math.min(a.length, b.length);
+  let p = 0; while (p < max && a[p] === b[p]) p++;
+  let q = 0; while (q < max - p && a[a.length - 1 - q] === b[b.length - 1 - q]) q++;
+  return p + q;
 }
 
 export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied }) {
@@ -68,12 +113,7 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
     for (const n of [...root.childNodes]) {
       if (n.nodeType === 3 && n.nodeValue.trim()) { const p = document.createElement('p'); root.insertBefore(p, n); p.appendChild(n); }
     }
-    const seen = new Set();
-    for (const el of root.children) {
-      let id = el.getAttribute('data-bid');
-      if (!id || seen.has(id) || !/^[\w-]{1,40}$/.test(id)) { id = newBid(); el.setAttribute('data-bid', id); }
-      seen.add(id);
-    }
+    fixBids([...root.children], (id) => last.current?.blocks.find((b) => b.id === id)?.html ?? viewHtml.current.get(id));
     const head = joinDoc(setupRef.current, '').slice(0, -'</div>'.length);
     return { head, blocks: [...root.children].map((el) => ({ id: el.getAttribute('data-bid'), html: el.outerHTML })) };
   }, [ed, setupRef]);
@@ -81,7 +121,7 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
   // Start: the page as loaded is the baseline. The search text goes along once edits settle.
   useEffect(() => {
     if (!collab) return;
-    collab.setDerive?.(() => { const c = read(); if (!c) return null; const html = docHtml(c); return { content: htmlToText(html).slice(0, 500000), size: html.length }; });
+    collab.setDerive?.(() => { const c = read(); if (!c) return null; const html = docHtml(c); return { content: htmlToText(html).slice(0, 500000), size: docSize(html) }; });
     last.current = read();
     viewHtml.current = new Map((last.current?.blocks || []).map((b) => [b.id, b.html]));
   }, [collab]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -108,7 +148,7 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
     if (Date.now() - derivedAt.current > 4000) {
       derivedAt.current = Date.now();
       const html = docHtml(now);
-      derived = { content: htmlToText(html).slice(0, 500000), size: html.length };
+      derived = { content: htmlToText(html).slice(0, 500000), size: docSize(html) };
     }
     collab.send(ops, derived);
     setTick((t) => t + 1);
@@ -227,9 +267,9 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
  * Screen boxes for others' carets: [{ key, color, name, x, y, h }] relative to the page element (unscaled), for
  * people whose caret is in a block on this page.
  */
-export function peerCarets(root, peers, zoom = 1) {
+export function peerCarets(root, peers, zoom = 1, pageEl = null) {
   if (!root) return [];
-  const page = root.offsetParent || root.parentElement;
+  const page = pageEl || root.offsetParent || root.parentElement;
   if (!page) return [];
   const pr = page.getBoundingClientRect();
   const out = [];
@@ -241,8 +281,15 @@ export function peerCarets(root, peers, zoom = 1) {
     const [n, o] = pointAt(block, cu.at || 0);
     const r = document.createRange();
     try { r.setStart(n, o); r.collapse(true); } catch { continue; }
-    let rect = r.getClientRects()[0] || r.getBoundingClientRect();
-    if (!rect || (!rect.height && !rect.width && !rect.top)) rect = block.getBoundingClientRect();
+    // At a line wrap the caret's first box can be the end of the line before: take the last one (where typing goes).
+    const rects = r.getClientRects();
+    let rect = rects[rects.length - 1] || r.getBoundingClientRect();
+    if (!rect || (!rect.height && !rect.width && !rect.top)) {
+      // An empty paragraph (only <br>): its first line.
+      const b = block.getBoundingClientRect();
+      const lh = parseFloat(getComputedStyle(block).lineHeight) || 18;
+      rect = { left: b.left + (parseFloat(getComputedStyle(block).paddingLeft) || 0), top: b.top, height: Math.min(b.height, lh * zoom) };
+    }
     out.push({ key: p.conn, color: p.color, name: p.name, x: (rect.left - pr.left) / zoom, y: (rect.top - pr.top) / zoom, h: Math.max(14, rect.height / zoom) });
   }
   return out;

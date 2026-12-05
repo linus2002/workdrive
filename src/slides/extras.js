@@ -140,15 +140,59 @@ export function validUrl(u) {
   const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(s) ? s : /^[\w.-]+@[\w.-]+\.\w+$/.test(s) ? `mailto:${s}` : `https://${s}`;
   return /^(https?:|mailto:)/i.test(withScheme) ? withScheme : null;
 }
-/** YouTube / Vimeo page → embeddable player address; other https addresses as they are. */
+/**
+ * A video page or player address → the embeddable player address, for known video sites only
+ * (YouTube, Vimeo, Dailymotion, Loom, Microsoft Stream). Anything else — other sites, http, javascript:, data: — is null,
+ * because the player runs scripts in a frame on the slide.
+ */
 export function embedUrl(u) {
   const url = validUrl(u);
   if (!url || !/^https:/i.test(url)) return null;
-  const yt = /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/)|youtu\.be\/)([\w-]{6,})/i.exec(url);
-  if (yt) return `https://www.youtube.com/embed/${yt[1]}`;
-  const vm = /vimeo\.com\/(?:video\/)?(\d+)/i.exec(url);
-  if (vm) return `https://player.vimeo.com/video/${vm[1]}`;
-  return url;
+  let p;
+  try { p = new URL(url); } catch { return null; }
+  if (p.username || p.password || (p.port && p.port !== '443')) return null;
+  const host = p.hostname.toLowerCase().replace(/^(www|m)\./, '');
+  const path = p.pathname;
+  const id = (re, s = path) => re.exec(s)?.[1] || null;
+  if (host === 'youtube.com' || host === 'youtube-nocookie.com' || host === 'youtu.be') {
+    const v = host === 'youtu.be' ? id(/^\/([\w-]{6,20})\/?$/)
+      : id(/^\/(?:embed|shorts|live|v)\/([\w-]{6,20})\/?$/) || (path === '/watch' ? id(/^([\w-]{6,20})$/, p.searchParams.get('v') || '') : null);
+    return v ? `https://www.${host === 'youtube-nocookie.com' ? 'youtube-nocookie' : 'youtube'}.com/embed/${v}` : null;
+  }
+  if (host === 'vimeo.com' || host === 'player.vimeo.com') {
+    const v = id(/^\/(?:video\/|channels\/[\w-]+\/|groups\/[\w-]+\/videos\/)?(\d{3,15})\/?$/);
+    return v ? `https://player.vimeo.com/video/${v}` : null;
+  }
+  if (host === 'dailymotion.com' || host === 'dai.ly') {
+    const v = host === 'dai.ly' ? id(/^\/([a-z0-9]{4,20})\/?$/i) : id(/^\/(?:embed\/)?video\/([a-z0-9]{4,20})/i);
+    return v ? `https://www.dailymotion.com/embed/video/${v}` : null;
+  }
+  if (host === 'loom.com') {
+    const v = id(/^\/(?:share|embed)\/([a-f0-9]{16,64})\/?$/i);
+    return v ? `https://www.loom.com/embed/${v}` : null;
+  }
+  if (host === 'web.microsoftstream.com') {
+    const v = id(/^\/(?:video|embed\/video)\/([a-f0-9-]{20,64})\/?$/i);
+    return v ? `https://web.microsoftstream.com/embed/video/${v}` : null;
+  }
+  return null;
+}
+/** A picture / media source a stored deck may use: stored media, an embedded data: picture/sound/video, or an https address. */
+export function safeMediaSrc(src, { web = false } = {}) {
+  if (typeof src !== 'string' || !src) return null;
+  if (isMediaRef(src)) return src;
+  if (/^data:(image|audio|video)\/[\w.+-]+(;[\w=.+-]+)*;base64,/i.test(src)) return src;
+  if (/^blob:/i.test(src)) return src;
+  if (web && /^https:\/\/[^\s"'<>\\]+$/i.test(src)) return src;
+  return null;
+}
+/** A shape link that is safe to keep: a web/mail address, another slide, or a show action. */
+export function safeLink(l) {
+  if (!l || typeof l !== 'object') return null;
+  if (l.url != null) { const u = validUrl(l.url); return u ? { url: u } : null; }
+  if (typeof l.slide === 'string' && /^[\w-]{1,80}$/.test(l.slide)) return { slide: l.slide };
+  if (typeof l.action === 'string' && /^[\w-]{1,40}$/.test(l.action)) return { action: l.action };
+  return null;
 }
 export const MAX_MEDIA = 8 * 1024 * 1024;
 

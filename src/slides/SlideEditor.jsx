@@ -13,9 +13,9 @@ import {
   BookOpen, NotebookText, ListTree, Contrast, ListChecks, Users, Captions, PanelBottom, ALargeSmall, Play as PlayIcon,
   Group as GroupIcon, Ungroup, Combine, Crop, SunMedium, Droplet, Grid2x2, TableCellsMerge, TableCellsSplit, Columns3, ArrowLeftToLine, ArrowRightToLine, ListPlus, ArrowRightLeft, MousePointerClick, Sigma, Monitor, Disc, Mic, Film, BadgeCheck, Captions as CaptionsIcon, Box as BoxIcon, ZoomIn as ZoomIcon, Lasso, History, GitCompare, Languages, Globe, ArrowDownUp, Columns2,
 } from 'lucide-react';
-import { keep, Btn, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useF6Regions } from '../editor/ribbon';
+import { keep, Btn, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useF6Regions, useDrags, onDrag, offDrag } from '../editor/ribbon';
 import { Group, useRibbonFold, ConfirmDialog, useScrollHints, useEditorCss } from './editorUi';
-import { useMediaSrc, mediaUrl, putMedia, persistDeckMedia } from './media';
+import { useMediaSrc, mediaUrl, putMedia, persistDeckMedia, releaseMedia } from './media';
 import { createHistory } from './history';
 import { diffDeck, applyDeckOps, MASTER } from './collab';
 import { smartArtShapes, scaleForSize, resizeGroup, dragBox, cropRotated, lineEnds, moveLineEnd } from './convert';
@@ -28,7 +28,7 @@ import {
   normalizeDeck, cloneDeck, deckToPptx, shapeText, linesToHtml, deckToSlides, pptxToDeck,
 } from './deck';
 import {
-  variantsOf, bgCss, validBg, validHf, hfShapes, sectionRanges, inkPath, thinPoints, inkShape, inkHit, embedUrl, validUrl, validShow,
+  variantsOf, bgCss, validBg, validHf, hfShapes, sectionRanges, inkPath, thinPoints, inkShape, inkHit, embedUrl, validUrl, validShow, safeMediaSrc,
   showOrder, clock, accessibilityIssues, outlineOf,
 } from './extras';
 import { HeaderFooterDialog, LinkDialog, BackgroundPane, SetUpShowDialog, CustomShowsDialog, CommentsPane, RehearseBar, CustomColorsDialog, CustomFontsDialog, FONT_PAIRS } from './slideTools';
@@ -79,7 +79,7 @@ const A11Y_WHY = {
 };
 const SHAPE_GALLERY = [['line', 'Line'], ['arrow', 'Line Arrow'], ['textbox', 'Text Box'], ...Object.entries(GEOMS)];
 /** Video and audio files are kept as separate media files; this is the largest one accepted. */
-const MAX_MEDIA_FILE = 500 * 1024 * 1024;
+const MAX_MEDIA_FILE = 100 * 1024 * 1024; // per video / audio file (the whole deck is built in memory to save as .pptx)
 const COLOR_NAMES = { '#000000': 'Black', '#7F7F7F': 'Gray', '#FFFFFF': 'White', '#E00000': 'Red', '#FF8C00': 'Orange', '#FFF100': 'Yellow', '#0F8A3C': 'Green', '#00B0F0': 'Light Blue', '#1F4E99': 'Blue', '#7030A0': 'Purple', '#404040': 'Dark Gray', '#00FF00': 'Bright Green', '#00FFFF': 'Turquoise', '#FF00FF': 'Pink', '#7FBA00': 'Lime' };
 /** Commands this version doesn't have: they say so instead of doing nothing. */
 const NOT_AVAILABLE = {
@@ -163,7 +163,8 @@ export function shapeAria(s) {
 
 function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live }) {
   const deckOf = useContext(DeckCtx);
-  const mediaSrc = useMediaSrc(s.kind === 'image' || s.kind === 'media' ? s.src : s.kind === 'ext' ? s.preview : null);
+  // Only stored / embedded media (and https pictures) are drawn, whatever the deck holds.
+  const mediaSrc = useMediaSrc(s.kind === 'media' && s.media === 'online' ? null : safeMediaSrc(s.kind === 'image' || s.kind === 'media' ? s.src : s.kind === 'ext' ? s.preview : null, { web: s.kind === 'image' }));
   const d = textDefaults(s, theme);
   const flip = s.flipH || s.flipV ? `scale(${s.flipH ? -1 : 1},${s.flipV ? -1 : 1})` : undefined;
   const style = { left: s.x, top: s.y, width: Math.max(1, s.w), height: Math.max(1, s.h), transform: s.rot ? `rotate(${s.rot}deg)` : undefined, filter: effectFilter(s) || undefined, ...effectCss(s) };
@@ -206,7 +207,7 @@ function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live }) 
     return (
       <div className="pp-shape" style={style} data-id={s.id} {...(live ? {} : aria)}>
         <div className={`pp-media ${s.media === 'audio' ? 'audio' : ''}`}>
-          {live && s.media === 'online' ? <iframe src={s.src} title={s.alt || s.title || 'Online video'} allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen sandbox="allow-scripts allow-same-origin allow-presentation allow-popups" referrerPolicy="strict-origin-when-cross-origin" />
+          {live && s.media === 'online' && embedUrl(s.src) ? <iframe src={embedUrl(s.src)} title={s.alt || s.title || 'Online video'} allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen sandbox="allow-scripts allow-same-origin allow-presentation allow-popups" referrerPolicy="strict-origin-when-cross-origin" />
             : live && s.media === 'video' ? <video src={mediaSrc || undefined} controls aria-label={s.alt || s.title} />
               : live && s.media === 'audio' ? <audio src={mediaSrc || undefined} controls aria-label={s.alt || s.title} />
                 : <><PlayIcon size={Math.min(56, s.h / 3)} aria-hidden="true" />{s.media !== 'audio' && <span>{s.media === 'online' ? 'Online video' : label}</span>}{s.media !== 'audio' && <small>{s.title}</small>}</>}
@@ -318,6 +319,52 @@ function editHtml(html, fn) {
   fn(doc.body);
   return sanitizeHtml(doc.body.innerHTML);
 }
+/**
+ * Find & replace inside a shape's HTML. Text is matched per paragraph (or cell) across formatting changes — "Hel"
+ * in bold and "lo" in italics is one match for "Hello" — so the count and the replacements agree.
+ */
+const FIND_BLOCK = /^(P|LI|TD|TH|DIV|H[1-6]|UL|OL|TABLE|TR|BODY)$/;
+function textRuns(root) {
+  const runs = [];
+  let run = null; let lastBlock = null;
+  const tw = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let t = tw.nextNode(); t; t = tw.nextNode()) {
+    let b = t.parentNode;
+    while (b && b !== root && !FIND_BLOCK.test(b.nodeName)) b = b.parentNode;
+    if (!run || b !== lastBlock) { run = { nodes: [], text: '' }; runs.push(run); lastBlock = b; }
+    run.nodes.push({ n: t, start: run.text.length });
+    run.text += t.nodeValue;
+  }
+  return runs;
+}
+const findRe = (q, matchCase) => new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), matchCase ? 'g' : 'gi');
+/** Matches in a shape's HTML ([{ run, a, b }] in document order). */
+function matchesIn(root, re) {
+  const out = [];
+  textRuns(root).forEach((run) => { re.lastIndex = 0; for (let m = re.exec(run.text); m; m = re.exec(run.text)) { if (!m[0]) { re.lastIndex += 1; continue; } out.push({ run, a: m.index, b: m.index + m[0].length }); } });
+  return out;
+}
+export function countInHtml(html, q, matchCase) {
+  if (!q || !html) return 0;
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
+  return matchesIn(doc.body, findRe(q, matchCase)).length;
+}
+/** Replace match number `only` (or every match when only < 0); the new text takes the formatting where the match starts. */
+function replaceInRoot(root, q, matchCase, repl, only = -1) {
+  const list = matchesIn(root, findRe(q, matchCase));
+  const pick = only < 0 ? list : list.slice(only, only + 1);
+  for (const { run, a, b } of [...pick].reverse()) {
+    let first = true;
+    for (const { n, start } of run.nodes) {
+      const end = start + n.nodeValue.length;
+      if (end <= a || start >= b) continue;
+      const from = Math.max(a, start) - start; const to = Math.min(b, end) - start;
+      n.nodeValue = n.nodeValue.slice(0, from) + (first ? repl : '') + n.nodeValue.slice(to);
+      first = false;
+    }
+  }
+  return pick.length;
+}
 const stripProp = (root, prop) => root.querySelectorAll('[style]').forEach((el) => { el.style.removeProperty(prop); if (!el.getAttribute('style')) el.removeAttribute('style'); });
 const unwrap = (root, sel) => root.querySelectorAll(sel).forEach((el) => el.replaceWith(...el.childNodes));
 const caseOf = (mode, text) => {
@@ -345,6 +392,7 @@ const caseOf = (mode, text) => {
 const audience = { win: null, closing: 0 };
 
 function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimings, onNarration, onInk, subs = false }) {
+  const drags = useDrags();
   useSlideCss();
   const settings = { ...validShow(deck.show), subs: validShow(deck.show).subs && subs };
   const order = useMemo(() => showOrder(deck, { custom, start }), [deck, start, custom]);
@@ -565,14 +613,14 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
       const stroke = { pts: [toStage(e)], color: tool === 'pen' ? settings.pen : '#FFF100', w: tool === 'pen' ? 3 : 18, hl: tool === 'highlighter' };
       setLive(stroke);
       const move = (ev) => { stroke.pts = [...stroke.pts, toStage(ev)]; setLive({ ...stroke }); };
-      const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); setLive(null); setInk((m) => ({ ...m, [si]: [...(m[si] || []), { ...stroke, pts: thinPoints(stroke.pts) }] })); };
-      window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+      const up = () => { offDrag(drags, move, up); setLive(null); setInk((m) => ({ ...m, [si]: [...(m[si] || []), { ...stroke, pts: thinPoints(stroke.pts) }] })); };
+      onDrag(drags, move, up);
     } else if (tool === 'eraser') {
       e.preventDefault();
       const erase = (ev) => { const [x, y] = toStage(ev); setInk((m) => ({ ...m, [si]: (m[si] || []).filter((st) => !st.pts.some(([px, py]) => Math.hypot(px - x, py - y) < 14 + st.w / 2)) })); };
       erase(e);
-      const up = () => { window.removeEventListener('pointermove', erase); window.removeEventListener('pointerup', up); };
-      window.addEventListener('pointermove', erase); window.addEventListener('pointerup', up);
+      const up = () => { offDrag(drags, erase, up); };
+      onDrag(drags, erase, up);
     }
   };
   const onClickShow = (e) => {
@@ -775,7 +823,8 @@ function printHtml(title, css, body) {
 /** Outside services used this session (Smart Lookup / Translate send text to Bing; subtitles send audio to the browser's speech service). */
 const consent = { web: false, speech: false };
 
-export default function SlideEditor({ deck: initial, onChange, name = 'Presentation', onSave, toast = () => {}, readOnly = false, author = 'You', flushRef, collab = null, peers = [] }) {
+export default function SlideEditor({ deck: initial, onChange, name = 'Presentation', onSave, toast = () => {}, readOnly = false, author = 'You', flushRef, collab = null, peers = [], onPending }) {
+  const drags = useDrags();
   useSlideCss();
   useEditorCss();
   const deckRef = useRef(null);
@@ -1001,8 +1050,56 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const focusCanvas = () => setTimeout(() => { if (!live.current.editing) canvasRef.current?.focus({ preventScroll: true }); }, 0);
 
   /* ----- Text editing ----- */
+  // Typing in a text box or the speaker notes reaches the deck while it happens (every short pause), so the file
+  // shows unsaved changes, drafts are autosaved, closing asks first, and co-editors see it; leaving the box commits the rest.
+  const typingTimer = useRef(0);
+  const notesTimer = useRef(0);
+  const onPendingRef = useRef(onPending);
+  onPendingRef.current = onPending;
+  const pendingOn = useRef(false);
+  const setPending = (on) => { if (pendingOn.current !== on) { pendingOn.current = on; onPendingRef.current?.(on); } };
+  /** Write what is typed in the open text box into the deck, keeping the box open. */
+  const syncText = () => {
+    clearTimeout(typingTimer.current); typingTimer.current = 0;
+    const id = live.current.editing;
+    const el = textRef.current;
+    if (!id || !el || readOnly) return;
+    const holder = (d) => (d.master?.shapes?.some((x) => x.id === id) ? d.master : d.slides.find((sl) => sl.shapes.some((x) => x.id === id)));
+    const sh = holder(deckRef.current)?.shapes.find((s) => s.id === id);
+    if (!sh) return;
+    const html = sanitizeHtml(el.innerHTML.replace(/\u200B/g, ''));
+    const clean = html === '<p><br></p>' || html === '<ul><li><br></li></ul>' || !el.textContent.trim() && !/<img|<table/.test(html) ? '' : html;
+    if (clean !== (sh.html || '') && !deckRef.current.final) mutate((d) => { const sl = holder(d); if (sl) sl.shapes = sl.shapes.map((s) => (s.id === id ? { ...s, html: clean } : s)); });
+  };
+  /** The speaker notes being typed (either notes box), written into their slide (by id: slides may move meanwhile). */
+  const notesEl = useRef(null); // the notes box last typed in
+  const syncNotes = (target) => {
+    clearTimeout(notesTimer.current); notesTimer.current = 0;
+    const n = (target?.dataset ? target : null) || (notesEl.current?.isConnected ? notesEl.current : null) || notesRef.current;
+    const id = n?.dataset?.slide;
+    const sl = id && deckRef.current.slides.find((x) => x.id === id);
+    if (!n || !sl || readOnly || deckRef.current.final || n.value === (sl.notes || '')) return;
+    mutate((d) => { const x = d.slides.find((y) => y.id === id); if (x) x.notes = n.value; });
+  };
+  const onTyping = () => {
+    if (readOnly) return;
+    setPending(true);
+    onChangeRef.current?.(deckRef.current); // there are unsaved changes (the text follows in a moment)
+    clearTimeout(typingTimer.current);
+    typingTimer.current = setTimeout(() => { syncText(); if (!notesTimer.current) setPending(false); }, 600);
+  };
+  const onNotesTyping = (e) => {
+    if (readOnly) return;
+    notesEl.current = e?.target || null;
+    setPending(true);
+    onChangeRef.current?.(deckRef.current);
+    clearTimeout(notesTimer.current);
+    notesTimer.current = setTimeout(() => { syncNotes(); if (!typingTimer.current) setPending(false); }, 600);
+  };
   const commitText = () => {
     const id = live.current.editing;
+    clearTimeout(typingTimer.current); typingTimer.current = 0;
+    if (!notesTimer.current) setPending(false);
     if (!id) return;
     const el = textRef.current;
     const html = el ? sanitizeHtml(el.innerHTML.replace(/\u200B/g, '')) : draftRef.current;
@@ -1018,12 +1115,33 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   };
   // Save / Cancel / close commit the text box and speaker notes being typed in first.
   const notesRef = useRef(null);
-  if (flushRef) flushRef.current = () => {
+  const flushAll = () => {
     commitText();
-    const n = notesRef.current;
-    const sl = deckRef.current.slides[live.current.cur];
-    if (n && sl && n.value !== (sl.notes || '')) mutate((_, x) => { x.notes = n.value; });
+    syncNotes();
+    setPending(false);
   };
+  if (flushRef) flushRef.current = flushAll;
+  // Closing the editor (or the file) commits what is still being typed. A layout-effect cleanup runs before the
+  // co-editing room closes, so the last change still goes out.
+  const flushAllRef = useRef(flushAll);
+  flushAllRef.current = flushAll;
+  useLayoutEffect(() => () => { try { flushAllRef.current(); } catch { /* already gone */ } }, []);
+  // The text box being typed in reports its typing (it is drawn once and then left to the browser).
+  useEffect(() => {
+    const el = textRef.current;
+    if (!editing || !el) return undefined;
+    el.addEventListener('input', onTyping);
+    return () => el.removeEventListener('input', onTyping);
+  }, [editing]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Notes boxes aren't redrawn from the deck while typed in; otherwise they show the deck (undo, others' changes, Replace).
+  useLayoutEffect(() => {
+    for (const n of rootRef.current?.querySelectorAll('.pp-notes, .pp-np-notes') || []) {
+      const sl = deckRef.current.slides.find((x) => x.id === n.dataset.slide);
+      if (sl && document.activeElement !== n && n.value !== (sl.notes || '')) n.value = sl.notes || '';
+    }
+  });
+  // Media memory: what this editor showed is let go when it closes (object URLs revoked; stored media stays stored).
+  useEffect(() => () => { clearTimeout(typingTimer.current); clearTimeout(notesTimer.current); releaseMedia(); }, []);
   // Media (pictures, video, audio, the original .pptx) live in the media store, not in the deck: store what an
   // opened file brought in, and move media still embedded in older decks out of it.
   const [importNote, setImportNote] = useState(() => (!readOnly && importNotesRef.current?.length ? importNotesRef.current : null));
@@ -1044,7 +1162,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       for (const sl of deckRef.current.slides) {
         if (/^data:audio/.test(sl.narration || '')) { try { sl.narration = await putMedia(await (await fetch(sl.narration)).blob()); moved += 1; } catch { /* stays */ } }
       }
-      if (moved && alive) { history.current.reset(deckRef.current, { cur: live.current.cur, sel: [] }); syncHist(); onChangeRef.current?.(deckRef.current); setVer((v) => v + 1); sendChanges(false); }
+      // (co-editing: not sent just for opening the file — it goes along with the first real change)
+      if (moved && alive) { history.current.reset(deckRef.current, { cur: live.current.cur, sel: [] }); syncHist(); setVer((v) => v + 1); if (!collabRef.current) onChangeRef.current?.(deckRef.current); }
     })();
     return () => { alive = false; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1412,7 +1531,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         setMarquee({ ...rect, draw: kind });
       };
       const onUp = () => {
-        window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp);
+        offDrag(drags, onMove, onUp);
         setMarquee(null); setInsertMode(null);
         const tiny = !rect || (rect.w < 5 && rect.h < 5);
         const [dw, dh] = kind === 'textbox' ? [400, 60] : kind === 'line' || kind === 'arrow' ? [240, 0] : [200, 150];
@@ -1420,7 +1539,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         const extra = kind === 'line' || kind === 'arrow' ? { flipH: !tiny && rect.flipH !== rect.flipV ? true : undefined } : {};
         addShapes([makeShape(kind, Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h), extra)], { edit: kind === 'textbox' });
       };
-      window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
+      onDrag(drags, onMove, onUp);
       return;
     }
     const cropH = e.target.closest('[data-crop]')?.dataset.crop;
@@ -1446,8 +1565,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         const inside = slide.shapes.filter((s) => s.x >= r.x && s.y >= r.y && s.x + s.w <= r.x + r.w && s.y + s.h <= r.y + r.h).map((s) => s.id);
         setSel(expandGroups(slide.shapes, [...new Set([...base, ...inside])]));
       };
-      const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); setMarquee(null); focusCanvas(); };
-      window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
+      const onUp = () => { offDrag(drags, onMove, onUp); setMarquee(null); focusCanvas(); };
+      onDrag(drags, onMove, onUp);
       return;
     }
     e.preventDefault();
@@ -1496,14 +1615,14 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       liveEdit((sl) => sl.shapes.forEach((s) => { if (startPos[s.id]) { s.x = Math.round(startPos[s.id].x + dx); s.y = Math.round(startPos[s.id].y + dy); } }));
     };
     const onUp = (ev) => {
-      window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp);
+      offDrag(drags, onMove, onUp);
       setGuides([]);
       if (moved) endLive();
       else if (wasGroup) setSel([hitId]);
       else if (wasOnly && (hitShape.kind === 'text' || hitShape.kind === 'shape')) startEditing(hitId, { x: ev.clientX, y: ev.clientY });
       else focusCanvas();
     };
-    window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
+    onDrag(drags, onMove, onUp);
   };
 
   /** Resize a selected group as one box: members move and scale with it (Shift keeps the proportions). */
@@ -1517,8 +1636,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const next = new Map(resizeGroup(members, box, nb).map((m) => [m.id, m]));
       liveEdit((sl) => sl.shapes.forEach((s) => { const m = next.get(s.id); if (m) Object.assign(s, { x: m.x, y: m.y, w: m.w, h: m.h }); }));
     };
-    const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); endLive(); focusCanvas(); };
-    window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
+    const onUp = () => { offDrag(drags, onMove, onUp); endLive(); focusCanvas(); };
+    onDrag(drags, onMove, onUp);
   };
   /** Drag one end of a line (Shift snaps to 45°). */
   const startLineDrag = (e, end, s0) => {
@@ -1529,8 +1648,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const n = moveLineEnd(s0, end, q.x, q.y);
       liveEdit((sl) => { const s = sl.shapes.find((x) => x.id === s0.id); if (s) { Object.assign(s, { x: n.x, y: n.y, w: n.w, h: n.h }); if (n.flipH) s.flipH = true; else delete s.flipH; if (n.flipV) s.flipV = true; else delete s.flipV; } });
     };
-    const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); endLive(); focusCanvas(); };
-    window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
+    const onUp = () => { offDrag(drags, onMove, onUp); endLive(); focusCanvas(); };
+    onDrag(drags, onMove, onUp);
   };
   const startHandleDrag = (e, handle, s0) => {
     const c = { x: s0.x + s0.w / 2, y: s0.y + s0.h / 2 };
@@ -1561,8 +1680,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       // The opposite handle stays put (in the shape's own rotated frame).
       liveEdit((sl) => { const s = sl.shapes.find((x) => x.id === s0.id); if (s) { s.w = Math.round(w1); s.h = Math.round(h1); s.x = Math.round(ncx - w1 / 2); s.y = Math.round(ncy - h1 / 2); } });
     };
-    const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); endLive(); focusCanvas(); };
-    window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
+    const onUp = () => { offDrag(drags, onMove, onUp); endLive(); focusCanvas(); };
+    onDrag(drags, onMove, onUp);
   };
 
   /* ----- Keyboard ----- */
@@ -1693,21 +1812,23 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     if (e.key === 'Enter' && !mod) { e.preventDefault(); addSlide(); return; }
     if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSlide(); return; }
     if (mod && e.key.toLowerCase() === 'm') { e.preventDefault(); addSlide(); return; }
-    if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
+    if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
     if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
   };
 
   /* ----- Find & replace (across all slides) ----- */
+  // Every occurrence on every slide — in shapes (across formatting changes) and in the speaker notes — as { si, id | notes, k }.
   const matches = useMemo(() => {
     if (!find.open || !find.text) return [];
-    const q = find.matchCase ? find.text : find.text.toLowerCase();
     const out = [];
-    deck.slides.forEach((sl, si) => sl.shapes.forEach((s) => {
-      let t = shapeText(s);
-      if (!find.matchCase) t = t.toLowerCase();
-      let from = 0;
-      for (let i = t.indexOf(q, from); i >= 0 && q; i = t.indexOf(q, from)) { out.push({ si, id: s.id }); from = i + q.length; }
-    }));
+    const re = findRe(find.text, find.matchCase);
+    deck.slides.forEach((sl, si) => {
+      sl.shapes.forEach((s) => { if (s.html) for (let k = 0, n = countInHtml(s.html, find.text, find.matchCase); k < n; k++) out.push({ si, id: s.id, k }); });
+      const notes = String(sl.notes || '');
+      re.lastIndex = 0;
+      let k = 0;
+      for (let m = re.exec(notes); m; m = re.exec(notes)) { if (!m[0]) { re.lastIndex += 1; continue; } out.push({ si, notes: true, k: k++ }); }
+    });
     return out;
   }, [find.open, find.text, find.matchCase, deck, deck.slides]); // eslint-disable-line react-hooks/exhaustive-deps
   const goMatch = (i) => {
@@ -1716,29 +1837,27 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     setFind((f) => ({ ...f, idx: k }));
     commitText();
     setCur(matches[k].si);
-    setSel([matches[k].id]);
+    if (matches[k].notes) { setNotesOpen(true); setSel([]); } else setSel([matches[k].id]);
   };
-  const replaceText = (s, all) => {
-    const re = new RegExp(find.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), find.matchCase ? 'g' : 'gi');
-    let done = false;
-    return editHtml(s.html, (r) => {
-      const tw = r.ownerDocument.createTreeWalker(r, NodeFilter.SHOW_TEXT);
-      for (let t = tw.nextNode(); t; t = tw.nextNode()) {
-        if (done) break;
-        t.nodeValue = t.nodeValue.replace(re, (m) => { if (!all && done) return m; done = true; return find.repl; });
-      }
-    });
+  const notesReplace = (text, k) => {
+    const re = findRe(find.text, find.matchCase);
+    let n = -1;
+    return text.replace(re, (m) => { n += 1; return k < 0 || n === k ? find.repl : m; });
   };
   const replaceOne = () => {
     const m = matches[find.idx % matches.length];
     if (!m) return;
     commitText();
-    mutate((d) => { const s = d.slides[m.si].shapes.find((x) => x.id === m.id); if (s) s.html = replaceText(s, false); });
+    if (m.notes) mutate((d) => { const sl = d.slides[m.si]; if (sl) sl.notes = notesReplace(sl.notes || '', m.k); });
+    else mutate((d) => { const s = d.slides[m.si].shapes.find((x) => x.id === m.id); if (s) s.html = editHtml(s.html, (r) => replaceInRoot(r, find.text, find.matchCase, find.repl, m.k)); });
   };
   const replaceAll = () => {
     commitText();
-    const n = matches.length;
-    mutate((d) => d.slides.forEach((sl) => sl.shapes.forEach((s) => { if (s.html && matches.some((m) => m.id === s.id)) s.html = replaceText(s, true); })));
+    let n = 0;
+    mutate((d) => d.slides.forEach((sl) => {
+      sl.shapes.forEach((s) => { if (s.html && countInHtml(s.html, find.text, find.matchCase)) s.html = editHtml(s.html, (r) => { n += replaceInRoot(r, find.text, find.matchCase, find.repl, -1); }); });
+      if (sl.notes) { const before = sl.notes; let c = 0; sl.notes = before.replace(findRe(find.text, find.matchCase), () => { c += 1; return find.repl; }); n += c; }
+    }));
     toast(n ? `Replaced ${n} occurrence${n === 1 ? '' : 's'}` : 'Nothing to replace', { type: n ? 'success' : 'info' });
   };
   const openFind = (replace) => { setFind((f) => ({ ...f, open: true, replace: replace && !readOnly, idx: 0 })); setTimeout(() => { findInput.current?.focus(); findInput.current?.select(); }, 0); };
@@ -1828,7 +1947,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   };
   const insertOnlineVideo = ({ url, title }) => {
     const src = embedUrl(url);
-    if (!src) { toast('That doesn’t look like a web address for a video', { type: 'warning' }); return; }
+    if (!src) { toast('Paste a YouTube, Vimeo, Dailymotion, Loom or Microsoft Stream video link — other sites can’t be embedded', { type: 'warning' }); return; }
     setDlg(null);
     addShapes([{ id: uid('sh'), kind: 'media', media: 'online', src, title: title || url, alt: title || 'Online video', x: Math.round((SW - 640) / 2), y: Math.round((SH - 360) / 2), w: 640, h: 360, rot: 0 }]);
   };
@@ -1898,8 +2017,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     if (drawTool === 'eraser') {
       const erase = (ev) => { const p = toSlide(ev); const hit = deckRef.current.slides[cur].shapes.filter((s) => inkHit(s, p.x, p.y, 8 / scale)).map((s) => s.id); if (hit.length) mutate((_, sl) => { sl.shapes = sl.shapes.filter((s) => !hit.includes(s.id)); }); };
       erase(e);
-      const up = () => { window.removeEventListener('pointermove', erase); window.removeEventListener('pointerup', up); };
-      window.addEventListener('pointermove', erase); window.addEventListener('pointerup', up);
+      const up = () => { offDrag(drags, erase, up); };
+      onDrag(drags, erase, up);
       return;
     }
     if (!pen) return;
@@ -1908,7 +2027,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     setLiveInk({ pts: [...pts], pen });
     const move = (ev) => { const p = toSlide(ev); pts.push([p.x, p.y]); setLiveInk({ pts: [...pts], pen }); };
     const up = () => {
-      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+      offDrag(drags, move, up);
       setLiveInk(null);
       const thin = thinPoints(pts);
       if (!thin.length) return;
@@ -1923,7 +2042,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       }
       mutate((_, sl) => { sl.shapes.push(inkShape(uid('sh'), thin, pen)); });
     };
-    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    onDrag(drags, move, up);
   };
 
   /* ----- Design ----- */
@@ -2117,8 +2236,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     e.preventDefault(); e.stopPropagation();
     // in the picture's own frame, so a rotated picture crops along its own edges
     const onMove = (ev) => { const q = toSlide(ev); const patch = cropRotated(s0, h, q.x, q.y); liveEdit((sl) => { const s = sl.shapes.find((x) => x.id === s0.id); if (s) { Object.assign(s, patch); if (!patch.crop) delete s.crop; } }); };
-    const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); endLive(); };
-    window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
+    const onUp = () => { offDrag(drags, onMove, onUp); endLive(); };
+    onDrag(drags, onMove, onUp);
   };
   const startCrop = () => {
     setMenu(null);
@@ -2299,12 +2418,12 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     setLasso([...pts]);
     const move = (ev) => { const p2 = toSlide(ev); pts.push([p2.x, p2.y]); setLasso([...pts]); };
     const up = () => {
-      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+      offDrag(drags, move, up);
       setLasso(null);
       const inside = slide.shapes.filter((x) => !x.hidden && pointInPoly([x.x + x.w / 2, x.y + x.h / 2], pts)).map((x) => x.id);
       setSel(expandGroups(slide.shapes, inside)); // Lasso Select stays on until Esc or Select
     };
-    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    onDrag(drags, move, up);
   };
   const replayCss = () => {
     const inks = slide.shapes.filter((x) => x.kind === 'ink');
@@ -2379,7 +2498,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     } catch (err) { if (err?.name !== 'AbortError') toast(err?.message || 'Could not export the video', { type: 'error' }); }
     finally { setVideoJob(null); }
   };
-  const setFinal = (on) => { setMenu(null); deckRef.current.final = on || undefined; if (!on) delete deckRef.current.final; changed(); if (on) toast('Marked as final: editing is turned off until someone chooses Edit Anyway', { type: 'info' }); };
+  const setFinal = (on) => { setMenu(null); deckRef.current.final = on || undefined; if (!on) delete deckRef.current.final; changed(); if (on) toast('Marked as final: this asks people not to edit (anyone can still choose Edit Anyway — it isn’t a security control)', { type: 'info' }); };
 
   const sectionsGroup = (
     <Drop id="sections" {...P} icon={FolderPlus} label="Section" showLabel>
@@ -3709,7 +3828,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
                   <MenuItem icon={Film} label="Export to Video" onClick={exportVideo} />
                   <MenuItem icon={Play} label="Slide Show" detail="F5" onClick={() => startShow({ start: 0 })} />
                   <div className="wd-sep" />
-                  <MenuItem icon={BadgeCheck} label={deck.final ? 'Unmark as Final' : 'Mark as Final'} onClick={() => setFinal(!deck.final)} />
+                  <MenuItem icon={BadgeCheck} label={deck.final ? 'Unmark as Final' : 'Mark as Final'} detail="Ask others not to edit (not a security control)" onClick={() => setFinal(!deck.final)} />
                   <MenuItem icon={BadgeCheck} label="Encrypt with Password…" onClick={() => { setMenu(null); notAvailable('password'); }} />
                 </div>
               )}
@@ -3750,7 +3869,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         </>
       )}
       <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) insertPicture(f); }} />
-      {deck.final && !readOnly && <div key={finalNudge} className={`pp-final-bar pp-final-strong ${finalNudge ? 'nudge' : ''}`} role="alert"><BadgeCheck size={16} /> <strong>Marked as Final.</strong> An author has marked this presentation as final to discourage editing: it is read-only until you choose Edit Anyway.{finalNudge > 0 && <em> (Your change wasn’t made.)</em>} <button type="button" className="btn btn-primary btn-sm" onClick={() => setFinal(false)}>Edit Anyway</button></div>}
+      {deck.final && !readOnly && <div key={finalNudge} className={`pp-final-bar pp-final-strong ${finalNudge ? 'nudge' : ''}`} role="alert"><BadgeCheck size={16} /> <strong>Marked as Final.</strong> An author has marked this presentation as final to ask people not to edit it (a request, not a lock): editing is off here until you choose Edit Anyway.{finalNudge > 0 && <em> (Your change wasn’t made.)</em>} <button type="button" className="btn btn-primary btn-sm" onClick={() => setFinal(false)}>Edit Anyway</button></div>}
       {importNote && (
         <div className="pp-import-bar" role="status">
           <BadgeCheck size={16} aria-hidden="true" />
@@ -3912,15 +4031,15 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
               <div className="pp-notes-page" role="region" aria-label="Notes page">
                 <div className="pp-np-sheet">
                   <Thumb deck={deck} slide={slide} width={Math.min(560, Math.max(240, stage.w - 160))} />
-                  <textarea key={`np${slide.id}`} className="pp-np-notes" placeholder={readOnly || deck.final ? '' : 'Click to add text'} aria-label="Speaker notes" readOnly={readOnly || !!deck.final} defaultValue={slide.notes}
-                    onBlur={(e) => { if (e.target.value !== (slide.notes || '')) mutate((_, sl) => { sl.notes = e.target.value; }); }} />
+                  <textarea key={`np${slide.id}`} data-slide={slide.id} className="pp-np-notes" placeholder={readOnly || deck.final ? '' : 'Click to add text'} aria-label="Speaker notes" readOnly={readOnly || !!deck.final} defaultValue={slide.notes}
+                    onInput={onNotesTyping} onBlur={(e) => syncNotes(e.target)} />
                 </div>
               </div>
             )}
             {notesOpen && viewMode !== 'notes' && !masterView && (
               <textarea ref={notesRef} className="pp-notes" placeholder={readOnly || deck.final ? '' : 'Click to add notes'} aria-label="Speaker notes" readOnly={readOnly || !!deck.final}
-                key={slide.id} defaultValue={slide.notes} onFocus={commitText}
-                onBlur={(e) => { if (e.target.value !== (slide.notes || '')) mutate((_, sl) => { sl.notes = e.target.value; }); }}
+                key={slide.id} data-slide={slide.id} defaultValue={slide.notes} onFocus={commitText}
+                onInput={onNotesTyping} onBlur={(e) => syncNotes(e.target)}
                 onKeyDown={(e) => { if (e.key === 'Escape') { e.target.blur(); focusCanvas(); } }} />
             )}
           </div>

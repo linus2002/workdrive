@@ -7,7 +7,7 @@ import Markdown from '../../viewing/Markdown';
 import { CodeViewer } from '../../viewing/CodeView';
 import AudioPlayer from '../../viewing/AudioPlayer';
 import { formatSize } from '../../utils/format';
-import { sampleSheet, sampleSlides, sampleText, sampleArchive } from '../../utils/sampleContent';
+import { sampleSheet, sampleSlides, sampleText } from '../../utils/sampleContent';
 import { FileGlyph } from '../common';
 import { fileBlob } from '../../store/useItemActions';
 import { readZipIndex, safeZipPath, ZipError } from '../../utils/zip';
@@ -209,7 +209,7 @@ export function AudioViewer({ item }) {
  * Documents: the Word-style editor while editing, otherwise the formatted page. Uploaded .docx files are read
  * with their formatting (headings, lists, tables, pictures); if that fails, their plain text is shown.
  */
-export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast, flushRef, co = null }) {
+export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast, flushRef, co = null, onPending }) {
   const t = useT();
   const { state, api } = useDrive();
   // Mailings → Finish & Merge and Labels make a new document in the same folder.
@@ -226,7 +226,7 @@ export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast,
     if (liveDoc.error) return <NoPreview item={item} text={t('This document couldn’t be opened: {error}', { error: liveDoc.error })} />;
     if (liveDoc.closed) return <NoPreview item={item} text={t('You no longer have access to this file.')} />;
     if (!liveDoc.ready) return <Loading />;
-    return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={docHtml(liveDoc.content)} name={item.name} toast={toast} author={author} onCreateDoc={onCreateDoc} collab={liveDoc.collab} peers={liveDoc.peers} /></Suspense>;
+    return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={docHtml(liveDoc.content)} name={item.name} toast={toast} author={author} onCreateDoc={onCreateDoc} collab={liveDoc.collab} peers={othersOf(liveDoc.peers, state.meId)} flushRef={flushRef} onPending={onPending} /></Suspense>;
   }
   if (editing) return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={draft} onChange={setDraft} name={item.name} onSave={onSave} toast={toast} author={author} onCreateDoc={onCreateDoc} flushRef={flushRef} /></Suspense>;
   if (uploadedBinary && item.ext === 'docx') {
@@ -237,6 +237,9 @@ export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast,
   if (uploadedBinary) return <NoPreview item={item} text={t('This document can’t be shown here. Download it to open it in Word or another word processor.')} />;
   return <Suspense fallback={<Loading />}><RichDocView item={item} fallbackText={sampleText(item)} zoom={zoom} /></Suspense>;
 }
+
+/** Carets and selections drawn in an editor: other people's, not this person's own other tabs or devices. */
+const othersOf = (peers, meId) => (peers || []).filter((p) => !meId || p.userId !== meId);
 
 /** Most text shown in a preview; bigger files show the start with a note (reading all of it can freeze the tab). */
 export const TEXT_PREVIEW_MAX = 2 * 1024 * 1024;
@@ -274,7 +277,7 @@ export const isUploadedCsv = (item) => item.ext === 'csv' && !item.sheet && (!!r
  * read with their sheets, formulas and formatting (falling back to the first sheet's values); uploaded CSVs show
  * their own rows.
  */
-export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast, flushRef, co = null }) {
+export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast, flushRef, co = null, onPending }) {
   const t = useT();
   const { state } = useDrive();
   const author = state.users?.find((u) => u.id === state.meId)?.name || 'You'; // Review → comments and Show Changes
@@ -291,10 +294,10 @@ export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast, flu
     if (co.error) return <NoPreview item={item} text={t('This spreadsheet couldn’t be opened: {error}', { error: co.error })} />;
     if (co.closed) return <NoPreview item={item} text={t('You no longer have access to this file.')} />;
     if (!co.ready) return <Loading />;
-    return <Suspense fallback={<Loading />}><SheetEditor key={item.id} book={co.content} name={item.name} toast={toast} author={author} collab={co.collab} peers={co.peers} readOnly={!co.canEdit} /></Suspense>;
+    return <Suspense fallback={<Loading />}><SheetEditor key={item.id} book={co.content} name={item.name} toast={toast} author={author} collab={co.collab} peers={othersOf(co.peers, state.meId)} readOnly={!co.canEdit} flushRef={co.canEdit ? flushRef : undefined} onPending={onPending} /></Suspense>;
   }
   const version = `${item.id}@${item.version || 1}`;
-  if (editing) return <Suspense fallback={<Loading />}><SheetEditor key={item.id} book={sheet} onChange={setSheet} name={item.name} onSave={onSave} toast={toast} author={author} flushRef={flushRef} /></Suspense>;
+  if (editing) return <Suspense fallback={<Loading />}><SheetEditor key={item.id} book={sheet} onChange={setSheet} name={item.name} onSave={onSave} toast={toast} author={author} flushRef={flushRef} onPending={onPending} /></Suspense>;
   if (xlsx && xlsxBook === undefined) return <Loading />;
   if (uploadedBinary && !csv && !(xlsx && xlsxBook?.book?.sheets?.[0]?.data?.length)) return <NoPreview item={item} text={t('This spreadsheet can’t be shown here. Download it to open it in Excel or another spreadsheet app.')} />;
   if (csv && csvRows === undefined) return <Loading />;
@@ -315,7 +318,7 @@ export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast, flu
  * notes, slide show). Uploaded .pptx files are read with their layout, text formatting, shapes and pictures
  * (falling back to their plain text).
  */
-export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast, flushRef, co = null }) {
+export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast, flushRef, co = null, onPending }) {
   const t = useT();
   const { state } = useDrive();
   const author = state.users?.find((u) => u.id === state.meId)?.name || 'You'; // Review → comments
@@ -338,7 +341,7 @@ export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast, 
     if (co.error) return <NoPreview item={item} text={t('This presentation couldn’t be opened: {error}', { error: co.error })} />;
     if (co.closed) return <NoPreview item={item} text={t('You no longer have access to this file.')} />;
     if (!co.ready) return <Loading />;
-    return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={co.content} name={item.name} toast={toast} author={author} collab={co.collab} peers={co.peers} readOnly={!co.canEdit} /></Suspense>;
+    return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={co.content} name={item.name} toast={toast} author={author} collab={co.collab} peers={othersOf(co.peers, state.meId)} readOnly={!co.canEdit} flushRef={co.canEdit ? flushRef : undefined} onPending={onPending} /></Suspense>;
   }
   if (editing) return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={slides} onChange={setSlides} name={item.name} onSave={onSave} toast={toast} author={author} flushRef={flushRef} /></Suspense>;
   if (pptx && pptxDeck === undefined) return <Loading />;
@@ -379,21 +382,24 @@ export function VideoViewer({ item, contained = false, onDownload }) {
   );
 }
 
-export function ArchiveViewer({ item, onExtract }) {
+export function ArchiveViewer({ item, onExtract, onDownload }) {
   const t = useT();
-  // Real .zip files (uploaded or generated samples) are listed from their actual central directory.
+  // Real .zip files (uploaded or generated samples) are listed from their actual central directory. Other archive
+  // types (rar, 7z, tar…) can't be read here: say so rather than list files that aren't there.
   const [entries, setEntries] = useState(null);
   const [error, setError] = useState(null);
+  const readable = item.ext === 'zip';
   useEffect(() => {
     let alive = true;
     setEntries(null); setError(null);
-    if (item.ext !== 'zip') { setEntries(sampleArchive(item)); return undefined; }
+    if (!readable) return undefined;
     fileBlob(item)
       .then((b) => b.arrayBuffer())
       .then((buf) => { if (alive) setEntries(readZipIndex(buf).filter((e) => !e.dir && safeZipPath(e.path)).map((e) => ({ name: e.path, size: e.size }))); })
       .catch((e) => { if (alive) { setError(e instanceof ZipError ? t(e.template, e.vars) : t('Could not read this archive.')); setEntries([]); } });
     return () => { alive = false; };
   }, [item.id, item.version]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!readable) return <NoPreview item={item} onDownload={onDownload} text={t('Preview isn’t available for this archive type. Download it to open it.')} />;
   if (!entries) return <div className="viewer-center"><span className="muted">{t('Reading archive…')}</span></div>;
   return (
     <div className="viewer-scroll">

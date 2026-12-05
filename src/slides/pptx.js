@@ -24,8 +24,8 @@ import { timingXml, readTiming } from './anim';
 import { validBg, hfShapes, ooxmlAngle, sectionRanges, validUrl, validShow } from './extras';
 import { sanitizeHtml, htmlToText } from '../editor/richText';
 import { makeZip } from '../utils/exporters';
-import { readZipIndex } from '../utils/zip';
-import { mediaBytes, holdMedia, mediaBlob, isMediaRef } from './media';
+import { readZipIndex, readEntry } from '../utils/zip';
+import { mediaBytes, holdMedia, mediaBlob, isMediaRef, deckMediaRefs } from './media';
 
 /** Pictures bigger than this stay in the file unchanged (shown as a placeholder) instead of being opened. */
 export const MAX_PICTURE = 50 * 1024 * 1024;
@@ -47,33 +47,42 @@ const ptOf = (v) => { const m = /^([\d.]+)(pt|px)?$/.exec(String(v || '').trim()
 
 /* ================================================================ Reading a package */
 
-async function inflateRaw(data) {
-  const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
+/** What one opened package may unpack in total (all parts, media included) before it is refused as unsafe. */
+const MAX_PACKAGE_BYTES = 1024 * 1024 * 1024;
 /** A .pptx package opened for reading: parts are unpacked only when asked for. */
 export async function openPackage(input) {
   // Accepts a Blob/File, raw bytes, or a promise of either (deckToPptx may be async).
   const blob = await input;
   const bytes = blob instanceof Uint8Array ? blob : blob instanceof ArrayBuffer ? new Uint8Array(blob) : new Uint8Array(await blob.arrayBuffer());
   const index = new Map(readZipIndex(bytes).filter((e) => !e.dir).map((e) => [e.path.replace(/^\//, ''), e]));
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const cache = new Map();
+  let unpacked = 0;
+  const counted = new Set(); // parts unpacked at least once (media isn't cached, so may be read again)
   const get = async (path) => {
     const e = index.get(path);
     if (!e) return null;
     if (cache.has(path)) return cache.get(path);
     if (e.encrypted) throw new Error('This presentation is password-protected. Remove the password in PowerPoint, then upload it again.');
-    const start = e.offset + 30 + view.getUint16(e.offset + 26, true) + view.getUint16(e.offset + 28, true);
-    const raw = bytes.subarray(start, start + e.csize);
-    const data = e.method === 0 ? raw.slice() : e.method === 8 ? await inflateRaw(raw) : null;
-    if (!data) throw new Error(`Compression method ${e.method} is not supported.`);
+    const first = !counted.has(path);
+    if (first && unpacked + e.size > MAX_PACKAGE_BYTES) throw new Error('This presentation is too large to open here. Download it to open it in PowerPoint.');
+    // Each part is held to its declared size, so a damaged or hostile file can't unpack into gigabytes.
+    const data = await readEntry(bytes, e, first ? MAX_PACKAGE_BYTES - unpacked : e.size);
+    if (first) { counted.add(path); unpacked += data.byteLength; }
     if (/\.(xml|rels)$/i.test(path)) cache.set(path, data);
     return data;
   };
   const text = async (path) => { const d = await get(path); return d ? new TextDecoder().decode(d) : null; };
   const xmlCache = new Map();
-  const xml = async (path) => { if (!xmlCache.has(path)) { const t = await text(path); xmlCache.set(path, t == null ? null : parseXml(t)); } return xmlCache.get(path); };
+  const xml = async (path) => {
+    if (!xmlCache.has(path)) {
+      const t = await text(path);
+      const d = t == null ? null : parseXml(t);
+      // A damaged part would open as a truncated slide (and a save would then overwrite the original): refuse it instead.
+      if (d?.broken) throw new Error(`This presentation is damaged (${path.split('/').pop()}: ${d.broken}) and can’t be opened safely. Download it and open it in PowerPoint, which may be able to repair it.`);
+      xmlCache.set(path, d);
+    }
+    return xmlCache.get(path);
+  };
   const types = { defaults: new Map(), overrides: new Map() };
   const ct = await xml('[Content_Types].xml');
   for (const el of ct ? ct.documentElement?.children || [] : []) {
@@ -527,8 +536,26 @@ function commentsParts(deck, posOf) {
  * Build a real PowerPoint (.pptx) file. Resolves to a Blob. Options (browser): slideImage(slide) → data URL of a
  * picture of the slide (for Slide Zoom), graphicImage(shape) → data URL (SmartArt never drawn yet).
  */
+/** The most a deck's media may add up to for saving as .pptx (the file is built in the browser's memory). */
+export const MAX_EXPORT_BYTES = 1024 * 1024 * 1024;
+/** Bytes of media a deck would write (stored media, the original file, and embedded data: pictures / sounds). */
+export async function deckMediaSize(deck) {
+  let total = 0;
+  for (const ref of deckMediaRefs(deck)) total += (await mediaBlob(ref).catch(() => null))?.size || 0;
+  const seen = new Set();
+  const data = (v) => { if (typeof v === 'string' && v.startsWith('data:') && !seen.has(v)) { seen.add(v); total += Math.round(v.length * 0.75); } };
+  const shapes = (list) => (list || []).forEach((x) => { data(x.src); data(x.poster); data(x.png); data(x.preview); });
+  (deck.slides || []).forEach((sl) => { shapes(sl.shapes); data(sl.bg?.src); data(sl.narration); });
+  shapes(deck.master?.shapes); data(deck.master?.bg?.src);
+  return total;
+}
+
 export async function deckToPptx(deckIn, opts = {}) {
   const deck = normalizeDeck(deckIn);
+  const mediaTotal = await deckMediaSize(deck);
+  if (mediaTotal > MAX_EXPORT_BYTES) {
+    throw new Error(`This presentation’s pictures, videos and audio add up to ${Math.round(mediaTotal / 1024 / 1024)} MB — more than the ${MAX_EXPORT_BYTES / 1024 / 1024} MB that can be saved as a PowerPoint file here. Remove or shorten some videos, then try again.`);
+  }
   const theme = themeOf(deck);
   const { w, h } = SIZES[deck.size];
   const pkg = new Package();
@@ -770,7 +797,7 @@ export async function deckToPptx(deckIn, opts = {}) {
 const kids = (el, local) => [...(el?.childNodes || [])].filter((n) => n.nodeType === 1 && n.localName === local);
 const kid = (el, local) => kids(el, local)[0] || null;
 const desc = (el, ns, local) => (el ? el.getElementsByTagNameNS(ns, local)[0] || null : null);
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const relAttrs = (node) => {
   const ids = new Set(); const prefixes = new Set();
   const walk = (el) => { for (const [k, v] of el.attrs) { const i = k.indexOf(':'); if (i > 0 && el.ns[k.slice(0, i)] === NS_R && v) { ids.add(v); prefixes.add(k.slice(0, i)); } } el.children.forEach(walk); };

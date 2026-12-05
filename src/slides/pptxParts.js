@@ -58,7 +58,10 @@ export function extOfMime(mime) {
     'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav', 'audio/ogg': 'ogg', 'audio/webm': 'webm' })[m] || null;
 }
 
-export const xmlEsc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, '');
+/** Characters XML 1.0 doesn't allow (controls, U+FFFE/U+FFFF, unpaired surrogates): Office refuses a file holding one. */
+// eslint-disable-next-line no-control-regex
+export const XML_ILLEGAL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+export const xmlEsc = (s) => String(s ?? '').replace(XML_ILLEGAL, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** A part's relationships (rIds are handed out in order; the same target and type reuse one). */
 export class Rels {

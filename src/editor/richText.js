@@ -46,7 +46,12 @@ export function pageInches(setup) {
 }
 
 const ALIGNS = ['left', 'center', 'right'];
-const hfText = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').slice(0, 300);
+// Control characters never belong in a header/footer (they're also illegal in Word's XML).
+// eslint-disable-next-line no-control-regex
+const hfText = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f\ufffe\uffff]/g, '').slice(0, 300);
+/** A quoted CSS string for any text. Quotes, backslashes, markup characters and controls become \hex escapes, so the text can't end the string, the rule or the <style> element. */
+// eslint-disable-next-line no-control-regex
+export const cssString = (t) => `"${String(t).replace(/[\u0000-\u001f\u007f-\u009f"'\\<>&]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `)}"`;
 // Header and footer text may hold the fields {PAGE}, {NUMPAGES}, {DATE} and {TITLE}.
 const validSetup = (o = {}) => ({
   size: PAGE_SIZES[o.size] || o.size === 'custom' ? o.size : DEFAULT_SETUP.size,
@@ -508,7 +513,18 @@ export async function docxToHtml(blob) {
   const get = (p) => entries.find((e) => e.path === p);
   const docEntry = get('word/document.xml');
   if (!docEntry) throw new Error('This file doesn’t look like a Word document.');
-  const xml = (e) => (e ? new DOMParser().parseFromString(new TextDecoder().decode(e.data), 'application/xml') : null);
+  // A damaged part parses to a <parsererror> document holding only what came before the damage: opening that (and
+  // saving it over the original) would silently lose the rest, so refuse the file with a clear message instead.
+  const xml = (e) => {
+    if (!e) return null;
+    const d = new DOMParser().parseFromString(new TextDecoder().decode(e.data), 'application/xml');
+    if (d.getElementsByTagName('parsererror').length || !d.documentElement) {
+      const err = new Error(`This Word document is damaged (${e.path.split('/').pop()} can’t be read) and can’t be opened safely. Download it and open it in Word, which may be able to repair it.`);
+      err.damaged = true;
+      throw err;
+    }
+    return d;
+  };
   const doc = xml(docEntry);
   const relsDoc = xml(get('word/_rels/document.xml.rels'));
   const rels = {};
@@ -1111,7 +1127,10 @@ export async function docxToHtml(blob) {
 /* ---------------- .docx export ---------------- */
 
 const TA_CATS = ['Cases', 'Statutes', 'Other Authorities', 'Rules', 'Treatises', 'Regulations', 'Constitutional Provisions'];
-const xmlEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** Characters XML 1.0 doesn't allow (controls, U+FFFE/U+FFFF, unpaired surrogates): Word refuses a file holding one. */
+// eslint-disable-next-line no-control-regex
+const XML_ILLEGAL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+export const xmlEsc = (s) => String(s).replace(XML_ILLEGAL, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const twip = (pt) => Math.round(pt * 20);
 
 const NUM_FORMATS = [
@@ -1820,7 +1839,7 @@ export function printDoc(html, title = 'Document') {
   const docTitle = String(title).replace(/\.[^.]+$/, '');
   // {PAGE} and {NUMPAGES} become the print counters; other text is a quoted CSS string.
   const cssContent = (t) => String(t).split(/(\{PAGE\}|\{NUMPAGES\})/).filter(Boolean)
-    .map((part) => (part === '{PAGE}' ? 'counter(page)' : part === '{NUMPAGES}' ? 'counter(pages)' : `"${hfFill(part, { title: docTitle }).replace(/["\\]/g, '\\$&')}"`)).join(' ');
+    .map((part) => (part === '{PAGE}' ? 'counter(page)' : part === '{NUMPAGES}' ? 'counter(pages)' : cssString(hfFill(part, { title: docTitle })))).join(' ');
   const box = (where, t, align) => (t ? `@${where}-${align}{content:${cssContent(t)};font:9pt '${DEFAULT_FONT}',Calibri,Arial,sans-serif;color:#444;}` : '');
   const margins = box('top', setup.header, setup.headerAlign) + box('bottom', setup.footer, setup.footerAlign);
   // Design: theme variables, page colour, and a watermark / page border repeated on every printed page (fixed elements).

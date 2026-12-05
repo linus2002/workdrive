@@ -242,7 +242,9 @@ export function keyframes(a, shape, size, base = [0, 0]) {
 }
 
 const cssName = (key) => `ppa-${String(key).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-const selOf = (scope, it) => `${scope} [data-id="${it.shape.id}"]${it.para != null ? ` [data-pp-para="${it.para}"]` : ''}`;
+// Shape ids come from stored files: anything but letters, digits, _ and - is written as a CSS escape, so an id can't end the selector or the <style>.
+const cssId = (v) => String(v).replace(/[^\w-]/g, (c) => `\\${c.codePointAt(0).toString(16)} `);
+const selOf = (scope, it) => `${scope} [data-id="${cssId(it.shape.id)}"]${it.para != null ? ` [data-pp-para="${Number(it.para) || 0}"]` : ''}`;
 
 /**
  * CSS that shows the slide with groups [0, pos) revealed. The last revealed group plays (with `offset` seconds

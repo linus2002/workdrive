@@ -52,36 +52,74 @@ export function readZipIndex(buf) {
   return out;
 }
 
-async function inflateRaw(data) {
+/** No single entry is unpacked past this, whatever the archive claims (a "zip bomb" inflates a few KB into GBs). */
+export const MAX_ENTRY_BYTES = 512 * 1024 * 1024;
+
+/**
+ * Inflate a raw-deflate entry, stopping as soon as the output passes `limit` bytes. The declared size is the limit
+ * for a well-formed entry, so a lying header can't make it grow beyond what was checked up front.
+ */
+export async function inflateRaw(data, limit = MAX_ENTRY_BYTES) {
   if (typeof DecompressionStream === 'undefined') throw new ZipError('This browser cannot decompress ZIP files.');
-  const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      try { await reader.cancel(); } catch { /* already closed */ }
+      throw new ZipError('The archive is damaged or unsafe: an entry unpacks to more than it declares.');
+    }
+    chunks.push(value);
+  }
+  if (chunks.length === 1) return chunks[0];
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.byteLength; }
+  return out;
+}
+
+/**
+ * The bytes of one entry from readZipIndex. The output may not exceed the entry's declared size (nor `limit`):
+ * the caller checks declared sizes against its budget before unpacking, so this keeps that check honest.
+ */
+export async function readEntry(bytes, e, limit = MAX_ENTRY_BYTES) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (e.encrypted) throw new ZipError('Password-protected archives are not supported.');
+  if (e.offset + 30 > bytes.length || view.getUint32(e.offset, true) !== LOC_SIG) throw new ZipError('The archive is damaged (bad local header).');
+  const start = e.offset + 30 + view.getUint16(e.offset + 26, true) + view.getUint16(e.offset + 28, true);
+  if (start + e.csize > bytes.length) throw new ZipError('The archive is damaged (an entry is cut off).');
+  const raw = bytes.subarray(start, start + e.csize);
+  const max = Math.min(limit, e.size);
+  if (e.method === 0) {
+    if (raw.length > max) throw new ZipError('The archive is damaged or unsafe: an entry unpacks to more than it declares.');
+    return raw.slice();
+  }
+  if (e.method === 8) return inflateRaw(raw, max);
+  throw new ZipError('Compression method {method} is not supported.', { method: e.method });
 }
 
 /**
  * Read entries' bytes. Returns [{ path, dir, data: Uint8Array, date }].
  * `only(path)` limits it to the entries you need (e.g. word/document.xml): the others aren't decompressed,
  * so a 100 MB presentation full of media doesn't have all its pictures unpacked just to read one slide.
+ * `maxBytes` caps what is actually unpacked in total (declared sizes are checked first, then each entry is held to its own).
  */
 export async function readZip(blob, { maxEntries = 2000, maxBytes = 300 * 1024 * 1024, only = null } = {}) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
-  const view = new DataView(bytes.buffer);
   const all = readZipIndex(bytes);
   if (all.length > maxEntries) throw new ZipError('The archive has {n} entries; the limit is {max}.', { n: all.length, max: maxEntries });
   const index = only ? all.filter((e) => !e.dir && only(e.path)) : all;
   const total = index.reduce((s, e) => s + e.size, 0);
   if (total > maxBytes) throw new ZipError('The archive is too large to extract in the browser.');
   const out = [];
+  let used = 0;
   for (const e of index) {
     if (e.dir) { out.push({ path: e.path, dir: true, data: null, date: e.date }); continue; }
-    if (e.encrypted) throw new ZipError('Password-protected archives are not supported.');
-    if (view.getUint32(e.offset, true) !== LOC_SIG) throw new ZipError('The archive is damaged (bad local header).');
-    const start = e.offset + 30 + view.getUint16(e.offset + 26, true) + view.getUint16(e.offset + 28, true);
-    const raw = bytes.subarray(start, start + e.csize);
-    let data;
-    if (e.method === 0) data = raw.slice();
-    else if (e.method === 8) data = await inflateRaw(raw);
-    else throw new ZipError('Compression method {method} is not supported.', { method: e.method });
+    const data = await readEntry(bytes, e, Math.min(MAX_ENTRY_BYTES, maxBytes - used));
+    used += data.byteLength;
     out.push({ path: e.path, dir: false, data, date: e.date });
   }
   return out;

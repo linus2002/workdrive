@@ -21,9 +21,12 @@ import { FindContext } from '../../viewing/PdfPages';
 import { saveDraft, loadDraft, deleteDraft } from '../../utils/drafts';
 import { isServerMode } from '../../data/storage';
 import { useCoEdit } from './coedit';
+import { featureAvailable } from '../common/availability';
+import { canShareItem } from '../../sharing/canShare';
 const loadRich = () => import('../../editor/richText');
 const loadBook = () => import('../../sheet/workbook');
-const loadBookModel = () => import('../../sheet/collab').then((m) => ({ apply: m.applyOps, transform: m.transformOps }));
+// prepare: what the server does to content it is given, done here too, so a browser's own copy matches it exactly.
+const loadBookModel = () => import('../../sheet/collab').then((m) => ({ apply: m.applyOps, transform: m.transformOps, prepare: m.ensureSheetIds }));
 const loadDocModel = () => import('../../editor/docCollab').then((m) => ({ apply: m.applyDocOps, transform: m.transformDocOps }));
 const loadDeckModel = () => import('../../slides/collab').then((m) => ({ apply: m.applyDeckOps, transform: m.transformDeckOps }));
 const loadDeck = () => import('../../slides/deck');
@@ -272,6 +275,10 @@ export default function FilePreview() {
   const editable = item && canEdit(accessOf(state, item)) && !item.trashed;
   const lockedOther = item && lockedByOther(state, item);
   const lockHolder = lockedOther ? state.users.find((u) => u.id === item.lock.by)?.name : null;
+  // Live editors report typing not yet sent (onPending): until it is, the status says "Saving…", not "All changes saved".
+  const [livePending, setLivePending] = useState(false);
+  // A workbook too large to edit here (only part of it could be read): opened read-only, never saved over the file.
+  const [tooBig, setTooBig] = useState(null);
   const isLegacyBinary = item && !!realUrl(item) && item.content == null && !item.sheet && !item.book && !item.slides && !item.deck;
   // Uploaded Word files open in the editor with their formatting; other uploaded Office files stay read-only.
   const supportsEdit = item && (cat === 'text' || (['document', 'spreadsheet', 'presentation'].includes(cat) && (!isLegacyBinary || (cat === 'document' && item.ext === 'docx') || (cat === 'spreadsheet' && ['xlsx', 'csv'].includes(item.ext)) || (cat === 'presentation' && item.ext === 'pptx'))));
@@ -299,14 +306,21 @@ export default function FilePreview() {
       if (item.book) return item.book;
       if (isUploadedCsv(item) || (isLegacyBinary && item.ext === 'xlsx')) {
         const blob = await fileBlob(item);
-        if (item.ext === 'xlsx') return wb.xlsxToBook(blob);
+        if (item.ext === 'xlsx') {
+          const b = await wb.xlsxToBook(blob);
+          // Only part of it could be read: editing it live would save that part over the whole file.
+          if (b.truncated) throw new Error(t('This file is too large to edit here — download it to edit it in Excel.'));
+          return b;
+        }
         return wb.bookOf({ name: item.name, sheet: parseCsv(await blob.text()) });
       }
       return wb.bookOf(item, sampleSheet(item));
     },
   });
+  // Someone else has the file locked (checked out): it opens read-only here too (the server refuses changes as well).
+  const coView = useMemo(() => (liveKind ? (lockedOther && co.canEdit ? { ...co, canEdit: false } : co) : null), [liveKind, lockedOther, co]);
   // Documents and spreadsheets open in full editors with their own ribbon, status bar and keyboard handling.
-  const liveEditing = !!liveKind && co.ready && co.canEdit;
+  const liveEditing = !!liveKind && co.ready && co.canEdit && !lockedOther;
   const docEditing = (editing && ['document', 'spreadsheet', 'presentation'].includes(cat)) || liveEditing;
   const inEditor = editing || liveEditing;
 
@@ -325,6 +339,7 @@ export default function FilePreview() {
   }, [editing, item?.id, item?.version]); // eslint-disable-line react-hooks/exhaustive-deps
   /** Run `fn` now, or after confirming that unsaved edits / markup may be thrown away. */
   const guard = (fn, { title = t('Discard unsaved changes?'), message } = {}) => {
+    if (liveEditing) flushEditor(); // live files: what's still being typed goes to the room before leaving
     if (editing && flushEditor()) unsavedRef.current = true;
     if (!unsavedRef.current) { fn(); return; }
     ui.openDialog('confirm', {
@@ -362,7 +377,7 @@ export default function FilePreview() {
   };
 
   // Live files: closing the tab while changes are still on their way (or the connection is down) asks first.
-  const liveUnsent = !!liveKind && (co.status.saving || co.status.offline);
+  const liveUnsent = !!liveKind && (co.status.saving || co.status.offline || livePending);
   useEffect(() => {
     if (!liveUnsent) return undefined;
     const onUnload = (e) => { e.preventDefault(); e.returnValue = ''; };
@@ -379,6 +394,20 @@ export default function FilePreview() {
   useEffect(() => {
     if (co.notice === 'reloaded') { ui.toast(t('This file was changed elsewhere (for example, a version was restored). Showing the latest version.'), { type: 'info', duration: 8000 }); co.dismissNotice(); }
   }, [co.notice]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Closing the tab while a cell, text box or notes are still being typed in (not yet reported as a change): commit
+  // it now and ask first. Runs before the room's own check (capture), so a live file's last change is counted too.
+  useEffect(() => {
+    if (!editing && !liveEditing) return undefined;
+    const onUnload = (e) => {
+      const dirtyNow = flushEditor();
+      if (editing && dirtyNow && item && latestRef.current !== undefined) saveDraft(item.id, { version: versionNo(item), cat, value: latestRef.current });
+      if ((editing && (dirtyNow || unsavedRef.current)) || (liveEditing && livePending)) { e.preventDefault(); e.returnValue = ''; }
+    };
+    window.addEventListener('beforeunload', onUnload, true);
+    return () => window.removeEventListener('beforeunload', onUnload, true);
+  }); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setLivePending(false); setTooBig(null); }, [preview?.id]);
 
   // Browser Back / Alt+← / mouse back would close the preview and lose unsaved work: undo the step and ask first.
   useEffect(() => {
@@ -495,7 +524,8 @@ export default function FilePreview() {
         if (item.ext === 'xlsx') {
           try {
             const b = await wb.xlsxToBook(blob);
-            if (b.truncated) ui.toast(t('This workbook is very large; only the first 20,000 rows and 300 columns of each sheet are opened.'), { type: 'warning', duration: 7000 });
+            // Only part of it could be read: never edit (and save) that part over the whole file. It stays read-only.
+            if (b.truncated) { setTooBig(item.id); ui.toast(t('This file is too large to edit here — download it to edit it in Excel.'), { type: 'warning', duration: 8000 }); return; }
             setSheet(b);
           } catch (e) { ui.toast(e?.message || t('This Excel file can’t be opened for editing'), { type: 'error' }); return; }
         } else setSheet(wb.bookOf({ name: item.name, sheet: parseCsv(await blob.text()) }));
@@ -545,9 +575,11 @@ export default function FilePreview() {
     const rich = cat === 'document' ? await loadRich() : null;
     const wb = cat === 'spreadsheet' ? await loadBook() : null;
     const dm = cat === 'presentation' ? await loadDeck() : null;
-    const patch = cat === 'spreadsheet' ? (() => { const book = wb.cloneBook(sheet); delete book.truncated; return { book, sheet: wb.valuesOf(book, 0), size: JSON.stringify(book).length + 4096 }; })()
+    // A workbook only partly read (too large) is never saved: it would replace the whole file with that part.
+    if (cat === 'spreadsheet' && sheet?.truncated) { ui.toast(t('This file is too large to edit here — download it to edit it in Excel. Nothing was saved.'), { type: 'error', duration: 8000 }); return; }
+    const patch = cat === 'spreadsheet' ? (() => { const book = wb.cloneBook(sheet); return { book, sheet: wb.valuesOf(book, 0), size: JSON.stringify(book).length + 4096 }; })()
       : cat === 'presentation' ? (() => { const deck = dm.normalizeDeck(dm.cloneDeck(slides)); return { deck, slides: dm.deckToSlides(deck), size: JSON.stringify(deck).length + 8192 }; })()
-      : cat === 'document' ? (() => { const html = rich.sanitizeDoc(draft); return { html, content: rich.htmlToText(html), size: new Blob([html]).size }; })()
+      : cat === 'document' ? (() => { const html = rich.sanitizeDoc(draft); let size; try { size = rich.htmlToDocx(html, { title: item.name.replace(/\.[^.]+$/, '') }).size; } catch { size = new Blob([html]).size; } return { html, content: rich.htmlToText(html), size }; })() // the size of the Word file a download makes
       : { content: draft, size: new Blob([draft]).size };
     // H5: a deck's videos/pictures are stored separately first; if that fails, don't report a save that didn't happen.
     if (cat === 'presentation') {
@@ -595,7 +627,7 @@ export default function FilePreview() {
   const zoomable = ['image', 'pdf', 'document'].includes(cat) && !editing && !pdfInline;
   const showStrip = cat === 'image' && imageSiblings.length > 1 && !m.active;
   const mySign = cat === 'pdf' ? signWaitingForMe(state).find((r) => r.itemId === item.id) : null;
-  const canRequestSign = cat === 'pdf' && !item.trashed && canEdit(accessOf(state, item));
+  const canRequestSign = cat === 'pdf' && featureAvailable('signatures') && !item.trashed && canEdit(accessOf(state, item));
   const showStale = staleVersion && !staleHidden && (m.active || (annotCount > 0 && showMarkup));
   const pickImage = (id) => { if (id !== item.id) guard(() => { setPreview({ ...preview, id }); api.markOpened(id); }); };
 
@@ -623,7 +655,7 @@ export default function FilePreview() {
     // `key` (English) lets more() drop the same commands from the file menu.
     if (!item.trashed && !m.active) out.push({ key: 'File comments', label: t('File comments'), icon: MessageSquare, onClick: () => openInfoTab('comments') });
     if (!m.active) out.push({ key: 'File information', label: t('File information'), icon: Info, onClick: () => openInfoTab('details') });
-    if (!item.trashed) out.push({ key: 'Share', label: t('Share'), icon: Share2, onClick: () => ui.openDialog('share', { id: item.id }) });
+    if (!item.trashed) out.push({ key: 'Share', label: t('Share'), icon: Share2, onClick: () => ui.openDialog('share', { id: item.id }), disabled: !canShareItem(state, item), hint: canShareItem(state, item) ? undefined : t('Only the owner or a manager can share this') });
     out.push({ label: t('Keyboard shortcuts'), icon: Keyboard, onClick: () => setKeysOpen(true) });
     if (out.length) out.push({ divider: true });
     return out;
@@ -647,11 +679,11 @@ export default function FilePreview() {
       case 'pdf': return pdfCanvas ? <MarkedPdf item={item} zoom={zoom} m={m} show={showMarkup} /> : <PdfViewer item={item} zoom={zoom} onDownload={() => actions.download([item])} />;
       case 'audio': return <AudioViewer item={item} />;
       case 'text': return <TextViewer item={item} editing={editing} draft={draft} setDraft={wrap(setDraft)} />;
-      case 'document': return <DocViewer item={item} editing={editing} draft={draft} setDraft={wrap(setDraft)} zoom={zoom} onSave={save} toast={ui.toast} flushRef={flushRef} co={liveKind ? co : null} />;
-      case 'spreadsheet': return <SheetViewer item={item} editing={editing} sheet={sheet} setSheet={wrap(setSheet)} onSave={save} toast={ui.toast} flushRef={flushRef} co={liveKind ? co : null} />;
-      case 'presentation': return <SlidesViewer item={item} editing={editing} slides={slides} setSlides={wrap(setSlides)} onSave={save} toast={ui.toast} flushRef={flushRef} co={liveKind ? co : null} />;
+      case 'document': return <DocViewer item={item} editing={editing} draft={draft} setDraft={wrap(setDraft)} zoom={zoom} onSave={save} toast={ui.toast} flushRef={flushRef} co={coView} onPending={setLivePending} />;
+      case 'spreadsheet': return <SheetViewer item={item} editing={editing} sheet={sheet} setSheet={wrap(setSheet)} onSave={save} toast={ui.toast} flushRef={flushRef} co={coView} onPending={setLivePending} />;
+      case 'presentation': return <SlidesViewer item={item} editing={editing} slides={slides} setSlides={wrap(setSlides)} onSave={save} toast={ui.toast} flushRef={flushRef} co={coView} onPending={setLivePending} />;
       case 'video': return <VideoViewer item={item} onDownload={() => actions.download([item])} />;
-      case 'archive': return <ArchiveViewer item={item} onExtract={!item.trashed && item.ext === 'zip' ? () => { closePreview(); actions.extractZip(item); } : undefined} />;
+      case 'archive': return <ArchiveViewer item={item} onDownload={() => actions.download([item])} onExtract={!item.trashed && item.ext === 'zip' ? () => { closePreview(); actions.extractZip(item); } : undefined} />;
       default: return <NoPreview item={item} onDownload={() => actions.download([item])} />;
     }
   };
@@ -710,7 +742,7 @@ export default function FilePreview() {
           {liveKind ? <PresenceStack item={item} dark people={co.peers.map((p) => ({ user: p.user || { id: p.conn, name: p.name, color: p.color }, mode: p.cursor?.editing || p.cursor?.b ? 'editing' : 'viewing', key: p.conn }))} /> : <PresenceStack item={item} dark />}
           {liveKind && co.ready && (
             <span className={`live-status ${co.status.offline ? 'offline' : ''}`} role="status">
-              {co.status.offline ? t('Offline · changes will be sent') : co.status.saving ? t('Saving…') : !co.canEdit ? t('View only') : co.status.error && co.status.error !== 'closed' ? t('Some changes weren’t saved') : t('All changes saved')}
+              {lockedOther ? t('View only · locked by {name}', { name: lockHolder?.split(' ')[0] || t('someone else') }) : co.status.offline ? t('Offline · changes will be sent') : co.status.saving || livePending ? t('Saving…') : !co.canEdit ? t('View only') : co.status.error && co.status.error !== 'closed' ? t('Some changes weren’t saved') : t('All changes saved')}
             </span>
           )}
           {!liveKind && supportsEdit && editable && lockedOther && !editing && (
@@ -754,6 +786,20 @@ export default function FilePreview() {
           <AlertTriangle size={15} />
           <span className="grow min0">{t('This file is in Trash. Restore it to edit, share or comment.')}</span>
           {canEdit(accessOf(state, item)) && <button className="btn btn-ghost-dark btn-sm" onClick={() => actions.restore([item])}><RotateCcw size={14} /> {t('Restore')}</button>}
+        </div>
+      )}
+      {/* Locked by someone else: said on every screen size (the chip in the bar is hidden on phones). */}
+      {lockedOther && supportsEdit && editable && !editing && (
+        <div className="markup-stale" role="status">
+          <Lock size={15} />
+          <span className="grow min0">{t('{name} has this file locked. You can view it, but not edit it until they unlock it.', { name: lockHolder || t('Someone else') })}</span>
+        </div>
+      )}
+      {tooBig === item.id && !editing && (
+        <div className="markup-stale" role="status">
+          <AlertTriangle size={15} />
+          <span className="grow min0">{t('This file is too large to edit here — download it to edit it in Excel. Only part of it is shown.')}</span>
+          <button className="btn btn-ghost-dark btn-sm" onClick={() => actions.download([item])}><Download size={14} /> {t('Download')}</button>
         </div>
       )}
       {m.active && <MarkupToolbar m={m} onCancel={cancelMarkup} onSave={saveMarkup} />}

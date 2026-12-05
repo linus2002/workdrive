@@ -1,5 +1,5 @@
 // Ribbon building blocks shared by the document and spreadsheet editors (buttons, groups, dropdowns, palettes).
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 
 const mix = (hex, to, amt) => {
@@ -271,3 +271,20 @@ export function useF6Regions(rootRef, regions) {
     return () => root.removeEventListener('keydown', onKey, true);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 }
+
+/**
+ * Pointer drags followed on the window (moving, resizing, drawing…): `onDrag` starts following, `offDrag` stops.
+ * A drag also ends on pointercancel (a touch that became a scroll, a system gesture, the pen leaving the screen),
+ * and every drag still going when the component unmounts is stopped, so no listener is left behind.
+ */
+export function useDrags() {
+  const ref = useRef(null);
+  if (!ref.current) ref.current = new Map(); // up -> move
+  useEffect(() => () => {
+    for (const [up, move] of ref.current) { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); }
+    ref.current.clear();
+  }, []);
+  return ref.current;
+}
+export const onDrag = (bag, move, up) => { window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up); bag?.set(up, move); };
+export const offDrag = (bag, move, up) => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); bag?.delete(up); };
