@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { FileText, UserRoundCheck, Share2, Clock, Star, Trash2, Info } from 'lucide-react';
-import { useDrive } from '../store/DriveStore';
+import { useDrive, isHiddenShared, trashDeletable } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
 import { isTrashedDeep, ancestors, trashedForMe, canSee, blocksPermanentDelete, shareActive } from '../store/selectors';
 import FileBrowser from '../components/files/FileBrowser';
@@ -29,6 +29,7 @@ export function SharedWithMeView() {
   const t = useT();
   const items = useMemo(() => alive(state).filter((i) => {
     if (i.ownerId === state.meId) return false;
+    if (isHiddenShared(state, i.id)) return false; // removed from Shared with Me by the person
     if (!i.sharedWith.some((s) => s.userId === state.meId && shareActive(s))) return false;
     // hide items whose ancestor is already shared with me (they appear inside the folder)
     return !ancestors(state.items, i.id).some((a) => a.sharedWith.some((s) => s.userId === state.meId && shareActive(s)));
@@ -100,12 +101,14 @@ export function TrashView() {
   const items = useMemo(() => trashedForMe(state), [state]);
   const emptyTrash = () => ui.openDialog('confirm', {
     title: t('Empty Trash?'),
-    message: t('{n, plural, one {All # item in Trash will be permanently deleted. This action cannot be undone.} other {All # items in Trash will be permanently deleted. This action cannot be undone.}}', { n: items.length }),
+    // Only what Empty Trash really deletes for you (not held, not checked out, yours to delete) is counted.
+    message: t('{n, plural, one {All # item in Trash will be permanently deleted. This action cannot be undone.} other {All # items in Trash will be permanently deleted. This action cannot be undone.}}', { n: trashDeletable(state).length }),
     confirmLabel: t('Empty Trash'), cancelLabel: t('Cancel'), danger: true,
     onConfirm: () => {
-      const { deleted, held, locked } = api.emptyTrash();
+      const { deleted, held, locked, kept } = api.emptyTrash();
       ui.toast(t('{n, plural, one {# item permanently deleted} other {# items permanently deleted}}', { n: deleted }), { type: 'success' });
       if (held) ui.toast(t('{n, plural, one {# item stays in Trash because of a legal hold} other {# items stay in Trash because of a legal hold}}', { n: held }), { type: 'warning', duration: 6000 });
+      if (kept) ui.toast(t('{n, plural, one {# item stays in Trash: only its owner or a team folder manager can delete it permanently} other {# items stay in Trash: only their owners or a team folder manager can delete them permanently}}', { n: kept }), { type: 'info', duration: 6000 });
       if (locked) ui.toast(t('{n, plural, one {# item stays in Trash because it contains a file someone else has checked out} other {# items stay in Trash because they contain files someone else has checked out}}', { n: locked }), { type: 'warning', duration: 6000 });
     },
   });

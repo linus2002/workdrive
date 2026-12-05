@@ -17,6 +17,7 @@ import { isServerMode, serverApi } from '../data/storage';
 import { newTotpSecret, verifyTotp, totpUri, groupSecret } from '../utils/totp';
 import { qrSvg } from '../sharing/qr';
 import { useUnsavedGuard } from '../utils/useUnsavedGuard';
+import { featureAvailable } from '../components/common/availability';
 
 const BackupPanel = lazyNamed(() => import('../backup/BackupPanel'));
 
@@ -112,12 +113,18 @@ function Preferences() {
         <Switch checked={s.showDetailsPanel} onChange={(v) => api.updateSettings({ showDetailsPanel: v })} label={t('Show details panel')} />
       </SettingRow>
       <SettingRow title={t('Confirm before moving to Trash')} desc={t('Ask for confirmation every time you delete items.')}>
-        <Switch checked={s.confirmDelete} onChange={(v) => api.updateSettings({ confirmDelete: v })} label={t('Confirm delete')} />
+        <Switch checked={s.confirmDelete} onChange={(v) => api.updateSettings({ confirmDelete: v })} label={t('Confirm before moving to Trash')} />
       </SettingRow>
       <SettingRow title={t('Collapse sidebar')} desc={t('Show only icons in the navigation sidebar.')}>
         <Switch checked={s.sidebarCollapsed} onChange={(v) => api.updateSettings({ sidebarCollapsed: v })} label={t('Collapse sidebar')} />
       </SettingRow>
-      {!isServerMode() && <SettingRow title={t('Reset demo data')} desc={holds ? t('{n, plural, one {Not available while # legal hold is active (Admin Console → Data retention).} other {Not available while # legal holds are active (Admin Console → Data retention).}}', { n: holds }) : t('Restore the original sample files, teams and settings.')}>
+      {/* On a server, reading text out of pictures means downloading them to this browser first: opt in (src/search/Indexer.jsx). */}
+      {isServerMode() && state.org.policies.ocr !== false && (
+        <SettingRow title={t('Search text inside images and scanned PDFs')} desc={t('Reads the text in pictures and scans (OCR) so search can find it. Uses more data, because those files are downloaded to this browser to be read.')}>
+          <Switch checked={s.indexOcr === true} onChange={(v) => api.updateSettings({ indexOcr: v })} label={t('Search text inside images and scanned PDFs')} />
+        </SettingRow>
+      )}
+      {featureAvailable('demoReset') && <SettingRow title={t('Reset demo data')} desc={holds ? t('{n, plural, one {Not available while # legal hold is active (Admin Console → Data retention).} other {Not available while # legal holds are active (Admin Console → Data retention).}}', { n: holds }) : t('Restore the original sample files, teams and settings.')}>
         <button className="btn btn-danger-outline" disabled={!!holds} onClick={() => openDialog('confirm', {
           title: t('Reset demo data?'), message: t('All files, teams and settings go back to the original samples. Your changes will be lost.'),
           confirmLabel: t('Reset demo data'), danger: true,
@@ -134,10 +141,13 @@ function Notifications() {
   const t = useT();
   const n = state.settings.notifications;
   const set = (k) => (v) => api.updateSettings({ notifications: { ...n, [k]: v } });
+  const email = featureAvailable('emailNotices');
+  const server = isServerMode();
   return (
     <>
-      <Section title={t('Delivery')} desc={t('Choose where you receive notifications.')}>
-        <SettingRow title={t('Email notifications')} desc={t('Get a message in your inbox.')}><Switch checked={n.email} onChange={set('email')} label={t('Email notifications')} /></SettingRow>
+      <Section title={t('Delivery')} desc={email ? t('Choose where you receive notifications.') : t('Notifications appear in WorkDrive (the bell at the top). Choose how you’re alerted while it’s open.')}>
+        {/* No email is sent by the WorkDrive server (notifications are in the app only), so email options are left out there. */}
+        {email && <SettingRow title={t('Email notifications')} desc={t('Get a message in your inbox.')}><Switch checked={n.email} onChange={set('email')} label={t('Email notifications')} /></SettingRow>}
         <SettingRow title={t('Desktop notifications')} desc={t('Show browser notifications while the app is open.')}>
           <Switch checked={n.desktop && typeof Notification !== 'undefined' && Notification.permission === 'granted'} onChange={async (v) => {
             if (v) {
@@ -152,7 +162,7 @@ function Notifications() {
           }} label={t('Desktop notifications')} />
         </SettingRow>
         <SettingRow title={t('Pop-up alerts')} desc={t('Show a short message in the corner when something new arrives.')}><Switch checked={n.popups !== false} onChange={set('popups')} label={t('Pop-up alerts')} /></SettingRow>
-        <SettingRow title={t('Weekly digest')} desc={t('A summary of activity in your team folders every Monday.')}><Switch checked={n.weeklyDigest} onChange={set('weeklyDigest')} label={t('Weekly digest')} /></SettingRow>
+        {email && <SettingRow title={t('Weekly digest')} desc={t('A summary of activity in your team folders every Monday.')}><Switch checked={n.weeklyDigest} onChange={set('weeklyDigest')} label={t('Weekly digest')} /></SettingRow>}
       </Section>
       {!isServerMode() && <Section title={t('Live activity')} desc={t('Teammates comment, share, upload and assign tasks on your workspace every minute or two, and you\'re notified as it happens (demo).')}>
         <SettingRow title={t('Live teammate activity')}><Switch checked={n.live === true} onChange={set('live')} label={t('Live teammate activity')} /></SettingRow>
@@ -161,10 +171,11 @@ function Notifications() {
         </SettingRow>
       </Section>}
       <Section title={t('Activity')} desc={t('Pick which events notify you.')}>
-        <SettingRow title={t('Someone shares a file with me')}><Switch checked={n.shares} onChange={set('shares')} label={t('Shares')} /></SettingRow>
-        <SettingRow title={t('Comments and mentions')}><Switch checked={n.comments} onChange={set('comments')} label={t('Comments')} /></SettingRow>
-        <SettingRow title={t('Uploads to my team folders')}><Switch checked={n.uploads} onChange={set('uploads')} label={t('Uploads')} /></SettingRow>
-        <SettingRow title={t('Team membership changes')}><Switch checked={n.teamChanges} onChange={set('teamChanges')} label={t('Team changes')} /></SettingRow>
+        <SettingRow title={t('Someone shares a file with me')}><Switch checked={n.shares} onChange={set('shares')} label={t('Someone shares a file with me')} /></SettingRow>
+        <SettingRow title={t('Comments and mentions')}><Switch checked={n.comments} onChange={set('comments')} label={t('Comments and mentions')} /></SettingRow>
+        {/* The server doesn't send upload notifications yet. */}
+        {!server && <SettingRow title={t('Uploads to my team folders')}><Switch checked={n.uploads} onChange={set('uploads')} label={t('Uploads to my team folders')} /></SettingRow>}
+        <SettingRow title={t('Team membership changes')}><Switch checked={n.teamChanges} onChange={set('teamChanges')} label={t('Team membership changes')} /></SettingRow>
       </Section>
     </>
   );
@@ -255,10 +266,12 @@ function Security() {
   const required = !!state.org.policies.twoFactor;
   const [enrol, setEnrol] = useState(null); // null | { secret, code, error }
   const [disabling, setDisabling] = useState(null); // null | { code, error }
-  const startEnrol = () => setEnrol({ secret: newTotpSecret(), code: '', error: '' });
+  const startEnrol = () => setEnrol({ secret: newTotpSecret(), code: '', password: '', error: '' });
   // Arriving from sign-in because the organization requires 2FA: start the setup straight away.
   useEffect(() => { if (params.get('setup') === '2fa' && !twoFactorOn(state) && !enrol) startEnrol(); }, [params]); // eslint-disable-line react-hooks/exhaustive-deps
-  const codeOk = /^\d{6}$/.test(enrol?.code || '');
+  const digitsOk = /^\d{6}$/.test(enrol?.code || '');
+  // On a server, turning 2FA on also needs the account password (so a borrowed session can't take over sign-in).
+  const codeOk = digitsOk && (!isServerMode() || !!enrol?.password);
   const me = state.users.find((u) => u.id === state.meId);
   const finishEnrol = async (e) => {
     e.preventDefault();
@@ -266,12 +279,16 @@ function Security() {
     if (!(await verifyTotp(enrol.secret, enrol.code))) { setEnrol({ ...enrol, code: '', error: t('That code isn’t right. Make sure your phone’s clock is correct and try the newest code.') }); return; }
     // On the server, two-factor sign-in changes only with a code the server checks itself.
     if (isServerMode()) {
-      try { await serverApi.twoFactor({ action: 'enable', secret: enrol.secret, code: enrol.code }); } catch (er) { setEnrol({ ...enrol, code: '', error: er.message }); return; }
+      try { await serverApi.twoFactor({ action: 'enable', secret: enrol.secret, code: enrol.code, password: enrol.password }); } catch (er) {
+        const badPw = er.data?.code === 'wrong_password';
+        setEnrol({ ...enrol, code: '', password: badPw ? '' : enrol.password, error: badPw ? t('That password isn’t right') : er.message });
+        return;
+      }
     } else api.updateSettings({ security: { ...sec, twoFactor: true, totpSecret: enrol.secret, twoFactorSince: Date.now() } });
     setEnrol(null);
     if (params.get('setup')) setParams({}, { replace: true });
     toast(t('Two-factor authentication is on. You’ll be asked for a code each time you sign in.'), { type: 'success' });
-    api.logEvent('Two-factor authentication enabled', 'Account');
+    if (!isServerMode()) api.logEvent('Two-factor authentication enabled', 'Account'); // the server records it itself
   };
   const finishDisable = async (e) => {
     e.preventDefault();
@@ -281,7 +298,7 @@ function Security() {
     } else api.updateSettings({ security: { ...sec, twoFactor: false, totpSecret: null } });
     setDisabling(null);
     toast(t('Two-factor authentication turned off'), { type: 'warning' });
-    api.logEvent('Two-factor authentication disabled', 'Account');
+    if (!isServerMode()) api.logEvent('Two-factor authentication disabled', 'Account'); // the server records it itself
   };
   return (
     <>
@@ -335,17 +352,24 @@ function Security() {
                   {enrol.error && <span className="field-error">{enrol.error}</span>}
                 </label>
               </li>
+              {isServerMode() && (
+                <li>
+                  <label className="field"><span className="field-label">{t('Your password')}</span>
+                    <input type="password" className="input" autoComplete="current-password" value={enrol.password} onChange={(e) => setEnrol({ ...enrol, password: e.target.value, error: '' })} />
+                  </label>
+                </li>
+              )}
             </ol>
             <div className="btn-row">
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEnrol(null)}>{t('Cancel')}</button>
               <button className="btn btn-primary btn-sm" disabled={!codeOk}>{t('Verify and turn on')}</button>
-              {!codeOk && <span className="muted small">{t('Enter all 6 digits')}</span>}
+              {!codeOk && <span className="muted small">{digitsOk ? t('Enter your password') : t('Enter all 6 digits')}</span>}
             </div>
           </form>
         )}
-        <SettingRow title={t('New sign-in alerts')} desc={t('Email me when my account is accessed from a new device.')}>
-          <Switch checked={sec.loginAlerts} onChange={(v) => api.updateSettings({ security: { ...sec, loginAlerts: v } })} label={t('Sign-in alerts')} />
-        </SettingRow>
+        {featureAvailable('emailNotices') && <SettingRow title={t('New sign-in alerts')} desc={t('Email me when my account is accessed from a new device.')}>
+          <Switch checked={sec.loginAlerts} onChange={(v) => api.updateSettings({ security: { ...sec, loginAlerts: v } })} label={t('New sign-in alerts')} />
+        </SettingRow>}
       </Section>
       <Section title={t('Active sessions')} desc={t("Devices currently signed in to your account. Sign out any you don't recognise, then change your password.")}
         actions={sessions.length > 1 && <button className="btn btn-secondary btn-sm" onClick={() => { const n = api.endUserSessions(state.meId, sid); toast(t('Signed out of {n, plural, one {# other session} other {# other sessions}}', { n }), { type: 'success' }); }}>{t('Sign out all others')}</button>}>
@@ -417,7 +441,7 @@ function Storage() {
         <StorageBreakdown filter={(i) => i.space === 'my'} total={used} quota={quota} />
       </Section>
       <Section title={t('Free up space')}>
-        <SettingRow title={t('Browser storage and backups')} desc={t('See how much space this browser allows, keep your data from being cleared, and export a backup.')}>
+        <SettingRow title={isServerMode() ? t('Backups') : t('Browser storage and backups')} desc={isServerMode() ? t('Export a copy of your workspace.') : t('See how much space this browser allows, keep your data from being cleared, and export a backup.')}>
           <button className="btn btn-secondary btn-sm" onClick={() => navigate('/settings/backup')}>{t('Backup & restore')}</button>
         </SettingRow>
         <SettingRow title={t('Trash')} desc={t('{size} in Trash still counts toward your storage.', { size: formatSize(trash) })}><button className="btn btn-secondary btn-sm" onClick={() => navigate('/trash')}>{t('Review Trash')}</button></SettingRow>

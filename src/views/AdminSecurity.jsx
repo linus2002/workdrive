@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ShieldCheck, Plus, Search, Laptop, Smartphone, LogOut, FolderClosed, Users, X, Play, RefreshCw, History, AlertOctagon } from 'lucide-react';
-import { useDrive, currentSessionId } from '../store/DriveStore';
+import { useDrive, currentSessionId, canDeleteTree } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
 import { locationOf, isTrashedDeep } from '../store/selectors';
 import { formatDate, formatDateTime } from '../utils/format';
@@ -8,6 +8,7 @@ import { Avatar, Modal, EmptyState, FileIcon, Switch } from '../components/commo
 import { getEntry, indexStatus, clearIndex, useSearchIndex } from '../search/searchIndex';
 import { Section, SettingRow } from './SettingsView';
 import { useT } from '../i18n';
+import { featureAvailable } from '../components/common/availability';
 
 /* ------------------------------------------------------------------ */
 /* Data retention + legal holds                                        */
@@ -21,12 +22,14 @@ export function RetentionTab() {
   const folderOptions = useMemo(() => Object.values(state.items).filter((i) => i.type === 'folder' && !isTrashedDeep(state.items, i.id))
     .map((i) => ({ id: i.id, path: locationOf(state, i) + ' / ' + i.name })).sort((a, b) => a.path.localeCompare(b.path)), [state]);
   const [restoreTarget, setRestoreTarget] = useState(() => (state.teams.some((tm) => tm.id === 't2') ? 'space:t2' : `space:${state.teams[0]?.id}`));
-  const { due, held } = api.retentionCandidates();
+  // Only what this admin's cleanup can really delete is counted (the same check the cleanup and the server use).
+  const deletable = (c) => ({ ...c, due: c.due.filter((i) => canDeleteTree(state, i.id)) });
+  const { due, held } = deletable(api.retentionCandidates());
   const lastRun = state.audit.find((a) => a.action === 'Retention cleanup');
   const holds = state.org.legalHolds || [];
 
   const changeTrash = (days) => {
-    const preview = api.retentionCandidates(days);
+    const preview = deletable(api.retentionCandidates(days));
     const apply = () => {
       api.updateOrg({ policies: { trashRetentionDays: days } });
       ui.toast(days ? t('Trash items are now deleted after {n, plural, one {# day} other {# days}}', { n: days }) : t('Trash items are kept until deleted by hand'), { type: 'success' });
@@ -41,7 +44,7 @@ export function RetentionTab() {
     } else apply();
   };
   const runNow = () => {
-    const c = api.retentionCandidates();
+    const c = deletable(api.retentionCandidates());
     const n = c.due.length;
     if (!n) { ui.toast(t('Nothing to clean up'), { type: 'info' }); return; }
     ui.openDialog('confirm', {
@@ -98,12 +101,12 @@ export function RetentionTab() {
             <button className="btn btn-secondary btn-sm" onClick={() => { const [k, id] = restoreTarget.split(':'); ui.openDialog('restoreFolder', k === 'space' ? { space: id } : { folderId: id }); }}><History size={14} /> {t('Restore…')}</button>
           </div>
         </SettingRow>
-        <SettingRow title={t('Recovery drill (demo)')} desc={t("Simulates a ransomware-style incident on the sample Product & Engineering files (two renamed to .locked with scrambled contents, one deleted, a ransom note added) so you can practise restoring. Your other files aren't touched.")}>
+        {featureAvailable('recoveryDrill') && <SettingRow title={t('Recovery drill (demo)')} desc={t("Simulates a ransomware-style incident on the sample Product & Engineering files (two renamed to .locked with scrambled contents, one deleted, a ransom note added) so you can practise restoring. Your other files aren't touched.")}>
           <button className="btn btn-secondary btn-sm" onClick={() => {
             if (api.simulateIncident()) ui.toast(t('Drill started: check Product & Engineering, then restore it to before the incident'), { type: 'success', duration: 7000, action: { label: t('Restore now'), onClick: () => ui.openDialog('restoreFolder', { space: 't2' }) } });
             else ui.toast(t('The sample Product & Engineering files are missing or already affected. Restore the folder first, or reset the demo data.'), { type: 'error', duration: 7000 });
           }}><AlertOctagon size={14} /> {t('Run drill')}</button>
-        </SettingRow>
+        </SettingRow>}
       </Section>
 
       <Section title={t('Legal holds')} desc={t('Preserve files for litigation, audits or investigations: held items can still be moved to Trash, but nothing (people, retention, version limits) can permanently delete them.')}
@@ -289,7 +292,7 @@ export function SessionsTab() {
         </div>}>
         <div className="table-wrap">
           <table className="table">
-            <thead><tr><th>{t('Person')}</th><th>{t('Device')}</th><th className="hide-sm">{t('Location / IP')}</th><th className="hide-sm">{t('Signed in')}</th><th>{t('Last active')}</th><th /></tr></thead>
+            <thead><tr><th>{t('Person')}</th><th>{t('Device')}</th><th className="hide-sm">{t('Location / IP')}</th><th className="hide-sm">{t('Signed in')}</th><th>{t('Last active')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
             <tbody>
               {rows.map((s) => {
                 const u = state.users.find((x) => x.id === s.userId);

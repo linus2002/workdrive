@@ -16,6 +16,7 @@ import { getFileType } from '../../utils/fileTypes';
 import { Avatar, EmptyState, FileIcon, thumbUrl, FolderGlyph } from '../common';
 import { usePdfThumb } from './usePdfThumb';
 import { useT } from '../../i18n';
+import { canShareItem } from '../../sharing/canShare';
 
 const ROLE = { viewer: 'Viewer', commenter: 'Commenter', editor: 'Editor' }; // shown with t()
 const ACCESS_LABEL = { ...ROLE, owner: 'Owner', admin: 'Admin', organizer: 'Organizer', none: 'None' }; // shown with t()
@@ -90,6 +91,7 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
 
   const access = accessOf(state, item);
   const editable = canEdit(access);
+  const canShare = canShareItem(state, item);
   const modifiable = canModify(state, item);
   const comments = openCommentCount(item);
   const labels = labelsOf(state, item);
@@ -117,7 +119,7 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
         {!item.trashed && (
           <div className="details-actions">
             <button className="icon-btn bordered" onClick={() => actions.open(item, [item])} data-tip={t('Open')} aria-label={t('Open')}><ExternalLink size={16} /></button>
-            <button className="icon-btn bordered" onClick={() => ui.openDialog('share', { id: item.id })} data-tip={t('Share')} aria-label={t('Share')}><Share2 size={16} /></button>
+            <button className="icon-btn bordered" onClick={() => ui.openDialog('share', { id: item.id })} data-tip={canShare ? t('Share') : t('See who has access (only the owner can change sharing)')} aria-label={canShare ? t('Share') : t('Who has access')}><Share2 size={16} /></button>
             <button className="icon-btn bordered" onClick={() => actions.download([item])} data-tip={t('Download')} aria-label={t('Download')}><Download size={16} /></button>
             <button className="icon-btn bordered" onClick={() => actions.copyLink(item)} data-tip={t('Copy link')} aria-label={t('Copy link')}><Link2 size={16} /></button>
             <button className={`icon-btn bordered ${item.favorite ? 'fav-on' : ''}`} onClick={() => actions.setFavorite([item], !item.favorite)} data-tip={item.favorite ? t('Remove favorite') : t('Add to favorites')} aria-label={t('Toggle favorite')}>
@@ -171,7 +173,7 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
           <div className="details-section">
             <div className="details-section-head">
               <span>{t('Who has access')}</span>
-              {!item.trashed && <button className="link-btn" onClick={() => ui.openDialog('share', { id: item.id })}>{t('Manage')}</button>}
+              {!item.trashed && canShare && <button className="link-btn" onClick={() => ui.openDialog('share', { id: item.id })}>{t('Manage')}</button>}
             </div>
             {team ? (
               <div className="access-row"><FolderGlyph size={20} color={team.color} team /><span className="grow">{t('Team: {name}', { name: team.name })}</span><span className="muted">{t('{n, plural, one {# member} other {# members}}', { n: team.members.length })}</span></div>

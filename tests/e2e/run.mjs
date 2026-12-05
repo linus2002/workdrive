@@ -3,6 +3,11 @@
 //   node tests/e2e/run.mjs a11y,phone – run only checks whose name contains one of these words
 // Env: BASE_URL, BROWSER_PATH (an Edge/Chrome/Chromium executable), HEADED=1 to watch it.
 // Needs the dev server running (`npm run dev`). Exit code 1 when any check fails.
+// Against a WorkDrive server (GET /api/health answers mode "server"), only the server checks run (the demo checks
+// need the sample data): the real setup / sign-in page must appear (never the demo one), then, with
+// E2E_EMAIL + E2E_PASSWORD (or on a fresh server: E2E_SETUP_CODE when the server asks for one), sign in and check
+// server-only behaviour. EXPECT_SERVER=1 fails the run when the app at BASE_URL isn't in server mode (a build that
+// lost its server and fell back to the demo).
 import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -65,8 +70,10 @@ function watch(page, tag) {
     errors.push(`[${tag}] console: ${t.slice(0, 300)}`);
   });
 }
+let serverMode = false; // set from GET /api/health before the checks run
 async function test(name, fn) {
   if (only && !only.some((o) => name.toLowerCase().includes(o))) return;
+  if (serverMode !== name.startsWith('server:')) return; // demo checks need the sample data; server checks a server
   const t0 = Date.now();
   try { await fn(); results.push(['PASS', name, Date.now() - t0]); }
   catch (e) { results.push(['FAIL', name, Date.now() - t0, e.message.split('\n').slice(0, 6).join('\n        ')]); }
@@ -131,14 +138,83 @@ try {
   process.exit(1);
 }
 
+const health = await fetch(`${BASE}/api/health`, { signal: AbortSignal.timeout(5000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+serverMode = health?.mode === 'server';
+if (process.env.EXPECT_SERVER && !serverMode) results.push(['FAIL', 'server: the app is in server mode', 0, `GET /api/health at ${BASE} didn't answer as the WorkDrive server`]);
+
 const executablePath = findBrowser();
 console.log(`browser: ${executablePath}\napp: ${BASE}\n`);
 const browser = await chromium.launch({ executablePath, headless: !process.env.HEADED });
 try {
   // ---------------- desktop ----------------
-  const ctx = await browser.newContext({ viewport: { width: 1366, height: 860 }, acceptDownloads: true });
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 860 }, acceptDownloads: true, bypassCSP: true }); // bypassCSP: the accessibility checker is injected as an inline script, which the production policy (rightly) blocks
   const page = await ctx.newPage();
   watch(page, 'desktop');
+
+  // ---------------- server mode ----------------
+  await test('server: the real setup or sign-in page appears (never the demo one)', async () => {
+    await page.goto(`${BASE}/login`);
+    await page.locator('h1').first().waitFor({ timeout: 15000 });
+    const h1 = (await page.locator('h1').first().innerText()).trim();
+    expect(/^(Set up WorkDrive|Sign in to WorkDrive)$/.test(h1), `heading is "${h1}"`);
+    for (const demo of ['Use demo account', 'Sign in with Apple', 'Sign in with Google']) {
+      expect(!(await page.getByRole('button', { name: demo }).count()), `the demo's "${demo}" button is shown on a server`);
+    }
+    expect(!(await page.getByRole('tab', { name: 'Phone' }).count()), 'the demo phone sign-in tab is shown on a server');
+    const email = await page.locator('input[type="email"]').inputValue();
+    expect(!email, `the email field is prefilled ("${email}")`);
+    if (h1.startsWith('Set up')) {
+      expect(await page.getByLabel('Organization name').count(), 'setup has no organization name field');
+      expect(!(await page.getByRole('button', { name: /Forgot password/ }).count()), '"Forgot password?" is offered before any account exists');
+      const focused = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+      expect(focused === 'Full name', `focus starts on "${focused}", not the name`);
+      if (health?.setupTokenRequired) expect(await page.getByLabel('Setup code').count(), 'the server wants a setup code but the form has no field for it');
+    }
+    await shot(page, 'server-01-login.png');
+    await axeCheck(page, 'server login');
+  });
+
+  await test('server: sign in (or set up) and land in the app', async () => {
+    const setup = (await page.locator('h1').first().innerText()).startsWith('Set up');
+    const email = process.env.E2E_EMAIL || (setup ? `e2e-admin-${Date.now()}@example.com` : '');
+    const password = process.env.E2E_PASSWORD || (setup ? `e2e-${Math.random().toString(36).slice(2)}-Pw!` : '');
+    if (!email || !password) throw new Error('set E2E_EMAIL and E2E_PASSWORD to sign in to this server');
+    if (setup) {
+      if (health?.setupTokenRequired && !process.env.E2E_SETUP_CODE) throw new Error('set E2E_SETUP_CODE (printed in the server log) to set up this server');
+      await page.getByLabel('Full name').fill('E2E Admin');
+      await page.getByLabel('Organization name').fill('E2E Org');
+      await page.getByLabel('Email address').fill(email);
+      await page.getByLabel('Password', { exact: true }).fill(password);
+      await page.getByLabel('Confirm password').fill(password);
+      if (await page.getByLabel('Setup code').count()) await page.getByLabel('Setup code').fill(process.env.E2E_SETUP_CODE || '');
+    } else {
+      await page.getByLabel('Email address').fill(email);
+      await page.getByLabel('Password', { exact: true }).fill(password);
+    }
+    await page.locator('button.login-submit').click();
+    await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 20000 });
+    await page.locator('.sidebar').waitFor({ timeout: 15000 });
+    await shot(page, 'server-02-signed-in.png');
+  });
+
+  await test('server: no placeholder branding or demo-only features', async () => {
+    await page.goto(`${BASE}/folders`);
+    await page.locator('.sidebar').waitFor({ timeout: 15000 });
+    const body = await page.locator('body').innerText();
+    expect(!/Bishnoi/.test(body), 'placeholder branding "Bishnoi" on the page');
+    expect(!(await page.locator('.sidebar a[href="/file-requests"]').count()), 'File Requests is offered on a server');
+    expect(!(await page.locator('.sidebar a[href="/signatures"]').count()), 'Signatures is offered on a server');
+    for (const url of ['/request/x', '/embed/x', '/sign/x/y', '/file-requests']) {
+      await page.goto(`${BASE}${url}`);
+      await page.getByText('Not available yet').first().waitFor({ timeout: 10000 });
+    }
+    await page.goto(`${BASE}/settings/notifications`);
+    await page.getByRole('heading', { name: 'Delivery' }).waitFor({ timeout: 10000 });
+    expect(!(await page.getByText('Email notifications').count()), 'email notifications are offered, but the server sends no email');
+    await page.goto(`${BASE}/settings/preferences`);
+    await page.locator('h1').first().waitFor({ timeout: 10000 });
+    expect(!(await page.getByText('Reset demo data').count()), '"Reset demo data" on a server');
+  });
 
   await test('sign in and land on My Folders', async () => {
     await signIn(page);
@@ -192,7 +268,7 @@ try {
     await page.waitForURL(/team-folders\/.+/, { timeout: 10000 });
     const row = page.locator('[role="row"], .file-row').filter({ hasText: /\.(png|jpg|docx|svg|pdf)/ }).first();
     await row.waitFor({ timeout: 10000 });
-    const name = (await row.innerText()).split('\n').find((l) => /\.\w{2,4}$/.test(l.trim()))?.trim();
+    const name = (await row.locator('.name-text').first().getAttribute('title'))?.trim();
     await row.click();
     await page.keyboard.press('Delete');
     await page.waitForTimeout(600);

@@ -15,6 +15,7 @@ import { isDemoView, serverReachable, setDemoView } from '../../data/storage';
 import SearchBar from './SearchBar';
 import { useT } from '../../i18n';
 import { notificationBody } from '../../notifications/text';
+import { featureAvailable } from '../common/availability';
 
 export function CreateNewMenu({ label: labelProp, className = '' }) {
   const { openDialog, cwd, toast } = useUI();
@@ -287,7 +288,7 @@ const APPS = [
   { to: '/sheets', label: 'Spreadsheets', ext: 'xlsx' },
   { to: '/slides', label: 'Presentations', ext: 'pptx' },
   { to: '/templates', label: 'Templates', icon: LayoutTemplate },
-  { to: '/signatures', label: 'Signatures', icon: PenTool },
+  { to: '/signatures', label: 'Signatures', icon: PenTool, feature: 'signatures' },
 ];
 
 function AppLauncher() {
@@ -302,7 +303,7 @@ function AppLauncher() {
       {pop.open && (
         <div className="popover pop-in launcher-pop" role="dialog" aria-label={t('Apps')}>
           <nav className="launcher-grid" aria-label={t('Apps')}>
-            {APPS.map((a) => {
+            {APPS.filter((a) => !a.feature || featureAvailable(a.feature)).map((a) => {
               const here = a.match ? a.match(location.pathname) : location.pathname === a.to || location.pathname.startsWith(`${a.to}/`);
               return (
                 <Link key={a.to} to={a.to} className={`launcher-app ${here ? 'active' : ''}`} aria-current={here ? 'page' : undefined} onClick={() => pop.setOpen(false)}>

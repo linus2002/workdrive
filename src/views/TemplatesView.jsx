@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { LayoutTemplate } from 'lucide-react';
-import { TEMPLATES } from '../data/mockData';
+import { TEMPLATES } from '../data/defaults';
 import { useUI } from '../store/UIContext';
 import PageHeader from '../components/layout/PageHeader';
 import { FileGlyph } from '../components/common';

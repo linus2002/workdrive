@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Plus, LayoutGrid, List, ArrowDownAZ, Clock, MoreVertical, Users, LayoutTemplate, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
-import { TEMPLATES } from '../data/mockData';
+import { TEMPLATES } from '../data/defaults';
 import { useDrive } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
 import { useItemActions } from '../store/useItemActions';

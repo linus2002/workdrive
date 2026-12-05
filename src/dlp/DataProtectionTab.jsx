@@ -98,7 +98,7 @@ export default function DataProtectionTab() {
           {!shown.length ? <EmptyState compact icon={ShieldCheck} title={exposedOnly ? t('Nothing sensitive is exposed') : t('No sensitive data found')} text={indexStatus().pending ? t('Some files are still being scanned.') : ''} /> : (
             <div className="table-wrap">
               <table className="table">
-                <thead><tr><th>{t('File')}</th><th>{t('Found')}</th><th className="hide-sm">{t('Exposure')}</th><th /></tr></thead>
+                <thead><tr><th>{t('File')}</th><th>{t('Found')}</th><th className="hide-sm">{t('Exposure')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
                 <tbody>
                   {shown.map(({ item, findings, sev, exp }) => (
                     <tr key={item.id}>

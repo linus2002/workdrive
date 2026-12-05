@@ -21,6 +21,7 @@ import PageHeader from '../components/layout/PageHeader';
 import { Avatar, AvatarStack, Modal, Switch, ProgressBar, EmptyState, FolderGlyph } from '../components/common';
 import { Section, SettingRow } from './SettingsView';
 import { useT } from '../i18n';
+import { featureAvailable } from '../components/common/availability';
 
 const ImportUsersDialog = lazy(() => import('../users/ImportUsersDialog'));
 
@@ -59,7 +60,8 @@ function ResetPasswordDialog({ user, onClose }) {
   const [busy, setBusy] = useState(false);
   const submit = async (e) => {
     e.preventDefault();
-    if (pw.length < 8 || busy) return;
+    if (busy) return;
+    if (pw.length < 8) { setError(t('Password must be at least {n} characters', { n: 8 })); return; }
     setBusy(true);
     try {
       await serverApi.resetPassword(user.id, pw);
@@ -69,11 +71,12 @@ function ResetPasswordDialog({ user, onClose }) {
   };
   return (
     <Modal title={t('Reset password for {name}', { name: user.name })} onClose={onClose} width={440} icon={<KeyRound size={20} />}
-      footer={<><button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button><button className="btn btn-primary" type="submit" form="reset-pw-form" disabled={pw.length < 8 || busy}>{t('Set password')}</button></>}>
+      footer={<><button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button><button className="btn btn-primary" type="submit" form="reset-pw-form" disabled={busy}>{t('Set password')}</button></>}>
       <form id="reset-pw-form" className="form" onSubmit={submit}>
-        <label className="field"><span className="field-label">{t('New password (at least 8 characters)')}</span><input className="input" type="text" autoComplete="off" value={pw} onChange={(e) => { setPw(e.target.value); setError(''); }} /></label>
+        <label className="field"><span className="field-label">{t('New password (at least 8 characters)')}</span><input className="input" type="text" autoComplete="off" value={pw} aria-invalid={!!error || undefined} aria-describedby={error ? 'reset-pw-err' : undefined} onChange={(e) => { setPw(e.target.value); setError(''); }} /></label>
+        {pw.length > 0 && pw.length < 8 && !error && <span className="muted small" aria-live="polite">{t('{n, plural, one {# more character needed} other {# more characters needed}}', { n: 8 - pw.length })}</span>}
         <span className="muted small">{t('Email isn’t set up for WorkDrive, so tell {name} the new password yourself. They can change it in Settings → Security.', { name: user.name.split(' ')[0] })}</span>
-        {error && <span className="field-error">{error}</span>}
+        {error && <span id="reset-pw-err" className="field-error" role="alert">{error}</span>}
       </form>
     </Modal>
   );
@@ -226,7 +229,7 @@ function UsersTab() {
         </div>
         <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Table')}>
           <table className="table users-table">
-            <thead><tr><th>{t('User')}</th><th className="hide-sm col-empid">{t('Employee ID')}</th><th>{t('Role')}</th><th className="hide-sm col-dept">{t('Department')}</th><th>{t('Status')}</th><th className="hide-sm col-storage">{t('Storage')}</th><th className="hide-sm col-joined">{t('Joined')}</th><th /></tr></thead>
+            <thead><tr><th>{t('User')}</th><th className="hide-sm col-empid">{t('Employee ID')}</th><th>{t('Role')}</th><th className="hide-sm col-dept">{t('Department')}</th><th>{t('Status')}</th><th className="hide-sm col-storage">{t('Storage')}</th><th className="hide-sm col-joined">{t('Joined')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
             <tbody>
               {list.map((u) => (
                 <tr key={u.id}>
@@ -266,7 +269,7 @@ function TeamsTab() {
     <Section title={t('Team management')} desc={t('All team folders in the organization.')} actions={<button className="btn btn-primary btn-sm" onClick={() => ui.openDialog('teamCreate')}>{t('Create team folder')}</button>}>
       <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Table')}>
         <table className="table">
-          <thead><tr><th>{t('Team folder')}</th><th>{t('Members')}</th><th className="hide-sm">{t('Admins')}</th><th>{t('Storage')}</th><th className="hide-sm">{t('Quota')}</th><th /></tr></thead>
+          <thead><tr><th>{t('Team folder')}</th><th>{t('Members')}</th><th className="hide-sm">{t('Admins')}</th><th>{t('Storage')}</th><th className="hide-sm">{t('Quota')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
           <tbody>
             {state.teams.map((tm) => {
               const used = teamUsage(state, tm.id);
@@ -286,6 +289,9 @@ function TeamsTab() {
                 </tr>
               );
             })}
+            {!state.teams.length && (
+              <tr><td colSpan={6} className="table-empty">{t('No team folders yet. Create one to give a group of people a shared space for their files.')}</td></tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -413,7 +419,7 @@ function OrganizeTab() {
         actions={<button className="btn btn-primary btn-sm" onClick={() => ui.openDialog('labelEdit', {})}><Plus size={15} /> {t('New label')}</button>}>
         <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Table')}>
           <table className="table">
-            <thead><tr><th>{t('Label')}</th><th>{t('Used on')}</th><th /></tr></thead>
+            <thead><tr><th>{t('Label')}</th><th>{t('Used on')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
             <tbody>
               {labels.map((l) => {
                 const n = labelUse(l.id);
@@ -470,15 +476,15 @@ function PoliciesTab() {
   return (
     <>
       <Section title={t('Sharing policies')} desc={t('Control how members can share files inside and outside the organization.')}>
-        <SettingRow title={t('Allow external sharing')} desc={t('Members can share with people outside your domain.')}><Switch checked={p.externalSharing} onChange={(v) => set('externalSharing', v)} label={t('External sharing')} /></SettingRow>
-        <SettingRow title={t('Allow public links')} desc={t('“Anyone with the link” access for shared links.')}><Switch checked={p.publicLinks} onChange={(v) => set('publicLinks', v)} label={t('Public links')} /></SettingRow>
-        <SettingRow title={t('Require password for public links')}><Switch checked={p.linkPasswordRequired} onChange={(v) => set('linkPasswordRequired', v)} label={t('Require link password')} /></SettingRow>
+        <SettingRow title={t('Allow external sharing')} desc={t('Members can share with people outside your domain.')}><Switch checked={p.externalSharing} onChange={(v) => set('externalSharing', v)} label={t('Allow external sharing')} /></SettingRow>
+        <SettingRow title={t('Allow public links')} desc={t('“Anyone with the link” access for shared links.')}><Switch checked={p.publicLinks} onChange={(v) => set('publicLinks', v)} label={t('Allow public links')} /></SettingRow>
+        <SettingRow title={t('Require password for public links')}><Switch checked={p.linkPasswordRequired} onChange={(v) => set('linkPasswordRequired', v)} label={t('Require password for public links')} /></SettingRow>
         <SettingRow title={t('Default link expiry')} desc={t('New public links expire after this many days.')}>
           <select className="select" aria-label={t('Default link expiry')} value={p.linkExpiryDays} onChange={(e) => set('linkExpiryDays', Number(e.target.value))}>{[0, 7, 14, 30, 90].map((d) => <option key={d} value={d}>{d ? t('{n, plural, one {# day} other {# days}}', { n: d }) : t('Never')}</option>)}</select>
         </SettingRow>
-        <SettingRow title={t('Restrict downloads for viewers')} desc={t('Viewers can preview files but not download them.')}><Switch checked={p.downloadRestriction} onChange={(v) => set('downloadRestriction', v)} label={t('Restrict downloads')} /></SettingRow>
+        <SettingRow title={t('Restrict downloads for viewers')} desc={t('Viewers can preview files but not download them.')}><Switch checked={p.downloadRestriction} onChange={(v) => set('downloadRestriction', v)} label={t('Restrict downloads for viewers')} /></SettingRow>
         <SettingRow title={t('Watermark public links')} desc={t('Always overlay a watermark on files opened through “Anyone with the link” shares.')}><Switch checked={!!p.watermarkPublicLinks} onChange={(v) => set('watermarkPublicLinks', v)} label={t('Watermark public links')} /></SettingRow>
-        <SettingRow title={t('Allow file requests')} desc={t('Members can create upload-only links that let anyone send files into a folder.')}><Switch checked={p.fileRequests !== false} onChange={(v) => set('fileRequests', v)} label={t('Allow file requests')} /></SettingRow>
+        {featureAvailable('fileRequests') && <SettingRow title={t('Allow file requests')} desc={t('Members can create upload-only links that let anyone send files into a folder.')}><Switch checked={p.fileRequests !== false} onChange={(v) => set('fileRequests', v)} label={t('Allow file requests')} /></SettingRow>}
         <SettingRow title={t('Allowed external domains')} desc={t('Comma-separated. Leave empty to allow any domain.')}>
           <div className="inline-form"><input className="input" aria-label={t('Allowed external domains')} value={domains} onChange={(e) => setDomains(e.target.value)} /><button className="btn btn-secondary btn-sm" disabled={domains === p.allowedDomains} onClick={() => set('allowedDomains', domains)}>{t('Save')}</button></div>
         </SettingRow>
@@ -490,7 +496,7 @@ function PoliciesTab() {
             return;
           }
           set('twoFactor', v);
-        }} label={t('Enforce 2FA')} /></SettingRow>
+        }} label={t('Enforce two-factor authentication')} /></SettingRow>
         <SettingRow title={t('Session timeout')}>
           <select className="select" aria-label={t('Session timeout')} value={p.sessionTimeout} onChange={(e) => set('sessionTimeout', Number(e.target.value))}>{[15, 30, 60, 240, 720].map((m) => <option key={m} value={m}>{m < 60 ? t('{n} minutes', { n: m }) : t('{n, plural, one {# hour} other {# hours}}', { n: m / 60 })}</option>)}</select>
         </SettingRow>

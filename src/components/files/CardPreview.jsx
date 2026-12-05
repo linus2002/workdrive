@@ -8,6 +8,7 @@ import { getFileType } from '../../utils/fileTypes';
 import { sampleSheet, sampleSlides, sampleText } from '../../utils/sampleContent';
 import { parseCsv } from '../../utils/csv';
 import { FileGlyph } from '../common';
+import { thumbAllowed } from '../common/thumbs';
 import { useVideoThumb } from './useVideoThumb';
 import { formatDuration } from '../../utils/videoThumb';
 import { useT } from '../../i18n';
@@ -16,7 +17,8 @@ const PROSE_TEXT = new Set(['txt', 'md', 'markdown', 'rtf', 'log']);
 const MAX_ROWS = 24;
 const MAX_COLS = 8;
 
-const hasBytes = (item) => !!(blobRegistry.get(item.id) || item.dataUrl);
+// A big file on a server counts as "no bytes here": its card shows the file icon instead of downloading it.
+const hasBytes = (item) => !!(item.dataUrl || (thumbAllowed(item) && blobRegistry.get(item.id)));
 const blobOf = (item) => blobRegistry.get(item.id)?.blob || (item.dataUrl ? fetch(item.dataUrl).then((r) => r.blob()) : null);
 /** An upload whose bytes aren't in this browser: nothing real to show, and no sample either. */
 const missingUpload = (item) => !!item.mime && !hasBytes(item) && item.content == null && !item.sheet && !item.slides;
@@ -165,7 +167,8 @@ const finePointer = () => typeof window !== 'undefined' && window.matchMedia?.('
 /** A frame of the video; hovering plays it muted in the card (mouse only). */
 function VideoPreview({ item }) {
   const t = useT();
-  const thumb = useVideoThumb(item, hasBytes(item)); // sample videos have no frames to show
+  // Sample videos have no frames to show; big videos on a server aren't downloaded just for a frame.
+  const thumb = useVideoThumb(item, hasBytes(item) && thumbAllowed(item));
   const src = blobRegistry.get(item.id)?.url || item.dataUrl || null;
   const [playing, setPlaying] = useState(false);
   const timer = useRef(null);

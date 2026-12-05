@@ -12,6 +12,7 @@ import { qrCanvas, qrSvg, logoInfo } from './qr';
 import { brandingOf, DEFAULT_LOGO, isHex, contrast } from './branding';
 import { embeddable, embedUrl } from './EmbedView';
 import { useT, t as tr } from '../i18n';
+import { featureAvailable } from '../components/common/availability';
 
 const SIZES = [{ px: 256, label: 'Small · 256 px' }, { px: 512, label: 'Medium · 512 px' }, { px: 1024, label: 'Large · 1024 px (print)' }];
 const EMBED_SIZES = [
@@ -313,12 +314,13 @@ export default function LinkToolsDialog({ itemId, requestId, tab: initialTab = '
   }
 
   // Avoid a flash of the old tab when reopened on a different item.
-  const showTab = item ? tab : 'qr';
+  const embedOk = featureAvailable('embed'); // not on the server yet
+  const showTab = item && embedOk ? tab : 'qr';
   // The embed is pointless for file requests (uploads need the full page), so only the QR tab is shown for them.
   return (
-    <Modal title={item ? t('QR code & embed') : t('QR code for upload link')} subtitle={title} onClose={onClose} width={720} icon={<QrCode size={20} />}
+    <Modal title={item ? (embedOk ? t('QR code & embed') : t('QR code')) : t('QR code for upload link')} subtitle={title} onClose={onClose} width={720} icon={<QrCode size={20} />}
       footer={<><button className="btn btn-secondary" onClick={() => copyText(item ? linkUrl(item.id) : url, toast, t('Link copied'))}><Copy size={14} /> {t('Copy link')}</button><span className="grow" /><button className="btn btn-primary" onClick={onClose}>{t('Done')}</button></>}>
-      {item && (
+      {item && embedOk && (
         <div className="tabs small" role="tablist">
           <button role="tab" aria-selected={showTab === 'qr'} className={showTab === 'qr' ? 'active' : ''} onClick={() => setTab('qr')}><QrCode size={14} /> {t('QR code')}</button>
           <button role="tab" aria-selected={showTab === 'embed'} className={showTab === 'embed' ? 'active' : ''} onClick={() => setTab('embed')}><Code2 size={14} /> {t('Embed on a website')}</button>

@@ -194,7 +194,7 @@ export default function BrandingTab() {
             <SettingRow title={t('Support email')} desc={t('Visitors can contact this address for help.')}>
               <div><input className={`input ${emailErr ? 'invalid' : ''}`} type="email" value={draft.supportEmail} onChange={(e) => set({ supportEmail: e.target.value })} placeholder={`support@${state.org.domain}`} />{emailErr && <span className="field-error block">{emailErr}</span>}</div>
             </SettingRow>
-            <SettingRow title={t('Show “Powered by WorkDrive”')}><Switch checked={draft.poweredBy} onChange={(v) => set({ poweredBy: v })} label={t('Show Powered by WorkDrive')} /></SettingRow>
+            <SettingRow title={t('Show “Powered by WorkDrive”')}><Switch checked={draft.poweredBy} onChange={(v) => set({ poweredBy: v })} label={t('Show “Powered by WorkDrive”')} /></SettingRow>
           </fieldset>
         </Section>
 

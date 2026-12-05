@@ -7,7 +7,7 @@ import { useUI } from '../../store/UIContext';
 import { writableFolders, descendantIds, folderRoute, spaceRoute, uniqueName, lockedByOther } from '../../store/selectors';
 import { splitName } from '../../utils/format';
 import { Modal, FolderGlyph } from '../common';
-import { TEMPLATES } from '../../data/mockData';
+import { TEMPLATES } from '../../data/defaults';
 import { TemplatePreview } from '../../views/TemplatesView';
 import { t, useT } from '../../i18n';
 

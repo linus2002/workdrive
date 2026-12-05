@@ -17,6 +17,7 @@ import { readDrop } from '../../utils/dropFiles';
 import useLiveNotifications from '../../notifications/useLiveNotifications';
 import { twoFactorMissing } from '../../store/account';
 import { useT, t as tr } from '../../i18n';
+import { appName } from './brand';
 
 /** Full-window overlay shown when OS files are dragged anywhere over the app. */
 function GlobalDropOverlay() {
@@ -114,16 +115,33 @@ function useIdleTimeout() {
   const touched = useRef(0);
   const warning = useRef(null); // id of the "you'll be signed out" toast
   useEffect(() => {
+    // Activity in any open tab of this app counts: the tabs share the time of the last input, so one tab left
+    // in the background doesn't sign everyone out while the person is working in another.
+    const ACTIVITY_KEY = 'workdrive:last-activity';
+    const shared = () => { try { return Number(localStorage.getItem(ACTIVITY_KEY)) || 0; } catch { return 0; } };
+    let lastShared = 0;
+    const publish = (now) => {
+      if (now - lastShared < 2000) return; // a write every couple of seconds at most
+      lastShared = now;
+      try { localStorage.setItem(ACTIVITY_KEY, String(now)); } catch { /* storage blocked: this tab only */ }
+    };
     const clearWarning = () => { if (warning.current) { dismissToast(warning.current); warning.current = null; } };
     const bump = () => {
-      last.current = Date.now();
+      const now = Date.now();
+      last.current = now;
+      publish(now);
       clearWarning();
-      if (Date.now() - touched.current > 60000) { touched.current = Date.now(); const sid = currentSessionId(); if (sid) api.touchSession(sid); }
+      if (now - touched.current > 60000) { touched.current = now; const sid = currentSessionId(); if (sid) api.touchSession(sid); }
     };
+    // Another tab was used: this one isn't idle either.
+    const onStorage = (e) => { if (e.key === ACTIVITY_KEY && Number(e.newValue) > last.current) { last.current = Number(e.newValue); clearWarning(); } };
+    publish(Date.now());
     const events = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
     events.forEach((e) => window.addEventListener(e, bump, { passive: true }));
+    window.addEventListener('storage', onStorage);
     const timer = setInterval(() => {
       if (!minutes) return;
+      last.current = Math.max(last.current, shared());
       const idle = Date.now() - last.current;
       if (idle > minutes * 60000) { clearWarning(); api.signOut('idle'); return; }
       // Warn a minute ahead; any click or key press (including the button) keeps the session alive.
@@ -134,7 +152,7 @@ function useIdleTimeout() {
         });
       }
     }, 5000);
-    return () => { events.forEach((e) => window.removeEventListener(e, bump)); clearInterval(timer); };
+    return () => { events.forEach((e) => window.removeEventListener(e, bump)); window.removeEventListener('storage', onStorage); clearInterval(timer); };
   }, [api, minutes, toast, dismissToast]);
 }
 
@@ -167,14 +185,12 @@ function useActiveTabInView(location) {
   }, []);
 }
 
-const APP_NAME = 'Bishnoi One WorkDrive';
-
 /**
  * Names the browser tab after the page heading (and the previewed file), and announces the new page to screen
  * readers after navigation — focus stays where it was, so without this nothing says the page changed.
  * Headings come from the rendered <h1>, so lazily loaded screens and renamed folders are picked up as they appear.
  */
-function usePageTitle(location, fileName) {
+function usePageTitle(location, fileName, appTitle) {
   const [announcement, setAnnouncement] = useState('');
   const announcedFor = useRef(location.pathname); // the first page needs no announcement
   useEffect(() => {
@@ -183,7 +199,7 @@ function usePageTitle(location, fileName) {
     const update = () => {
       const heading = main.querySelector('h1')?.textContent.trim() || '';
       const parts = [fileName, heading].filter(Boolean);
-      const title = parts.length ? `${parts.join(' · ')} · ${APP_NAME}` : APP_NAME;
+      const title = parts.length ? `${parts.join(' · ')} · ${appTitle}` : appTitle;
       if (document.title !== title) document.title = title;
       if (heading && announcedFor.current !== location.pathname) { announcedFor.current = location.pathname; setAnnouncement(heading); }
     };
@@ -191,8 +207,8 @@ function usePageTitle(location, fileName) {
     const observer = new MutationObserver(update);
     observer.observe(main, { subtree: true, childList: true, characterData: true });
     return () => observer.disconnect();
-  }, [location.pathname, fileName]);
-  useEffect(() => () => { document.title = APP_NAME; }, []);
+  }, [location.pathname, fileName, appTitle]);
+  useEffect(() => () => { document.title = 'WorkDrive'; }, []);
   return announcement;
 }
 
@@ -205,7 +221,7 @@ export default function AppLayout() {
   const location = useLocation();
   const t = useT();
   useActiveTabInView(location);
-  const pageAnnouncement = usePageTitle(location, preview ? state.items[preview.id]?.name : null);
+  const pageAnnouncement = usePageTitle(location, preview ? state.items[preview.id]?.name : null, appName(state.org));
 
   // The organization requires 2FA and it isn't set up: the setup page is the only place to go.
   const navigateTo = useNavigate();

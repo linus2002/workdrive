@@ -14,6 +14,7 @@ import { EmptyState } from './components/common';
 import { safeNext } from './utils/safeNext';
 import { lazyNamed } from './utils/lazy';
 import ErrorBoundary from './components/common/ErrorBoundary';
+import { featureAvailable, NotAvailablePage } from './components/common/availability';
 
 // Screens that aren't needed to show the file list load on first visit (keeps the first download small).
 const PublicLinkView = lazyNamed(() => import('./views/PublicViews'), 'PublicLinkView');
@@ -77,9 +78,10 @@ function Shell() {
       <Suspense fallback={<ScreenLoading />}>
       <Routes>
         <Route path="link/:id" element={<PublicLinkView />} />
-        <Route path="request/:id" element={<FileRequestView />} />
-        <Route path="embed/:id" element={<EmbedView />} />
-        <Route path="sign/:requestId/:signerId" element={<PublicSignView />} />
+        {/* Not on the server yet (they'd fail for the outside visitors they're for): say so plainly. */}
+        <Route path="request/:id" element={featureAvailable('fileRequests') ? <FileRequestView /> : <NotAvailablePage />} />
+        <Route path="embed/:id" element={featureAvailable('embed') ? <EmbedView /> : <NotAvailablePage />} />
+        <Route path="sign/:requestId/:signerId" element={featureAvailable('signatures') ? <PublicSignView /> : <NotAvailablePage />} />
       </Routes>
       </Suspense>
       </ErrorBoundary>
@@ -122,10 +124,10 @@ function Shell() {
         <Route path="settings/:tab" element={<SettingsView />} />
         <Route path="admin" element={<AdminView />} />
         <Route path="admin/:tab" element={<AdminView />} />
-        <Route path="file-requests" element={<FileRequestsView />} />
+        <Route path="file-requests" element={featureAvailable('fileRequests') ? <FileRequestsView /> : <NotAvailablePage signedIn />} />
         <Route path="tasks" element={<TasksView />} />
         <Route path="approvals" element={<ApprovalsView />} />
-        <Route path="signatures" element={<SignaturesView />} />
+        <Route path="signatures" element={featureAvailable('signatures') ? <SignaturesView /> : <NotAvailablePage signedIn />} />
         <Route path="activity" element={<ActivityView />} />
         <Route path="*" element={<NotFound />} />
       </Route>

@@ -10,6 +10,7 @@ import { checkSpaceShare } from '../../dlp/dlp';
 import { Modal, Avatar, RoleSelect, EmptyState } from '../common';
 import { colourName } from './OrganizeDialogs';
 import { useT } from '../../i18n';
+import { isServerMode } from '../../data/storage';
 
 const TEAM_ROLES = ['Admin', 'Organizer', 'Editor', 'Viewer'];
 const ROLE_DESC = { Admin: 'Full control, manage members & settings', Organizer: 'Manage files and members', Editor: 'Add and edit files', Viewer: 'View and download only' };
@@ -162,7 +163,8 @@ export function TeamMembersDialog({ teamId, onClose }) {
               // Guests get time-limited access, as when sharing a file with them.
               const expires = guest ? defaultGuestExpiry(state) : null;
               api.addTeamMembers(team.id, [{ userId, role, ...(expires ? { expires, sharedAt: Date.now(), sharedBy: state.meId } : {}) }]);
-              api.pushNotification({ type: 'team', actorId: state.meId, text: `added ${u.name} to "${team.name}" as ${role}`, link: `/team-folders/${team.id}` });
+              // On a server the server tells the person who was added; this local note is for the browser-only demo.
+              if (!isServerMode()) api.pushNotification({ type: 'team', to: u.id, actorId: state.meId, text: `added ${u.name} to "${team.name}" as ${role}`, link: `/team-folders/${team.id}` });
               toast(expires ? t('{name} added as {role} until {date}', { name: u.name, role: t(role), date: formatDate(expires) }) : t('{name} added as {role}', { name: u.name, role: t(role) }), { type: 'success' });
             };
             if (!guest) { add(); return; }

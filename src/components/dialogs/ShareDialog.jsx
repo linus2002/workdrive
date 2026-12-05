@@ -3,12 +3,14 @@ import { Share2, Link2, Globe2, Building2, Lock, X, Copy, Mail, CalendarClock, K
 import { isGuest, defaultGuestExpiry, accessState, sharingPolicyBlock } from '../../sharing/guests';
 import { useDrive } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
-import { effectiveShares, accessOf, canEdit, canManage } from '../../store/selectors';
+import { effectiveShares, accessOf, canManage } from '../../store/selectors';
 import { formatDate, formatDateTime } from '../../utils/format';
 import { LINK_EVENTS, linkStatus, linkPath } from '../../utils/sharing';
 import { hashSecret, hasSecret } from '../../data/storage/secrets';
 import { checkShare, summarize, isExternalUser } from '../../dlp/dlp';
 import { isServerMode } from '../../data/storage/mode';
+import { canShareItem } from '../../sharing/canShare';
+import { featureAvailable } from '../common/availability';
 import { Modal, Avatar, RoleSelect, Switch, FileIcon, CommitDateInput } from '../common';
 import { useT } from '../../i18n';
 
@@ -41,7 +43,8 @@ export default function ShareDialog({ id, onClose }) {
   const [dlpPrompt, setDlpPrompt] = useState(null); // { kind, verdict, proceed } while a DLP warning is open
 
   const access = accessOf(state, item);
-  const manage = canEdit(access);
+  // Changing sharing needs manage rights (owner, team admin/organizer), as the server enforces.
+  const manage = canShareItem(state, item);
   const policies = state.org.policies;
 
   // Include expired grants so owners can see (and renew) access that has run out.
@@ -193,7 +196,7 @@ export default function ShareDialog({ id, onClose }) {
     try { await navigator.clipboard.writeText(linkUrl); toast(msg, { type: 'success' }); }
     catch { toast(linkUrl, { type: 'info', duration: 8000 }); }
   };
-  const copy = () => (!link.enabled && !manage ? toast(t('Link sharing is off. Only owners and editors can turn it on.'), { type: 'info' }) : enableLink((turnedOn) => writeLink(turnedOn ? t('Link sharing turned on and copied') : t('Link copied to clipboard'))));
+  const copy = () => (!link.enabled && !manage ? toast(t('Link sharing is off. Only the owner can turn it on.'), { type: 'info' }) : enableLink((turnedOn) => writeLink(turnedOn ? t('Link sharing turned on and copied') : t('Link copied to clipboard'))));
 
   // Closing with unsent work asks first, so nothing is dropped silently: people added but not shared with yet,
   // a name or email typed but not added, or a link password typed but not saved.
@@ -250,7 +253,7 @@ export default function ShareDialog({ id, onClose }) {
           </>
         ) : <button className="btn btn-primary" onClick={requestClose}>{t('Done')}</button>}
       </>}>
-      {!manage && <div className="banner warning">{t('You have {access} access. Only owners and editors can change sharing.', { access: access ? t(access.charAt(0).toUpperCase() + access.slice(1)).toLowerCase() : access })}</div>}
+      {!manage && <div className="banner warning">{(team ? t('You have {access} access. Only the team’s admins and organizers can change sharing.', { access: access ? t(access.charAt(0).toUpperCase() + access.slice(1)).toLowerCase() : access }) : t('You have {access} access. Only the owner can change sharing.', { access: access ? t(access.charAt(0).toUpperCase() + access.slice(1)).toLowerCase() : access }))}</div>}
       {dlpPrompt && (
         <div className="dlp-prompt" role="alertdialog" aria-label={t('Sensitive data warning')}>
           <div className="dlp-prompt-head"><ShieldAlert size={18} /> <strong>{dlpPrompt.kind === 'public' ? t('Make this public?') : t('Share outside {org}?', { org: state.org.name })}</strong></div>
@@ -423,7 +426,7 @@ export default function ShareDialog({ id, onClose }) {
             </div>
             <div className="link-tools">
               <button className="btn btn-secondary btn-sm" onClick={() => ui.pushDialog('linkTools', { itemId: item.id, tab: 'qr' })}><QrCode size={14} /> {t('QR code')}</button>
-              {item.type === 'file' && <button className="btn btn-secondary btn-sm" onClick={() => ui.pushDialog('linkTools', { itemId: item.id, tab: 'embed' })}><Code2 size={14} /> {t('Embed')}</button>}
+              {item.type === 'file' && featureAvailable('embed') && <button className="btn btn-secondary btn-sm" onClick={() => ui.pushDialog('linkTools', { itemId: item.id, tab: 'embed' })}><Code2 size={14} /> {t('Embed')}</button>}
             </div>
             <div className="link-opts">
               <label className="link-opt">

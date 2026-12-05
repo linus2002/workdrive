@@ -90,7 +90,7 @@ export default function TeamFoldersView() {
         ) : teams.length > 0 && (
           <div className="table-wrap">
             <table className="table">
-              <thead><tr><th>{t('Team folder')}</th><th>{t('Members')}</th><th className="hide-sm">{t('Owner')}</th><th className="hide-sm">{t('Storage')}</th><th>{t('Your role')}</th><th className="hide-sm">{t('Created')}</th><th /></tr></thead>
+              <thead><tr><th>{t('Team folder')}</th><th>{t('Members')}</th><th className="hide-sm">{t('Owner')}</th><th className="hide-sm">{t('Storage')}</th><th>{t('Your role')}</th><th className="hide-sm">{t('Created')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
               <tbody>
                 {teams.map((tm) => {
                   const used = teamUsage(state, tm.id);

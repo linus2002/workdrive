@@ -10,6 +10,7 @@ import { formatSize } from '../utils/format';
 import FileBrowser from '../components/files/FileBrowser';
 import PageHeader from '../components/layout/PageHeader';
 import { AvatarStack, EmptyState, FolderGlyph, usePopover, MenuList, ProgressBar } from '../components/common';
+import { canShareItem } from '../sharing/canShare';
 
 export default function FolderView({ mode }) {
   const t = useT();
@@ -121,7 +122,7 @@ export default function FolderView({ mode }) {
         </button>
       )}
       {folder && (
-        <button className="btn btn-secondary" onClick={() => ui.openDialog('share', { id: folder.id })} disabled={!writable && access !== 'owner'} title={!writable && access !== 'owner' ? t('You need edit access to share this folder') : undefined}>
+        <button className="btn btn-secondary" onClick={() => ui.openDialog('share', { id: folder.id })} disabled={!canShareItem(state, folder)} title={!canShareItem(state, folder) ? (activeTeam ? t('Only the team’s admins and organizers can share this folder') : t('Only the owner can share this folder')) : undefined}>
           <Share2 size={15} /><span className="btn-text">{t('Share')}</span>
         </button>
       )}

@@ -20,6 +20,7 @@ import {
   cancelReason, docGone,
 } from './signing';
 import { useT } from '../i18n';
+import { featureAvailable } from '../components/common/availability';
 
 /* ------------------------------------------------------------------ */
 /* A field on a page                                                   */
@@ -503,7 +504,7 @@ export function SignSection({ item }) {
   const { state } = useDrive();
   const ui = useUI();
   const t = useT();
-  if (item.type !== 'file' || item.ext !== 'pdf') return null;
+  if (item.type !== 'file' || item.ext !== 'pdf' || !featureAvailable('signatures')) return null;
   const list = signRequestsFor(state, item.id);
   const canSend = canEdit(accessOf(state, item)) && !item.trashed;
   if (!list.length && !canSend) return null;

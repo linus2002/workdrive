@@ -75,11 +75,17 @@ function StatTile({ label, value, sub }) {
 const UNITS = [['B', 1], ['KB', 1024], ['MB', 1024 ** 2], ['GB', 1024 ** 3], ['TB', 1024 ** 4]];
 function byteAxis(maxBytes) {
   const [name, size] = [...UNITS].reverse().find(([, u]) => maxBytes >= u) || UNITS[0];
-  const v = Math.max(maxBytes / size, 1);
-  const p = 10 ** Math.floor(Math.log10(v));
-  const max = [1, 2, 5, 10].map((m) => m * p).find((m) => m >= v);
-  const step = max / 5;
-  return { max: max * size, ticks: Array.from({ length: 6 }, (_, k) => k * step * size), label: (b) => `${(b / size).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${name}` };
+  const v = Math.max(maxBytes / size, 0);
+  // About five steps of a round size (1, 2, 2.5 or 5 × 10ⁿ); never fractions of a byte.
+  const raw = Math.max(v / 5, name === 'B' ? 1 : 0.1);
+  const p = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * p).find((m) => m >= raw - 1e-9);
+  const n = Math.max(1, Math.ceil(v / step - 1e-9));
+  return {
+    max: n * step * size,
+    ticks: Array.from({ length: n + 1 }, (_, k) => k * step * size),
+    label: (b) => `${(b / size).toLocaleString(undefined, { maximumFractionDigits: 2 })} ${name}`,
+  };
 }
 
 function GrowthChart({ points }) {

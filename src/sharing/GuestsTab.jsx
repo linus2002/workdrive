@@ -94,7 +94,7 @@ function ResourceRows({ row, onChangeExpiry }) {
   if (!row.resources.length) return <div className="guest-empty muted small">{t('No files, folders or team folders are shared with {name}.', { name: row.user.name.split(' ')[0] })}</div>;
   return (
     <table className="table guest-res">
-      <thead><tr><th>{t('Resource')}</th><th>{t('Access')}</th><th className="hide-sm">{t('Shared by')}</th><th>{t('Access ends')}</th><th /></tr></thead>
+      <thead><tr><th>{t('Resource')}</th><th>{t('Access')}</th><th className="hide-sm">{t('Shared by')}</th><th>{t('Access ends')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
       <tbody>
         {row.resources.map((r) => {
           const by = state.users.find((u) => u.id === r.sharedBy);
@@ -232,7 +232,7 @@ export default function GuestsTab() {
 
       <Section title={t('Guest access policy')} desc={t('Applies when members share with people outside the organization.')}>
         <SettingRow title={t('Default access duration')} desc={t('New guest access ends automatically after this time. Members can change it per person.')}>
-          <select className="select" value={p.guestAccessDays ?? 30} onChange={(e) => { api.updateOrg({ policies: { guestAccessDays: Number(e.target.value) } }); ui.toast(t('Guest access policy updated'), { type: 'success' }); }}>
+          <select className="select" aria-label={t('Default access duration')} value={p.guestAccessDays ?? 30} onChange={(e) => { api.updateOrg({ policies: { guestAccessDays: Number(e.target.value) } }); ui.toast(t('Guest access policy updated'), { type: 'success' }); }}>
             {[7, 14, 30, 60, 90, 180, 0].map((d) => <option key={d} value={d}>{d ? t('{n, plural, one {# day} other {# days}}', { n: d }) : t('Never expires')}</option>)}
           </select>
         </SettingRow>
@@ -257,7 +257,7 @@ export default function GuestsTab() {
         </div>
         <div className="table-wrap">
           <table className="table guest-table">
-            <thead><tr><th style={{ width: 28 }} /><th>{t('Guest')}</th><th className="hide-sm">{t('Domain')}</th><th>{t('Access')}</th><th>{t('Next access end')}</th><th className="hide-sm">{t('Last active')}</th><th /></tr></thead>
+            <thead><tr><th style={{ width: 28 }}><span className="sr-only">{t('Avatar')}</span></th><th>{t('Guest')}</th><th className="hide-sm">{t('Domain')}</th><th>{t('Access')}</th><th>{t('Next access end')}</th><th className="hide-sm">{t('Last active')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
             <tbody>
               {list.map((r) => {
                 const isOpen = open.has(r.user.id);

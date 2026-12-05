@@ -5,6 +5,7 @@ import { getFileType, genThumb } from '../../utils/fileTypes';
 import { initials, escapeRegExp, toDateInput, fromDateInput } from '../../utils/format';
 import { blobRegistry, useDrive } from '../../store/DriveStore';
 import { shortcutTarget } from '../../store/selectors';
+import { thumbAllowed } from './thumbs';
 import { useUI, useDialogLayer } from '../../store/UIContext';
 // Shared building blocks may render outside the workspace store (sign-in, public pages), so they follow the
 // active language without reading settings.
@@ -87,6 +88,7 @@ export function thumbUrl(item) {
   const cat = getFileType(item.ext).category;
   if (cat !== 'image') return null;
   if (item.dataUrl) return item.dataUrl;
+  if (!thumbAllowed(item)) return null; // a big file on the server: its icon, not a full download
   const reg = blobRegistry.get(item.id);
   if (reg) return reg.url;
   if (item.thumb?.startsWith('gen:')) return genThumb(item.thumb.slice(4));
@@ -395,7 +397,8 @@ export function EmptyState({ icon: Icon, title, text, action, compact }) {
   return (
     <div className={`empty-state ${compact ? 'compact' : ''}`}>
       {Icon && <div className="empty-icon"><Icon size={compact ? 28 : 40} strokeWidth={1.4} /></div>}
-      <h3>{title}</h3>
+      {/* h2: an empty state sits right under the page's h1 (an h3 there skips a level for screen readers). */}
+      <h2 className="empty-title">{title}</h2>
       {text && <p>{text}</p>}
       {action}
     </div>

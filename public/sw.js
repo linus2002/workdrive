@@ -1,4 +1,4 @@
-/* Bishnoi One WorkDrive service worker (hand-written, no build step).
+/* WorkDrive service worker (hand-written, no build step).
  *
  * - Navigations: network first; offline falls back to the cached app shell (index.html), so every route works.
  * - Install: precaches index.html, the icons and every JS/CSS chunk listed in /.vite/manifest.json.

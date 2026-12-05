@@ -4,6 +4,7 @@ import { ConfirmDialog, CreateFolderDialog, RenameDialog, MoveCopyDialog, Create
 import { UploadDialog, UploadConflictDialog } from './UploadDialog';
 import { lazyNamed } from '../../utils/lazy';
 import ErrorBoundary from '../common/ErrorBoundary';
+import { featureAvailable, NotAvailableDialog } from '../common/availability';
 import { useT } from '../../i18n';
 
 // Everyday dialogs above load with the app; the rest load the first time they're opened.
@@ -30,6 +31,9 @@ const LabelEditDialog = lazyNamed(() => import('./OrganizeDialogs'), 'LabelEditD
 const DataTemplateDialog = lazyNamed(() => import('./OrganizeDialogs'), 'DataTemplateDialog');
 
 const LinkToolsDialog = lazyNamed(() => import('../../sharing/LinkToolsDialog'));
+
+// Dialogs for features this server doesn't support yet (see ../common/availability): a short note instead.
+const NEEDS = { fileRequest: 'fileRequests', signRequest: 'signatures', signDocument: 'signatures' };
 
 const REGISTRY = {
   confirm: ConfirmDialog,
@@ -69,7 +73,7 @@ export default function DialogHost() {
   const t = useT();
   if (!dialogs.length) return null;
   return dialogs.map((d, i) => {
-    const C = REGISTRY[d.type];
+    const C = NEEDS[d.type] && !featureAvailable(NEEDS[d.type]) ? NotAvailableDialog : REGISTRY[d.type];
     if (!C) return null;
     const top = i === dialogs.length - 1;
     return (

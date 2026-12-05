@@ -90,14 +90,18 @@ export const FileRow = memo(function FileRow({
       <div className="cell cell-name" role="gridcell">
         <FileIcon item={item} size={24} thumbs teamColor={teamColor} />
         <div className="name-wrap min0">
-          <button className="name-text" onClick={(e) => { e.stopPropagation(); onOpen(item); }} title={item.name} tabIndex={-1}>
-            {(() => {
-              // Long names keep their extension visible: "Quarterly financial rep….xlsx", like Explorer.
-              const dot = item.type === 'file' ? item.name.lastIndexOf('.') : -1;
-              if (dot <= 0 || item.name.length - dot > 8) return <Highlight text={item.name} query={query} />;
-              return <><span className="name-base"><Highlight text={item.name.slice(0, dot)} query={query} /></span><span className="name-ext">{item.name.slice(dot)}</span></>;
-            })()}
-          </button>
+          {(() => {
+            // Long names keep their extension visible: "Quarterly financial rep….xlsx", like Explorer.
+            const dot = item.type === 'file' ? item.name.lastIndexOf('.') : -1;
+            const split = dot > 0 && item.name.length - dot <= 8;
+            return (
+              <button className={`name-text${split ? ' split' : ''}`} onClick={(e) => { e.stopPropagation(); onOpen(item); }} title={item.name} aria-label={split ? item.name : undefined} tabIndex={-1}>
+                {split
+                  ? <><span className="name-base"><Highlight text={item.name.slice(0, dot)} query={query} /></span><span className="name-ext">{item.name.slice(dot)}</span></>
+                  : <Highlight text={item.name} query={query} />}
+              </button>
+            );
+          })()}
           <span className="name-sub">{context === 'trash' ? t('Deleted {date}', { date: formatDate(item.trashedAt) }) : `${sub} · ${formatDate(item.modifiedAt)}`}</span>
           {showSnippets && query && <Snippet id={item.id} q={query} name={item.name} radius={0} />}
         </div>

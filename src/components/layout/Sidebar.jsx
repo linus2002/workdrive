@@ -8,13 +8,15 @@ import {
 import { signCount } from '../../signatures/signing';
 import { requestStatus } from '../../utils/sharing';
 import { productivityCounts, newActivityCount } from '../../utils/productivity';
-import { useDrive } from '../../store/DriveStore';
+import { useDrive, isHiddenShared } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { childIds, ancestors, myUsage, accessOf, canEdit, trashedForMe, isTrashedDeep, canSee, folderRoute, parentRoute, locationOf, resolveItem, teamRoleOf, shareActive } from '../../store/selectors';
 import { formatSize } from '../../utils/format';
 import { FolderGlyph, FileIcon, ProgressBar } from '../common';
 import { useDropTarget } from '../files/dnd';
 import { useT } from '../../i18n';
+import { appName, orgName } from './brand';
+import { featureAvailable } from '../common/availability';
 
 /** Folders directly inside `parentId` (or at the root of `space`), A–Z. Uses the cached child index, not a full scan. */
 function subfolders(items, parentId, space) {
@@ -197,11 +199,13 @@ export default function Sidebar() {
   const inTeamSection = location.pathname.startsWith('/team-folders/');
   useEffect(() => { if (inMySub) setOpenMy(true); }, [inMySub, curFolderId]);
   useEffect(() => { if (inTeamSection) setOpenTeams(true); }, [inTeamSection]);
-  const unseenShared = Object.values(state.items).filter((i) => i.space === 'user' && !i.parentId && i.sharedWith.some((s) => s.userId === state.meId && shareActive(s)) && !i.lastOpened).length;
+  const unseenShared = Object.values(state.items).filter((i) => i.space === 'user' && !i.parentId && i.sharedWith.some((s) => s.userId === state.meId && shareActive(s)) && !i.lastOpened && !isHiddenShared(state, i.id)).length;
   const used = myUsage(state);
   const quota = state.org.userQuota;
-  const pct = (used / quota) * 100;
-  const usedText = t('{used} of {quota} used', { used: formatSize(used), quota: formatSize(quota) });
+  // No quota known yet (e.g. while 2FA still has to be set up, the server sends only the person's own account).
+  const hasQuota = Number(quota) > 0;
+  const pct = hasQuota ? Math.min(100, (used / quota) * 100) : 0;
+  const usedText = hasQuota ? t('{used} of {quota} used', { used: formatSize(used), quota: formatSize(quota) }) : t('{used} used', { used: formatSize(used) });
   const rootDrop = useDropTarget(null, 'my', true);
   const me = state.users.find((u) => u.id === state.meId);
 
@@ -228,9 +232,9 @@ export default function Sidebar() {
       {mobileNav && <div className="sidebar-scrim" onClick={() => setMobileNav(false)} />}
       <aside ref={asideRef} className={`sidebar ${collapsed ? 'collapsed' : ''} ${mobileNav ? 'mobile-open' : ''}`} aria-label={t('Primary')}>
         <div className="sidebar-brand">
-          <button className="brand" onClick={() => { navigate('/folders'); onNavigate(); }} aria-label={t('Bishnoi One WorkDrive home')}>
+          <button className="brand" onClick={() => { navigate('/folders'); onNavigate(); }} aria-label={t('{name} home', { name: appName(state.org) })}>
             <img className="brand-logo" src="/logo.png" alt="" />
-            {!collapsed && <span className="brand-name"><span>Bishnoi One</span>{' '}<span>WorkDrive</span></span>}
+            {!collapsed && <span className="brand-name">{orgName(state.org) && <><span title={orgName(state.org)}>{orgName(state.org)}</span>{' '}</>}<span>WorkDrive</span></span>}
           </button>
           <button className="icon-btn sidebar-collapse" onClick={() => api.updateSettings({ sidebarCollapsed: !state.settings.sidebarCollapsed })} data-tip={collapsed ? t('Expand sidebar') : t('Collapse sidebar')} data-tip-pos="right" aria-label={t('Toggle sidebar')}>
             {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
@@ -301,7 +305,7 @@ export default function Sidebar() {
           <NavItem to="/my-files" icon={FileText} label={t('My Files')} collapsed={collapsed} onNavigate={onNavigate} />
           <NavItem to="/shared-with-me" icon={UserRoundCheck} label={t('Shared with Me')} collapsed={collapsed} badge={unseenShared || null} onNavigate={onNavigate} forceActive={inSharedSub} />
           <NavItem to="/shared-by-me" icon={Share2} label={t('Shared by Me')} collapsed={collapsed} onNavigate={onNavigate} />
-          <NavItem to="/file-requests" icon={Inbox} label={t('File Requests')} collapsed={collapsed} onNavigate={onNavigate} badge={openRequests || null} />
+          {featureAvailable('fileRequests') && <NavItem to="/file-requests" icon={Inbox} label={t('File Requests')} collapsed={collapsed} onNavigate={onNavigate} badge={openRequests || null} />}
           <NavItem to="/recent" icon={Clock} label={t('Recent Files')} collapsed={collapsed} onNavigate={onNavigate} />
           <NavItem to="/favorites" icon={Star} label={t('Favorites')} collapsed={collapsed} onNavigate={onNavigate} />
           <NavItem to="/trash" icon={Trash2} label={t('Trash')} collapsed={collapsed} badge={trashCount || null} onNavigate={onNavigate} />
@@ -310,7 +314,7 @@ export default function Sidebar() {
           <NavItem to="/activity" icon={Activity} label={t('Activity')} collapsed={collapsed} badge={newActivity || null} onNavigate={onNavigate} />
           <NavItem to="/tasks" icon={CheckSquare} label={t('Tasks')} collapsed={collapsed} badge={work.tasks || null} badgeTone={work.overdue ? 'alert' : ''} onNavigate={onNavigate} />
           <NavItem to="/approvals" icon={BadgeCheck} label={t('Approvals')} collapsed={collapsed} badge={work.approvals || null} badgeTone={work.approvals ? 'alert' : ''} onNavigate={onNavigate} />
-          <NavItem to="/signatures" icon={PenTool} label={t('Signatures')} collapsed={collapsed} badge={work.signatures || null} badgeTone={work.signatures ? 'alert' : ''} onNavigate={onNavigate} />
+          {featureAvailable('signatures') && <NavItem to="/signatures" icon={PenTool} label={t('Signatures')} collapsed={collapsed} badge={work.signatures || null} badgeTone={work.signatures ? 'alert' : ''} onNavigate={onNavigate} />}
 
           {labels.length > 0 && (
             <div className="nav-mini-section" aria-label={t('Labels')}>

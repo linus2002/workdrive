@@ -145,14 +145,13 @@ export default function FileBrowser({
   const [anchor, setAnchor] = useState(null);
   const [focusId, setFocusId] = useState(null);
   const [visible, setVisible] = useState(PAGE);
-  const [loading, setLoading] = useState(true);
+  // The list is already in memory (the workspace state), so there's nothing to wait for: no skeleton on a folder change.
+  const loading = false;
   const sentinel = useRef(null);
   const rootRef = useRef(null);
 
-  // Simulated fetch latency to show skeletons when location changes
   // New location: clear selection, filters and the details panel so nothing carries over silently.
   useEffect(() => {
-    setLoading(true);
     setSelected(new Set());
     setFocusId(null);
     setAnchor(null);
@@ -161,8 +160,6 @@ export default function FileBrowser({
     ui.setDetailsId(fallbackDetailsItem?.id || null);
     // On phones the details panel is a bottom sheet: don't pop it open just because the (desktop) setting is on.
     if (isPhone() && state.settings.showDetailsPanel) closeDetails();
-    const timer = setTimeout(() => setLoading(false), 260);
-    return () => clearTimeout(timer);
   }, [loadingKey]); // eslint-disable-line
 
   useEffect(() => { if (initialFilters) setFilters((f) => ({ ...f, ...initialFilters })); }, [initialFilters?.type]); // eslint-disable-line

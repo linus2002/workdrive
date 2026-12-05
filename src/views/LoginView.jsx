@@ -8,7 +8,8 @@ import { isServerMode, bootInfo, serverApi, isDemoView, setDemoView } from '../d
 import { useT } from '../i18n';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const MIN_PASSWORD = 6;
+// The server's minimum (server/lib/auth.js MIN_PASSWORD); only new passwords are checked here.
+const MIN_PASSWORD = 8;
 const COUNTRY_CODES = ['+63', '+91', '+1', '+44', '+61', '+65', '+971'];
 
 import { safeNext } from '../utils/safeNext';
@@ -147,9 +148,13 @@ export default function LoginView() {
   const server = isServerMode();
   const [setup, setSetup] = useState(() => server && !!bootInfo().setup); // no accounts yet: create the first admin
   const [name, setName] = useState('');
+  const [orgName, setOrgName] = useState('');
+  const [setupCode, setSetupCode] = useState('');
+  // The server asks for the one-time setup code it printed in its log (so a stranger can't claim a new install).
+  const [needSetupCode, setNeedSetupCode] = useState(() => !!bootInfo().setupTokenRequired);
   const [confirm, setConfirm] = useState('');
   const [tab, setTab] = useState('email');
-  const [email, setEmail] = useState(state.remember && me ? me.email : '');
+  const [email, setEmail] = useState(!server && state.remember && me ? me.email : '');
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
   const [cc, setCc] = useState('+63');
@@ -163,6 +168,7 @@ export default function LoginView() {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const emailRef = useRef(null);
+  const nameRef = useRef(null);
   const pwRef = useRef(null);
   const phoneRef = useRef(null);
   // Second step when 2FA is on: the 6-digit code from the authenticator app.
@@ -171,9 +177,28 @@ export default function LoginView() {
   const [codeError, setCodeError] = useState('');
   const [codeFails, setCodeFails] = useState(0);
   const codeRef = useRef(null);
+  // Forced password change (server mode): the account was given a temporary password by an admin.
+  // `knownCurrent` is the password just typed to sign in, so it isn't asked for twice.
+  const [knownCurrent, setKnownCurrent] = useState(null);
+  const [pendingSession, setPendingSession] = useState(null);
+  const [cur, setCur] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [newPw2, setNewPw2] = useState('');
+  const newPwRef = useRef(null);
+  const curRef = useRef(null);
 
-  useEffect(() => { (email ? pwRef : emailRef).current?.focus(); }, []); // eslint-disable-line
-  useEffect(() => { document.title = `${t('Sign in')} · Bishnoi One WorkDrive`; }, [t]);
+  useEffect(() => {
+    if (server && bootInfo().mustChangePassword) { setStep('newpw'); setTimeout(() => curRef.current?.focus(), 0); return; }
+    (setup ? nameRef : email ? pwRef : emailRef).current?.focus();
+  }, []); // eslint-disable-line
+  useEffect(() => { document.title = `${step === 'newpw' ? t('Choose a new password') : setup ? t('Set up WorkDrive') : t('Sign in')} · WorkDrive`; }, [t, step, setup]);
+  // Setting up: find out whether the server wants its setup code (GET /api/health is public and never fails loudly).
+  useEffect(() => {
+    if (!setup || needSetupCode) return undefined;
+    let alive = true;
+    fetch('/api/health', { cache: 'no-store', credentials: 'same-origin' }).then((r) => r.json()).then((h) => { if (alive && h?.setupTokenRequired) setNeedSetupCode(true); }).catch(() => {});
+    return () => { alive = false; };
+  }, [setup, needSetupCode]);
 
   const switchTab = (k) => {
     setTab(k); setErrors({}); setFormError(''); setNote('');
@@ -194,11 +219,19 @@ export default function LoginView() {
     const e = {};
     if (!email.trim()) e.email = t('Enter your email address');
     else if (!EMAIL_RE.test(email.trim())) e.email = t('Enter a valid email address');
-    if (!password) e.password = t('Enter your password');
-    else if (password.length < MIN_PASSWORD) e.password = t('Password must be at least {n} characters', { n: MIN_PASSWORD });
+    if (setup && !name.trim()) e.name = t('Enter your name');
+    if (setup && !orgName.trim()) e.org = t('Enter your organization’s name');
+    if (setup && needSetupCode && !setupCode.trim()) e.setupCode = t('Enter the setup code from the server log');
+    if (!password) e.password = setup ? t('Choose a password') : t('Enter your password');
+    else if (setup && password.length < MIN_PASSWORD) e.password = t('Password must be at least {n} characters', { n: MIN_PASSWORD });
+    if (setup && !e.password && password !== confirm) e.confirm = t('Passwords do not match');
     setErrors(e);
+    if (e.name) { nameRef.current?.focus(); return; }
+    if (e.org) { document.getElementById('setup-org')?.focus(); return; }
     if (e.email) { emailRef.current?.focus(); return; }
     if (e.password) { pwRef.current?.focus(); return; }
+    if (e.confirm) { document.getElementById('setup-confirm')?.focus(); return; }
+    if (e.setupCode) { document.getElementById('setup-code')?.focus(); return; }
     setBusy(true);
     if (server) { serverSubmit(); return; }
     // Simulated network round-trip.
@@ -234,10 +267,7 @@ export default function LoginView() {
   const serverSubmit = async (withCode = null) => {
     try {
       if (setup) {
-        if (!name.trim()) { setBusy(false); setErrors({ name: t('Enter your name') }); return; }
-        if (password.length < 8) { setBusy(false); setErrors({ password: t('Password must be at least {n} characters', { n: 8 }) }); pwRef.current?.focus(); return; }
-        if (password !== confirm) { setBusy(false); setErrors({ confirm: t('Passwords do not match') }); return; }
-        const r = await serverApi.setup({ name: name.trim(), email: email.trim(), password });
+        const r = await serverApi.setup({ name: name.trim(), email: email.trim(), password, orgName: orgName.trim(), ...(needSetupCode ? { setupToken: setupCode.trim() } : {}) });
         await api.serverSignIn({ sessionId: r.sessionId, remember: true });
         navigate('/admin/users', { replace: true });
         return;
@@ -248,15 +278,60 @@ export default function LoginView() {
         setTimeout(() => codeRef.current?.focus(), 0);
         return;
       }
+      if (r.mustChangePassword || r.user?.mustChangePassword) { askNewPassword(r.sessionId); return; }
       await api.serverSignIn({ sessionId: r.sessionId, remember });
       navigate(next, { replace: true });
     } catch (e) {
       setBusy(false);
+      if (e.data?.code === 'password_change_required') { askNewPassword(null); return; }
       if (withCode) { setCode(''); setCodeError(e.message); codeRef.current?.focus(); return; }
       if (e.status === 409 && setup) setSetup(false);
+      if (setup && (e.data?.code === 'setup_token_invalid' || /setup (code|token)/i.test(e.serverMessage || ''))) {
+        setErrors({ setupCode: setupCode.trim() ? t('That setup code isn’t right. Copy it from the server log.') : t('Enter the setup code from the server log') });
+        setNeedSetupCode(true); setTimeout(() => document.getElementById('setup-code')?.focus(), 0); return;
+      }
       setFormError(e.message);
       (e.status === 401 ? pwRef : emailRef).current?.focus();
     }
+  };
+
+  /** Signed in with a temporary password: choose a new one before going in. */
+  const askNewPassword = (sessionId) => {
+    setBusy(false); setKnownCurrent(password); setPendingSession(sessionId);
+    setStep('newpw'); setNewPw(''); setNewPw2(''); setErrors({}); setFormError('');
+    setTimeout(() => newPwRef.current?.focus(), 0);
+  };
+
+  const submitNewPassword = async (ev) => {
+    ev.preventDefault();
+    if (busy) return;
+    const current = knownCurrent ?? cur;
+    const e = {};
+    if (!current) e.cur = t('Enter your current password');
+    if (newPw.length < MIN_PASSWORD) e.newPw = t('Password must be at least {n} characters', { n: MIN_PASSWORD });
+    else if (newPw === current) e.newPw = t('Choose a password that’s different from the temporary one');
+    else if (newPw !== newPw2) e.newPw2 = t('Passwords do not match');
+    setErrors(e); setFormError('');
+    if (e.cur) { curRef.current?.focus(); return; }
+    if (e.newPw) { newPwRef.current?.focus(); return; }
+    if (e.newPw2) { document.getElementById('newpw-confirm')?.focus(); return; }
+    setBusy(true);
+    try {
+      await serverApi.changePassword(current, newPw);
+      const sessionId = pendingSession || (await serverApi.me()).sessionId;
+      await api.serverSignIn({ sessionId, remember });
+      navigate(next, { replace: true });
+    } catch (err) {
+      setBusy(false);
+      if (err.data?.code === 'wrong_password' || (err.status === 400 && /current password/i.test(err.serverMessage || ''))) { setKnownCurrent(null); setErrors({ cur: err.message }); setTimeout(() => curRef.current?.focus(), 0); return; }
+      setFormError(err.message);
+    }
+  };
+
+  const leaveNewPassword = async () => {
+    try { await serverApi.logout(); } catch { /* already signed out */ }
+    setStep('password'); setPassword(''); setKnownCurrent(null); setPendingSession(null); setErrors({}); setFormError('');
+    setTimeout(() => pwRef.current?.focus(), 0);
   };
 
   /** Signed in. If the organization requires 2FA and it isn't set up yet, go straight to setting it up. */
@@ -304,22 +379,48 @@ export default function LoginView() {
       <aside className="login-hero">
         <div className="login-hero-inner">
           <DriveIllustration label={t('Files stored in a WorkDrive folder')} />
-          <h2>{withNodes(t('Join {brand} WorkDrive'), { brand: <span className="login-accent">Bishnoi One</span> })}</h2>
+          <h2>{withNodes(t('Welcome to {brand}'), { brand: <span className="login-accent">WorkDrive</span> })}</h2>
           <div className="login-stats">
-            <div><strong>3</strong><span>{t('Built-in editors (docs, sheets, slides)')}</span></div>
-            <div><strong>20+</strong><span>{t('Previewable file types')}</span></div>
-            <div><strong>{t('6 Roles')}</strong><span>{t('Access levels')}</span></div>
+            <div><strong>{t('Edit')}</strong><span>{t('Documents, spreadsheets and presentations')}</span></div>
+            <div><strong>{t('Preview')}</strong><span>{t('PDFs, images, video and Office files')}</span></div>
+            <div><strong>{t('Share')}</strong><span>{t('With your team, or by link')}</span></div>
           </div>
         </div>
       </aside>
 
       <main className="login-main">
         <div className="login-form-wrap">
-          <div className="login-mobile-brand"><img src="/logo.png" alt="" /><span>Bishnoi One <strong>WorkDrive</strong></span></div>
-          <h1>{setup ? t('Set up WorkDrive') : t('Sign in to WorkDrive')}</h1>
-          {setup && <p className="login-code-help">{t('No accounts exist yet. Create the first administrator account; you can add everyone else in Admin Console → Users.')}</p>}
+          <div className="login-mobile-brand"><img src="/logo.png" alt="" /><span><strong>WorkDrive</strong></span></div>
+          <h1>{step === 'newpw' ? t('Choose a new password') : setup ? t('Set up WorkDrive') : t('Sign in to WorkDrive')}</h1>
+          {setup && step !== 'newpw' && <p className="login-code-help">{t('No accounts exist yet. Create the first administrator account; you can add everyone else in Admin Console → Users.')}</p>}
 
-          {step === 'code' ? (
+          {step === 'newpw' ? (
+            <form onSubmit={submitNewPassword} noValidate className="login-code-step">
+              <p className="login-code-help">{t('Your administrator gave you a temporary password. Choose your own password to continue.')}</p>
+              {formError && <div className="login-alert" role="alert"><AlertCircle size={16} /><span>{formError}</span></div>}
+              {knownCurrent === null && (
+                <div className="login-field">
+                  <input ref={curRef} type="password" className="login-input" autoComplete="current-password" placeholder={t('Temporary password')} aria-label={t('Temporary password')} value={cur}
+                    onChange={(e) => { setCur(e.target.value); if (errors.cur) setErrors({ ...errors, cur: undefined }); }} {...invalid('cur')} />
+                  {errors.cur && <span id="cur-err" className="login-err">{errors.cur}</span>}
+                </div>
+              )}
+              <div className="login-field">
+                <input ref={newPwRef} type="password" className="login-input" autoComplete="new-password" placeholder={t('New password (at least {n} characters)', { n: MIN_PASSWORD })} aria-label={t('New password')} value={newPw}
+                  onChange={(e) => { setNewPw(e.target.value); if (errors.newPw) setErrors({ ...errors, newPw: undefined }); }} {...invalid('newPw')} />
+                {errors.newPw && <span id="newPw-err" className="login-err">{errors.newPw}</span>}
+              </div>
+              <div className="login-field">
+                <input id="newpw-confirm" type="password" className="login-input" autoComplete="new-password" placeholder={t('Confirm the new password')} aria-label={t('Confirm new password')} value={newPw2}
+                  onChange={(e) => { setNewPw2(e.target.value); if (errors.newPw2) setErrors({ ...errors, newPw2: undefined }); }} {...invalid('newPw2')} />
+                {errors.newPw2 && <span id="newPw2-err" className="login-err">{errors.newPw2}</span>}
+              </div>
+              <button type="submit" className="login-submit" disabled={busy}>
+                {busy ? <><Loader2 size={16} className="spin" /> {t('Saving…')}</> : t('Set password and continue')}
+              </button>
+              <p className="login-alt"><button type="button" className="login-link" onClick={leaveNewPassword}>{t('Sign out')}</button></p>
+            </form>
+          ) : step === 'code' ? (
             <form onSubmit={submitCode} noValidate className="login-code-step">
               <p className="login-code-help">{t('Open your authenticator app and enter the 6-digit code for WorkDrive.')}</p>
               <div className="login-field">
@@ -355,22 +456,29 @@ export default function LoginView() {
             {tab === 'email' ? (
               <>
                 {setup && (
+                  <>
                   <div className="login-field">
-                    <input type="text" className="login-input" autoComplete="name" placeholder={t('Your full name')} aria-label={t('Full name')} value={name}
+                    <input ref={nameRef} type="text" className="login-input" autoComplete="name" placeholder={t('Your full name')} aria-label={t('Full name')} value={name}
                       onChange={(e) => { setName(e.target.value); if (errors.name) setErrors({ ...errors, name: undefined }); }} {...invalid('name')} />
                     {errors.name && <span id="name-err" className="login-err">{errors.name}</span>}
                   </div>
+                  <div className="login-field">
+                    <input id="setup-org" type="text" className="login-input" autoComplete="organization" placeholder={t('Organization name')} aria-label={t('Organization name')} value={orgName}
+                      onChange={(e) => { setOrgName(e.target.value); if (errors.org) setErrors({ ...errors, org: undefined }); }} {...invalid('org')} />
+                    {errors.org && <span id="org-err" className="login-err">{errors.org}</span>}
+                  </div>
+                  </>
                 )}
                 <div className="login-field">
                   <input ref={emailRef} type="email" className="login-input" autoComplete="username" inputMode="email"
-                    placeholder={t('Please enter your email address')} aria-label={t('Email address')} value={email}
+                    placeholder={setup ? t('Your work email address') : t('Please enter your email address')} aria-label={t('Email address')} value={email}
                     onChange={(e) => { setEmail(e.target.value); if (errors.email) setErrors({ ...errors, email: undefined }); }} {...invalid('email')} />
                   {errors.email && <span id="email-err" className="login-err">{errors.email}</span>}
                 </div>
                 <div className="login-field">
                   <span className="login-pw">
-                    <input ref={pwRef} type={showPw ? 'text' : 'password'} className="login-input" autoComplete="current-password"
-                      placeholder={setup ? t('Choose a password (at least 8 characters)') : t('Please enter your password')} aria-label={t('Password')} value={password}
+                    <input ref={pwRef} type={showPw ? 'text' : 'password'} className="login-input" autoComplete={setup ? 'new-password' : 'current-password'}
+                      placeholder={setup ? t('Choose a password (at least {n} characters)', { n: MIN_PASSWORD }) : t('Please enter your password')} aria-label={t('Password')} value={password}
                       onChange={(e) => { setPassword(e.target.value); if (errors.password) setErrors({ ...errors, password: undefined }); }} {...invalid('password')} />
                     <button type="button" className="login-eye" onClick={() => setShowPw((v) => !v)} aria-label={showPw ? t('Hide password') : t('Show password')} aria-pressed={showPw}>
                       {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -380,9 +488,19 @@ export default function LoginView() {
                 </div>
                 {setup && (
                   <div className="login-field">
-                    <input type="password" className="login-input" autoComplete="new-password" placeholder={t('Confirm the password')} aria-label={t('Confirm password')} value={confirm}
+                    <input id="setup-confirm" type="password" className="login-input" autoComplete="new-password" placeholder={t('Confirm the password')} aria-label={t('Confirm password')} value={confirm}
                       onChange={(e) => { setConfirm(e.target.value); if (errors.confirm) setErrors({ ...errors, confirm: undefined }); }} {...invalid('confirm')} />
                     {errors.confirm && <span id="confirm-err" className="login-err">{errors.confirm}</span>}
+                  </div>
+                )}
+                {setup && needSetupCode && (
+                  <div className="login-field">
+                    <input id="setup-code" type="text" className="login-input" autoComplete="off" spellCheck={false} placeholder={t('Setup code')} aria-label={t('Setup code')} value={setupCode}
+                      onChange={(e) => { setSetupCode(e.target.value); if (errors.setupCode) setErrors({ ...errors, setupCode: undefined }); }} {...invalid('setupCode')}
+                      aria-describedby={errors.setupCode ? 'setupCode-err' : 'setup-code-help'} />
+                    {errors.setupCode
+                      ? <span id="setupCode-err" className="login-err">{errors.setupCode}</span>
+                      : <span id="setup-code-help" className="login-hint">{t('The server printed this one-time code in its log when it started.')}</span>}
                   </div>
                 )}
               </>
@@ -403,10 +521,10 @@ export default function LoginView() {
               </div>
             )}
 
-            <button type="button" className="login-more" onClick={() => setMoreOpen((o) => !o)} aria-expanded={moreOpen}>
+            {!setup && <button type="button" className="login-more" onClick={() => setMoreOpen((o) => !o)} aria-expanded={moreOpen}>
               {t('Sign-in options')} <ChevronDown size={13} className={moreOpen ? 'flip' : ''} />
-            </button>
-            {moreOpen && (
+            </button>}
+            {moreOpen && !setup && (
               <div className="login-more-body">
                 <label className="check-row"><input type="checkbox" className="cb" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> {t('Keep me signed in')}</label>
                 <button type="button" className="login-link" onClick={() => setNote(t('Passwords are managed by your organization. Ask your WorkDrive admin to reset yours.'))}>{t('Forgot password?')}</button>
