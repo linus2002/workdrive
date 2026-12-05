@@ -1,7 +1,7 @@
 // The parts of an .xlsx beyond cells and styles: hyperlinks, notes and threaded comments, conditional formatting,
 // data validation, page setup / print settings, sparklines, and drawings (charts as real DrawingML charts,
 // pictures, shapes and text boxes). Writers return XML strings; readers take parsed worksheet / part documents.
-import { cellName, colName, parseDateText, serialToDate, parseRangeName } from './formula';
+import { cellName, colName, parseDateText, serialToDate, parseRangeName, quoteSheet } from './formula';
 import { chartData } from './charts';
 import { CF_STYLES, SCALES } from './workbook';
 
@@ -10,7 +10,6 @@ const hex6 = (c) => String(c || '').replace('#', '').toUpperCase().padStart(6, '
 const argb = (c) => `FF${hex6(c)}`;
 const rangeRef = (g) => (g.r1 === g.r2 && g.c1 === g.c2 ? cellName(g.r1, g.c1) : `${cellName(g.r1, g.c1)}:${cellName(g.r2, g.c2)}`);
 const absRef = (g) => `$${colName(g.c1)}$${g.r1 + 1}${g.r1 === g.r2 && g.c1 === g.c2 ? '' : `:$${colName(g.c2)}$${g.r2 + 1}`}`;
-const quoteSheet = (n) => (/^[A-Za-z_][\w.]*$/.test(n) ? n : `'${n.replace(/'/g, "''")}'`);
 export const sheetRef = (name, g) => `${quoteSheet(name)}!${absRef(g)}`;
 const cellKey = (ref) => { const g = parseRangeName(ref); return g ? `${g.r1},${g.c1}` : null; };
 const kids = (el, local) => [...(el?.childNodes || [])].filter((n) => n.nodeType === 1 && n.localName === local);

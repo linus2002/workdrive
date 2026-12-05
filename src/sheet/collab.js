@@ -9,19 +9,21 @@
  *   { t: 'bf', f, v, del }                 a workbook field (theme, names, calculation mode…)
  *   { t: 'addSheet', s, at, sheet }        a new sheet
  *   { t: 'order', ids }                    the order of the sheet tabs
- *   { t: 'shift', s, axis, at, count }     insert (count > 0) or delete rows / columns; formulas follow
- *   { t: 'rename', s, name }               rename a sheet; formulas that refer to it follow
- *   { t: 'delSheet', s }                   delete a sheet; formulas that referred to it show #REF!
+ *   { t: 'shift', s, axis, at, count, name } insert (count > 0) or delete rows / columns; formulas follow (name:
+ *                                          the sheet's name then, so others' formulas pointing at it can follow too)
+ *   { t: 'rename', s, name, from }         rename a sheet; formulas that refer to it follow
+ *   { t: 'delSheet', s, name }             delete a sheet; formulas that referred to it show #REF!
  *
  * Sheets are addressed by a stable id (`s`), never by position. Cell-level operations are last-writer-wins: the
  * server's order decides. Row / column inserts and deletes move other people's cell operations with them
  * (transform), so an edit made at row 10 while someone inserts a row above lands in the cell that moved to row 11.
  * Pure functions with no browser APIs: the server imports this file too.
  */
-import { shiftAxis, renameSheet, deleteSheetAt, trim } from './structure.js';
+import { shiftAxis, renameSheet, deleteSheetAt, trim, shiftSheetFields, shiftOtherSheetRules } from './structure.js';
+import { adjustFormula, renameSheetInFormula, deleteSheetInFormula } from './formula.js';
 
 /** Per-cell maps keyed "r,c". */
-export const CELL_MAPS = ['fmt', 'notes', 'links', 'sparks', 'comments', 'notesShown'];
+export const CELL_MAPS = ['fmt', 'notes', 'links', 'sparks', 'comments', 'notesShown', 'xv'];
 /** Per-row / per-column maps keyed by the index. */
 export const INDEX_MAPS = { rowFmt: 'row', rowH: 'row', colFmt: 'col', colW: 'col' };
 const OWN = new Set(['id', 'name', 'data', ...CELL_MAPS, ...Object.keys(INDEX_MAPS)]);
@@ -30,6 +32,25 @@ export const MACROS = new Set(['shift', 'rename', 'delSheet']);
 
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+/**
+ * A copy of a workbook to change without touching the original, made cheaply: rows are copied (their text is
+ * shared), per-cell maps are copied one level (their entries are replaced, never changed in place), and the
+ * other fields are deep-copied. Used for undo, rollback and diffs instead of a full JSON copy per keystroke.
+ */
+export function copyBook(book) {
+  const out = {};
+  for (const [k, v] of Object.entries(book)) if (k !== 'sheets') out[k] = clone(v);
+  out.sheets = book.sheets.map((s) => {
+    const c = {};
+    for (const [k, v] of Object.entries(s)) {
+      if (k === 'data') c.data = v.map((r) => (Array.isArray(r) ? r.slice() : []));
+      else if (CELL_MAPS.includes(k) || k in INDEX_MAPS) c[k] = v && typeof v === 'object' ? { ...v } : v;
+      else c[k] = clone(v);
+    }
+    return c;
+  });
+  return out;
+}
 let counter = 0;
 export const newSheetId = () => `sh${Date.now().toString(36)}${(++counter).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
@@ -175,13 +196,50 @@ function mapIndex(n, m, before = false) {
  */
 export function transformOp(op, m, opFirst = false) {
   if (!op || !m) return op ? [op] : [];
-  if (m.t === 'delSheet') return op.s === m.s && op.t !== 'addSheet' ? [] : [op];
-  if (m.t !== 'shift' || op.s !== m.s) return [op];
+  const isF = (v) => typeof v === 'string' && v[0] === '=';
+  if (m.t === 'delSheet') {
+    if (op.s === m.s && op.t !== 'addSheet') return [];
+    // A formula someone typed meanwhile that points at the deleted sheet shows #REF!, like the others.
+    if (op.t === 'cell' && m.name && isF(op.v)) return [{ ...op, v: deleteSheetInFormula(op.v, m.name) }];
+    return [op];
+  }
+  if (m.t === 'rename') {
+    if (op.t === 'cell' && m.from && isF(op.v)) return [{ ...op, v: renameSheetInFormula(op.v, m.from, m.name) }];
+    return [op];
+  }
+  if (m.t !== 'shift') return [op];
+  // Formulas in the operation follow the rows / columns too (=A10 typed while a row was inserted above row 10
+  // becomes =A11), on this sheet and on others that point at it.
+  const shift = m.name ? { sheetName: m.name, axis: m.axis, at: m.at, count: m.count } : null;
+  const fx = (v, formulaSheet) => (shift && isF(v) ? adjustFormula(v, { ...shift, formulaSheet }) : v);
+  if (op.s !== m.s) {
+    if (!shift) return [op];
+    if (op.t === 'cell') return [{ ...op, v: fx(op.v, OTHER_SHEET) }];
+    if (op.t === 'sf' && !op.del && (op.f === 'validation' || op.f === 'cf')) {
+      const tmp = { name: OTHER_SHEET, [op.f]: clone(op.v) };
+      shiftOtherSheetRules(tmp, m.name, m.axis, m.at, m.count);
+      return [{ ...op, v: tmp[op.f] }];
+    }
+    if (op.t === 'bf' && op.f === 'names' && !op.del && op.v && typeof op.v === 'object') {
+      const names = {};
+      for (const [k, d] of Object.entries(op.v)) names[k] = { ...d, ref: fx(`=${String(d?.ref ?? '').replace(/^=/, '')}`, '').slice(1) };
+      return [{ ...op, v: names }];
+    }
+    return [op];
+  }
   const row = m.axis === 'row';
   switch (op.t) {
     case 'cell': {
       const r = row ? mapIndex(op.r, m) : op.r; const c = row ? op.c : mapIndex(op.c, m);
-      return r == null || c == null ? [] : [{ ...op, r, c }];
+      return r == null || c == null ? [] : [{ ...op, r, c, v: fx(op.v, m.name) }];
+    }
+    case 'sf': {
+      // A whole field replaced meanwhile (merges, conditional formats, hidden rows, the filter, validation,
+      // objects, frozen panes, print settings…): its rows / columns move like the sheet's.
+      if (op.del || !SHIFTED_FIELDS.has(op.f)) return [op];
+      const tmp = { name: m.name || OTHER_SHEET, [op.f]: clone(op.v) };
+      shiftSheetFields(tmp, m.axis, m.at, m.count, m.name || OTHER_SHEET);
+      return [{ ...op, v: tmp[op.f] }];
     }
     case 'map': {
       if (CELL_MAPS.includes(op.f)) {
@@ -216,6 +274,11 @@ export function transformOp(op, m, opFirst = false) {
   }
 }
 
+/** A sheet name no sheet can have (sheet names are never empty): "some other sheet". */
+const OTHER_SHEET = '\u0000';
+/** Sheet fields (replaced whole by 'sf' operations) that hold row / column positions. */
+const SHIFTED_FIELDS = new Set(['merges', 'cf', 'hiddenRows', 'hiddenCols', 'filter', 'advFilter', 'validation', 'objects', 'freeze', 'print', 'outline', 'editRanges']);
+
 /** Every op of `ops` moved past each of `past` in turn. */
 export function transformOps(ops, past, opFirst = false) {
   let out = ops;
@@ -242,9 +305,10 @@ export function invertOps(before, after, ops) {
   const inv = [];
   for (const m of [...macrosOf(ops)].reverse()) {
     if (m.t === 'shift') inv.push({ ...m, at: m.at, count: -m.count });
-    else if (m.t === 'rename') { const s = before.sheets.find((x) => x.id === m.s); if (s) inv.push({ t: 'rename', s: m.s, name: s.name }); }
+    else if (m.t === 'rename') { const s = before.sheets.find((x) => x.id === m.s); if (s) inv.push({ t: 'rename', s: m.s, name: s.name, from: m.name }); }
     else if (m.t === 'delSheet') { const at = sheetIndex(before, m.s); if (at >= 0) inv.push({ t: 'addSheet', s: m.s, at, sheet: clone(before.sheets[at]) }); }
   }
-  const back = applyOps(clone(after), inv);
+  if (!inv.length) return diffBook(after, before); // nothing structural: just put back what differs
+  const back = applyOps(copyBook(after), inv);
   return [...inv, ...diffBook(back, before)];
 }

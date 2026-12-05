@@ -139,8 +139,9 @@ export function recordChanges(book, groups, author, at = Date.now()) {
     if (g.cells.length <= 20) {
       for (const x of g.cells) list.push({ id: cid(), at, author, sheet: g.sheet, r: x.r, c: x.c, old: x.old, new: x.new });
     } else {
-      const r1 = Math.min(...g.cells.map((x) => x.r)); const r2 = Math.max(...g.cells.map((x) => x.r));
-      const c1 = Math.min(...g.cells.map((x) => x.c)); const c2 = Math.max(...g.cells.map((x) => x.c));
+      // (a loop, not Math.min(...cells): spreading a big edit into arguments overflows the stack)
+      let r1 = Infinity; let r2 = -Infinity; let c1 = Infinity; let c2 = -Infinity;
+      for (const x of g.cells) { if (x.r < r1) r1 = x.r; if (x.r > r2) r2 = x.r; if (x.c < c1) c1 = x.c; if (x.c > c2) c2 = x.c; }
       list.push({ id: cid(), at, author, sheet: g.sheet, range: { r1, c1, r2, c2 }, count: g.cells.length });
     }
   }

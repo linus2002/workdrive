@@ -1,5 +1,6 @@
 // Charts and sparklines for the spreadsheet editor, drawn as SVG from a range of cells.
 import { getRaw } from './workbook';
+import { minOf, maxOf } from './formula';
 
 /** Office's default chart colours. */
 export const CHART_COLORS = ['#156082', '#E97132', '#196B24', '#0F9ED5', '#A02B93', '#4EA72E', '#7F7F7F', '#FFC000'];
@@ -117,8 +118,8 @@ export function ChartSvg({ chart, data, w, h, colors = CHART_COLORS }) {
     const { lo, hi, step } = niceScale(Math.min(0, ...all), Math.max(0, ...all));
     // X values for scatter: the categories when they're numbers, else 1..n.
     const xs = data.categories.map((c, i) => (scatter && c !== '' && !Number.isNaN(Number(c)) ? Number(c) : i + 1));
-    const xScale = scatter ? niceScale(Math.min(...xs), Math.max(...xs)) : null;
-    const labelW = horizontal ? Math.min(90, 8 + Math.max(...data.categories.map((c) => trunc(c, 14).length)) * 6) : Math.max(28, 8 + String(fmtTick(hi)).length * 6.5);
+    const xScale = scatter ? niceScale(minOf(xs), maxOf(xs)) : null;
+    const labelW = horizontal ? Math.min(90, 8 + maxOf(data.categories.slice(0, 500).map((c) => trunc(c, 14).length)) * 6) : Math.max(28, 8 + String(fmtTick(hi)).length * 6.5);
     const axisH = 18;
     const pb = { x: box.x + labelW, y: box.y + 4, w: Math.max(10, box.w - labelW - 4), h: Math.max(10, box.h - axisH - 4) };
     const n = data.categories.length || 1;
@@ -213,7 +214,7 @@ export function Sparkline({ kind, values, w, h }) {
   const W = w - pad * 2; const H = h - pad * 2;
   const n = values.length;
   if (kind === 'line') {
-    const lo = Math.min(...pts); const hi = Math.max(...pts);
+    const lo = minOf(pts); const hi = maxOf(pts);
     const y = (v) => pad + H - ((v - lo) / (hi - lo || 1)) * H;
     const x = (i) => pad + (n === 1 ? W / 2 : (i / (n - 1)) * W);
     const line = values.map((v, i) => (v == null ? null : `${x(i)},${y(v)}`)).filter(Boolean).join(' ');

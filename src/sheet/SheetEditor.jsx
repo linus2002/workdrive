@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useDialogFocus } from '../utils/useDialogFocus';
 import {
   Bold, Italic, Underline, Strikethrough, Baseline, PaintBucket, AArrowUp, AArrowDown, AlignLeft, AlignCenter, AlignRight,
@@ -29,26 +29,36 @@ import { formulaRefs, dependentsOf, errorCells, evaluationSteps } from './audit'
 import { parseDelimited, rowsFromJson, flashFill, validates, ruleAt, listItems, describeRule, advancedMatches, consolidate, goalSeek, linearForecast } from './dataTools';
 import { ImportDialog, SortDialog, AdvancedFilterDialog, TextToColumnsDialog, RemoveDuplicatesDialog, ValidationDialog, ValidationAlert, ConsolidateDialog, GoalSeekDialog, ForecastDialog, SubtotalDialog } from './dataDialogs';
 import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useRibbonFit, useF6Regions } from '../editor/ribbon';
-import { Engine, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal } from './formula';
+import { Engine, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal, formulaProblem, moveRefsInFormula, qualifyRefs, maxOf } from './formula';
 import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat } from './format';
 import {
   normalizeBook, cloneBook, newSheet, getRaw, setRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis as shiftAxis0, renameSheet as renameSheet0, freshSheetName,
   copyBlock, pasteBlock, fillRange, sortRows, currentRegion, filteredRows, textOf, cfFor, CF_STYLES, SCALES, bookToXlsx, valuesOf, toCsv,
   printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt as deleteSheetAt0, xlsxExportGaps,
+  isSheetHidden, visibleActive,
 } from './workbook';
-import { ensureSheetIds, diffBook, applyOps as applyBookOps, invertOps, transformOps as transformBookOps, MACROS as BOOK_MACROS } from './collab';
+import { ensureSheetIds, diffBook, applyOps as applyBookOps, invertOps, transformOps as transformBookOps, MACROS as BOOK_MACROS, copyBook } from './collab';
 
 // Live co-editing: structural changes (rows / columns inserted or deleted, sheets renamed or deleted) are sent as
 // one operation each that every copy replays (see ./collab.js). These wrappers note them while a change runs.
 const macroLog = { list: null };
-const shiftAxis = (book, si, axis, at, count) => { macroLog.list?.push({ t: 'shift', s: book.sheets[si]?.id, axis, at, count }); return shiftAxis0(book, si, axis, at, count); };
-const renameSheet = (book, si, name) => { macroLog.list?.push({ t: 'rename', s: book.sheets[si]?.id, name }); return renameSheet0(book, si, name); };
-const deleteSheetAt = (book, si) => { macroLog.list?.push({ t: 'delSheet', s: book.sheets[si]?.id }); return deleteSheetAt0(book, si); };
+// (The sheet's name goes along, so a co-editor's formulas that point at the sheet can follow the change too.)
+const shiftAxis = (book, si, axis, at, count) => { macroLog.list?.push({ t: 'shift', s: book.sheets[si]?.id, name: book.sheets[si]?.name, axis, at, count }); return shiftAxis0(book, si, axis, at, count); };
+const renameSheet = (book, si, name) => { macroLog.list?.push({ t: 'rename', s: book.sheets[si]?.id, name, from: book.sheets[si]?.name }); return renameSheet0(book, si, name); };
+const deleteSheetAt = (book, si) => { macroLog.list?.push({ t: 'delSheet', s: book.sheets[si]?.id, name: book.sheets[si]?.name }); return deleteSheetAt0(book, si); };
+/** Rough memory an undo step takes (to keep the history within a budget instead of a fixed count of copies). */
+function opsSize(ops) {
+  let n = 0;
+  for (const op of ops || []) n += op.t === 'cell' ? 64 + 2 * String(op.v ?? '').length : 2 * JSON.stringify(op).length;
+  return n;
+}
+const HISTORY_STEPS = 100;
+const HISTORY_BYTES = 64 * 1024 * 1024;
 import './sheet-extra.css';
 import { saveBlob } from '../utils/exporters';
 import { hashSecret, verifySecret } from '../data/storage/secrets';
 import {
-  protectionViolation, cellEditable, isLocked, inRange, editRangeAt, dataSnapshot, cellChanges, recordChanges, annotatedCells, stepAnnotated,
+  protectionViolation, cellEditable, isLocked, inRange, editRangeAt, cellChanges, recordChanges, annotatedCells, stepAnnotated,
   notesToComments, commentId, workbookStats, accessibilityIssues, performanceIssues, cleanEmptyFormatted, contrast, wordsIn, isKnown, suggest,
   nextMisspelling, replaceWord, matchCase,
 } from './review';
@@ -190,15 +200,21 @@ function MiniDialog({ title, fields, onOk, onCancel, okLabel = 'OK', children })
 
 /**
  * Excel-style workbook editor. `book` is read once when it opens; changes are reported through onChange(book).
- * readOnly shows the same grid (selection, copy, find, sheet tabs) without editing.
+ * readOnly shows the same grid (selection, copy, find, sheet tabs) without editing; a workbook opened only in part
+ * (book.truncated: a very large .xlsx) is always read-only, so it can't be saved over the full file.
+ * flushRef.current() commits the cell being typed in (Save / close); flushRef.current.pending() says whether one
+ * is being typed. onDirty() is called as soon as typing in a cell starts changing it (before it's committed);
+ * onPending(true) while a cell editor holds changed, uncommitted text, onPending(false) once it's committed or cancelled.
  */
-export default function SheetEditor({ book: initial, onChange, name = 'Book', onSave, toast = () => {}, readOnly = false, author = 'You', flushRef, collab = null, peers = [] }) {
+export default function SheetEditor({ book: initial, onChange, name = 'Book', onSave, toast = () => {}, readOnly: readOnlyProp = false, author = 'You', flushRef, collab = null, peers = [], onDirty, onPending }) {
   const bookRef = useRef(null);
   if (!bookRef.current) bookRef.current = normalizeBook(cloneBook(initial));
+  const readOnly = readOnlyProp || !!bookRef.current.truncated;
   // Live co-editing (server mode): every change goes to the room, others' changes come back (see ./collab.js).
   const collabRef = useRef(collab);
   collabRef.current = collab;
-  if (collab) ensureSheetIds(bookRef.current);
+  // Every sheet has a stable id: changes (and their undo) are kept as operations on them (see ./collab.js).
+  ensureSheetIds(bookRef.current);
   const book = bookRef.current;
   const [ver, setVer] = useState(0);
   const [si, setSiState] = useState(() => book.active || 0);
@@ -215,6 +231,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     }
     return e;
   }, [ver, book, calcTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  const engineRef = useRef(null);
+  engineRef.current = engine;
   const [act, setAct] = useState({ r: 0, c: 0 });
   const [foc, setFoc] = useState({ r: 0, c: 0 });
   const sel = useMemo(() => norm(act, foc), [act, foc]);
@@ -299,8 +317,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const live = useRef({});
   live.current = { act, foc, sel, edit, si, zoom, scroll };
 
-  // Read-only views never change, so they skip the undo history (a big CSV would be serialized for nothing).
-  if (!history.current) history.current = { stack: [{ json: readOnly ? '' : JSON.stringify(book), si, act, foc }], i: 0 };
+  // Undo history: each step keeps only the change and its reverse (as operations), never a copy of the workbook.
+  if (!history.current) history.current = { stack: [{ si, act, foc }], i: 0 };
   useMenuDismiss(menu, setMenu, () => focusGrid());
   useMenuPlacement(rootRef, menu, setMenu);
   const ribbonRef = useRef(null);
@@ -377,7 +395,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const keepSet = new Set(keep);
     return span(a.list.r1 + 1, a.list.r2).filter((r) => !keepSet.has(r));
   }, [s, engine, si]); // eslint-disable-line react-hooks/exhaustive-deps
-  const hidden = useMemo(() => new Set([...(s.hiddenRows || []), ...filteredRows(s, engine, si), ...outlineHidden(s.outline?.rows), ...advHidden]), [s, engine, si, advHidden]);
+  // Rows a filter (AutoFilter or Advanced Filter) hides — copy leaves them out — and every hidden row.
+  const filteredOut = useMemo(() => new Set([...filteredRows(s, engine, si), ...advHidden]), [s, engine, si, advHidden]);
+  const hidden = useMemo(() => new Set([...(s.hiddenRows || []), ...filteredOut, ...outlineHidden(s.outline?.rows)]), [s, filteredOut]);
   const hiddenC = useMemo(() => new Set([...(s.hiddenCols || []), ...outlineHidden(s.outline?.cols)]), [s, ver]); // eslint-disable-line react-hooks/exhaustive-deps
   const used = usedRange(s);
   const nRows = Math.min(MAX_ROWS, Math.max(1000, used.rows + 200, act.r + 60, foc.r < MAX_ROWS - 1 ? foc.r + 60 : 0));
@@ -516,121 +536,130 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
 
   /* ----- Changes, undo / redo ----- */
   const syncHist = () => { const h = history.current; setHist({ undo: h.i > 0, redo: h.i < h.stack.length - 1 }); };
-  // ops: the change as co-editing operations (collab only), so undo can reverse just this person's own change.
-  const record = (ops = null, inv = null) => {
+  // ops / inv: the change as operations and what reverses it; undo applies inv, redo ops (with co-editing, as a
+  // new change of this person's, so what others did since stays). null inv: the step can't be undone.
+  const record = (ops, inv) => {
     const h = history.current;
-    const json = JSON.stringify(bookRef.current);
-    if (h.stack[h.i]?.json === json) return;
     h.stack = h.stack.slice(0, h.i + 1);
-    h.stack.push({ json, si: live.current.si, act: live.current.act, foc: live.current.foc, ops, inv });
-    if (h.stack.length > 100) h.stack.shift();
+    h.stack.push({ si: live.current.si, act: live.current.act, foc: live.current.foc, ops, inv, size: opsSize(ops) + opsSize(inv) });
+    // Oldest steps go first once there are too many, or they take too much memory (a big paste, a sort).
+    let total = h.stack.reduce((n, e) => n + (e.size || 0), 0);
+    while (h.stack.length > 2 && (h.stack.length > HISTORY_STEPS + 1 || total > HISTORY_BYTES)) { total -= h.stack[1].size || 0; h.stack.splice(1, 1); }
     h.i = h.stack.length - 1;
     syncHist();
   };
+  const pastingCut = useRef(false);
+  // Version of the workbook's content, and the one the previews / search values were last worked out for.
+  const contentVer = useRef(0);
   /**
    * Change the workbook (fn gets the active sheet and the book), then record it for undo and report it.
-   * With a protected sheet or workbook the change is tried on a copy first and refused (returning false, with
-   * Excel's alert) if it touches locked cells or anything Protect Sheet doesn't allow; `force` skips that check.
-   * Cell edits are logged for Review → Show Changes.
+   * With a protected sheet or workbook a change that touches locked cells or anything Protect Sheet doesn't allow
+   * is undone and refused (returning false, with Excel's alert); `force` skips that check. If fn fails part way,
+   * the workbook goes back to how it was (nothing half-changed, nothing unrecorded). Cell edits are logged for
+   * Review → Show Changes.
    */
   const mutate = (fn, { force = false } = {}) => {
     if (readOnly) return false;
     const b = bookRef.current;
-    const snap = dataSnapshot(b);
     const co = collabRef.current;
-    const before = co ? cloneBook(b) : null;
-    macroLog.list = co ? [] : null;
+    // A cheap copy of the workbook as it was (rows copied, cell maps one level deep): for undo and rollback.
+    const before = copyBook(b);
+    const rollback = () => { bookRef.current = before; setVer((v) => v + 1); };
+    const guarded = !force && (b.protect || b.sheets.some((x) => x.protect));
+    macroLog.list = [];
     let macros = [];
     try {
-      if (!force && (b.protect || b.sheets.some((x) => x.protect))) {
-        const draft = cloneBook(b);
-        fn(draft.sheets[live.current.si], draft);
-        const why = protectionViolation(b, draft, (sh, r, c) => cellEditable(sh, r, c, openRanges));
-        if (why) { setProtAlert(why); return false; }
-        for (const k of Object.keys(b)) delete b[k];
-        Object.assign(b, draft);
-      } else fn(b.sheets[live.current.si], b);
-    } finally {
+      fn(b.sheets[live.current.si], b);
       macros = macroLog.list || [];
+    } catch (err) {
       macroLog.list = null;
+      rollback();
+      console.error('Spreadsheet change failed', err); // eslint-disable-line no-console
+      toast('That change couldn’t be made, so nothing was changed.', { type: 'error' });
+      return false;
+    } finally { macroLog.list = null; }
+    if (guarded) {
+      const why = protectionViolation(before, b, (sh, r, c) => cellEditable(sh, r, c, openRanges));
+      if (why) { rollback(); setProtAlert(why); return false; }
     }
-    recordChanges(b, cellChanges(snap, b), author);
-    bookRef.current.active = live.current.si;
     let ops = null; let inv = null;
-    if (co) {
+    try {
+      recordChanges(b, cellChanges(before.sheets, b), author);
+      ensureSheetIds(b);
       // The change as operations: the structural ones as they happened, then everything else that differs. Its
       // undo is worked out now, from the workbook just before and after it, so undoing later reverses only this.
-      ensureSheetIds(b);
-      const mid = macros.length ? applyBookOps(cloneBook(before), macros) : before;
+      const mid = macros.length ? applyBookOps(copyBook(before), macros) : before;
       ops = [...macros, ...diffBook(mid, b)];
       inv = invertOps(before, b, ops);
+    } catch (err) {
+      console.error('Couldn’t record the change for undo', err); // eslint-disable-line no-console
+      ops = ops || [];
+      inv = null;
     }
-    record(ops, inv);
+    bookRef.current.active = live.current.si;
+    // Like Excel, a change made after Cut cancels it (pasting would otherwise move stale cells).
+    if (clip.current?.cut && !pastingCut.current) { clip.current = null; setMarquee(null); }
+    if (ops.length || inv === null) {
+      record(ops, inv);
+      contentVer.current += 1;
+      onChangeRef.current?.(bookRef.current);
+      if (co && ops.length) co.send(ops);
+    }
     setVer((v) => v + 1);
-    onChangeRef.current?.(bookRef.current);
-    if (co && ops.length) co.send(ops, derivedOf(b));
     return true;
   };
-  // Values of the first sheet (formula results) for the file list, previews and search: the server can't compute
-  // formulas, so the browser sends them now and then with its changes.
-  const derivedAt = useRef(0);
-  const derivedOf = (b) => {
-    if (Date.now() - derivedAt.current < 4000) return null;
-    derivedAt.current = Date.now();
-    try { return { sheet: valuesOf(b, 0).slice(0, 2000).map((r) => r.slice(0, 100)), size: JSON.stringify(b).length + 4096 }; } catch { return null; }
-  };
-  /** Co-editing undo / redo: apply operations as a new change of this person's (others' edits since then stay). */
+  /** Undo / redo: apply operations as a change of this person's (with co-editing, others' edits since then stay). */
   const applyOwn = (ops, at) => {
     const co = collabRef.current;
-    applyBookOps(bookRef.current, ops);
-    const nsi = Math.min(at.si, bookRef.current.sheets.length - 1);
+    try { applyBookOps(bookRef.current, ops); } catch (err) {
+      console.error('Undo failed', err); // eslint-disable-line no-console
+      toast('That couldn’t be undone.', { type: 'error' });
+    }
+    const nsi = visibleActive(bookRef.current.sheets, Math.min(at.si, bookRef.current.sheets.length - 1));
     setSiState(nsi);
     bookRef.current.active = nsi;
     setAct(at.act); setFoc(at.foc);
     setTimeout(() => reveal(at.foc.r, at.foc.c), 0);
+    contentVer.current += 1;
     setVer((v) => v + 1);
     onChangeRef.current?.(bookRef.current);
     syncHist();
-    if (ops.length) co.send(ops, derivedOf(bookRef.current));
+    if (co && ops.length) co.send(ops);
   };
-  /** Go back to a recorded state; `at` (the change being undone / redone) decides the sheet and selection shown. */
-  const restore = (entry, at = entry) => {
-    bookRef.current = normalizeBook(JSON.parse(entry.json));
-    const nsi = Math.min(at.si, bookRef.current.sheets.length - 1);
-    setSiState(nsi);
-    bookRef.current.active = nsi;
-    setAct(at.act); setFoc(at.foc);
-    setTimeout(() => reveal(at.foc.r, at.foc.c), 0);
-    setVer((v) => v + 1);
-    onChangeRef.current?.(bookRef.current);
-    syncHist();
-  };
-  // Undo / redo show the cells the change affected (the selection when it was made), like Excel.
-  // Co-editing: undo reverses only this person's change (from the workbook just before and after it), as a new
-  // change, so what others did since stays; redo applies the change again.
+  // Undo / redo show the cells the change affected (the selection when it was made), like Excel. Undo reverses
+  // only this person's change (worked out from the workbook just before and after it), so with co-editing what
+  // others did since stays — and the reversal is sent to them like any other change.
   const undo = () => {
     if (edit) { cancelEdit(); return; }
     const h = history.current;
     if (h.i <= 0) return;
     const done = h.stack[h.i];
-    if (collabRef.current && done.inv) {
-      h.i -= 1;
-      applyOwn(done.inv, done);
-      return;
-    }
-    h.i -= 1; restore(h.stack[h.i], done);
+    if (!done.inv) { toast('This change can’t be undone.', { type: 'info' }); return; }
+    h.i -= 1;
+    applyOwn(done.inv, done);
   };
   const redo = () => {
     const h = history.current;
     if (h.i >= h.stack.length - 1) return;
     const next = h.stack[h.i + 1];
+    if (!next.ops) return;
     h.i += 1;
-    if (collabRef.current && next.ops) applyOwn(next.ops, next); else restore(next);
+    applyOwn(next.ops, next);
   };
-  // The first sheet's values (formula results) for previews and search, once edits settle.
+  // The first sheet's values (formula results) for the file list, previews and search: worked out once edits
+  // settle (the room asks for them then), and only when something changed since the last time.
+  const derivedFor = useRef(-1);
   useEffect(() => {
     if (!collab) return;
-    collab.setDerive?.(() => { const b = bookRef.current; return { sheet: valuesOf(b, 0).slice(0, 2000).map((r) => r.slice(0, 100)), size: JSON.stringify(b).length + 4096 }; });
+    collab.setDerive?.(() => {
+      if (derivedFor.current === contentVer.current) return null;
+      derivedFor.current = contentVer.current;
+      const b = bookRef.current;
+      const e = engineRef.current?.book === b ? engineRef.current : new Engine(b);
+      let size = 4096;
+      for (const sh of b.sheets) for (const row of sh.data) for (const v of row) size += v.length + 3;
+      return { sheet: valuesOf(b, 0, e).slice(0, 2000).map((r) => r.slice(0, 100)), size };
+    });
   }, [collab]);
   // Tell the others where this person is (selection, and whether they're typing in a cell).
   const sheetId = book.sheets[si]?.id;
@@ -667,11 +696,11 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       const cur = bookRef.current;
       const keepSheet = cur.sheets[live.current.si]?.id;
       bookRef.current = nb;
-      const nsi = Math.max(0, nb.sheets.findIndex((x) => x.id === keepSheet));
+      const nsi = visibleActive(nb.sheets, Math.max(0, nb.sheets.findIndex((x) => x.id === keepSheet)));
       nb.active = nsi;
       if (nsi !== live.current.si) setSiState(nsi);
-      const h = history.current;
-      if (h.stack[h.i]) h.stack[h.i] = { ...h.stack[h.i], json: JSON.stringify(nb) };
+      // Others moved cells: a pending Cut would move the wrong ones.
+      if (macros.length && clip.current?.cut) { clip.current = null; setMarquee(null); }
       setVer((v) => v + 1);
       onChangeRef.current?.(nb);
     });
@@ -728,7 +757,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (readOnly) return;
     if (!cellEditable(s, act.r, act.c, openRanges)) { blockedEdit(act.r, act.c); return; }
     const raw = getRaw(s, act.r, act.c);
-    setEdit({ r: act.r, c: act.c, text: text ?? editText(raw, effFmt(s, act.r, act.c)), mode, bar });
+    const base = editText(raw, effFmt(s, act.r, act.c));
+    setEdit({ r: act.r, c: act.c, text: text ?? base, base, mode, bar });
     pointRef.current = null;
     setAcIdx(0);
   };
@@ -762,11 +792,39 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     }
   };
   /** Store the edit; `all` (Ctrl+Enter) puts it in every selected cell, adjusting formulas. */
-  // Save / Cancel / close commit the cell being typed in first (as Excel does).
-  if (flushRef) flushRef.current = () => { if (edit) commitEdit(0, 0); };
+  // Save / Cancel / close commit the cell being typed in first (as Excel does). The function also says whether a
+  // cell is being typed in (pending()), so a page that's closing can warn about it.
+  if (flushRef) {
+    const flush = () => { if (live.current.edit) commitEdit(0, 0, { force: true }); };
+    flush.pending = () => !!live.current.edit && live.current.edit.text !== live.current.edit.base;
+    flushRef.current = flush;
+  }
+  // As soon as typing changes a cell, the page holding the editor hears of it (so leaving warns), before Enter.
+  const dirtyFor = useRef(null);
+  useEffect(() => {
+    if (!edit || !onDirty) return;
+    const k = `${edit.r}:${edit.c}`;
+    if (edit.text !== edit.base && dirtyFor.current !== k) { dirtyFor.current = k; onDirty(); }
+  }, [edit?.text]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!edit) dirtyFor.current = null; }, [!!edit]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pendingNow = !!edit && edit.text !== edit.base;
+  const pendingSent = useRef(false);
+  useEffect(() => {
+    if (!onPending || pendingSent.current === pendingNow) return;
+    pendingSent.current = pendingNow;
+    onPending(pendingNow);
+  }, [pendingNow]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => { if (pendingSent.current) onPending?.(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const commitEdit = (dr = 0, dc = 0, { all = false, force = false } = {}) => {
     const e = live.current.edit;
     if (!e) return;
+    // A formula that doesn't parse (=1+, =SUM(1,) isn't entered: Excel says so and keeps the cell being edited.
+    const problem = String(e.text).trim()[0] === '=' ? formulaProblem(tidyFormula(String(e.text).trim())) : null;
+    if (problem && !force) {
+      toast(problem, { type: 'error' });
+      if (edit?.bar) barInput.current?.focus(); else cellInput.current?.focus();
+      return false;
+    }
     // Data → Data Validation: check the entry first (formulas and multi-cell entry aren't checked, as in Excel).
     if (!force && !all) {
       const sh0 = bookRef.current.sheets[live.current.si];
@@ -947,8 +1005,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (mutate((_, b) => shiftAxis(b, si, axis, at, -count), { force: !!s.protect }) === false) return;
     select({ r: axis === 'row' ? sel.r1 : act.r, c: axis === 'col' ? sel.c1 : act.c });
   };
-  const switchSheet = (i, { keepFocus = false } = {}) => {
+  const switchSheet = (i0, { keepFocus = false } = {}) => {
     if (edit) commitEdit();
+    const i = visibleActive(bookRef.current.sheets, i0); // hidden sheets aren't shown
     setSiState(i);
     bookRef.current.active = i;
     setAct({ r: 0, c: 0 }); setFoc({ r: 0, c: 0 });
@@ -964,7 +1023,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   };
   /** Delete a sheet after asking (formulas that refer to it show #REF!, as in Excel). */
   const deleteSheet = (i) => {
-    if (book.sheets.length < 2) { toast('A workbook must contain at least one visible worksheet', { type: 'warning' }); return; }
+    if (book.sheets.filter((x, j) => j !== i && !isSheetHidden(x)).length < 1) { toast('A workbook must contain at least one visible worksheet', { type: 'warning' }); return; }
     const nameOf = book.sheets[i].name;
     const sh0 = book.sheets[i];
     const empty = !sh0.data.some((row) => row.some((v) => v !== '')) && !(sh0.objects || []).length;
@@ -978,6 +1037,21 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     setXd({ type: 'confirm', title: 'Delete Sheet', okLabel: 'Delete', onOk: run,
       message: `Delete “${nameOf}” and everything on it? Formulas on other sheets that refer to it will show #REF!. You can press Ctrl+Z to undo.` });
   };
+  /** Hide a sheet's tab (it keeps its data, and formulas still read it); at least one sheet stays visible. */
+  const hideSheet = (i) => {
+    if (book.protect?.structure) { setProtAlert('structure'); return; }
+    if (book.sheets.filter((x, j) => j !== i && !isSheetHidden(x)).length < 1) { toast('A workbook must contain at least one visible worksheet', { type: 'warning' }); return; }
+    if (mutate((_, b) => { b.sheets[i].hidden = 'hidden'; }) === false) return;
+    if (i === si) switchSheet(i);
+  };
+  const unhideSheet = () => {
+    const list = book.sheets.map((x, i) => [String(i), x.name, x.hidden]).filter((x) => x[2] === 'hidden');
+    if (!list.length) return;
+    setDialog({
+      title: 'Unhide', fields: [{ name: 'sheet', label: 'Unhide sheet', value: list[0][0], options: list.map(([v, l]) => [v, l]) }],
+      onOk: ({ sheet }) => { setDialog(null); const i = Number(sheet); if (mutate((_, b) => { delete b.sheets[i].hidden; }) !== false) switchSheet(i); },
+    });
+  };
   const duplicateSheet = (i) => {
     if (mutate((_, b) => { const c = cloneBook(b.sheets[i]); c.name = uniqueCopyName(b, b.sheets[i].name); b.sheets.splice(i + 1, 0, c); }) === false) return;
     switchSheet(i + 1);
@@ -990,19 +1064,20 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   };
   /** Keys on a sheet tab: ← → Home End switch sheets (focus stays on the tabs), Ctrl+PgUp / PgDn too, F2 renames. */
   const onTabKey = (e, i) => {
-    const n = book.sheets.length;
+    const vis = book.sheets.map((x, k) => (isSheetHidden(x) ? -1 : k)).filter((k) => k >= 0);
+    const at = Math.max(0, vis.indexOf(i));
     const mod = e.ctrlKey || e.metaKey;
     let j = null;
-    if (e.key === 'ArrowRight' || (mod && e.key === 'PageDown')) j = Math.min(n - 1, i + 1);
-    else if (e.key === 'ArrowLeft' || (mod && e.key === 'PageUp')) j = Math.max(0, i - 1);
-    else if (e.key === 'Home') j = 0;
-    else if (e.key === 'End') j = n - 1;
+    if (e.key === 'ArrowRight' || (mod && e.key === 'PageDown')) j = vis[Math.min(vis.length - 1, at + 1)];
+    else if (e.key === 'ArrowLeft' || (mod && e.key === 'PageUp')) j = vis[Math.max(0, at - 1)];
+    else if (e.key === 'Home') j = vis[0];
+    else if (e.key === 'End') j = vis[vis.length - 1];
     else if ((e.key === 'F2' || e.key === 'Enter') && !readOnly) { e.preventDefault(); if (e.key === 'F2' && !book.protect) setRenaming(i); else focusGrid(); return; }
     else if (e.key === 'Delete' && !readOnly) { e.preventDefault(); deleteSheet(i); return; }
     if (j == null) return;
     e.preventDefault();
     if (j !== si) switchSheet(j, { keepFocus: true });
-    setTimeout(() => rootRef.current?.querySelectorAll('.sx-tablist [role="tab"]')[j]?.focus(), 0);
+    setTimeout(() => rootRef.current?.querySelector(`.sx-tablist [role="tab"][data-si="${j}"]`)?.focus(), 0);
   };
   const doRename = (i, nm) => {
     const n = nm.trim();
@@ -1137,10 +1212,14 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     // Shared links that don't allow copying (.no-copy stage) get nothing on the clipboard.
     if (rootRef.current?.closest('.no-copy')) { e.preventDefault(); return; }
     const g = clampRange(s, sel);
+    // Like Excel, rows a filter hides are left out of a copy (both the clipboard text and a paste here); rows
+    // hidden by hand are copied. A cut moves the whole range.
+    const filtered = cut ? new Set() : filteredOut;
+    const rowsFrom = [];
+    for (let r = g.r1; r <= g.r2; r++) if (!filtered.has(r)) rowsFrom.push(r);
     const rows = [];
     let html = '<table>';
-    for (let r = g.r1; r <= g.r2; r++) {
-      if (hidden.has(r)) continue;
+    for (const r of rowsFrom) {
       const row = [];
       html += '<tr>';
       for (let c = g.c1; c <= g.c2; c++) {
@@ -1158,8 +1237,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     e.clipboardData.setData('text/html', html);
     e.preventDefault();
     const vals = [];
-    for (let r = g.r1; r <= g.r2; r++) { const row = []; for (let c = g.c1; c <= g.c2; c++) { const v = engine.value(si, r, c); row.push(v === null || isErr(v) ? (isErr(v) ? v.code : '') : typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : String(v)); } vals.push(row); }
-    clip.current = { block: copyBlock(s, g), vals, from: { r: g.r1, c: g.c1 }, si, g, tsv, cut };
+    for (const r of rowsFrom) { const row = []; for (let c = g.c1; c <= g.c2; c++) { const v = engine.value(si, r, c); row.push(v === null || isErr(v) ? (isErr(v) ? v.code : '') : typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : String(v)); } vals.push(row); }
+    const block = rowsFrom.length === g.r2 - g.r1 + 1 ? copyBlock(s, g) : rowsFrom.map((r) => copyBlock(s, { ...g, r1: r, r2: r })[0]);
+    clip.current = { block, vals, from: { r: g.r1, c: g.c1 }, fromRows: rowsFrom, si, sid: s.id, g, tsv, cut };
     setMarquee({ si, g });
   };
   const pasteInternal = (mode = 'all') => {
@@ -1169,18 +1249,35 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const h = block.length; const w = block[0]?.length || 0;
     const single = h === 1 && w === 1 && (sel.r1 !== sel.r2 || sel.c1 !== sel.c2);
     const g = single ? clampRange(s, sel) : { r1: act.r, c1: act.c, r2: act.r + h - 1, c2: act.c + w - 1 };
-    mutate((sh, b) => {
-      const src = b.sheets[cp.si];
-      if (mode === 'transpose') {
-        const t = block[0].map((_, j) => block.map((row) => row[j]));
-        pasteBlock(sh, act.r, act.c, t, { formats: true });
-      } else if (single) {
-        for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) pasteBlock(sh, r, c, block, { from: mode === 'values' ? null : cp.from, formats: mode !== 'values', values: mode !== 'formats' });
-      } else {
-        if (cp.cut && src) for (let r = cp.g.r1; r <= cp.g.r2; r++) for (let c = cp.g.c1; c <= cp.g.c2; c++) { setRaw(src, r, c, ''); delete src.fmt[key(r, c)]; }
-        pasteBlock(sh, act.r, act.c, block, { from: mode === 'values' ? null : cp.from, move: cp.cut, values: mode !== 'formats', formats: mode !== 'values' });
-      }
-    });
+    const fromRows = cp.fromRows && cp.fromRows.length !== cp.g.r2 - cp.g.r1 + 1 ? cp.fromRows : null;
+    pastingCut.current = !!cp.cut;
+    let ok;
+    try {
+      ok = mutate((sh, b) => {
+        // The cut cells' sheet is found by its id: sheets may have been added, moved or deleted since.
+        const src = cp.sid ? b.sheets.find((x) => x.id === cp.sid) : b.sheets[cp.si];
+        if (mode === 'transpose') {
+          const t = block[0].map((_, j) => block.map((row) => row[j]));
+          pasteBlock(sh, act.r, act.c, t, { formats: true });
+        } else if (single) {
+          for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) pasteBlock(sh, r, c, block, { from: mode === 'values' ? null : cp.from, fromRows, formats: mode !== 'values', values: mode !== 'formats' });
+        } else if (cp.cut && src) {
+          // Cut and paste moves the cells: formulas anywhere that pointed at them now point at the new place
+          // (and the moved formulas keep pointing where they did), as in Excel.
+          const moved = src !== sh ? block.map((row) => row.map((cell) => ({ ...cell, raw: qualifyRefs(cell.raw, src.name) }))) : block;
+          for (let r = cp.g.r1; r <= cp.g.r2; r++) for (let c = cp.g.c1; c <= cp.g.c2; c++) { setRaw(src, r, c, ''); delete src.fmt[key(r, c)]; }
+          pasteBlock(sh, act.r, act.c, moved, { move: true, values: mode !== 'formats', formats: mode !== 'values' });
+          const shift = { fromSheet: src.name, g: cp.g, toSheet: sh.name, dr: act.r - cp.g.r1, dc: act.c - cp.g.c1 };
+          for (const x of b.sheets) for (const row of x.data) for (let c = 0; c < row.length; c++) {
+            if (row[c][0] === '=') row[c] = moveRefsInFormula(row[c], { ...shift, formulaSheet: x.name });
+          }
+          for (const [k, d] of Object.entries(b.names || {})) b.names[k] = { ...d, ref: moveRefsInFormula(`=${String(d.ref).replace(/^=/, '')}`, { ...shift, formulaSheet: '' }).slice(1) };
+        } else {
+          pasteBlock(sh, act.r, act.c, block, { from: mode === 'values' ? null : cp.from, fromRows, values: mode !== 'formats', formats: mode !== 'values' });
+        }
+      });
+    } finally { pastingCut.current = false; }
+    if (ok === false) return true;
     if (!single) setFoc({ r: act.r + (mode === 'transpose' ? w : h) - 1, c: act.c + (mode === 'transpose' ? h : w) - 1 });
     if (cp.cut) { clip.current = null; setMarquee(null); }
     return true;
@@ -1194,7 +1291,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (!text) return;
     const rows = parseTsv(text);
     mutate((sh) => rows.forEach((row, i) => row.forEach((v, j) => writeCell(sh, act.r + i, act.c + j, v))));
-    setFoc({ r: act.r + rows.length - 1, c: act.c + Math.max(...rows.map((r) => r.length)) - 1 });
+    setFoc({ r: act.r + rows.length - 1, c: act.c + maxOf(rows.map((r) => r.length)) - 1 });
   };
   const pasteFromMenu = async (mode = 'all') => {
     setMenu(null); setCtxMenu(null);
@@ -1254,7 +1351,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (k === 'Enter' && !mod) { e.preventDefault(); if (!e.shiftKey && tabStart.current != null) { enterAfterTabs(act.r); return; } tabStart.current = null; move(e.shiftKey ? -1 : 1, 0); return; }
     if (k === 'PageDown' || k === 'PageUp') {
       e.preventDefault();
-      if (mod) { const j = si + (k === 'PageDown' ? 1 : -1); if (j >= 0 && j < book.sheets.length) switchSheet(j); return; }
+      if (mod) {
+        const d = k === 'PageDown' ? 1 : -1;
+        let j = si + d;
+        while (j >= 0 && j < book.sheets.length && isSheetHidden(book.sheets[j])) j += d;
+        if (j >= 0 && j < book.sheets.length) switchSheet(j);
+        return;
+      }
       const rowsPerPage = Math.max(1, Math.floor(paneH / DEFAULT_ROW_H));
       move(k === 'PageDown' ? rowsPerPage : -rowsPerPage, 0, { extend: e.shiftKey });
       return;
@@ -1708,6 +1811,19 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     }
     return { sum, count, nums, avg: nums ? sum / nums : 0 };
   }, [sel, engine, si, s, hidden]);
+  // What screen readers announce after the selection settles (see the live region by the status bar).
+  const announceId = `sx-live-${useId().replace(/:/g, '')}`;
+  const [announce, setAnnounce] = useState('');
+  useEffect(() => {
+    if (edit) return undefined;
+    const t = setTimeout(() => {
+      const one = sel.r1 === sel.r2 && sel.c1 === sel.c2;
+      const cell = `${cellName(act.r, act.c)}${getRaw(s, act.r, act.c) !== '' ? `, ${textOf(engine, s, si, act.r, act.c)}` : ', blank'}`;
+      const sum = !one && stats ? `${rangeName(sel)} selected. Count ${stats.count}${stats.nums ? `, Sum ${fmtStat(stats.sum)}, Average ${fmtStat(stats.avg)}` : ''}` : '';
+      setAnnounce(one ? cell : `${sum}. ${cell}`);
+    }, 350);
+    return () => clearTimeout(t);
+  }, [act.r, act.c, sel, stats, si, ver, !!edit]); // eslint-disable-line react-hooks/exhaustive-deps
   const fmtStat = (n) => display(n, af.nf && !['text', 'general'].includes(af.nf) ? af : { nf: 'general' }).text || formatNum(n);
   const formatNum = (n) => String(Number(n.toPrecision(12)));
 
@@ -2311,7 +2427,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   /** Write imported rows to a new sheet (as a table) or at the active cell, and remember the query. */
   const loadRows = ({ rows, dest, source, query }) => {
     setXd(null);
-    const width = Math.max(1, ...rows.map((r) => r.length));
+    const width = Math.max(1, maxOf(rows.map((r) => r.length)));
     let target;
     mutate((sh, b) => {
       let ts = sh; let r0 = act.r; let c0 = act.c;
@@ -2319,11 +2435,19 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         ts = newSheet(freshName(b, source));
         b.sheets.splice(si + 1, 0, ts); r0 = 0; c0 = 0;
       }
-      rows.forEach((row, i) => row.forEach((v, j) => setRaw(ts, r0 + i, c0 + j, v == null ? '' : String(v))));
+      // Values are read like typed ones (1,000 and $5 are numbers, 2024-01-15 a date), but never as formulas:
+      // imported text that starts with = stays text.
+      rows.forEach((row, i) => row.forEach((v, j) => {
+        const text = v == null ? '' : String(v);
+        if (text[0] === '=' && text.length > 1) { setRaw(ts, r0 + i, c0 + j, text); patchFmt(ts, { r1: r0 + i, c1: c0 + j, r2: r0 + i, c2: c0 + j }, { nf: 'text', q: true }); return; }
+        const { raw, fmt } = typeof v === 'number' ? { raw: String(v) } : typeof v === 'boolean' ? { raw: v ? 'TRUE' : 'FALSE' } : parseInput(text, effFmt(ts, r0 + i, c0 + j));
+        setRaw(ts, r0 + i, c0 + j, raw);
+        if (fmt) patchFmt(ts, { r1: r0 + i, c1: c0 + j, r2: r0 + i, c2: c0 + j }, fmt);
+      }));
       if (dest === 'new' && rows.length > 1) {
         patchFmt(ts, { r1: 0, c1: 0, r2: 0, c2: width - 1 }, { b: true, fill: '#DDEBF7', bd: { b: 'thin' } });
         ts.filter = { r1: 0, c1: 0, r2: rows.length - 1, c2: width - 1, hide: {} };
-        for (let j = 0; j < width; j++) ts.colW[j] = Math.min(260, Math.max(DEFAULT_COL_W, 12 + 7 * Math.max(...rows.slice(0, 200).map((r) => String(r[j] ?? '').length))));
+        for (let j = 0; j < width; j++) ts.colW[j] = Math.min(260, Math.max(DEFAULT_COL_W, 12 + 7 * maxOf(rows.slice(0, 200).map((r) => String(r[j] ?? '').length))));
       }
       target = { sheet: ts.name, r: r0, c: c0, rows: rows.length, cols: width };
       if (query) b.queries = [{ id: `q${Date.now().toString(36)}`, ...query, target, at: Date.now() }, ...(b.queries || []).filter((q) => !(query.url && q.url === query.url))].slice(0, 20);
@@ -4511,6 +4635,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         {viewMode === 'pagelayout' ? plNode() : (
         <div className={`sx-scroll ${viewMode === 'pbreak' ? 'pbreak' : ''} ${painter ? 'painting' : ''} ${drawTool === 'eraser' ? 'erasing' : drawTool === 'lasso' ? 'lassoing' : drawTool ? 'inking' : ''}`} ref={scroller} onScroll={onScroll}>
           <div className="sx-view" ref={viewRef} style={{ width: view.w, height: view.h }} onMouseDown={onMouseDown} onDoubleClick={onDoubleClick}
+            role="grid" aria-label={`${s.name} sheet`} aria-rowcount={MAX_ROWS} aria-colcount={MAX_COLS} aria-multiselectable="true" aria-readonly={readOnly || undefined}
             onMouseMove={onViewMove} onMouseLeave={() => { if (noteHover) setNoteHover(null); if (cHover) setCHover(null); }}>
             <div className={`sx-zoom ${s.grid === false ? 'nogrid' : ''} fx-${theme.effects}`} style={{ zoom, width: vw, height: vh }}>
               {panes.map((p) => (
@@ -4576,7 +4701,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
                 );
               })()}
             </div>
-            <textarea ref={sink} className="sx-sink" readOnly={readOnly}
+            <textarea ref={sink} className="sx-sink" readOnly={readOnly} aria-roledescription="cell" aria-describedby={announceId}
               aria-label={selObj ? `${objects.find((o) => o.id === selObj)?.type || 'Object'} selected. Delete removes it, arrow keys move it.` : `Cell ${cellName(act.r, act.c)}${getRaw(s, act.r, act.c) ? `: ${textOf(engine, s, si, act.r, act.c)}` : ''}${s.links?.[key(act.r, act.c)] ? ', link' : ''}${s.notes?.[key(act.r, act.c)] ? `, note: ${s.notes[key(act.r, act.c)]}` : ''}${comments[actKey] ? `, comment thread with ${comments[actKey].thread.length} post${comments[actKey].thread.length === 1 ? '' : 's'}` : ''}`}
               value="" onChange={() => {}} onKeyDown={onGridKey} onCopy={(e) => onCopy(e)} onCut={(e) => { if (!readOnly) onCopy(e, true); }} onPaste={onPaste} />
           </div>
@@ -4681,13 +4806,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       <div className="sx-bottom">
         <div className="sx-tabs">
           <div className="sx-tablist" role="tablist" aria-label="Sheets">
-          {book.sheets.map((sh, i) => (renaming === i ? (
+          {book.sheets.map((sh, i) => (isSheetHidden(sh) ? null : renaming === i ? (
             <input key={i} className="sx-tab-rename" defaultValue={sh.name} autoFocus aria-label="Sheet name" onFocus={(e) => e.target.select()}
               onBlur={(e) => doRename(i, e.target.value)} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } if (e.key === 'Escape') { e.preventDefault(); setRenaming(null); focusGrid(); } }} />
           ) : (
             // Roving tabindex: the active sheet's tab is the one Tab stops on; arrow keys / Home / End move between
             // sheets, F2 or Enter renames; double-click renames too.
-            <button key={i} type="button" role="tab" aria-selected={i === si} tabIndex={i === si ? 0 : -1} className={`sx-tab ${i === si ? 'on' : ''}`}
+            <button key={i} type="button" role="tab" data-si={i} aria-selected={i === si} tabIndex={i === si ? 0 : -1} className={`sx-tab ${i === si ? 'on' : ''}`}
               onClick={() => { if (i !== si) switchSheet(i); }}
               onDoubleClick={(e) => { e.preventDefault(); if (!readOnly && !book.protect) setRenaming(i); }}
               onKeyDown={(e) => onTabKey(e, i)}
@@ -4698,12 +4823,15 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           <button type="button" className="sx-tabs-scroll" tabIndex={-1} aria-label="Scroll sheet tabs right" onClick={() => rootRef.current?.querySelector('.sx-tablist')?.scrollBy({ left: 140, behavior: 'smooth' })}><ChevronRight size={15} /></button>
           {!readOnly && <button type="button" className="sx-tab-add" onClick={addSheet} aria-label="New sheet" data-tip="New sheet"><Plus size={15} /></button>}
         </div>
+        {/* Screen readers hear the cell that's selected (and the selection's Sum / Count / Average) as it changes:
+            a label change on the focused box isn't announced reliably by itself. */}
+        <div className="sr-only" id={announceId} aria-live="polite" aria-atomic="true">{announce}</div>
         <div className="sx-status" role="status" aria-live="off">
           {needsCalc && <button type="button" className="sx-calc-btn" onClick={calcNow} data-tip="Calculation is Manual: press F9 to update formulas">Calculate</button>}
           {stats && stats.nums > 0 && <span>Average: {fmtStat(stats.avg)}</span>}
           {stats && <span>Count: {stats.count}</span>}
           {stats && stats.nums > 0 && <span>Sum: {fmtStat(stats.sum)}</span>}
-          {readOnly && <span className="sx-ro">Read-only</span>}
+          {readOnly && <span className="sx-ro" title={book.truncated ? 'Only the first 20,000 rows and 300 columns of each sheet were opened, so this copy can’t be edited or saved.' : undefined}>{book.truncated ? 'Read-only (partly opened)' : 'Read-only'}</span>}
           {!readOnly && s.protect && <button type="button" className="sx-ro sx-prot-badge" onClick={protectSheetToggle} data-tip="This sheet is protected. Click to unprotect it."><Lock size={12} aria-hidden="true" /> Protected</button>}
           <div className="sx-viewbtns" role="group" aria-label="Views">
             {[['normal', Grid3x3, 'Normal'], ['pagelayout', PanelsTopLeft, 'Page Layout'], ['pbreak', SeparatorHorizontal, 'Page Break Preview']].map(([m, Icon, l]) => (
@@ -4731,6 +4859,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
             <MenuItem icon={Copy} label="Duplicate" onClick={() => { setTabMenu(null); duplicateSheet(tabMenu.i); }} />
             <MenuItem icon={ArrowLeft} label="Move Left" onClick={() => { setTabMenu(null); moveSheet(tabMenu.i, -1); }} />
             <MenuItem icon={ArrowRight} label="Move Right" onClick={() => { setTabMenu(null); moveSheet(tabMenu.i, 1); }} />
+            <MenuItem icon={EyeOff} label="Hide" onClick={() => { setTabMenu(null); hideSheet(tabMenu.i); }} />
+            {book.sheets.some((x) => x.hidden === 'hidden') && <MenuItem icon={Eye} label="Unhide…" onClick={() => { setTabMenu(null); unhideSheet(); }} />}
           </div>
         </>
       )}

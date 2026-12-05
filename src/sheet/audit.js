@@ -1,6 +1,6 @@
 // Formula auditing for the Formulas tab: precedents / dependents (tracer arrows), error checking, and Evaluate
 // Formula's step-by-step evaluation.
-import { parsed, cellName, isErr, formatGeneral } from './formula';
+import { parsed, cellName, isErr, formatGeneral, quoteSheet } from './formula';
 
 const sheetIndex = (book, name, si) => (name == null ? si : book.sheets.findIndex((s) => s.name.toUpperCase() === String(name).toUpperCase()));
 
@@ -49,7 +49,6 @@ export function errorCells(engine, s, si, limit = 2000) {
 /* ---------------- Evaluate Formula ---------------- */
 
 const PREC = { '=': 1, '<>': 1, '<': 1, '>': 1, '<=': 1, '>=': 1, '&': 2, '+': 3, '-': 3, '*': 4, '/': 4, '^': 5 };
-const quoteSheet = (n) => (/^[A-Za-z_][\w.]*$/.test(n) ? n : `'${n.replace(/'/g, "''")}'`);
 const showValue = (v) => {
   if (v == null) return '0';
   if (isErr(v)) return v.code;

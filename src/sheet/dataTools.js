@@ -1,6 +1,6 @@
 // Data tab logic (no React): importing delimited text and JSON, Flash Fill, data validation, Advanced Filter,
 // Consolidate, Goal Seek and Forecast Sheet.
-import { Engine, matcher, isErr, literal, parseRangeName, parseDateText } from './formula';
+import { Engine, matcher, isErr, literal, parseRangeName, parseDateText, minOf, maxOf } from './formula';
 
 /* ---------------- Get Data ---------------- */
 
@@ -211,7 +211,7 @@ export function advancedMatches(engine, si, list, crit, csi = si) {
 
 const AGG = {
   sum: (a) => a.reduce((x, y) => x + y, 0), count: (a) => a.length, average: (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0),
-  max: (a) => (a.length ? Math.max(...a) : 0), min: (a) => (a.length ? Math.min(...a) : 0), product: (a) => a.reduce((x, y) => x * y, 1),
+  max: (a) => (a.length ? maxOf(a) : 0), min: (a) => (a.length ? minOf(a) : 0), product: (a) => a.reduce((x, y) => x * y, 1),
 };
 export const CONSOLIDATE_FNS = { sum: 'Sum', count: 'Count', average: 'Average', max: 'Max', min: 'Min', product: 'Product' };
 /**

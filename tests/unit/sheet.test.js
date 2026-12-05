@@ -72,14 +72,14 @@ describe('number formats and typed input', () => {
     expect(display(0.256, { nf: 'percent', dp: 1 }).text).toBe('25.6%');
     expect(display(46354, { nf: 'shortDate' }).text).toBe('11/28/2026');
     expect(display(1.25, { nf: 'fraction' }).text).toBe('1 1/4');
-    expect(display(1 / 3, {}).text).toBe('0.33333333333');
+    expect(display(1 / 3, {}).text).toBe('0.333333333'); // Excel's General: 11 characters in a standard-width cell
   });
   it('recognises typed percentages, currency, thousands and dates', () => {
     expect(parseInput('12%')).toEqual({ raw: '0.12', fmt: { nf: 'percent', dp: 0 } });
     expect(parseInput('$1,250.5')).toEqual({ raw: '1250.5', fmt: { nf: 'currency', dp: 2 } });
     expect(parseInput('1,200')).toMatchObject({ raw: '1200', fmt: { nf: 'number', sep: true } });
     expect(parseInput('11/28/2026')).toEqual({ raw: '46354', fmt: { nf: 'shortDate' } });
-    expect(parseInput("'00123")).toEqual({ raw: '00123', fmt: { nf: 'text' } });
+    expect(parseInput("'00123")).toEqual({ raw: '00123', fmt: { nf: 'text', q: true } });
     expect(parseInput('=a1')).toEqual({ raw: '=a1' });
   });
   it('maps to and from Excel format codes', () => {

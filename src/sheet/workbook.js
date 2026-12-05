@@ -8,7 +8,7 @@
 //           notes: { "r,c": text }, links: { "r,c": url }, sparks: { "r,c": { kind, range } }, print: { header, footer } }
 // Fmt = { b, i, u, s, font, size, color, fill, ha, va, wrap, indent, rot, nf, dp, sep, bd: { t, r, b, l } }
 
-import { Engine, shiftFormula, colName, cellName, isErr, literal, MAX_ROWS, MAX_COLS } from './formula';
+import { Engine, shiftFormula, colName, cellName, isErr, literal, MAX_ROWS, MAX_COLS, setFilterHook, toFileFormula, fromFileFormula, parseDateText, maxOf, minOf } from './formula';
 import { display, toExcelFormat, fromExcelFormat } from './format';
 import { makeZip } from '../utils/exporters';
 import { readZip } from '../utils/zip';
@@ -45,8 +45,21 @@ export function normalizeBook(b) {
     ...(b?.protect ? { protect: { ...b.protect } } : {}), // Review → Protect Workbook
     ...(b?.views?.length ? { views: b.views.map((v) => ({ ...v })) } : {}), // View → Custom Views
     ...(b?.changes?.length ? { changes: b.changes.map((x) => ({ ...x })) } : {}), // Review → Show Changes
-    sheets, active: Math.min(Math.max(0, b?.active || 0), sheets.length - 1),
+    ...(b?.truncated ? { truncated: true } : {}), // opened only in part (a very large .xlsx): never to be saved over the file
+    sheets, active: visibleActive(sheets, b?.active || 0),
   };
+}
+/** Sheet hidden from the tab bar (Excel's Hide; "veryHidden" ones only a macro can show). */
+export const isSheetHidden = (s) => s?.hidden === 'hidden' || s?.hidden === 'veryHidden';
+/** The sheet to show: `i` if it's visible, else the nearest visible one. */
+export function visibleActive(sheets, i) {
+  const n = Math.min(Math.max(0, Number(i) || 0), sheets.length - 1);
+  if (!isSheetHidden(sheets[n])) return n;
+  for (let d = 1; d < sheets.length; d++) {
+    if (n + d < sheets.length && !isSheetHidden(sheets[n + d])) return n + d;
+    if (n - d >= 0 && !isSheetHidden(sheets[n - d])) return n - d;
+  }
+  return n;
 }
 /** Workbook for an item: its own, or one made from its grid of values. */
 export function bookOf(item, fallbackRows = []) {
@@ -68,6 +81,7 @@ export function setRaw(s, r, c, raw) {
   while (s.data.length <= r) s.data.push([]);
   const row = s.data[r];
   while (row.length <= c) row.push('');
+  if (row[c] !== raw && s.xv?.[`${r},${c}`] !== undefined) { const xv = { ...s.xv }; delete xv[`${r},${c}`]; s.xv = xv; } // Excel's saved result no longer applies
   row[c] = raw;
   if (raw === '') trim(s);
 }
@@ -142,10 +156,12 @@ export function copyBlock(s, g) {
   return out;
 }
 /** Paste a block at (r, c); formulas shift by the distance from where they were copied unless `move`. */
-export function pasteBlock(s, r0, c0, block, { from, formats = true, values = true, move = false } = {}) {
+export function pasteBlock(s, r0, c0, block, { from, fromRows = null, formats = true, values = true, move = false } = {}) {
   block.forEach((row, i) => row.forEach((cell, j) => {
     const r = r0 + i; const c = c0 + j;
-    if (values) setRaw(s, r, c, from && !move ? shiftFormula(cell.raw, r - (from.r + i), c - (from.c + j)) : cell.raw);
+    // fromRows: the row each block row was copied from (rows a filter hid were left out of the copy).
+    const sr = fromRows ? fromRows[i] : (from?.r ?? 0) + i;
+    if (values) setRaw(s, r, c, from && !move ? shiftFormula(cell.raw, r - sr, c - (from.c + j)) : cell.raw);
     if (formats) { if (cell.fmt) s.fmt[key(r, c)] = { ...cell.fmt }; else delete s.fmt[key(r, c)]; }
   }));
 }
@@ -230,6 +246,11 @@ export function sortRows(s, engine, si, g, col, desc) {
     return d ? -cmp : cmp;
   };
   rows.sort((a, b) => { for (let i = 0; i < keys.length; i++) { const x = one(a.vs[i], b.vs[i], keys[i].desc); if (x) return x; } return a.r - b.r; });
+  // Notes, comments, links, sparklines and Excel's saved results go with their cells; row heights with their rows.
+  const maps = ['notes', 'comments', 'links', 'sparks', 'notesShown', 'xv'].filter((f) => s[f] && Object.keys(s[f]).length);
+  const moved = Object.fromEntries(maps.map((f) => [f, { ...s[f] }]));
+  const heights = { ...(s.rowH || {}) };
+  const width = g.c2 - g.c1 + 1;
   rows.forEach((row, i) => {
     const target = g.r1 + i;
     row.cells.forEach((cell, j) => {
@@ -237,6 +258,18 @@ export function sortRows(s, engine, si, g, col, desc) {
       if (cell.fmt) s.fmt[key(target, g.c1 + j)] = cell.fmt; else delete s.fmt[key(target, g.c1 + j)];
     });
   });
+  for (const f of maps) {
+    const out = { ...moved[f] };
+    for (const k of Object.keys(moved[f])) { const [r, c] = k.split(',').map(Number); if (r >= g.r1 && r <= g.r2 && c >= g.c1 && c < g.c1 + width) delete out[k]; }
+    rows.forEach((row, i) => {
+      for (let c = g.c1; c < g.c1 + width; c++) { const v = moved[f][key(row.r, c)]; if (v !== undefined) out[key(g.r1 + i, c)] = v; }
+    });
+    s[f] = out;
+  }
+  if (Object.keys(heights).length) {
+    s.rowH = { ...s.rowH };
+    rows.forEach((row, i) => { const h = heights[row.r]; if (h !== undefined) s.rowH[g.r1 + i] = h; else delete s.rowH[g.r1 + i]; });
+  }
 }
 
 /**
@@ -283,7 +316,7 @@ export function pivotRows(s, engine, si, g, rowCol, valCol, agg = 'sum') {
     if (!list.length) return agg === 'sum' ? 0 : '';
     if (agg === 'sum') return list.reduce((a, b) => a + b, 0);
     if (agg === 'average') return list.reduce((a, b) => a + b, 0) / list.length;
-    return agg === 'max' ? Math.max(...list) : Math.min(...list);
+    return agg === 'max' ? maxOf(list) : minOf(list);
   };
   const num = (x) => (x === '' ? '' : String(Number(Number(x).toPrecision(12))));
   const keys = [...groups.keys()].sort((a, b) => {
@@ -368,7 +401,7 @@ export function cfFor(s, engine, si, r, c, memo) {
           if (x !== null && x !== '') { const k = typeof x === 'string' ? x.toLowerCase() : String(x); counts.set(k, (counts.get(k) || 0) + 1); }
         }
         const sorted = [...vals].sort((a, b) => b - a);
-        st = { min: Math.min(...vals), max: Math.max(...vals), counts, sorted };
+        st = { min: minOf(vals), max: maxOf(vals), counts, sorted };
         memo.set(rule.id, st);
       }
       return st;
@@ -414,8 +447,19 @@ export function valuesOf(book, si = 0, engine = new Engine(book)) {
   return rows;
 }
 
+/** A displayed number (-5, -$1,234.50, -12%, -1.2E+03, (500)): safe to leave as it is in a CSV file. */
+const NUMBER_TEXT = /^[-+]?\(?[$€£¥]?\s?[-+]?(\d{1,3}(,\d{3})+|\d*)(\.\d+)?(E[-+]?\d+)?%?\)?$/i;
+/**
+ * Rows of displayed values → CSV text. Text that starts with = + - @ (or a tab / carriage return) would run as a
+ * formula when the file is opened in Excel or Google Sheets, so it gets a leading apostrophe; numbers such as -5
+ * are left as they are.
+ */
 export function toCsv(rows) {
-  return rows.map((r) => r.map((v) => (/[",\n\r]/.test(v) || /^\s|\s$/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)).join(',')).join('\r\n');
+  return rows.map((r) => r.map((v0) => {
+    let v = String(v0 ?? '');
+    if (/^[=+\-@\t\r]/.test(v) && !(NUMBER_TEXT.test(v.trim()) && /\d/.test(v))) v = `'${v}`;
+    return /[",\n\r]/.test(v) || /^\s|\s$/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+  }).join(',')).join('\r\n');
 }
 
 /* ---------------- .xlsx export ---------------- */
@@ -423,6 +467,8 @@ export function toCsv(rows) {
 /** What an .xlsx download can't include (shown to the user when they download). */
 export const xlsxExportGaps = (book) => exportGaps(normalizeBook(book));
 
+/** Error values Excel knows (others, like #CIRC!, aren't written to .xlsx files). */
+const EXCEL_ERRORS = new Set(['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A', '#GETTING_DATA', '#SPILL!', '#CALC!']);
 const xmlEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
 const argb = (hex) => `FF${String(hex).replace('#', '').toUpperCase().padStart(6, '0')}`;
 const BORDER_XLSX = { thin: 'thin', medium: 'medium', thick: 'thick', double: 'double', dashed: 'dashed', dotted: 'dotted' };
@@ -463,7 +509,7 @@ export function bookToXlsx(bookIn) {
     }
     const align = f.ha || f.va || f.wrap || f.indent || f.rot
       ? `<alignment${f.ha ? ` horizontal="${f.ha}"` : ''}${f.va ? ` vertical="${f.va === 'middle' ? 'center' : f.va}"` : ''}${f.wrap ? ' wrapText="1"' : ''}${f.indent ? ` indent="${f.indent}"` : ''}${f.rot ? ` textRotation="${f.rot < 0 ? 90 - f.rot : f.rot}"` : ''}/>` : '';
-    const xf = `<xf numFmtId="${numFmtId}" fontId="${fontId}" fillId="${fillId}" borderId="${borderId}" xfId="0"${numFmtId ? ' applyNumberFormat="1"' : ''}${fontId ? ' applyFont="1"' : ''}${fillId ? ' applyFill="1"' : ''}${borderId ? ' applyBorder="1"' : ''}${align ? ' applyAlignment="1">' : '>'}${align}</xf>`;
+    const xf = `<xf numFmtId="${numFmtId}" fontId="${fontId}" fillId="${fillId}" borderId="${borderId}" xfId="0"${f.q ? ' quotePrefix="1"' : ''}${numFmtId ? ' applyNumberFormat="1"' : ''}${fontId ? ' applyFont="1"' : ''}${fillId ? ' applyFill="1"' : ''}${borderId ? ' applyBorder="1"' : ''}${align ? ' applyAlignment="1">' : '>'}${align}</xf>`;
     const id = idx(xfs, xf);
     xfCache.set(k, id);
     return id;
@@ -471,12 +517,14 @@ export function bookToXlsx(bookIn) {
 
   const sheetXml = book.sheets.map((s, si) => {
     const u = usedRange(s);
-    const rowsWithFmt = new Set(Object.keys(s.fmt).map((k) => Number(k.split(',')[0])));
-    const lastRow = Math.max(u.rows - 1, ...rowsWithFmt, ...Object.keys(s.rowH).map(Number), ...s.hiddenRows, -1);
+    // The last formatted column of each row, worked out once (not by scanning every format for every row).
+    const fmtWidth = new Map();
+    for (const k of Object.keys(s.fmt)) { const [r, c] = k.split(',').map(Number); if ((fmtWidth.get(r) || 0) < c + 1) fmtWidth.set(r, c + 1); }
+    const lastRow = maxOf([u.rows - 1, ...fmtWidth.keys(), ...Object.keys(s.rowH).map(Number), ...s.hiddenRows, -1]);
     const rows = [];
     for (let r = 0; r <= lastRow; r++) {
       const cells = [];
-      const width = Math.max(s.data[r]?.length || 0, ...Object.keys(s.fmt).filter((k) => k.startsWith(`${r},`)).map((k) => Number(k.split(',')[1]) + 1));
+      const width = Math.max(s.data[r]?.length || 0, fmtWidth.get(r) || 0);
       for (let c = 0; c < width; c++) {
         const raw = getRaw(s, r, c);
         const f = effFmt(s, r, c);
@@ -484,10 +532,12 @@ export function bookToXlsx(bookIn) {
         const ref = cellName(r, c);
         const sAttr = st ? ` s="${st}"` : '';
         if (raw === '') { if (st) cells.push(`<c r="${ref}"${sAttr}/>`); continue; }
-        if (raw[0] === '=' && raw.length > 1) {
+        if (raw[0] === '=' && raw.length > 1 && !s.fmt[key(r, c)]?.q) {
           const v = engine.value(si, r, c);
-          const formula = `<f>${xmlEsc(raw.slice(1))}</f>`;
-          if (isErr(v)) cells.push(`<c r="${ref}"${sAttr} t="e">${formula}<v>${xmlEsc(v.code)}</v></c>`);
+          const formula = `<f>${xmlEsc(toFileFormula(raw.slice(1)))}</f>`;
+          // #CIRC! is ours, not an Excel error value: leave the result out (Excel recalculates on opening).
+          if (isErr(v) && !EXCEL_ERRORS.has(v.code)) cells.push(`<c r="${ref}"${sAttr}>${formula}</c>`);
+          else if (isErr(v)) cells.push(`<c r="${ref}"${sAttr} t="e">${formula}<v>${xmlEsc(v.code)}</v></c>`);
           else if (typeof v === 'number') cells.push(`<c r="${ref}"${sAttr}>${formula}<v>${v}</v></c>`);
           else if (typeof v === 'boolean') cells.push(`<c r="${ref}"${sAttr} t="b">${formula}<v>${v ? 1 : 0}</v></c>`);
           else cells.push(`<c r="${ref}"${sAttr} t="str">${formula}<v>${xmlEsc(v ?? '')}</v></c>`);
@@ -496,7 +546,7 @@ export function bookToXlsx(bookIn) {
         const v = engine.value(si, r, c);
         if (typeof v === 'number') cells.push(`<c r="${ref}"${sAttr}><v>${v}</v></c>`);
         else if (typeof v === 'boolean') cells.push(`<c r="${ref}"${sAttr} t="b"><v>${v ? 1 : 0}</v></c>`);
-        else if (isErr(v)) cells.push(`<c r="${ref}"${sAttr} t="e"><v>${xmlEsc(v.code)}</v></c>`);
+        else if (isErr(v) && EXCEL_ERRORS.has(v.code)) cells.push(`<c r="${ref}"${sAttr} t="e"><v>${xmlEsc(v.code)}</v></c>`);
         else cells.push(`<c r="${ref}"${sAttr} t="inlineStr"><is><t xml:space="preserve">${xmlEsc(raw)}</t></is></c>`);
       }
       const h = s.rowH[r];
@@ -552,7 +602,7 @@ export function bookToXlsx(bookIn) {
   });
 
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${numFmts.length ? `<numFmts count="${numFmts.length}">${numFmts.map((n) => `<numFmt numFmtId="${n.id}" formatCode="${xmlEsc(n.code)}"/>`).join('')}</numFmts>` : ''}<fonts count="${fonts.length}">${fonts.join('')}</fonts><fills count="${fills.length}">${fills.join('')}</fills><borders count="${borders.length}">${borders.join('')}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>${dxfs.length ? `<dxfs count="${dxfs.length}">${dxfs.join('')}</dxfs>` : ''}</styleSheet>`;
-  const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="${book.active}"/></bookViews><sheets>${book.sheets.map((s, i) => `<sheet name="${xmlEsc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${definedNamesXml(book)}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`;
+  const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="${book.active}"/></bookViews><sheets>${book.sheets.map((s, i) => `<sheet name="${xmlEsc(s.name)}" sheetId="${i + 1}"${isSheetHidden(s) ? ` state="${s.hidden}"` : ''} r:id="rId${i + 1}"/>`).join('')}</sheets>${definedNamesXml(book)}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`;
   const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${book.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${book.sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>${people.list.length ? `<Relationship Id="rId${book.sheets.length + 2}" Type="${NS.person}" Target="persons/person.xml"/>` : ''}</Relationships>`;
   if (people.list.length) { extra.push({ path: 'xl/persons/person.xml', data: people.xml() }); overrides.push(['/xl/persons/person.xml', 'application/vnd.ms-excel.person+xml']); }
   const types = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="gif" ContentType="image/gif"/><Default Extension="bmp" ContentType="image/bmp"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${book.sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${overrides.map(([pn, ct]) => `<Override PartName="${pn}" ContentType="${ct}"/>`).join('')}</Types>`;
@@ -574,6 +624,8 @@ const MAX_IMPORT_ROWS = 20000;
 const MAX_IMPORT_COLS = 300;
 const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+// SUBTOTAL leaves out the rows a sheet's AutoFilter hides (worked out here, where cells' displayed text is known).
+setFilterHook((engine, si) => { const s = engine.book.sheets[si]; return s?.filter ? filteredRows(s, engine, si) : []; });
 const kids = (el, local) => [...(el?.childNodes || [])].filter((n) => n.nodeType === 1 && n.localName === local);
 const kid = (el, local) => kids(el, local)[0] || null;
 const INDEXED = ['000000', 'FFFFFF', 'FF0000', '00FF00', '0000FF', 'FFFF00', 'FF00FF', '00FFFF', '000000', 'FFFFFF', 'FF0000', '00FF00', '0000FF', 'FFFF00', 'FF00FF', '00FFFF', '800000', '008000', '000080', '808000', '800080', '008080', 'C0C0C0', '808080', '9999FF', '993366', 'FFFFCC', 'CCFFFF', '660066', 'FF8080', '0066CC', 'CCCCFF', '000080', 'FF00FF', 'FFFF00', '00FFFF', '800080', '800000', '008080', '0000FF', '00CCFF', 'CCFFFF', 'CCFFCC', 'FFFF99', '99CCFF', 'FF99CC', 'CC99FF', 'FFCC99', '3366FF', '33CCCC', '99CC00', 'FFCC00', 'FF9900', 'FF6600', '666699', '969696', '003366', '339966', '003300', '333300', '993300', '993366', '333399', '333333'];
@@ -591,10 +643,18 @@ export async function xlsxToBook(blob) {
     maxEntries: 5000,
     only: (p) => /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|styles\.xml|theme\/theme1\.xml|worksheets\/[^/]+\.xml|worksheets\/_rels\/[^/]+\.rels|comments[^/]*\.xml|threadedComments\/[^/]+\.xml|persons\/[^/]+\.xml|drawings\/[^/]+\.xml|drawings\/_rels\/[^/]+\.rels|charts\/[^/]+\.xml|media\/[^/]+)$/.test(p),
   });
-  const get = (p) => entries.find((e) => e.path === p);
-  const xml = (e) => (e ? new DOMParser().parseFromString(new TextDecoder().decode(e.data), 'application/xml') : null);
+  const byPath = new Map(entries.map((e) => [e.path, e]));
+  const get = (p) => byPath.get(p);
+  const xml = (e) => {
+    if (!e) return null;
+    const doc = new DOMParser().parseFromString(new TextDecoder().decode(e.data), 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length) throw new XlsxError(`This workbook is damaged and can’t be opened (${e.path} isn’t valid XML).`);
+    return doc;
+  };
   const wb = xml(get('xl/workbook.xml'));
   if (!wb) throw new Error('This file doesn’t look like an Excel workbook.');
+  // Workbooks made on a Mac may count dates from 1904: dates there are 1,462 days less than in the 1900 system.
+  const date1904 = /^(1|true)$/i.test(wb.getElementsByTagNameNS(S, 'workbookPr')[0]?.getAttribute('date1904') || '');
   const rels = {};
   const relDoc = xml(get('xl/_rels/workbook.xml.rels'));
   for (const r of relDoc ? [...relDoc.getElementsByTagName('Relationship')] : []) rels[r.getAttribute('Id')] = r.getAttribute('Target');
@@ -700,6 +760,7 @@ export async function xlsxToBook(blob) {
         if (Number(al.getAttribute('indent'))) f.indent = Number(al.getAttribute('indent'));
         const rot = Number(al.getAttribute('textRotation') || 0); if (rot && rot !== 255) f.rot = rot > 90 ? 90 - rot : rot;
       }
+      if (xf.getAttribute('quotePrefix') === '1') f.q = true; // typed with a leading apostrophe
       xfFmt.push(Object.keys(f).length ? f : null);
     }
     // Conditional formatting styles.
@@ -719,11 +780,18 @@ export async function xlsxToBook(blob) {
     const sheetPath = `xl/${target.replace(/^\/?xl\//, '').replace(/^\//, '')}`;
     const doc = xml(get(sheetPath));
     const s = newSheet(name);
-    if (sh.getAttribute('state') === 'hidden' || sh.getAttribute('state') === 'veryHidden') s.hiddenSheet = true;
+    // Hidden sheets are kept (formulas may read them; they're saved back hidden), just not shown as tabs.
+    const state = sh.getAttribute('state');
+    if (state === 'hidden' || state === 'veryHidden') s.hidden = state;
     if (!doc) { sheets.push(s); continue; }
     const shared = {};
+    const saved = {}; // Excel's results of formula cells (used when a formula can't be calculated here)
+    let rIdx = -1;
     for (const row of doc.getElementsByTagNameNS(S, 'row')) {
-      const r = Number(row.getAttribute('r')) - 1;
+      // r is optional: a row without it follows the one before.
+      const rAttr = Number(row.getAttribute('r'));
+      const r = Number.isInteger(rAttr) && rAttr >= 1 ? rAttr - 1 : rIdx + 1;
+      rIdx = r;
       if (r >= MAX_IMPORT_ROWS) { truncated = true; break; }
       if (row.getAttribute('customHeight') === '1' && row.getAttribute('ht')) s.rowH[r] = Math.round(Number(row.getAttribute('ht')) / 0.75);
       if (row.getAttribute('hidden') === '1') s.hiddenRows.push(r);
@@ -743,23 +811,38 @@ export async function xlsxToBook(blob) {
         if (fEl) {
           const si = fEl.getAttribute('si');
           if (fEl.getAttribute('t') === 'shared' && si != null) {
-            if (fEl.textContent) shared[si] = { r, c, text: fEl.textContent };
+            if (fEl.textContent) shared[si] = { r, c, text: fromFileFormula(fEl.textContent) };
             const base = shared[si];
             raw = base ? (base.r === r && base.c === c ? `=${base.text}` : shiftFormula(`=${base.text}`, r - base.r, c - base.c)) : '';
-          } else if (fEl.textContent) raw = `=${fEl.textContent}`;
+          } else if (fEl.textContent) raw = `=${fromFileFormula(fEl.textContent)}`;
+          // Keep Excel's own result: shown if the formula uses something we can't calculate (a structured
+          // reference like Table1[Col], a function we don't have) instead of #NAME?.
+          if (raw && vEl) {
+            const tx = vEl.textContent ?? '';
+            const v = t === 'e' ? { e: tx } : t === 'b' ? tx === '1' : t === 'str' || t === 's' || t === 'inlineStr' ? (t === 's' ? strings[Number(tx)] ?? '' : tx) : tx === '' ? null : Number(tx);
+            if (v !== null && !(typeof v === 'number' && Number.isNaN(v))) saved[key(r, c)] = v;
+          }
         }
         if (!raw) {
           if (t === 's') raw = strings[Number(vEl?.textContent)] ?? '';
           else if (t === 'inlineStr') raw = [...cell.getElementsByTagNameNS(S, 't')].map((x) => x.textContent).join('');
           else if (t === 'b') raw = vEl?.textContent === '1' ? 'TRUE' : 'FALSE';
-          else raw = vEl?.textContent ?? '';
+          else if (t === 'd') { // an ISO 8601 date cell
+            const d = parseDateText(String(vEl?.textContent ?? '').replace(/Z$/, '').replace(/\.\d+$/, ''));
+            raw = d != null && !Number.isNaN(d) ? String(d) : vEl?.textContent ?? '';
+            if (d != null && !Number.isNaN(d) && !s.fmt[key(r, c)]?.nf) s.fmt[key(r, c)] = { ...(s.fmt[key(r, c)] || {}), nf: d % 1 ? 'dateTime' : 'shortDate' };
+          } else raw = vEl?.textContent ?? '';
           if (t === 's' || t === 'inlineStr' || t === 'str') {
             if (typeof literal(raw) !== 'string' && raw !== '') s.fmt[key(r, c)] = { ...(s.fmt[key(r, c)] || {}), nf: 'text' }; // keep "00123" as text
+          } else if (date1904 && !t && raw !== '' && /^(shortDate|longDate|dateTime)$/.test(s.fmt[key(r, c)]?.nf || '')) {
+            const n = Number(raw);
+            if (Number.isFinite(n)) raw = String(n + 1462);
           }
         }
         if (raw !== '') setRaw(s, r, c, raw);
       }
     }
+    if (Object.keys(saved).length) s.xv = saved;
     for (const col of doc.getElementsByTagNameNS(S, 'col')) {
       const min = Number(col.getAttribute('min')) - 1; const max = Math.min(Number(col.getAttribute('max')) - 1, MAX_IMPORT_COLS - 1);
       const w = Number(col.getAttribute('width'));
@@ -803,16 +886,21 @@ export async function xlsxToBook(blob) {
         const drels = relsOf(drRel.target);
         s.objects = readDrawing(ddoc, s, { rel: (id) => drels[id]?.target || '', part: (pp) => xml(get(pp)), media: dataUrl, colW: DEFAULT_COL_W, rowH: DEFAULT_ROW_H });
       }
-    } catch { /* a part we can't read: keep the cells */ }
+    } catch (e) { if (e instanceof XlsxError) throw e; /* a part we can't read: keep the cells */ }
     sheets.push(s);
   }
   const activeTab = Number(wb.getElementsByTagNameNS(S, 'workbookView')[0]?.getAttribute('activeTab') || 0);
   const names = {};
   try { readDefinedNames(wb, sheets, names); } catch { /* names are optional */ }
-  const book = normalizeBook({ sheets: sheets.filter((s) => !s.hiddenSheet).length ? sheets.filter((s) => !s.hiddenSheet) : sheets, active: activeTab, names });
+  // Every sheet is kept (hidden ones too, so formulas reading them work and they're saved back); the open tab is
+  // the one Excel had open, counted among all of them.
+  if (sheets.length && sheets.every(isSheetHidden)) delete sheets[0].hidden;
+  const book = normalizeBook({ sheets, active: activeTab, names });
   if (truncated) book.truncated = true;
   return book;
 }
+/** A workbook part that isn't valid XML: the whole file is refused with this message. */
+class XlsxError extends Error {}
 
 /* ---------------- Printing ---------------- */
 

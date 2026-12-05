@@ -45,6 +45,12 @@ export function display(v, f = {}) {
   if (typeof v === 'string') return { text: v, align: 'left' };
   const nf = f.nf || 'general';
   const dp = f.dp ?? NUMBER_FORMATS.find((x) => x.key === nf)?.dp ?? 0;
+  // Dates and times can't be negative (or past 9999): Excel fills the cell with #.
+  if (DATE_FORMATS.has(nf) && (v < 0 || v >= 2958466)) return { text: '########', align: 'right' };
+  // A negative number that rounds to zero at the decimals shown is shown without its minus sign (-0.0001 → 0.00).
+  const shown = nf === 'percent' ? v * 100 : v;
+  if (v < 0 && ['number', 'comma', 'currency', 'accounting', 'percent'].includes(nf) && Number(Math.abs(shown).toFixed(dp)) === 0) v = 0;
+  else if (v < 0 && nf === 'general' && f.dp != null && Number(Math.abs(v).toFixed(f.dp)) === 0) v = 0;
   switch (nf) {
     case 'number': return { text: grouped(v, dp, !!f.sep), align: 'right' };
     case 'comma': return { text: v < 0 ? `(${grouped(-v, dp)})` : grouped(v, dp), align: 'right' };
@@ -112,7 +118,14 @@ export function parseInput(text, cur = {}) {
   const s = String(text);
   if (s === '') return { raw: '' };
   if (s[0] === '=' && s.length > 1) return { raw: s };
-  if (s[0] === "'") return { raw: s.slice(1), fmt: { nf: 'text' } };
+  // A leading apostrophe keeps what follows as text (Excel's quote prefix), even "=1+1" or "00123".
+  if (s[0] === "'") return { raw: s.slice(1), fmt: { nf: 'text', q: true } };
+  const out = parseTyped(s, cur);
+  // Typing over a cell that had a quote prefix: the new entry is read normally again.
+  if (cur.q) return { ...out, fmt: { ...(out.fmt || {}), q: undefined } };
+  return out;
+}
+function parseTyped(s, cur) {
   if (cur.nf === 'text') return { raw: s };
   const t = s.trim();
   let m = /^([-+]?)(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?%$/.exec(t);
@@ -159,6 +172,7 @@ export function parseInput(text, cur = {}) {
 export function editText(raw, f = {}) {
   if (raw == null) return '';
   const s = String(raw);
+  if (f.q) return `'${s}`; // typed with a leading apostrophe: shown with it, as in Excel's formula bar
   if (s[0] === '=' || f.nf === 'text') return s;
   const n = Number(s);
   if (s.trim() === '' || Number.isNaN(n)) return s;
