@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate, useLocation, Link, Navigate } from 'react-router-dom';
 import { FolderOpen, FolderPlus, Upload, Share2, UserPlus, MoreHorizontal, PenLine, Activity, Trash2, FileText, Sheet, FolderX, Settings2, Eye, Lock, History } from 'lucide-react';
 import { useDrive } from '../store/DriveStore';
@@ -11,6 +11,7 @@ import FileBrowser from '../components/files/FileBrowser';
 import PageHeader from '../components/layout/PageHeader';
 import { AvatarStack, EmptyState, FolderGlyph, usePopover, MenuList, ProgressBar } from '../components/common';
 import { canShareItem } from '../sharing/canShare';
+import { isServerMode, serverApi } from '../data/storage';
 
 export default function FolderView({ mode }) {
   const t = useT();
@@ -62,12 +63,15 @@ export default function FolderView({ mode }) {
   const items = useMemo(() => (blocked ? [] : childrenOf(state, folder?.id || null, space)), [state, folder?.id, space, blocked]);
 
   if (wrongUrl && !noAccess) return <Navigate to={`${canonical}${location.search}`} replace />;
+  // On a server, a folder you can't open isn't sent to you at all: it shows as "not found" with a way to ask for it.
+  const askable = folderId && isServerMode() && (noAccess || (missing && !folder));
+  const askAction = askable ? <RequestAccess id={folderId} /> : null;
   if (missing || noAccess) {
     return (
       <div className="page">
         {missing
-          ? <EmptyState icon={FolderX} title={t('Folder not found')} text={t('It may have been moved or deleted.')} action={<Link className="btn btn-primary" to="/folders">{t('Go to My Folders')}</Link>} />
-          : <EmptyState icon={Lock} title={t("You don't have access")} text={team && !folder ? (membershipExpired ? t('Your access to "{name}" has expired. Ask a team admin to extend it.', { name: team.name }) : t('You\'re not a member of "{name}". Ask a team admin to add you.', { name: team.name })) : t('Ask the owner to share this folder with you.')} action={<Link className="btn btn-primary" to="/folders">{t('Go to My Folders')}</Link>} />}
+          ? <EmptyState icon={FolderX} title={askable ? t('Folder not found, or not shared with you') : t('Folder not found')} text={askable ? t('It may have been moved or deleted, or you may not have access. You can ask its owner for access.') : t('It may have been moved or deleted.')} action={<>{askAction}<Link className={`btn ${askable ? 'btn-secondary' : 'btn-primary'}`} to="/folders">{t('Go to My Folders')}</Link></>} />
+          : <EmptyState icon={Lock} title={t("You don't have access")} text={team && !folder ? (membershipExpired ? t('Your access to "{name}" has expired. Ask a team admin to extend it.', { name: team.name }) : t('You\'re not a member of "{name}". Ask a team admin to add you.', { name: team.name })) : t('Ask the owner to share this folder with you.')} action={<>{askAction}<Link className={`btn ${askable ? 'btn-secondary' : 'btn-primary'}`} to="/folders">{t('Go to My Folders')}</Link></>} />}
       </div>
     );
   }
@@ -179,4 +183,24 @@ export default function FolderView({ mode }) {
       />
     </div>
   );
+}
+
+/** "Request access": the owner (or the team folder's admins) get a notification with a link to its sharing. */
+function RequestAccess({ id }) {
+  const t = useT();
+  const { toast } = useUI();
+  const [state, setState] = useState('idle');
+  const ask = async () => {
+    setState('busy');
+    try {
+      const r = await serverApi.ops([{ c: 'items', id, op: 'requestAccess' }]);
+      if (r.rejected?.length) throw new Error(r.rejected[0].reason);
+      setState('sent');
+      toast(t('Request sent. You’ll get a notification when it’s shared with you.'), { type: 'success' });
+    } catch (e) {
+      setState('idle');
+      toast(/no longer exists/.test(e.message) ? t('This folder doesn’t exist any more.') : t('Couldn’t send the request: {error}', { error: e.message }), { type: 'error' });
+    }
+  };
+  return <button className="btn btn-primary" onClick={ask} disabled={state !== 'idle'}>{state === 'sent' ? t('Request sent') : t('Request access')}</button>;
 }

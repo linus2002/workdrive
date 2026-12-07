@@ -157,7 +157,12 @@ export function UploadPanel() {
   const active = u.queue.filter((x) => x.status === 'uploading' || x.status === 'queued');
   const done = u.queue.filter((x) => x.status === 'done').length;
   const failed = u.queue.filter((x) => x.status === 'error').length;
-  const pct = active.length ? active.reduce((s, x) => s + x.progress, 0) / active.length : 100;
+  // Progress of the whole batch by size (finished files count as done), so it never goes backwards as files finish.
+  const sizeOf = (x) => Math.max(1, x.file?.size ?? x.size ?? 1);
+  const firstActive = u.queue.findIndex((x) => x.status === 'uploading' || x.status === 'queued'); // this batch, not earlier finished ones
+  const counted = u.queue.slice(Math.max(0, firstActive)).filter((x) => x.status !== 'error' && x.status !== 'cancelled');
+  const totalBytes = counted.reduce((s, x) => s + sizeOf(x), 0);
+  const pct = active.length && totalBytes ? counted.reduce((s, x) => s + sizeOf(x) * (x.status === 'done' ? 100 : x.progress || 0), 0) / totalBytes : 100;
   const title = active.length ? t('{n, plural, one {Uploading # item} other {Uploading # items}}', { n: active.length }) : failed ? t('{n, plural, one {# upload complete, {failed} failed} other {# uploads complete, {failed} failed}}', { n: done, failed }) : t('{n, plural, one {# upload complete} other {# uploads complete}}', { n: done });
   return (
     <section className="upload-panel slide-up" aria-label={t('Upload progress')}>

@@ -1383,8 +1383,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       move(k === 'PageDown' ? rowsPerPage : -rowsPerPage, 0, { extend: e.shiftKey });
       return;
     }
-    if (k === 'Home') { e.preventDefault(); if (mod) select({ r: 0, c: 0 }); else select({ r: act.r, c: 0 }); return; }
-    if (k === 'End' && mod) { e.preventDefault(); select({ r: Math.max(0, used.rows - 1), c: Math.max(0, used.cols - 1) }); return; }
+    // Home / Ctrl+Home / Ctrl+End; with Shift they extend the selection from the active cell, as in Excel.
+    if (k === 'Home') { e.preventDefault(); const to = mod ? { r: 0, c: 0 } : { r: foc.r, c: 0 }; if (e.shiftKey) select(act, to); else select(to); return; }
+    if (k === 'End' && mod) { e.preventDefault(); const to = { r: Math.max(0, used.rows - 1), c: Math.max(0, used.cols - 1) }; if (e.shiftKey) select(act, to); else select(to); return; }
     if (k === 'Escape') {
       // Keep Escape only when it dismisses something here; otherwise let it reach the preview (which closes the viewer).
       if (!marquee && !painter && !find.open) return;
@@ -1415,12 +1416,19 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         $: () => setNumber('currency', 2), '%': () => setNumber('percent', 0), '!': () => setNumber('number', 2, true),
         '#': () => setNumber('shortDate'), '@': () => setNumber('time'), '^': () => setNumber('scientific', 2), '~': () => setNumber('general'),
         1: () => (e.shiftKey ? setNumber('number', 2, true) : openFormat()),
+        // Ctrl+- deletes, Ctrl+Shift++ (Ctrl++ on a number pad) inserts: whole rows / columns when they're selected,
+        // otherwise the Insert / Delete cells dialog. Ctrl+9 / Ctrl+0 hide rows / columns. Ctrl+Shift+; the time.
+        '-': () => { if (readOnly) return; if (isFullRow(sel)) deleteAxis('row'); else if (isFullCol(sel)) deleteAxis('col'); else cellDialog('delete'); },
+        '+': () => { if (readOnly) return; if (isFullRow(sel)) insertAxis('row'); else if (isFullCol(sel)) insertAxis('col'); else cellDialog('insert'); },
+        9: () => { if (!readOnly && !e.shiftKey) hideAxis('row', true); },
+        0: () => { if (!readOnly && !e.shiftKey) hideAxis('col', true); },
+        ':': () => { if (!readOnly) { const t = new Date(); const h = t.getHours(); mutate((sh) => writeCell(sh, act.r, act.c, `${((h + 11) % 12) + 1}:${String(t.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`)); } },
 
       };
       if (readOnly && !['a', 'f', 'g', 'p', ' ', 'c'].includes(lk)) return;
       // Keyboards that report the digit (not the symbol) with Shift: match the physical key.
-      const byCode = e.shiftKey ? { Digit1: shortcuts['!'], Digit2: shortcuts['@'], Digit3: shortcuts['#'], Digit4: shortcuts.$, Digit5: shortcuts['%'], Digit6: shortcuts['^'], Backquote: shortcuts['~'] } : {};
-      const fn = (e.shiftKey && byCode[e.code]) || shortcuts[lk] || (e.shiftKey && shortcuts[k]);
+      const byCode = e.shiftKey ? { Digit1: shortcuts['!'], Digit2: shortcuts['@'], Digit3: shortcuts['#'], Digit4: shortcuts.$, Digit5: shortcuts['%'], Digit6: shortcuts['^'], Backquote: shortcuts['~'], Equal: shortcuts['+'], Semicolon: shortcuts[':'] } : { Minus: shortcuts['-'], NumpadSubtract: shortcuts['-'], NumpadAdd: shortcuts['+'] };
+      const fn = byCode[e.code] || shortcuts[lk] || (e.shiftKey && shortcuts[k]);
       if (fn) { e.preventDefault(); fn(); }
       return; // Ctrl+C / X / V reach the copy / cut / paste handlers; Ctrl+S reaches the preview
     }
@@ -3849,7 +3857,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     setMenu(null); setCtxMenu(null);
     if (edit) commitEdit();
     await loadDict();
-    try { customRef.current = new Set(JSON.parse(localStorage.getItem('sx-dictionary') || '[]')); } catch { customRef.current = new Set(); }
+    try { customRef.current = new Set(JSON.parse(localStorage.getItem(`sx-dictionary:${author}`) || '[]')); } catch { customRef.current = new Set(); }
     const multi = sel.r1 !== sel.r2 || sel.c1 !== sel.c2;
     const area = multi ? clampRange(s, sel) : { r1: 0, c1: 0, r2: MAX_ROWS - 1, c2: MAX_COLS - 1 };
     const origin = multi ? { r: area.r1, c: area.c1 } : { r: act.r, c: act.c };
@@ -3875,7 +3883,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   };
   const addToDictionary = () => {
     customRef.current.add(spell.hit.word.toLowerCase());
-    try { localStorage.setItem('sx-dictionary', JSON.stringify([...customRef.current].slice(-2000))); } catch { /* storage blocked: kept for this session */ }
+    try { localStorage.setItem(`sx-dictionary:${author}`, JSON.stringify([...customRef.current].slice(-2000))); } catch { /* storage blocked: kept for this session */ }
     spellNext();
   };
   const firstWord = () => (wordsIn(getRaw(s, act.r, act.c)[0] === '=' ? '' : textOf(engine, s, si, act.r, act.c))[0]?.word || '');

@@ -1213,11 +1213,32 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     rangeRef.current = r.cloneRange();
     pendingCaret.current = null;
   }, [editing]); // eslint-disable-line react-hooks/exhaustive-deps
+  // While typing in a box: the formatting at the caret, so Bold, Italic, alignment, Bullets… show as pressed.
+  const [caretFmt, setCaretFmt] = useState(null);
+  const readCaret = () => {
+    const s = window.getSelection();
+    if (!s.rangeCount || !textRef.current?.contains(s.getRangeAt(0).commonAncestorContainer)) return;
+    const q = (c) => { try { return document.queryCommandState(c); } catch { return false; } };
+    const node = s.getRangeAt(0).startContainer;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    const block = el?.closest('p,li,div,h1,h2,h3,td,th');
+    const ta = block ? getComputedStyle(block).textAlign : '';
+    const next = { b: q('bold'), i: q('italic'), u: q('underline'), s: q('strikeThrough'), ul: !!el?.closest('ul'), ol: !!el?.closest('ol'),
+      align: ta === 'center' ? 'center' : ta === 'right' || ta === 'end' ? 'right' : ta === 'justify' ? 'justify' : 'left' };
+    setCaretFmt((cur) => (cur && Object.keys(next).every((k) => cur[k] === next[k]) ? cur : next));
+  };
+  const readCaretRef = useRef(readCaret);
+  readCaretRef.current = readCaret;
   useEffect(() => {
-    const onSel = () => { const s = window.getSelection(); if (s.rangeCount && textRef.current?.contains(s.getRangeAt(0).commonAncestorContainer)) rangeRef.current = s.getRangeAt(0).cloneRange(); };
+    const onSel = () => { const s = window.getSelection(); if (s.rangeCount && textRef.current?.contains(s.getRangeAt(0).commonAncestorContainer)) { rangeRef.current = s.getRangeAt(0).cloneRange(); readCaretRef.current(); } };
+    const onInput = () => readCaretRef.current(); // formatting commands change the state without moving the caret
     document.addEventListener('selectionchange', onSel);
-    return () => document.removeEventListener('selectionchange', onSel);
+    document.addEventListener('input', onInput, true);
+    return () => { document.removeEventListener('selectionchange', onSel); document.removeEventListener('input', onInput, true); };
   }, []);
+  useEffect(() => { if (!editing) setCaretFmt(null); }, [editing]);
+  // What the ribbon shows as pressed: the caret's formatting while typing, the shape's otherwise.
+  const on = (k, v) => (editing ? (caretFmt ? (v === undefined ? !!caretFmt[k] : caretFmt[k] === v) : false) : v === undefined ? !!td?.[k] : td?.[k] === v);
   const restoreRange = () => {
     const el = textRef.current;
     if (!el) return null;
@@ -2579,10 +2600,10 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
             <Btn icon={RemoveFormatting} label="Clear All Formatting" onClick={() => fmtText('clear')} />
           </div>
           <div className="wd-row">
-            <Btn icon={Bold} label="Bold" tip="Bold (Ctrl+B)" active={!editing && !!td?.b} onClick={() => fmtText('b')} />
-            <Btn icon={Italic} label="Italic" tip="Italic (Ctrl+I)" active={!editing && !!td?.i} onClick={() => fmtText('i')} />
-            <Btn icon={Underline} label="Underline" tip="Underline (Ctrl+U)" active={!editing && !!td?.u} onClick={() => fmtText('u')} />
-            <Btn icon={Strikethrough} label="Strikethrough" onClick={() => fmtText('s')} />
+            <Btn icon={Bold} label="Bold" tip="Bold (Ctrl+B)" active={on('b')} onClick={() => fmtText('b')} />
+            <Btn icon={Italic} label="Italic" tip="Italic (Ctrl+I)" active={on('i')} onClick={() => fmtText('i')} />
+            <Btn icon={Underline} label="Underline" tip="Underline (Ctrl+U)" active={on('u')} onClick={() => fmtText('u')} />
+            <Btn icon={Strikethrough} label="Strikethrough" active={editing ? !!caretFmt?.s : false} onClick={() => fmtText('s')} />
             <Btn icon={Sparkles} label="Text Shadow" tip="Shape shadow" active={!!one?.shadow} onClick={() => fmtShape({ shadow: !one?.shadow })} disabled={!sel.length} />
             <Drop id="case" {...P} icon={CaseSensitive} label="Change Case">
               {[['sentence', 'Sentence case.'], ['lower', 'lowercase'], ['upper', 'UPPERCASE'], ['title', 'Capitalize Each Word'], ['toggle', 'tOGGLE cASE']].map(([k, l]) => <MenuItem key={k} label={l} onClick={() => { setMenu(null); fmtText('case', k); }} />)}
@@ -2600,8 +2621,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       <Group label="Paragraph">
         <div className="wd-rows">
           <div className="wd-row">
-            <Btn icon={List} label="Bullets" onClick={() => fmtText('list', 'ul')} />
-            <Btn icon={ListOrdered} label="Numbering" onClick={() => fmtText('list', 'ol')} />
+            <Btn icon={List} label="Bullets" active={editing ? !!caretFmt?.ul : false} onClick={() => fmtText('list', 'ul')} />
+            <Btn icon={ListOrdered} label="Numbering" active={editing ? !!caretFmt?.ol : false} onClick={() => fmtText('list', 'ol')} />
             <Btn icon={IndentDecrease} label="Decrease List Level" tip="Decrease List Level (Shift+Tab)" onClick={() => fmtText('indent', -1)} />
             <Btn icon={IndentIncrease} label="Increase List Level" tip="Increase List Level (Tab)" onClick={() => fmtText('indent', 1)} />
             <Drop id="lh" {...P} icon={ChevronsUpDown} label="Line Spacing">
@@ -2609,10 +2630,10 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
             </Drop>
           </div>
           <div className="wd-row">
-            <Btn icon={AlignLeft} label="Align Left" tip="Align Left (Ctrl+L)" active={!editing && td?.align === 'left'} onClick={() => fmtText('align', 'left')} />
-            <Btn icon={AlignCenter} label="Center" tip="Center (Ctrl+E)" active={!editing && td?.align === 'center'} onClick={() => fmtText('align', 'center')} />
-            <Btn icon={AlignRight} label="Align Right" tip="Align Right (Ctrl+R)" active={!editing && td?.align === 'right'} onClick={() => fmtText('align', 'right')} />
-            <Btn icon={AlignJustify} label="Justify" tip="Justify (Ctrl+J)" active={!editing && td?.align === 'justify'} onClick={() => fmtText('align', 'justify')} />
+            <Btn icon={AlignLeft} label="Align Left" tip="Align Left (Ctrl+L)" active={on('align', 'left')} onClick={() => fmtText('align', 'left')} />
+            <Btn icon={AlignCenter} label="Center" tip="Center (Ctrl+E)" active={on('align', 'center')} onClick={() => fmtText('align', 'center')} />
+            <Btn icon={AlignRight} label="Align Right" tip="Align Right (Ctrl+R)" active={on('align', 'right')} onClick={() => fmtText('align', 'right')} />
+            <Btn icon={AlignJustify} label="Justify" tip="Justify (Ctrl+J)" active={on('align', 'justify')} onClick={() => fmtText('align', 'justify')} />
             <Drop id="valign" {...P} icon={AlignVerticalJustifyCenter} label="Align Text">
               <MenuItem icon={AlignVerticalJustifyStart} label="Top" active={td?.valign === 'top'} onClick={() => { setMenu(null); fmtText('valign', 'top'); }} />
               <MenuItem icon={AlignVerticalJustifyCenter} label="Middle" active={td?.valign === 'middle'} onClick={() => { setMenu(null); fmtText('valign', 'middle'); }} />

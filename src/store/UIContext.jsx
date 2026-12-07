@@ -102,6 +102,15 @@ export function UIProvider({ children }) {
       return stack ? [...st, entry] : [entry];
     });
   }, []);
+
+  // ?share=<id> (an "asked for access" notification): open that item's Share dialog, then drop the parameter.
+  const shareParam = new URLSearchParams(location.search).get('share');
+  useEffect(() => {
+    if (!shareParam) return;
+    openDialog('share', { id: shareParam });
+    const p = new URLSearchParams(locRef.current.search); p.delete('share');
+    navigate({ pathname: locRef.current.pathname, search: p.toString() ? `?${p}` : '' }, { replace: true });
+  }, [shareParam]); // eslint-disable-line react-hooks/exhaustive-deps
   const pushDialog = useCallback((type, props = {}) => openDialog(type, props, { stack: true }), [openDialog]);
   /**
    * Close a dialog: by key (what each dialog's onClose does, so closing one never closes another that was

@@ -29,6 +29,10 @@ export function searchItems(state, q, limit = Infinity) {
   if (!query) return [];
   const users = Object.fromEntries(state.users.map((u) => [u.id, u]));
   const ext = query.replace('.', '');
+  // Several words match in any order ("2026 budget" finds "Budget 2026.xlsx"), each where it appears.
+  const words = query.split(' ').filter(Boolean);
+  const allIn = (text) => words.every((w) => text.includes(w));
+  const multi = words.length > 1;
   const scored = [];
   for (const i of Object.values(state.items)) {
     if (i.trashed) continue;
@@ -37,11 +41,13 @@ export function searchItems(state, q, limit = Infinity) {
     if (name === query) score = 100;
     else if (name.startsWith(query)) score = 60;
     else if (name.includes(query)) score = 40;
+    else if (multi && allIn(name)) score = 35; // every word in the name, in another order
     else if (i.ext === ext) score = 25;
     else if (itemCategory(i).startsWith(query)) score = 20;
     else if (users[i.ownerId]?.name.toLowerCase().includes(query)) score = 15;
     else if (organizeText(state, i).includes(query)) score = 12; // labels + custom field values
-    else if (contentMatches(i.id, query) || (i.content || '').toLowerCase().includes(query)) score = 10; // text inside the file (incl. OCR)
+    else if (multi && allIn(`${name} ${organizeText(state, i)} ${users[i.ownerId]?.name.toLowerCase() || ''}`)) score = 11; // the words spread over name, labels and owner
+    else if (contentMatches(i.id, query) || allIn((i.content || '').toLowerCase())) score = 10; // text inside the file (incl. OCR)
     if (score) scored.push({ i, score: score + (i.lastOpened ? 5 : 0) });
   }
   scored.sort((a, b) => b.score - a.score || b.i.modifiedAt - a.i.modifiedAt);

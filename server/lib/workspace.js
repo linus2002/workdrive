@@ -783,6 +783,28 @@ export class Workspace {
     const { userId } = ctx;
     const S = this.stateFor(userId);
     const cur = this.items[op.id];
+    if (op.op === 'requestAccess') {
+      // Someone without access asks for it: the owner (or a team folder's admins) get a notification with a link
+      // to the item's sharing. Nothing about the item is revealed to the person asking. At most once a day each.
+      if (!cur || isTrashedDeep(this.items, cur.id)) throw new Reject('This item no longer exists', 404);
+      if (accessOf(S, cur) !== 'none') return;
+      const key = `${userId}|${cur.id}`;
+      this.accessAsked ||= new Map();
+      if (Date.now() - (this.accessAsked.get(key) || 0) < 86400000) return;
+      this.accessAsked.set(key, Date.now());
+      const me = this.userRows.get(userId);
+      const message = typeof op.message === 'string' ? op.message.trim().slice(0, 300) : '';
+      const team = (cur.space || '').startsWith('t') ? this.lists.get('teams')?.map.get(cur.space)?.v : null;
+      const to = team ? arr(team.members).filter((m) => ['admin', 'organizer'].includes(String(m.role).toLowerCase())).map((m) => m.userId) : [cur.ownerId];
+      const parent = cur.parentId ? this.items[cur.parentId] : null;
+      const place = (f) => (f ? ((f.space || '').startsWith('t') ? `/team-folders/${f.space}/${f.id}` : `/folders/${f.id}`) : (cur.space || '').startsWith('t') ? `/team-folders/${cur.space}` : '/folders');
+      const link = cur.type === 'folder' ? `${place(cur)}?share=${cur.id}` : `${place(parent)}?preview=${cur.id}&share=${cur.id}`;
+      for (const u of new Set(to)) {
+        if (!u || u === userId || !this.userRows.has(u)) continue;
+        ctx.notes.push({ id: `n_${randomToken(9)}`, at: Date.now(), read: false, actorId: userId, userId: u, type: 'share', text: `asked for access to "${cur.name}" (${me?.email || ''})${message ? `: “${message}”` : ''}`, link });
+      }
+      return;
+    }
     if (op.op === 'put') {
       const v = op.v;
       if (!isObj(v) || v.id !== op.id || !['file', 'folder', 'shortcut'].includes(v.type)) throw new Reject('Invalid item', 400);

@@ -101,9 +101,10 @@ export default function SearchView() {
       else if (f.match === 'ocr') list = list.filter((i) => inText(i) && getEntry(i.id)?.source === 'ocr');
       else {
         // Matched by what's *about* the file (name, type, owner, labels, custom fields), not by its contents.
-        const qq = q.trim().toLowerCase();
-        list = list.filter((i) => i.name.toLowerCase().includes(qq) || i.ext === qq.replace('.', '') || organizeText(state, i).includes(qq)
-          || state.users.find((u) => u.id === i.ownerId)?.name.toLowerCase().includes(qq));
+        const qq = q.trim().replace(/\s+/g, ' ').toLowerCase();
+        const ws = qq.split(' ');
+        const about = (i) => `${i.name} ${organizeText(state, i)} ${state.users.find((u) => u.id === i.ownerId)?.name || ''}`.toLowerCase();
+        list = list.filter((i) => i.ext === qq.replace('.', '') || ws.every((w) => about(i).includes(w)));
       }
     }
     return list;
@@ -161,7 +162,8 @@ export default function SearchView() {
         loadingKey={`search:${q}:${loc.search}`}
         columns={['location', 'owner', 'modified', 'size']}
         foldersFirst={false}
-        defaultSort={{ key: 'modified', dir: 'desc' }}
+        relevanceSort={!!q.trim()}
+        defaultSort={q.trim() ? { key: 'relevance', dir: 'desc' } : { key: 'modified', dir: 'desc' }}
         emptyState={q || active.length
           ? { icon: SearchX, title: q ? t('No results for “{q}”', { q }) : t('Nothing matches these filters'), text: active.length ? t('Try removing a filter or searching a different location.') : t('Check the spelling, try a broader term, or search in a different location.') }
           : { icon: Search, title: t('Search your drive'), text: t('Type in the search bar, or pick a filter above: type, owner, date, size, label or custom fields.') }}

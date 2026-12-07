@@ -367,9 +367,36 @@ export const THESAURUS = {
   provide: ['supply', 'give', 'offer', 'deliver', 'furnish'],
 };
 
+// Office and business words (and Philippine names, agencies and terms) the general list above doesn't have.
+const BUSINESS = `stakeholder deliverable workflow onboarding offboarding payroll invoice invoicing receivable payable reimbursement accrual accrued
+ledger subledger reconciliation reconcile audit auditor compliance governance procurement purchase requisition vendor supplier
+inventory warehouse logistics shipment shipping courier dispatch fulfillment fulfilment delivery quotation proposal contract
+addendum annex memorandum memo agenda minutes resolution bylaws policy procedure guideline checklist template spreadsheet
+dashboard metric kpi okr roadmap milestone timeline schedule deadline backlog sprint scrum kanban standup retrospective
+benchmark forecast budget budgeting expenditure overhead revenue turnover margin markup discount rebate surcharge tariff tax vat
+withholding deduction allowance overtime bonus commission incentive payslip salary wage employee employer employment hiring
+recruitment recruiter applicant candidate interview resume curriculum vitae appraisal evaluation performance training orientation
+headcount manpower workforce staffing contractor freelancer consultant consultancy outsourcing subcontractor department division
+branch subsidiary affiliate headquarters regional nationwide corporate enterprise startup stakeholder shareholder stockholder board
+chairman chairperson president vice director manager supervisor coordinator officer administrator admin assistant secretary
+treasurer accountant bookkeeper analyst specialist associate executive intern trainee customer client patient pharmacy pharmacist
+prescription medication medicine dosage clinic hospital laboratory diagnostic healthcare wellness insurance claim premium policyholder
+login logout signup username password email inbox webinar website webpage online offline download upload uploaded backup database
+server cloud software hardware laptop desktop smartphone app apps internet intranet network wifi bandwidth cybersecurity encryption
+authentication authorization workspace folder folders subfolder attachment attachments filename spreadsheet pdf docx xlsx pptx csv
+feedback followup follow-up handover hand-over turnaround escalation ticket helpdesk troubleshoot troubleshooting downtime uptime
+analytics insight insights optimize optimise optimization prioritize prioritise collaborate collaboration teammate teammates
+outlook realign alignment scalable scalability sustainability strategic strategy initiative initiatives leverage synergy holistic
+proactive actionable bandwidth touchpoint omnichannel ecommerce e-commerce marketplace storefront checkout cart sku skus barcode
+peso pesos centavo centavos php barangay municipality province provincial city manila makati pasig taguig quezon cebu davao iloilo
+bacolod cagayan pampanga laguna cavite batangas bulacan rizal mindanao visayas luzon philippines philippine filipino filipina
+bir sss philhealth pagibig pag-ibig tin dti sec lgu dole fda nbi nso psa ncr
+q1 q2 q3 q4 fy ytd mtd eod eta faq asap fyi cc bcc rsvp ceo cfo coo cto hr it qa ui ux api`;
+
 /** The dictionary as a Set, plus each word's rank (position in the list) for ordering suggestions. */
 export function loadDictionary() {
-  const words = COMMON.split(/\s+/).map((w) => w.trim().toLowerCase()).filter(Boolean);
+  const words = `${COMMON}
+${BUSINESS}`.split(/\s+/).map((w) => w.trim().toLowerCase()).filter(Boolean);
   const rank = new Map();
   words.forEach((w, i) => { if (!rank.has(w)) rank.set(w, i); });
   for (const [k, list] of Object.entries(THESAURUS)) for (const w of [k, ...list]) if (!w.includes(' ') && !rank.has(w)) rank.set(w, words.length + rank.size);

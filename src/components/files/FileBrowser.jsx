@@ -124,7 +124,7 @@ function matchesModified(ts, f) {
 
 export default function FileBrowser({
   items, context = 'browse', columns = ['owner', 'modified', 'size', 'shared'], emptyState, query = '',
-  dropTarget, loadingKey, defaultSort = { key: 'name', dir: 'asc' }, foldersFirst = true, showFilters = true,
+  dropTarget, loadingKey, defaultSort = { key: 'name', dir: 'asc' }, foldersFirst = true, showFilters = true, relevanceSort = false,
   backgroundMenu, fallbackDetailsItem, teamColor, initialFilters, inFolder = false, toolbarFilters, showSnippets = false,
 }) {
   const t = useT();
@@ -139,7 +139,22 @@ export default function FileBrowser({
   const closeDetails = () => api.updateSettings({ showDetailsPanel: false });
   const kbMenuAt = useRef(0); // when the keyboard opened a context menu (to ignore the native contextmenu that follows)
 
-  const [sort, setSort] = useState(defaultSort);
+  // The sort chosen for this kind of list (folders, Trash, Recent…) is remembered in this browser; search results
+  // start from their own default (Relevance) each time.
+  const sortKey = `wd-sort:${context || 'folder'}`;
+  const remembered = () => {
+    if (defaultSort.key === 'relevance') return defaultSort;
+    try { const v = JSON.parse(localStorage.getItem(sortKey) || 'null'); if (v?.key && (v.key === 'name' || columns.includes(v.key)) && ['asc', 'desc'].includes(v.dir)) return v; } catch { /* none */ }
+    return defaultSort;
+  };
+  const [sort, setSortState] = useState(remembered);
+  const setSort = useCallback((v) => setSortState((cur) => {
+    const next = typeof v === 'function' ? v(cur) : v;
+    if (next.key !== 'relevance') { try { localStorage.setItem(sortKey, JSON.stringify(next)); } catch { /* storage off */ } }
+    return next;
+  }), [sortKey]);
+  // A different default (Search: Relevance once there's a search term, Modified without one) takes over.
+  useEffect(() => { setSortState(remembered()); }, [defaultSort.key, sortKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const [filters, setFilters] = useState({ type: 'all', modified: 'any', owner: 'any', ...(initialFilters || {}) });
   const [selected, setSelected] = useState(() => new Set());
   const [anchor, setAnchor] = useState(null);
@@ -165,6 +180,7 @@ export default function FileBrowser({
   useEffect(() => { if (initialFilters) setFilters((f) => ({ ...f, ...initialFilters })); }, [initialFilters?.type]); // eslint-disable-line
 
   const processed = useMemo(() => {
+    const byRelevance = sort.key === 'relevance'; // search results: keep the ranked order they came in
     const getter = sort.key === 'name' ? nameSort : (i) => COLUMNS[sort.key]?.sort(i, state);
     const list = items.filter((i) => {
       if (filters.type !== 'all' && itemCategory(i) !== filters.type) return false;
@@ -174,7 +190,7 @@ export default function FileBrowser({
       return true;
     });
     const dir = sort.dir === 'asc' ? 1 : -1;
-    list.sort((a, b) => {
+    if (!byRelevance) list.sort((a, b) => {
       if (foldersFirst && a.type !== b.type) return a.type === 'folder' ? -1 : 1;
       const va = getter(a), vb = getter(b);
       // Text sorts like Windows Explorer: numbers in names by value (2 before 10), accents and case ignored.
@@ -462,7 +478,7 @@ export default function FileBrowser({
   };
 
   const onSort = (key) => setSort((s) => ({ key, dir: s.key === key && s.dir === 'asc' ? 'desc' : 'asc' }));
-  const sortOptions = [{ key: 'name', label: t('Name') }, ...columns.map((k) => ({ key: k, label: COLUMNS[k].label }))];
+  const sortOptions = [...(relevanceSort ? [{ key: 'relevance', label: t('Relevance') }] : []), { key: 'name', label: t('Name') }, ...columns.map((k) => ({ key: k, label: COLUMNS[k].label }))];
 
   const draggable = context !== 'trash';
   const canDropInto = (item) => context !== 'trash' && canEdit(accessOf(state, item));

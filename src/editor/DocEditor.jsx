@@ -322,7 +322,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const [showComments, setShowComments] = useState(false);
   const [commentDraft, setCommentDraft] = useState('');
   const [iconQuery, setIconQuery] = useState('');
-  const [quickParts, setQuickParts] = useState(() => { try { return JSON.parse(localStorage.getItem('wd-quickparts') || '[]').filter((q) => q && q.name && q.html); } catch { return []; } });
+  const [quickParts, setQuickParts] = useState(() => { try { return JSON.parse(localStorage.getItem(`wd-quickparts:${author}`) || '[]').filter((q) => q && q.name && q.html); } catch { return []; } });
 
   /* ----- Selection ----- */
   const inEditor = (node) => !!node && !!ed.current && ed.current.contains(node);
@@ -1944,7 +1944,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const d = m.loadDictionary();
       wordsMod.current = { ...d, synonyms: (w) => th.docSynonyms(w, m.THESAURUS) };
     }
-    const custom = (() => { try { return JSON.parse(localStorage.getItem('wd-dict') || '[]'); } catch { return []; } })();
+    const custom = (() => { try { return JSON.parse(localStorage.getItem(`wd-dict:${authorRef.current}`) || '[]'); } catch { return []; } })();
     custom.forEach((w) => wordsMod.current.dict.add(String(w).toLowerCase()));
     return wordsMod.current;
   };
@@ -2029,7 +2029,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const proofIgnoreAll = () => { const is = proof.issue; proofIgnore.current.all.add(is.text.toLowerCase()); proofContinue(is); };
   const proofAdd = () => {
     const is = proof.issue;
-    try { const list = JSON.parse(localStorage.getItem('wd-dict') || '[]'); localStorage.setItem('wd-dict', JSON.stringify([...new Set([...list, is.text.toLowerCase()])].slice(-2000))); } catch { /* storage blocked */ }
+    try { const list = JSON.parse(localStorage.getItem(`wd-dict:${authorRef.current}`) || '[]'); localStorage.setItem(`wd-dict:${authorRef.current}`, JSON.stringify([...new Set([...list, is.text.toLowerCase()])].slice(-2000))); } catch { /* storage blocked */ }
     wordsMod.current?.dict.add(is.text.toLowerCase());
     proofContinue(is);
   };
@@ -2330,7 +2330,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     setDlg(null);
     insertBlock(`<div class="doc-sigline"><p class="sig-x">✕</p><p class="sig-name">${escHtml(signer) || '<br>'}</p>${title ? `<p class="sig-title">${escHtml(title)}</p>` : ''}${email ? `<p class="sig-title">${escHtml(email)}</p>` : ''}</div>`);
   };
-  const saveQuickParts = (list) => { setQuickParts(list); try { localStorage.setItem('wd-quickparts', JSON.stringify(list)); } catch { /* storage full or blocked */ } };
+  const saveQuickParts = (list) => { setQuickParts(list); try { localStorage.setItem(`wd-quickparts:${author}`, JSON.stringify(list)); } catch { /* storage full or blocked */ } };
   const selectionHtml = () => {
     const r = rangeRef.current;
     if (!r || r.collapsed) return '';
