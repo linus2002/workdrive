@@ -293,11 +293,56 @@ const cssColor = (v) => {
  * A slide table as a PowerPoint table (<p:graphicFrame> with <a:tbl>), so it stays a real, editable table:
  * merged cells, cell fills (explicit or from the table style), text colour and bold, alignment.
  */
+/**
+ * A cell's text as paragraphs of formatted runs: [[{ t, b, i, u, s, color, pt, font }]]. Bold, italic, underline,
+ * strike, colour, size and font come from the tags and inline styles around each piece of text.
+ */
+function cellParagraphs(cell) {
+  const paras = [[]];
+  const BLOCK = /^(P|DIV|LI|H[1-6])$/;
+  const walk = (node, f) => {
+    for (const n of node.childNodes) {
+      if (n.nodeType === 3) { if (n.nodeValue) paras[paras.length - 1].push({ ...f, t: n.nodeValue }); continue; }
+      if (n.nodeType !== 1) continue;
+      if (n.tagName === 'BR') { paras.push([]); continue; }
+      const g = { ...f };
+      if (/^(B|STRONG|TH)$/.test(n.tagName) || /^(bold|[6-9]00)$/.test(n.style?.fontWeight || '')) g.b = true;
+      if (/^(I|EM)$/.test(n.tagName) || n.style?.fontStyle === 'italic') g.i = true;
+      if (n.tagName === 'U' || /underline/.test(n.style?.textDecoration || '')) g.u = true;
+      if (/^(S|STRIKE|DEL)$/.test(n.tagName) || /line-through/.test(n.style?.textDecoration || '')) g.s = true;
+      const c = cssColor(n.style?.color); if (c) g.color = c;
+      const pt = /^([\d.]+)pt$/.exec(n.style?.fontSize || '')?.[1] || (/^([\d.]+)px$/.exec(n.style?.fontSize || '')?.[1] * 0.75);
+      if (pt) g.pt = Number(pt);
+      const font = (n.style?.fontFamily || '').split(',')[0].replace(/['"]/g, '').trim(); if (font) g.font = font;
+      const block = BLOCK.test(n.tagName);
+      if (block && paras[paras.length - 1].length) paras.push([]);
+      walk(n, g);
+      if (block) paras.push([]);
+    }
+  };
+  walk(cell, {});
+  while (paras.length > 1 && !paras[paras.length - 1].length) paras.pop();
+  return paras;
+}
+
 export function tableFrameXml(table, s, theme, { sid, name, E, sizePt }) {
   const { grid, rows, cols } = gridOf(table);
   if (!rows || !cols) return '';
   const cls = table.getAttribute('class') || '';
-  const colW = Math.floor(E(s.w) / cols); const rowH = Math.floor(E(s.h) / rows);
+  const rowH = Math.floor(E(s.h) / rows);
+  // Column widths: from the first row's cell widths (in %), else equal.
+  const pcts = Array.from({ length: cols }, (_, c) => {
+    const cell = grid[0]?.[c];
+    if (!cell || (cell.colSpan || 1) > 1) return null;
+    const w = /^([\d.]+)%$/.exec(cell.style.width || '')?.[1];
+    return w ? Number(w) : null;
+  });
+  const known = pcts.filter((x) => x != null);
+  const rest = Math.max(0, 100 - known.reduce((a, b) => a + b, 0));
+  const fill = known.length < cols ? rest / (cols - known.length) : 0;
+  const shares = pcts.map((x) => (x != null ? x : fill));
+  const sum = shares.reduce((a, b) => a + b, 0) || 1;
+  const colWs = shares.map((x) => Math.floor((E(s.w) * x) / sum));
   const cellXml = (cell, r, c) => {
     const st = styleCell(cls, r, c, { rows, cols }, theme);
     const fill = cssColor(cell.style.backgroundColor) || st.fill;
@@ -305,10 +350,15 @@ export function tableFrameXml(table, s, theme, { sid, name, E, sizePt }) {
     const algn = { center: 'ctr', right: 'r', justify: 'just' }[cell.style.textAlign] || null;
     const anchor = { middle: 'ctr', bottom: 'b' }[cell.style.verticalAlign] || null;
     const bold = st.bold || cell.tagName === 'TH';
-    const lines = (cell.innerText ?? cell.textContent).split('\n');
-    const paras = lines.map((t) => `<a:p>${algn ? `<a:pPr algn="${algn}"/>` : ''}${t ? `<a:r><a:rPr lang="en-US" sz="${Math.round(sizePt * 100)}"${bold ? ' b="1"' : ''} dirty="0">${color ? `<a:solidFill><a:srgbClr val="${hx(color)}"/></a:solidFill>` : ''}</a:rPr><a:t>${xe(t)}</a:t></a:r>` : `<a:endParaRPr lang="en-US" sz="${Math.round(sizePt * 100)}"/>`}</a:p>`).join('');
+    // Each run keeps its own formatting (bold, italic, underline, colour, size, font), over the cell's and style's.
+    const runXml = (r) => {
+      const c = r.color || color;
+      const sz = Math.round((r.pt || sizePt) * 100);
+      return `<a:r><a:rPr lang="en-US" sz="${sz}"${bold || r.b ? ' b="1"' : ''}${r.i ? ' i="1"' : ''}${r.u ? ' u="sng"' : ''}${r.s ? ' strike="sngStrike"' : ''} dirty="0">${c ? `<a:solidFill><a:srgbClr val="${hx(c)}"/></a:solidFill>` : ''}${r.font ? `<a:latin typeface="${xe(r.font)}"/>` : ''}</a:rPr><a:t>${xe(r.t)}</a:t></a:r>`;
+    };
+    const paras = cellParagraphs(cell).map((runs) => `<a:p>${algn ? `<a:pPr algn="${algn}"/>` : ''}${runs.length ? runs.map(runXml).join('') : `<a:endParaRPr lang="en-US" sz="${Math.round(sizePt * 100)}"/>`}</a:p>`).join('');
     const span = `${(cell.colSpan || 1) > 1 ? ` gridSpan="${cell.colSpan}"` : ''}${(cell.rowSpan || 1) > 1 ? ` rowSpan="${cell.rowSpan}"` : ''}`;
-    const ln = (side) => { const v = cell.style.getPropertyValue(`border-${side}`); const col = cssColor(v.replace(/^.*?(rgb|#)/, '$1')); if (!v || !col || /transparent/.test(v)) return ''; const w = Number(/([\d.]+)px/.exec(v)?.[1] || 1); return `<a:ln${{ left: 'L', right: 'R', top: 'T', bottom: 'B' }[side]} w="${Math.round(w * 9525)}"><a:solidFill><a:srgbClr val="${hx(col)}"/></a:solidFill></a:ln${{ left: 'L', right: 'R', top: 'T', bottom: 'B' }[side]}>`; };
+    const ln = (side) => { const v = cell.style.getPropertyValue(`border-${side}`); const col = cssColor(v.replace(/^.*?(rgb|#)/, '$1')); if (!v || !col || /transparent/.test(v)) return ''; const pt = /([\d.]+)pt/.exec(v)?.[1]; const w = pt ? Number(pt) / 0.75 : Number(/([\d.]+)px/.exec(v)?.[1] || 1); return `<a:ln${{ left: 'L', right: 'R', top: 'T', bottom: 'B' }[side]} w="${Math.round(w * 9525)}"><a:solidFill><a:srgbClr val="${hx(col)}"/></a:solidFill></a:ln${{ left: 'L', right: 'R', top: 'T', bottom: 'B' }[side]}>`; };
     return `<a:tc${span}><a:txBody><a:bodyPr/><a:lstStyle/>${paras}</a:txBody><a:tcPr${anchor ? ` anchor="${anchor}"` : ''}>${['left', 'right', 'top', 'bottom'].map(ln).join('')}${fill ? `<a:solidFill><a:srgbClr val="${hx(fill)}"/></a:solidFill>` : ''}</a:tcPr></a:tc>`;
   };
   const trs = [];
@@ -324,5 +374,5 @@ export function tableFrameXml(table, s, theme, { sid, name, E, sizePt }) {
     trs.push(`<a:tr h="${rowH}">${tcs}</a:tr>`);
   }
   const flags = `${cls.includes('tb-hdr') ? ' firstRow="1"' : ''}${cls.includes('tb-band') ? ' bandRow="1"' : ''}${cls.includes('tb-first') ? ' firstCol="1"' : ''}${cls.includes('tb-last') ? ' lastCol="1"' : ''}${cls.includes('tb-total') ? ' lastRow="1"' : ''}${cls.includes('tb-bandc') ? ' bandCol="1"' : ''}`;
-  return `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${sid}" name="${xe(name)}"${s.hidden ? ' hidden="1"' : ''}/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${E(s.x)}" y="${E(s.y)}"/><a:ext cx="${E(s.w)}" cy="${E(s.h)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr${flags}/><a:tblGrid>${Array.from({ length: cols }, () => `<a:gridCol w="${colW}"/>`).join('')}</a:tblGrid>${trs.join('')}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+  return `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${sid}" name="${xe(name)}"${s.hidden ? ' hidden="1"' : ''}/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${E(s.x)}" y="${E(s.y)}"/><a:ext cx="${E(s.w)}" cy="${E(s.h)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr${flags}/><a:tblGrid>${colWs.map((w) => `<a:gridCol w="${w}"/>`).join('')}</a:tblGrid>${trs.join('')}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
 }

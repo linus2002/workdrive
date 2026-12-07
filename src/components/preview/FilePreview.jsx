@@ -357,8 +357,10 @@ export default function FilePreview() {
   const close = () => guard(() => closePreview());
   const cancelMarkup = () => { if (!m.dirty) m.stop(); else guard(() => {}, { title: t('Discard your markup changes?') }); };
   const saveMarkup = () => {
-    const list = m.cleaned();
-    if (!m.dirty && list.length === (m.list || []).length) { m.stop(); return; }
+    const mine = m.cleaned();
+    if (!m.dirty && mine.length === (m.list || []).length) { m.stop(); return; }
+    // Merged with the file's markup as it is now: a colleague who saved meanwhile keeps their marks.
+    const list = m.merged(api.get().items[item.id]?.annotations || []);
     api.saveAnnotations(item.id, list);
     m.stop();
     setShowMarkup(true);

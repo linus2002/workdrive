@@ -89,6 +89,38 @@ export function settle(el, accept) {
   if (keep) el.replaceWith(...el.childNodes); else el.remove();
 }
 
+/**
+ * Mark freshly inserted nodes as a tracked insertion by `author`: inline content is wrapped in one <ins>; in blocks,
+ * the contents of each paragraph, list item and table cell are wrapped (an <ins> may not hold a table row or list
+ * item). Returns the nodes as they now stand in the document (an inline node may have become its <ins>).
+ */
+export function markInserted(nodes, author, doc = document) {
+  const at = Date.now();
+  const LEAF = /^(P|H[1-6]|LI|TD|TH|BLOCKQUOTE|PRE|FIGCAPTION|DT|DD)$/;
+  const CONTAINER = /^(TABLE|THEAD|TBODY|TFOOT|TR|UL|OL|DL|DIV|FIGURE|SECTION)$/;
+  const wrapChildren = (el) => {
+    if (!el.childNodes.length || el.closest('ins.rev-ins')) return;
+    const ins = revEl(doc, 'ins', author, at);
+    ins.append(...el.childNodes);
+    el.append(ins);
+  };
+  const visit = (n) => {
+    if (n.nodeType !== 1) return;
+    if (LEAF.test(n.tagName) && ![...n.children].some((k) => LEAF.test(k.tagName) || CONTAINER.test(k.tagName))) { wrapChildren(n); return; }
+    if (CONTAINER.test(n.tagName) || LEAF.test(n.tagName)) { [...n.children].forEach(visit); return; }
+    wrapChildren(n);
+  };
+  const inline = nodes.filter((n) => n.nodeType === 3 || (n.nodeType === 1 && !LEAF.test(n.tagName) && !CONTAINER.test(n.tagName)));
+  if (inline.length === nodes.length && nodes.length && nodes[0].parentNode) {
+    const ins = revEl(doc, 'ins', author, at);
+    nodes[0].parentNode.insertBefore(ins, nodes[0]);
+    ins.append(...nodes);
+    return [ins];
+  }
+  nodes.forEach(visit);
+  return nodes;
+}
+
 /** Plain-text summary of a revision for the Reviewing Pane. */
 export const revText = (el) => (el.textContent || (el.querySelector('img') ? '[picture]' : '')).replace(/\s+/g, ' ').trim();
 

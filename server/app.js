@@ -1165,12 +1165,30 @@ export function createApp(config = {}) {
     streamBlob(req, res, p.key, { name: it?.name, download: dl });
   });
 
+  /** Why the server can't work properly right now (null when fine): the database or the disk. */
+  const minFreeBytes = (config.minFreeMb ?? Number(process.env.MIN_FREE_MB || 500)) * MB;
+  function healthProblem() {
+    try { db.metaGet('cookie_secret'); } catch (e) { return `database: ${e.message}`; }
+    try {
+      const st = fs.statfsSync(dataDir);
+      const free = st.bavail * st.bsize;
+      if (free < minFreeBytes) return `disk almost full: ${Math.round(free / MB)} MB free in the data folder`;
+    } catch { /* statfs not available here: skip the disk check */ }
+    return null;
+  }
+
   // ---- static app ----
   function serveStatic(req, res, pathname) {
     // Security headers on every page and file of the app (HSTS only when served over HTTPS).
     const sec = { ...(pathname.startsWith('/embed/') ? EMBED_HEADERS : PAGE_HEADERS), ...(secureCookies ? HSTS : {}) };
-    // Health check for the hosting platform (Coolify, Docker): the process is up and answering.
-    if (pathname === '/healthz') { res.writeHead(200, { ...sec, 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }); res.end('ok'); return; }
+    // Health check for the hosting platform (Coolify, Docker): the database answers and the disk isn't full.
+    // Anything else answers 503, so the platform shows the app as unhealthy instead of "running".
+    if (pathname === '/healthz') {
+      const problem = healthProblem();
+      res.writeHead(problem ? 503 : 200, { ...sec, 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(problem || 'ok');
+      return;
+    }
     if (!fs.existsSync(path.join(distDir, 'index.html'))) {
       res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('The app has not been built yet. Run `npm run build`, then restart the server (or use `npm run dev:full` for development).');
@@ -1201,9 +1219,17 @@ export function createApp(config = {}) {
     fs.createReadStream(target).pipe(res);
   }
 
+  // One line per API request (method, path, status, time, user), for investigating problems: LOG_REQUESTS=0 turns
+  // it off. Live-update streams and presence pings are left out (they'd drown everything else).
+  const logRequests = config.logRequests ?? process.env.LOG_REQUESTS !== '0';
+  const QUIET = /^\/api\/(events|rooms\/[^/]+\/presence)$/;
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const pathname = url.pathname;
+    if (logRequests && pathname.startsWith('/api/') && !QUIET.test(pathname)) {
+      const t0 = Date.now();
+      res.on('finish', () => console.log(`${new Date().toISOString()} ${req.method} ${pathname} ${res.statusCode} ${Date.now() - t0}ms ${ipOf(req)}`));
+    }
     try {
       if (pathname.startsWith('/api/')) {
         // Cross-site requests can't add this header without a CORS preflight (which we never allow), so

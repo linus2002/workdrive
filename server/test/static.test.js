@@ -65,4 +65,18 @@ describe('app pages (production image)', () => {
     assert.equal(r.status, 200);
     assert.equal(await r.text(), 'ok');
   });
+
+  test('/healthz reports a full disk or a broken database as unhealthy (503)', async () => {
+    const full = await startServer(undefined, { minFreeMb: 1e12 }); // asks for more free space than any disk has
+    try {
+      const r = await fetch(`${full.base}/healthz`);
+      assert.equal(r.status, 503);
+      assert.match(await r.text(), /disk almost full/);
+      const real = full.app.db.metaGet;
+      full.app.db.metaGet = () => { throw new Error('database is locked'); };
+      const r2 = await fetch(`${full.base}/healthz`);
+      assert.equal(r2.status, 503);
+      full.app.db.metaGet = real;
+    } finally { await full.close(); }
+  });
 });

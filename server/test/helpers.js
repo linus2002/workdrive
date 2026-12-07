@@ -6,7 +6,7 @@ import { createApp } from '../app.js';
 import { createUser } from '../lib/users.js';
 
 export async function startServer(dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wd-test-')), opts = {}) {
-  const app = createApp({ dataDir, distDir: path.join(dataDir, 'no-dist'), requireSetupToken: false, ...opts });
+  const app = createApp({ dataDir, distDir: path.join(dataDir, 'no-dist'), requireSetupToken: false, logRequests: false, ...opts });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${app.server.address().port}`;
   return { app, base, dataDir, close: () => app.close() };

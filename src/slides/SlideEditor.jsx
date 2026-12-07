@@ -508,7 +508,10 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     if (!ended && at.step > first(si)) { setAt((a) => ({ ...a, step: a.step - 1, still: true, offset: 0, n: a.n + 1 })); return; }
     toSlide(pos - 1, true);
   };
+  const finishing = useRef(false);
   const finish = async () => {
+    if (finishing.current) return; // Esc leaving fullscreen and the End button can both arrive
+    finishing.current = true;
     if (mode === 'rehearse') { recordTime(); onTimings?.({ ...times.current }, Math.round(rh.total)); }
     if (mode === 'record') {
       recordTime();
@@ -521,6 +524,9 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     if (drawn.length && onInk && mode !== 'export') onInk(Object.fromEntries(drawn.map(([i, list]) => [deck.slides[i].id, list])));
     onClose();
   };
+  // The fullscreen listener is set up once; it calls the current finish (with this moment's timings and ink).
+  const finishRef = useRef(finish);
+  finishRef.current = finish;
   // Record: ask for the microphone and start the first clip.
   useEffect(() => {
     if (mode !== 'record') return undefined;
@@ -560,7 +566,9 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     el?.focus();
     if (!windowed) el?.requestFullscreen?.().catch(() => {});
     const onResize = () => setView({ w: window.innerWidth, h: window.innerHeight });
-    const onFs = () => { if (!windowed && !document.fullscreenElement && el?.isConnected) onClose(); };
+    // Esc leaves fullscreen: end the show the same way as its End button, so rehearsal timings, recorded narration
+    // and the "keep your ink?" question aren't lost.
+    const onFs = () => { if (!windowed && !document.fullscreenElement && el?.isConnected) finishRef.current(); };
     window.addEventListener('resize', onResize);
     document.addEventListener('fullscreenchange', onFs);
     return () => { window.removeEventListener('resize', onResize); document.removeEventListener('fullscreenchange', onFs); if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {}); };
@@ -842,7 +850,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const lastRef = useRef(null);
   if (!lastRef.current) lastRef.current = cloneDeck(deck);
   const own = useRef({ stack: [], i: 0 });
-  const [, setVer] = useState(0);
+  const [ver, setVer] = useState(0); // bumped by every change (the deck is changed in place)
   const [cur, setCur] = useState(0);
   const [sel, setSel] = useState([]);
   const [editing, setEditing] = useState(null);
@@ -1179,6 +1187,10 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const startEditing = (id, at) => {
     if (readOnly) return;
     if (blockedByFinal()) { setSel([id]); return; }
+    // Someone else is typing in this box right now: two people typing in one box would overwrite each other's
+    // words (its text is saved as a whole), so wait for them, as PowerPoint Online does.
+    const typing = peers.find((p) => p.cursor?.editing === id);
+    if (typing) { setSel([id]); toast(`${typing.name || 'Someone'} is typing in this box. You can edit it once they click out of it.`, { type: 'info' }); return; }
     commitText();
     setSel([id]);
     setEditing(id);
@@ -1596,6 +1608,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const q = toSlide(ev);
       let dx = q.x - p.x; let dy = q.y - p.y;
       if (!moved && Math.hypot(dx, dy) * scale < 4) return;
+      // Marked as Final: moving shapes is a change like any other (the resize handles check this too).
+      if (!moved && blockedByFinal()) { offDrag(drags, onMove, onUp); return; }
       moved = true;
       if (ev.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
       // Smart guides: snap edges / centres to the slide and to other shapes.
@@ -1830,7 +1844,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       for (let m = re.exec(notes); m; m = re.exec(notes)) { if (!m[0]) { re.lastIndex += 1; continue; } out.push({ si, notes: true, k: k++ }); }
     });
     return out;
-  }, [find.open, find.text, find.matchCase, deck, deck.slides]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [find.open, find.text, find.matchCase, deck, deck.slides, ver]); // eslint-disable-line react-hooks/exhaustive-deps
   const goMatch = (i) => {
     if (!matches.length) return;
     const k = ((i % matches.length) + matches.length) % matches.length;
@@ -3357,7 +3371,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const startShowRef = useRef(startShow);
   startShowRef.current = startShow;
   useEffect(() => {
-    if (readOnly) return undefined;
+    // Viewers too: presenting doesn't change the file.
     const onKey = (e) => {
       if (e.key !== 'F5' || e.ctrlKey || e.metaKey) return;
       e.preventDefault();
@@ -3367,7 +3381,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [readOnly]);
+  }, []);
   const showTab = (
     <>
       <Group label="Start Slide Show">

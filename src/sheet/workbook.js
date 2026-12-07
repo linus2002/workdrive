@@ -8,8 +8,8 @@
 //           notes: { "r,c": text }, links: { "r,c": url }, sparks: { "r,c": { kind, range } }, print: { header, footer } }
 // Fmt = { b, i, u, s, font, size, color, fill, ha, va, wrap, indent, rot, nf, dp, sep, bd: { t, r, b, l } }
 
-import { Engine, shiftFormula, colName, cellName, isErr, literal, MAX_ROWS, MAX_COLS, setFilterHook, toFileFormula, fromFileFormula, parseDateText, maxOf, minOf } from './formula';
-import { display, toExcelFormat, fromExcelFormat, csvValue } from './format';
+import { Engine, shiftFormula, colName, cellName, isErr, literal, dateToSerial, serialToDate, MAX_ROWS, MAX_COLS, setFilterHook, toFileFormula, fromFileFormula, parseDateText, maxOf, minOf } from './formula';
+import { display, toExcelFormat, fromExcelFormat, csvValue, DATE_FORMATS } from './format';
 import { parseDelimited } from './dataTools';
 import { makeZip } from '../utils/exporters';
 import { readZip } from '../utils/zip';
@@ -196,6 +196,25 @@ const SERIES = [
 function continueSeries(src, k, sign = 1) {
   const n = src.length;
   const raws = src.map((x) => x.raw);
+  // Dates, as Excel fills them: one date counts on by a day; dates on the same day of the month go on by months
+  // (12/7, 1/7 → 2/7, 3/7, also past a 31st: 1/31, 2/28 → month ends); otherwise by the steady number of days.
+  const dates = raws.every((v, i) => v !== '' && typeof literal(v) === 'number' && DATE_FORMATS.has(src[i].fmt?.nf) && src[i].fmt.nf !== 'time');
+  if (dates) {
+    const v = raws.map(Number);
+    if (n === 1) return String(v[0] + sign * k);
+    const ds = v.map((x) => serialToDate(Math.floor(x)));
+    const mi = (d) => d.y * 12 + (d.m - 1);
+    const lastDay = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const isEnd = (d) => d.d === lastDay(d.y, d.m);
+    const sameDay = ds.every((d) => d.d === ds[0].d) || ds.every(isEnd);
+    const steps = ds.slice(1).map((d, i) => mi(d) - mi(ds[i]));
+    if (sameDay && steps[0] !== 0 && steps.every((x) => x === steps[0])) {
+      const total = mi(ds[0]) + steps[0] * k;
+      const y = Math.floor(total / 12); const m = (total % 12) + 1;
+      const d = ds.every(isEnd) ? lastDay(y, m) : Math.min(ds[0].d, lastDay(y, m));
+      return String(dateToSerial(y, m, d) + (v[0] % 1));
+    }
+  }
   const numsOnly = raws.every((v) => v !== '' && typeof literal(v) === 'number');
   if (numsOnly && n >= 2) {
     const v = raws.map(Number);

@@ -778,7 +778,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const { raw } = parsedIn;
     let { fmt } = parsedIn;
     // A formula that returns a date (TODAY, DATE, EDATE, NOW…) in a General cell gets a date format, as in Excel.
-    if (!fmt && (!cur.nf || cur.nf === 'general') && cur.dp == null) fmt = autoDateFormat(raw);
+    if (!fmt && (!cur.nf || cur.nf === 'general') && cur.dp == null) fmt = autoDateFormat(raw, (n) => (n.sheet ? null : effFmt(sh, n.r, n.c).nf));
     setRaw(sh, r, c, raw);
     if (fmt) patchFmt(sh, { r1: r, c1: c, r2: r, c2: c }, fmt);
     // Like Excel, a column still at its default width grows to fit a formatted number or date typed (or calculated) into it.
@@ -973,7 +973,25 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     });
     select({ r: g0.r1, c: g0.c1 }, { r: g0.r2, c: g0.c2 });
   };
-  const merge = (kind) => mutate((sh) => {
+  // Like Excel, warn before merging throws away values: only the upper-left one of each merged block is kept.
+  const merge = (kind) => {
+    const sh0 = book.sheets[si];
+    const g = clampRange(sh0, sel);
+    let lost = 0;
+    if (kind !== 'unmerge') {
+      for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) {
+        const keeps = kind === 'across' ? c === g.c1 : r === g.r1 && c === g.c1;
+        if (!keeps && getRaw(sh0, r, c) !== '') lost++;
+      }
+    }
+    if (!lost) { doMerge(kind); return; }
+    setDialog({
+      title: 'Merge Cells', fields: [], okLabel: 'Merge',
+      children: <p>{`Merging cells only keeps the upper-left value${kind === 'across' ? ' of each row' : ''} and discards the other ${lost} ${lost === 1 ? 'value' : 'values'}.`}</p>,
+      onOk: () => { setDialog(null); doMerge(kind); focusGrid(); },
+    });
+  };
+  const doMerge = (kind) => mutate((sh) => {
     const g = clampRange(sh, sel);
     sh.merges = sh.merges.filter((m) => m.r2 < g.r1 || m.r1 > g.r2 || m.c2 < g.c1 || m.c1 > g.c2);
     if (kind === 'unmerge') return;

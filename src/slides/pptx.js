@@ -1140,18 +1140,42 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
           if (tbl && !decor) {
             const tblPr = kid(tbl, 'tblPr');
             const firstRow = tblPr?.getAttribute('firstRow') === '1';
-            const rows = kids(tbl, 'tr').map((tr, ri) => `<tr>${kids(tr, 'tc').filter((tc) => tc.getAttribute('hMerge') !== '1' && tc.getAttribute('vMerge') !== '1').map((tc) => {
-              const t = [...tc.getElementsByTagNameNS(NS_A, 'p')].map((pp) => esc([...pp.getElementsByTagNameNS(NS_A, 't')].map((x) => x.textContent).join(''))).join('<br>');
-              const tcPr = kid(tc, 'tcPr');
-              const f = colorOf(kid(tcPr, 'solidFill'));
-              const rPr = desc(tc, NS_A, 'rPr');
-              const color = colorOf(kid(rPr, 'solidFill'));
-              const st = [f && `background-color: ${f}`, color && `color: ${color}`, rPr?.getAttribute('b') === '1' && 'font-weight: bold', { ctr: 'vertical-align: middle', b: 'vertical-align: bottom' }[tcPr?.getAttribute('anchor')]].filter(Boolean).join('; ');
-              const span = `${Number(tc.getAttribute('gridSpan')) > 1 ? ` colspan="${tc.getAttribute('gridSpan')}"` : ''}${Number(tc.getAttribute('rowSpan')) > 1 ? ` rowspan="${tc.getAttribute('rowSpan')}"` : ''}`;
-              const tag = ri === 0 && firstRow ? 'th' : 'td';
-              return `<${tag}${span}${st ? ` style="${st}"` : ''}>${t || '<br>'}</${tag}>`;
-            }).join('')}</tr>`).join('');
-            out.push({ id: fileId(node), kind: 'text', x: px(xf.x), y: py(xf.y), w: px(xf.cx), h: py(xf.cy), rot: 0, ...grp, html: sanitizeHtml(`<table class="pp-tbl ts-plain${firstRow ? ' tb-hdr' : ''}"><tbody>${rows}</tbody></table>`), text: { size: 16, valign: 'top' } });
+            // Column widths (as shares of the table), so the columns keep their proportions.
+            const gridW = kids(kid(tbl, 'tblGrid'), 'gridCol').map((g) => Number(g.getAttribute('w')) || 0);
+            const totalW = gridW.reduce((a, b) => a + b, 0);
+            const sizes = [];
+            // A cell side: <a:lnL w="12700"><a:solidFill>…</a:solidFill></a:lnL> (or noFill: no line).
+            const sideCss = (tcPr, tag, side) => {
+              const ln = kid(tcPr, tag);
+              if (!ln) return null;
+              if (kid(ln, 'noFill')) return `border-${side}: none`;
+              const c = colorOf(kid(ln, 'solidFill'));
+              if (!c) return null;
+              const pt = Math.max(0.25, Math.round(((Number(ln.getAttribute('w')) || 12700) / 12700) * 4) / 4);
+              return `border-${side}: ${pt}pt solid ${c}`;
+            };
+            const rows = kids(tbl, 'tr').map((tr, ri) => {
+              let col = 0;
+              return `<tr>${kids(tr, 'tc').map((tc) => {
+                const at = col; const spanN = Math.max(1, Number(tc.getAttribute('gridSpan')) || 1);
+                col += tc.getAttribute('hMerge') === '1' ? 1 : spanN;
+                if (tc.getAttribute('hMerge') === '1' || tc.getAttribute('vMerge') === '1') return '';
+                // The cell's text with its own formatting (bold, italic, underline, colour, size, font), as text boxes keep it.
+                const cell = textHtml(kid(tc, 'txBody'), null);
+                if (cell.size) sizes.push(cell.size);
+                const tcPr = kid(tc, 'tcPr');
+                const f = colorOf(kid(tcPr, 'solidFill'));
+                const width = ri === 0 && totalW ? `width: ${Math.round((gridW.slice(at, at + spanN).reduce((a, b) => a + b, 0) / totalW) * 1000) / 10}%` : null;
+                const st = [f && `background-color: ${f}`, { ctr: 'vertical-align: middle', b: 'vertical-align: bottom' }[tcPr?.getAttribute('anchor')], width,
+                  sideCss(tcPr, 'lnL', 'left'), sideCss(tcPr, 'lnR', 'right'), sideCss(tcPr, 'lnT', 'top'), sideCss(tcPr, 'lnB', 'bottom')].filter(Boolean).join('; ');
+                const span = `${spanN > 1 ? ` colspan="${spanN}"` : ''}${Number(tc.getAttribute('rowSpan')) > 1 ? ` rowspan="${tc.getAttribute('rowSpan')}"` : ''}`;
+                const tag = ri === 0 && firstRow ? 'th' : 'td';
+                return `<${tag}${span}${st ? ` style="${st}"` : ''}>${cell.html || '<br>'}</${tag}>`;
+              }).join('')}</tr>`;
+            }).join('');
+            // The table's base size: the most common one in its cells (PowerPoint's default for tables is 18 pt).
+            const common = sizes.length ? [...sizes.reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map())].sort((a, b) => b[1] - a[1])[0][0] : 18;
+            out.push({ id: fileId(node), kind: 'text', x: px(xf.x), y: py(xf.y), w: px(xf.cx), h: py(xf.cy), rot: 0, ...grp, html: sanitizeHtml(`<table class="pp-tbl ts-plain${firstRow ? ' tb-hdr' : ''}"><tbody>${rows}</tbody></table>`), text: { size: common, valign: 'top' } });
             continue;
           }
           if (group || decor) continue; // objects inside groups / on layouts stay in the file (groups are rebuilt from members)

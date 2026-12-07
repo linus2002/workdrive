@@ -209,7 +209,9 @@
   .wd-status .hide-narrow, .wd-zoom { display: none; }
   .wd-tabs { flex-wrap: nowrap; padding: 2px 6px 0; }
   .wd-tablist { flex: 1; min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  .wd-tabs-right { display: none; }
+  /* Undo / Redo stay reachable on phones (the only buttons for them); Comments shrinks to its icon. */
+  .wd-tabs-right { flex: none; padding-left: 4px; }
+  .wd-tabs-right .wd-btn-label { display: none; }
   .wd-find { right: 12px; }
 }
 .wd-btn.big > svg, .wd-drop-btn.big > svg { flex: none; }

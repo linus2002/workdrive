@@ -155,3 +155,30 @@ export function roundRect(ctx, x, y, w, h, r) {
   ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
   ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
 }
+
+/**
+ * Save markup without losing a colleague's: `base` is the list this person started from, `mine` what they have
+ * now, `current` what the file has now (others may have saved meanwhile). Marks others added stay; marks this
+ * person added or changed are taken; marks this person deleted go. Marks are matched by id.
+ */
+export function mergeMarks(base, mine, current) {
+  const key = (a) => JSON.stringify(a);
+  const baseById = new Map((base || []).map((a) => [a.id, a]));
+  const mineById = new Map((mine || []).map((a) => [a.id, a]));
+  const out = [];
+  const seen = new Set();
+  for (const a of current || []) {
+    seen.add(a.id);
+    const was = baseById.get(a.id);
+    const now = mineById.get(a.id);
+    if (was && !now) continue; // deleted here
+    if (now && (!was || key(now) !== key(was))) out.push(now); // changed here: this person's version
+    else out.push(a);
+  }
+  for (const a of mine || []) {
+    if (seen.has(a.id)) continue;
+    if (baseById.has(a.id)) continue; // was there when this person started, since removed by someone else
+    out.push(a); // added here
+  }
+  return out;
+}

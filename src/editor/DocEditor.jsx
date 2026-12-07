@@ -27,7 +27,7 @@ import {
 } from './mailUI';
 import { CITE_STYLES, CAPTION_LABELS, TA_CATEGORIES, BIBLIO_TITLES, citeText, biblioEntry, sortKey, toRoman, newId } from './refs';
 import { SourcesDialog } from './references';
-import { MARKUP_VIEWS, PROTECT_MODES, revisionsIn, revEl, trackDelete, settle as settleRev, revText, docAccessibility, grammarIn, compareTexts } from './docReview';
+import { MARKUP_VIEWS, PROTECT_MODES, revisionsIn, revEl, trackDelete, markInserted, settle as settleRev, revText, docAccessibility, grammarIn, compareTexts } from './docReview';
 import {
   SpellingPane, ThesaurusPane, AccessibilityPane, ReviewingPane, ReadAloudBar, WordCountDialog, LanguageDialog, RestrictDialog, LockTrackingDialog,
   CompareResultDialog,
@@ -306,6 +306,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   // Review tab
   const [pane, setPane] = useState(null); // 'spell' | 'thes' | 'a11y' | 'revs'
   const [markup, setMarkup] = useState({ view: 'all', comments: true, insdel: true, hidden: [] });
+  const authorRef = useRef(author); // for listeners set up once
+  authorRef.current = author;
   const [proof, setProof] = useState({ issue: null, checked: 0 });
   const [thes, setThes] = useState({ word: '', list: [] });
   const [a11y, setA11y] = useState({ running: false, issues: [] });
@@ -681,7 +683,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       setSetupState(setupRef.current);
       hist.current.stack[0] = snapOf({ text: [0, 0], path: null });
       setDlg({ kind: 'importNotes', notes });
-      emit(); // the editable copy no longer carries the list
+      // Not a change by itself (closing now mustn't ask to save): the list is dropped with the first real edit.
+      lastEmitted.current = joinDoc(setupRef.current, el.innerHTML);
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- the document is loaded once per editing session
 
@@ -695,7 +698,34 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       beforeInputRef.current?.(e); // Track Changes and Restrict Editing
     };
     el.addEventListener('beforeinput', onBefore);
+    // Track Changes with an input method (Android keyboards, Chinese/Japanese IMEs): composition can't be stopped
+    // while it runs, so a selection it replaces is struck through first and the composed text is marked afterwards.
+    const onCompStart = () => {
+      if (!setupRef.current.review.track) return;
+      const sel = document.getSelection();
+      if (!sel.rangeCount || sel.getRangeAt(0).collapsed) return;
+      const res = trackDelete(sel.getRangeAt(0), authorRef.current, el);
+      if (res) collapseTo(res.last, true);
+    };
+    const onCompEnd = (e) => {
+      if (!setupRef.current.review.track || !e.data) return;
+      const sel = document.getSelection();
+      if (!sel.rangeCount) return;
+      const r = sel.getRangeAt(0);
+      const node = r.endContainer; const off = r.endOffset;
+      if (node.nodeType !== 3 || off < e.data.length || node.nodeValue.slice(off - e.data.length, off) !== e.data) return;
+      const own = node.parentElement?.closest('ins.rev-ins');
+      if (own && own.dataset.author === authorRef.current) return; // already inside my own insertion
+      const wr = document.createRange(); wr.setStart(node, off - e.data.length); wr.setEnd(node, off);
+      const ins = revEl(document, 'ins', authorRef.current);
+      try { wr.surroundContents(ins); } catch { return; }
+      collapseTo(ins, true);
+      changed();
+    };
+    el.addEventListener('compositionstart', onCompStart);
+    el.addEventListener('compositionend', onCompEnd);
     return () => {
+      el.removeEventListener('compositionstart', onCompStart); el.removeEventListener('compositionend', onCompEnd);
       document.removeEventListener('selectionchange', onSel); el.removeEventListener('beforeinput', onBefore);
       cancelAnimationFrame(refreshFrame.current); clearTimeout(countTimer.current); clearTimeout(typingTimer.current);
       clearTimeout(syncTimer.current); clearTimeout(emitTimer.current);
@@ -1132,6 +1162,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const r = restoreSel();
     if (!r) return;
     pushHistory();
+    const tracking = setupRef.current.review.track;
     ensureParagraphs();
     let block = elOf(r.startContainer);
     while (block && block.parentElement !== ed.current) block = block.parentElement;
@@ -1141,6 +1172,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!block) ed.current.append(...nodes);
     else if (!block.textContent.replace(/\u200B/g, '').trim() && !block.querySelector('img,table') && block.tagName === 'P') block.replaceWith(...nodes);
     else block.after(...nodes);
+    if (tracking) markInserted(nodes, author); // Track Changes: pictures, tables, equations… show as insertions
     const last = nodes[nodes.length - 1];
     if (!last.nextSibling) last.after(Object.assign(document.createElement('p'), { innerHTML: '<br>' }));
     const target = (focusSel && nodes.map((n) => (n.matches?.(focusSel) ? n : n.querySelector?.(focusSel))).find(Boolean)) || last.nextSibling;
@@ -1153,6 +1185,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   const insertHtmlInline = (html) => {
+    // Track Changes: placed as exactly given (insertHTML can't be marked), any selection struck through first.
+    if (setupRef.current.review.track) { insertFragment(html); return; }
     if (!restoreSel()) return;
     pushHistory();
     document.execCommand('styleWithCSS', false, true);
@@ -1169,12 +1203,21 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const tpl = document.createElement('template');
     tpl.innerHTML = html;
     if ([...tpl.content.children].some((n) => BLOCK_TAGS.test(n.tagName))) { insertBlock(html); return; }
-    const r = restoreSel();
+    let r = restoreSel();
     if (!r) return;
     pushHistory();
-    r.deleteContents();
-    const last = tpl.content.lastChild;
+    const tracking = setupRef.current.review.track;
+    if (tracking && !r.collapsed) {
+      // What it replaces stays visible as a tracked deletion; the new content goes in after it.
+      const res = trackDelete(r, author, ed.current);
+      r = document.createRange();
+      if (res?.last?.isConnected) r.setStartAfter(res.last); else r.setStart(ed.current, ed.current.childNodes.length);
+      r.collapse(true);
+    } else r.deleteContents();
+    let fresh = [...tpl.content.childNodes];
     r.insertNode(tpl.content);
+    if (tracking) fresh = markInserted(fresh, author);
+    const last = fresh[fresh.length - 1];
     const nr = document.createRange();
     if (last?.isConnected) nr.setStartAfter(last); else nr.setStart(r.endContainer, r.endOffset);
     nr.collapse(true);
@@ -1353,9 +1396,13 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const addComment = () => {
     const text = commentDraft.trim();
     if (!text) return;
-    setMenu(null);
     const r = restoreSel();
-    if (!r || r.collapsed) return;
+    if (!r || r.collapsed) {
+      // The selection is gone (a co-editor's change redrew that paragraph): keep the box open with the typed comment.
+      toast('The selected text changed. Select it again, then press Comment: your comment is still here.', { type: 'warning', duration: 7000 });
+      return;
+    }
+    setMenu(null);
     const cid = `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
     applyInline({}, { cls: 'wd-new-comment' });
     ed.current.querySelectorAll('.wd-new-comment').forEach((s) => {
@@ -1767,9 +1814,19 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     }
     if (!rvw.track) return;
     const t = e.inputType;
-    if (t === 'insertParagraph' || t === 'insertLineBreak' || t.startsWith('format') || t === 'insertCompositionText') return; // paragraph marks and formatting aren't tracked
     const sel = document.getSelection();
     if (!sel.rangeCount) return;
+    if ((t === 'insertParagraph' || t === 'insertLineBreak') && !sel.getRangeAt(0).collapsed) {
+      // Enter over a selection: the selected text is a tracked deletion, then the new paragraph starts after it.
+      e.preventDefault();
+      pushHistory();
+      const res = trackDelete(sel.getRangeAt(0), author, ed.current);
+      if (res) collapseTo(res.last, true);
+      document.execCommand(t === 'insertParagraph' ? 'insertParagraph' : 'insertLineBreak');
+      changed();
+      return;
+    }
+    if (t === 'insertParagraph' || t === 'insertLineBreak' || t.startsWith('format') || t === 'insertCompositionText') return; // paragraph marks and formatting aren't tracked
     if (t.startsWith('delete')) {
       const r = (e.getTargetRanges?.()[0] && toRange(e.getTargetRanges()[0])) || sel.getRangeAt(0);
       if (!r || r.collapsed || (!r.toString() && !r.cloneContents().querySelector?.('img'))) return; // joining paragraphs: let it happen
@@ -2775,7 +2832,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     changed();
     paintFind(0, false);
     findInput.current?.focus();
-    toast(`Replaced ${ok.length} occurrence${ok.length === 1 ? '' : 's'}${setupRef.current.review.track ? ' (tracked)' : ''}${skipped ? ` · ${skipped} in fields or deleted text left as they are` : ''}`, { type: 'success' });
+    toast(`Replaced ${ok.length} occurrence${ok.length === 1 ? '' : 's'}${setupRef.current.review.track ? ' (tracked)' : ''}${skipped ? ` · ${skipped} in fields or deleted text left as they are` : ''}${list.length >= 5000 ? ' · there may be more: press Replace All again' : ''}`, { type: 'success' });
   };
 
   /* ----- Events in the page ----- */
@@ -2851,7 +2908,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       '=': () => exec('subscript'), '+': () => exec('superscript'),
       k: openLink, f: () => openFind(false), h: () => openFind(true),
       enter: () => insertBlock('<div class="page-break" contenteditable="false"></div>'),
-      p: () => printDoc(joinDoc(setupRef.current, ed.current.innerHTML), name),
+      p: () => printDoc(joinDoc(setupRef.current, ed.current.innerHTML), name, { markup: markup.insdel ? markup.view : 'none', comments: markup.comments }),
       ' ': () => exec('removeFormat'),
       n: () => e.shiftKey && setStyle('normal'),
       1: () => e.altKey && setStyle('h1'), 2: () => e.altKey && setStyle('h2'), 3: () => e.altKey && setStyle('h3'),
@@ -4307,7 +4364,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
             <div className="wd-pop" role="menu">
               {onSave && <MenuItem icon={Save} label="Save" detail="Ctrl+S" onClick={() => { setMenu(null); onSave(); }} />}
               <MenuItem icon={FileDown} label="Download as Word (.docx)" onClick={() => { setMenu(null); downloadDocx(); }} />
-              <MenuItem icon={Printer} label="Print / Save as PDF" detail="Ctrl+P" onClick={() => { setMenu(null); printDoc(joinDoc(setupRef.current, ed.current.innerHTML), name); }} />
+              <MenuItem icon={Printer} label="Print / Save as PDF" detail="Ctrl+P" onClick={() => { setMenu(null); printDoc(joinDoc(setupRef.current, ed.current.innerHTML), name, { markup: markup.insdel ? markup.view : 'none', comments: markup.comments }); }} />
               <div className="wd-sep" />
               <MenuItem icon={Scan} label="Page Setup" onClick={() => { setMenu(null); setTab('layout'); }} />
             </div>

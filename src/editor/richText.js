@@ -1832,7 +1832,9 @@ export const PAGE_CSS = `
 `;
 
 /** Open the browser's print dialog (also "Save as PDF") for a document. */
-export function printDoc(html, title = 'Document') {
+/** opts.markup: the review view to print, as on screen ('all' | 'simple' | 'none' | 'original'); comments: show them. */
+export function printDoc(html, title = 'Document', opts = {}) {
+  const mk = opts.markup ? ` mk-${opts.markup === 'simple' ? 'none' : opts.markup}${opts.comments === false ? ' mk-nocomments' : ''}` : '';
   const { setup, body } = splitDoc(html);
   const { w, h } = pageInches(setup);
   const [mt, mr, mb, ml] = marginsOf(setup);
@@ -1855,7 +1857,7 @@ export function printDoc(html, title = 'Document') {
   document.body.appendChild(frame);
   const d = frame.contentDocument;
   d.open();
-  d.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>@page{size:${w}in ${h}in;margin:${mt}in ${mr}in ${mb}in ${ml}in;${margins}}html,body{margin:0;background:#fff;}${PAGE_CSS}.wd-body .page-break{border:0;}.wd-body .doc-comment{background:none;border:0;}*{-webkit-print-color-adjust:exact;print-color-adjust:exact;}${pageBg}</style></head><body>${wm}${border}<div class="wd-body ${designClass(dz)}${setup.hyphenate ? ' hyph' : ''}" lang="en" style="${(cssVarText(designVars(dz)) + (setup.columns.n > 1 ? `;column-count:${setup.columns.n};column-gap:${setup.columns.gap}in${setup.columns.line ? ';column-rule:1px solid #000' : ''}` : '')).replace(/"/g, '&quot;')}">${sanitizeHtml(body)}</div></body></html>`);
+  d.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>@page{size:${w}in ${h}in;margin:${mt}in ${mr}in ${mb}in ${ml}in;${margins}}html,body{margin:0;background:#fff;}${PAGE_CSS}.wd-body .page-break{border:0;}.wd-body .doc-comment{background:none;border:0;}*{-webkit-print-color-adjust:exact;print-color-adjust:exact;}${pageBg}</style></head><body>${wm}${border}<div class="wd-body ${designClass(dz)}${mk}${setup.hyphenate ? ' hyph' : ''}" lang="en" style="${(cssVarText(designVars(dz)) + (setup.columns.n > 1 ? `;column-count:${setup.columns.n};column-gap:${setup.columns.gap}in${setup.columns.line ? ';column-rule:1px solid #000' : ''}` : '')).replace(/"/g, '&quot;')}">${sanitizeHtml(body)}</div></body></html>`);
   d.close();
   const done = () => setTimeout(() => frame.remove(), 1000);
   frame.contentWindow.addEventListener('afterprint', done);

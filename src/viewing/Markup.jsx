@@ -15,7 +15,7 @@ import { t, useActiveT as useT } from '../i18n';
 import { PdfPages, usePdfDocument } from './PdfPages';
 import { flattenPdf, textPagesCanvas } from './pdfWriter';
 import {
-  COLORS, HIGHLIGHT_COLORS, STAMPS, px, smoothPath, stampBox, bbox, moved, drawAnnotations, withNotesLegend, fmtStampDate,
+  COLORS, HIGHLIGHT_COLORS, STAMPS, px, smoothPath, stampBox, bbox, moved, drawAnnotations, withNotesLegend, fmtStampDate, mergeMarks,
 } from './annotations';
 
 export const TOOLS = [
@@ -126,6 +126,12 @@ export function useMarkup(item) {
     cleaned() {
       finishTyped();
       return listRef.current.filter((a) => !(a.kind === 'text' && !(a.text || '').trim()) && !(a.kind === 'note' && !(a.text || '').trim() && a.by === state.meId));
+    },
+    /** What to save, merged with what others saved while this person was marking up (see mergeMarks). */
+    merged(current) {
+      finishTyped();
+      const mine = listRef.current.filter((a) => !(a.kind === 'text' && !(a.text || '').trim()) && !(a.kind === 'note' && !(a.text || '').trim() && a.by === state.meId));
+      return mergeMarks(base || [], mine, current || []);
     },
     start() { const l = item.annotations || []; listRef.current = l; setListRaw(l); setBase(l); setPast([]); setFuture([]); setSelected(null); setFocus(null); setActive(true); },
     stop() { setActive(false); setSelected(null); setBase(null); setFocus(null); },

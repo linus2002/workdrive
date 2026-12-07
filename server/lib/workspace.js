@@ -37,7 +37,7 @@ const PER_USER = { favorite: 'favoriteBy', lastOpened: 'openedBy' };
 export const HIDDEN_SECRET = Object.freeze({ alg: 'hidden' });
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/;
 const NEWEST_FIRST = new Set(['notifications', 'audit', 'sessions', 'tasks', 'approvals', 'signRequests', 'fileRequests']);
-const LIST_LIMITS = { audit: 20000, journal: 5000, notifications: 50000 };
+export const LIST_LIMITS = { audit: 20000, journal: 5000, notifications: 50000 };
 /** Notifications kept per person (one person's flood can't push out anyone else's). */
 const NOTES_PER_USER = 500;
 /**
@@ -1351,7 +1351,7 @@ export class Workspace {
       // Who did it (and from where) is decided by the server, not the browser.
       if (c === 'notifications') v.userId = userId;
       if (c === 'audit') {
-        v = { ...v, actorId: userId, ip: ctx.ip || '' };
+        v = { ...v, actorId: userId, ip: ctx.ip || '', client: true }; // written by a browser (see trimLists)
         if (JSON.stringify(v).length > AUDIT_ENTRY_BYTES) throw new Reject('This activity entry is too large', 413);
       }
       if (c === 'journal') v.actorId = v.actorId && ctx.admin ? v.actorId : userId;
@@ -1426,7 +1426,7 @@ export class Workspace {
           if (!now) continue;
           const preview = now.type === 'folder' ? `/shared-with-me?highlight=${id}` : `/shared-with-me?highlight=${id}&preview=${id}`;
           const had = new Set(arr(was?.sharedWith).map((s) => s.userId));
-          for (const s of arr(now.sharedWith)) if (!had.has(s.userId)) notify(s.userId, { type: 'share', text: `shared "${now.name}" with you (${s.role})`, link: preview });
+          for (const s of arr(now.sharedWith)) if (!had.has(s.userId)) notify(s.userId, { type: 'share', text: `shared "${now.name}" with you (${s.role})${s.note ? `: “${String(s.note).trim().slice(0, 300)}”` : ''}`, link: preview });
           const oldC = new Set(arr(was?.comments).map((x) => x.id));
           for (const cm of arr(now.comments)) {
             if (oldC.has(cm.id) || cm.userId !== userId) continue;
@@ -1476,7 +1476,15 @@ export class Workspace {
       const l = this.lists.get(c);
       if (l.map.size <= max) continue;
       const sorted = [...l.map.entries()].sort((a, b) => a[1].ord - b[1].ord);
-      const drop = NEWEST_FIRST.has(c) ? sorted.slice(max) : sorted.slice(0, sorted.length - max);
+      let drop = NEWEST_FIRST.has(c) ? sorted.slice(max) : sorted.slice(0, sorted.length - max);
+      if (c === 'audit') {
+        // What the server itself recorded (sign-ins, permission changes, deletions, backups) outlives what browsers
+        // wrote: the oldest browser-written entries go first, so nobody can push security events out of the log.
+        const excess = l.map.size - max;
+        const oldestFirst = sorted.slice().reverse(); // audit is newest first
+        const fromApps = oldestFirst.filter(([, e]) => e.v?.client);
+        drop = fromApps.length >= excess ? fromApps.slice(0, excess) : [...fromApps, ...oldestFirst.filter(([, e]) => !e.v?.client).slice(0, excess - fromApps.length)];
+      }
       l.map = new Map(l.map);
       for (const [id, e] of drop) { this.noteList(c, id, e.v); l.map.delete(id); ctx.dirty.add(entityKey(c, id)); }
       this.arrays.delete(c);

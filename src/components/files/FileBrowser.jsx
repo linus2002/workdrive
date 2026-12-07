@@ -469,7 +469,11 @@ export default function FileBrowser({
 
   const detailsItem = (ui.detailsId && state.items[ui.detailsId]) || fallbackDetailsItem || null;
 
-  const quickShare = useCallback((it) => ui.openDialog('share', { id: it.id }), [ui]);
+  // A shortcut shares its original (as the bulk Share does).
+  const quickShare = useCallback((it) => {
+    const target = it.type === 'shortcut' ? shortcutTarget(state, it) : it;
+    if (target) ui.openDialog('share', { id: target.id }); else ui.toast(t('The original of this shortcut is no longer available'), { type: 'error' });
+  }, [ui, state, t]);
   const quickDownload = useCallback((it) => actions.download([it]), [actions]);
   const quickRestore = useCallback((it) => actions.restore([it]), [actions]);
   const common = { state, query, selectedIds: selected, selectionMode: selected.size > 0, onOpen, onContext, onMore, toggleSelect, draggable, context, teamColor, showSnippets };

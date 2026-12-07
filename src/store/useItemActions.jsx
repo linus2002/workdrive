@@ -6,7 +6,7 @@ import {
   Tag, Palette, ListPlus, Pin, PinOff, Inbox, CornerUpRight, FileArchive, CheckSquare, BadgeCheck, ShieldAlert, GitCompare, PenTool,
 } from 'lucide-react';
 import { signWaitingForMe } from '../signatures/signing';
-import { useDrive, blobRegistry, registerBlob, blobsReady, loadBlob, newLinkToken, downloadUrl, canShareItem, canDeleteTree } from './DriveStore';
+import { useDrive, blobRegistry, registerBlob, blobsReady, loadBlob, downloadUrl, canShareItem, canDeleteTree } from './DriveStore';
 import { isServerMode } from '../data/storage';
 import { formatSize } from '../utils/format';
 import { linkPath } from '../utils/sharing';
@@ -247,18 +247,12 @@ export function useItemActions() {
     if (live) {
       url = `${window.location.origin}${linkPath(item)}`;
       msg = t('Link copied to clipboard');
-    } else if (manage) {
-      // Turn on an organization-only link (never public from here), keeping any options set before.
-      const prev = item.link;
-      const token = prev?.token || newLinkToken();
-      api.setLink(item.id, { ...(prev || { role: 'viewer', expires: null, password: false }), token, enabled: true, access: prev?.access === 'restricted' ? 'restricted' : 'org', expires: prev?.expires && prev.expires < Date.now() ? null : prev?.expires ?? null });
-      url = `${window.location.origin}/link/${token}`;
-      msg = t('Link sharing turned on for people at {org}. Link copied.', { org: s.org.name });
-      action = { label: t('Undo'), onClick: () => api.setLink(item.id, prev ? { ...prev } : { enabled: false, access: 'org', role: 'viewer', expires: null, password: false }) };
     } else {
-      // No permission to create links: copy the in-app address, which only works for people with access.
+      // No link yet: copy the in-app address, which works for everyone who already has access. Copying never
+      // changes who can open the item; owners get a shortcut to Share to make a link for more people.
       url = item.type === 'folder' ? `${window.location.origin}${folderRoute(item)}` : `${window.location.origin}${parentRoute(s, item)}?preview=${item.id}`;
       msg = t('Copied. Only people who already have access can open it.');
+      if (manage) action = { label: t('Share…'), onClick: () => openDialog('share', { id: item.id }) };
     }
     try {
       await navigator.clipboard.writeText(url);
@@ -266,7 +260,7 @@ export function useItemActions() {
     } catch {
       toast(t('Link: {url}', { url }), { type: 'info', duration: 8000 });
     }
-  }, [api, toast, t]);
+  }, [api, toast, t, openDialog]);
 
   const trash = useCallback((all) => {
     // A folder holding a file someone else has checked out can't be deleted either (the file would go with it).

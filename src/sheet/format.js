@@ -96,11 +96,13 @@ export function fitGeneral(n, fits) {
 // Functions whose result is a date (or date and time): a formula built on them gets a date format in a General cell.
 const DATE_FNS = { TODAY: 'shortDate', DATE: 'shortDate', EDATE: 'shortDate', EOMONTH: 'shortDate', WORKDAY: 'shortDate', DATEVALUE: 'shortDate', NOW: 'dateTime', TIME: 'time' };
 /** The format Excel gives a General cell when this formula is entered: { nf } for date results, else null. */
-export function autoDateFormat(raw) {
+export function autoDateFormat(raw, refFormat = null) {
   if (typeof raw !== 'string' || raw[0] !== '=') return null;
   const kind = (n) => {
     if (!n) return null;
     if (n.t === 'fn') return DATE_FNS[n.name] || null;
+    // =A2+30 where A2 shows a date: the result is a date too (refFormat(node) → that cell's number format).
+    if (n.t === 'ref' && refFormat) { const nf = refFormat(n); return nf === 'shortDate' || nf === 'longDate' || nf === 'dateTime' ? nf : null; }
     if (n.t === 'un' && n.op === '+') return kind(n.a);
     if (n.t === 'bin' && n.op === '+') { const a = kind(n.a); const b = kind(n.b); return a && b ? null : a || b; }
     if (n.t === 'bin' && n.op === '-') return kind(n.b) ? null : kind(n.a);

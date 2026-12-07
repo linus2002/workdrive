@@ -33,7 +33,6 @@ export default function ShareDialog({ id, onClose }) {
   const [pending, setPending] = useState([]); // [{userId}] or {email}
   const [role, setRole] = useState('viewer');
   const [message, setMessage] = useState('');
-  const [notify, setNotify] = useState(true);
   const [focus, setFocus] = useState(false);
   const [askedSug, setAskedSug] = useState(false); // suggestions open on click or typing, not on the automatic focus
   const [pwd, setPwd] = useState('');
@@ -131,15 +130,15 @@ export default function ShareDialog({ id, onClose }) {
         userId = api.addUser({ name: p.email.split('@')[0].replace(/[._]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()), email: p.email, role: external ? 'Guest' : 'Member', invitedBy: state.meId });
       }
       // People outside the organization get time-limited access (admin policy); they can be renewed later.
-      entries.push({ userId, role, sharedAt: now, sharedBy: state.meId, ...(guest && guestExpiry ? { expires: guestExpiry } : {}) });
+      // The optional message goes with the share: the person sees it in their notification.
+      entries.push({ userId, role, sharedAt: now, sharedBy: state.meId, ...(message.trim() ? { note: message.trim().slice(0, 1000) } : {}), ...(guest && guestExpiry ? { expires: guestExpiry } : {}) });
     }
     api.setShares(item.id, [...item.sharedWith, ...entries]);
     const n = entries.length;
+    // No email is sent (WorkDrive has none): say only what really happens.
     toast(isServerMode()
       ? t('{n, plural, one {Shared "{name}" with # person. They’ll be notified in WorkDrive and find it in Shared with Me.} other {Shared "{name}" with # people. They’ll be notified in WorkDrive and find it in Shared with Me.}}', { n, name: item.name })
-      : notify
-        ? t('{n, plural, one {Shared "{name}" with # person · notification sent} other {Shared "{name}" with # people · notification sent}}', { n, name: item.name })
-        : t('{n, plural, one {Shared "{name}" with # person} other {Shared "{name}" with # people}}', { n, name: item.name }), { type: 'success' });
+      : t('{n, plural, one {Shared "{name}" with # person} other {Shared "{name}" with # people}}', { n, name: item.name }), { type: 'success' });
     setPending([]);
     setMessage('');
   };
@@ -234,7 +233,7 @@ export default function ShareDialog({ id, onClose }) {
     visitors: new Set(log.filter((e) => e.event === 'viewed').map((e) => e.who?.email || `${e.ip}|${e.device}`)).size,
   };
 
-  const ROLE_HELP = { viewer: t('Can view and download'), commenter: t('Can view and comment'), editor: t('Can view, edit and share') };
+  const ROLE_HELP = { viewer: t('Can view and download'), commenter: t('Can view and comment'), editor: t('Can view and edit') }; // only the owner (or a manager) changes sharing
 
   return (
     <Modal title={<span className="share-title"><span className="share-word">{t('Share')}</span> <span className="share-item"><FileIcon item={item} size={20} /> <span className="truncate">{item.name}</span></span></span>}
@@ -337,7 +336,6 @@ export default function ShareDialog({ id, onClose }) {
             <div className="share-compose">
               <div className="muted small">{ROLE_HELP[role]}</div>
               <textarea className="input textarea" rows={2} placeholder={t('Add a message (optional)')} value={message} onChange={(e) => setMessage(e.target.value)} />
-              {!isServerMode() && <label className="check-row"><input type="checkbox" className="cb" checked={notify} onChange={(e) => setNotify(e.target.checked)} /> {t('Notify people by email')}</label>}
               {guestExpiry && pending.some(isExternalPending) && <div className="muted small"><Hourglass size={12} /> {t('Access for people outside {org} ends {date}. You can change this after sharing.', { org: state.org.name, date: formatDate(guestExpiry) })}</div>}
             </div>
           )}

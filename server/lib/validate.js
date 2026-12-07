@@ -24,6 +24,7 @@ export function shareProblem(list) {
     if (!isObj(s) || !str(s.userId, 80) || !s.userId) return 'Invalid sharing entry';
     if (!SHARE_ROLES.has(s.role)) return 'Unknown sharing role';
     if (!optNum(s.expires)) return 'Invalid sharing expiry';
+    if (s.note !== undefined && (typeof s.note !== 'string' || s.note.length > 1000)) return 'The message is too long';
   }
   return null;
 }
