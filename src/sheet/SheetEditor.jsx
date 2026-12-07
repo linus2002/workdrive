@@ -405,8 +405,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const keepSet = new Set(keep);
     return span(a.list.r1 + 1, a.list.r2).filter((r) => !keepSet.has(r));
   }, [s, engine, si]); // eslint-disable-line react-hooks/exhaustive-deps
+  // "Just for me" filtering while others edit (like Excel's sheet views): the values this person hides, per sheet,
+  // kept in this browser only, used instead of the shared filter's. fs: the sheet as this person filters it.
+  const [myHide, setMyHide] = useState({});
+  const mine = s.filter ? myHide[s.id] : null;
+  const fs = useMemo(() => (mine ? { ...s, filter: { ...s.filter, hide: mine } } : s), [s, mine]);
   // Rows a filter (AutoFilter or Advanced Filter) hides — copy leaves them out — and every hidden row.
-  const filteredOut = useMemo(() => new Set([...filteredRows(s, engine, si), ...advHidden]), [s, engine, si, advHidden]);
+  const filteredOut = useMemo(() => new Set([...filteredRows(fs, engine, si), ...advHidden]), [fs, engine, si, advHidden]);
   const hidden = useMemo(() => new Set([...(s.hiddenRows || []), ...filteredOut, ...outlineHidden(s.outline?.rows)]), [s, filteredOut]);
   const hiddenC = useMemo(() => new Set([...(s.hiddenCols || []), ...outlineHidden(s.outline?.cols)]), [s, ver]); // eslint-disable-line react-hooks/exhaustive-deps
   const used = usedRange(s);
@@ -796,6 +801,15 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     // A formula that returns a date (TODAY, DATE, EDATE, NOW…) in a General cell gets a date format, as in Excel.
     if (!fmt && (!cur.nf || cur.nf === 'general') && cur.dp == null) fmt = autoDateFormat(raw, (n) => (n.sheet ? null : effFmt(sh, n.r, n.c).nf));
     setRaw(sh, r, c, raw);
+    // Typing just under a formatted table adds the row to it (stripes, borders and its filter), as in Excel.
+    if (raw !== '') {
+      for (const t of sh.tables || []) {
+        if (r !== t.r2 + 1 || c < t.c1 || c > t.c2) continue;
+        t.r2 = r;
+        if (sh.filter && sh.filter.r1 === t.r1 && sh.filter.c1 === t.c1 && sh.filter.c2 === t.c2 && sh.filter.r2 < r) sh.filter = { ...sh.filter, r2: r };
+        for (let cc = t.c1; cc <= t.c2; cc++) if (!sh.fmt[key(r, cc)]?.bd) patchFmt(sh, { r1: r, c1: cc, r2: r, c2: cc }, { bd: { b: 'thin' } });
+      }
+    }
     if (fmt) patchFmt(sh, { r1: r, c1: c, r2: r, c2: c }, fmt);
     // Like Excel, a column still at its default width grows to fit a formatted number or date typed (or calculated) into it.
     const num = typeof literal(raw) === 'number' ? Number(raw) : raw[0] === '=' && fmt ? new Engine(bookRef.current).value(live.current.si, r, c) : null;
@@ -980,11 +994,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const formatAsTable = (st) => {
     const g0 = sel.r1 === sel.r2 && sel.c1 === sel.c2 ? currentRegion(s, act.r, act.c) : clampRange(s, sel);
     mutate((sh) => {
+      // The header is formatted; the stripes belong to the table (sh.tables), so they stay alternating when the
+      // rows are sorted, inserted or added (see tableBand).
       for (let r = g0.r1; r <= g0.r2; r++) for (let c = g0.c1; c <= g0.c2; c++) {
-        const head = r === g0.r1;
-        const band = !head && (r - g0.r1) % 2 === 1;
-        patchFmt(sh, { r1: r, c1: c, r2: r, c2: c }, head ? { fill: st.head, color: '#FFFFFF', b: true } : { fill: band ? st.band : undefined, color: undefined, b: undefined, bd: { b: 'thin' } });
+        patchFmt(sh, { r1: r, c1: c, r2: r, c2: c }, r === g0.r1 ? { fill: st.head, color: '#FFFFFF', b: true } : { fill: undefined, color: undefined, b: undefined, bd: { b: 'thin' } });
       }
+      const apart = (t) => t.r2 < g0.r1 || t.r1 > g0.r2 || t.c2 < g0.c1 || t.c1 > g0.c2;
+      sh.tables = [...(sh.tables || []).filter(apart), { r1: g0.r1, c1: g0.c1, r2: g0.r2, c2: g0.c2, head: st.head, band: st.band }];
       sh.filter = { ...g0, hide: {} };
     });
     select({ r: g0.r1, c: g0.c1 }, { r: g0.r2, c: g0.c2 });
@@ -1497,7 +1513,30 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (clientY > rect.bottom - 16) el.scrollTop += 24; else if (clientY < rect.top + hh * zoom + 4 && sy > 0) el.scrollTop -= 24;
     if (clientX > rect.right - 16) el.scrollLeft += 24; else if (clientX < rect.left + hw * zoom + 4 && sx > 0) el.scrollLeft -= 24;
   };
-  const onMouseDown = (e) => {
+  /**
+   * Touch: a finger drag scrolls the sheet, so drags start differently: the fill handle and the header edges
+   * (resize) take the drag at once; a long press on a cell starts selecting (then the sheet stops scrolling until
+   * the finger lifts). Taps select as clicks do (the browser's mouse events).
+   */
+  const longPress = useRef(null);
+  const onPointerDown = (e) => {
+    if (e.pointerType !== 'touch' || drawTool !== null || e.isPrimary === false) return;
+    if (e.target.closest('.sx-filter-btn, .sx-editor, .sx-ac')) return;
+    if (e.target.closest('.sx-fill, .sx-colhead, .sx-rowhead')) { e.preventDefault(); onMouseDown(e, true); return; }
+    const x0 = e.clientX; const y0 = e.clientY; const target = e.target;
+    const off = () => { clearTimeout(longPress.current); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', off); window.removeEventListener('pointercancel', off); };
+    const move = (ev) => { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 10) off(); };
+    clearTimeout(longPress.current);
+    longPress.current = setTimeout(() => {
+      off();
+      navigator.vibrate?.(10);
+      onMouseDown({ button: 0, clientX: x0, clientY: y0, target, shiftKey: false, ctrlKey: false, metaKey: false, preventDefault() {}, stopPropagation() {} }, true);
+    }, 450);
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', off);
+    window.addEventListener('pointercancel', off);
+  };
+  const onMouseDown = (e, touch = false) => {
     if (e.button !== 0 && e.button !== 2) return;
     if (e.target.closest('.sx-filter-btn, .sx-editor, .sx-ac')) return;
     const h = hit(e.clientX, e.clientY);
@@ -1533,13 +1572,15 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         focusGrid();
         return;
       } else if (h.zone === 'col') {
-        const edge = Math.abs(h.cx - colLeft[h.c + 1]) * zoom < 5 ? h.c : Math.abs(h.cx - colLeft[h.c]) * zoom < 5 && h.c > 0 ? h.c - 1 : -1;
+        const near = touch ? 14 : 5; // a finger needs a wider edge to grab
+        const edge = Math.abs(h.cx - colLeft[h.c + 1]) * zoom < near ? h.c : Math.abs(h.cx - colLeft[h.c]) * zoom < near && h.c > 0 ? h.c - 1 : -1;
         if (edge >= 0 && !readOnly) { drag.current = { type: 'colw', c: edge, x0: e.clientX, w0: colLeft[edge + 1] - colLeft[edge] }; } else {
           if (e.shiftKey) setFoc({ r: MAX_ROWS - 1, c: h.c }); else select({ r: 0, c: h.c }, { r: MAX_ROWS - 1, c: h.c }, { scrollTo: false });
           drag.current = { type: 'cols', start: e.shiftKey ? act.c : h.c };
         }
       } else if (h.zone === 'row') {
-        const edge = Math.abs(h.cy - rowTop[h.r + 1]) * zoom < 4 ? h.r : Math.abs(h.cy - rowTop[h.r]) * zoom < 4 && h.r > 0 ? h.r - 1 : -1;
+        const near = touch ? 12 : 4;
+        const edge = Math.abs(h.cy - rowTop[h.r + 1]) * zoom < near ? h.r : Math.abs(h.cy - rowTop[h.r]) * zoom < near && h.r > 0 ? h.r - 1 : -1;
         if (edge >= 0 && !readOnly) { drag.current = { type: 'rowh', r: edge, y0: e.clientY, h0: rowTop[edge + 1] - rowTop[edge] }; } else {
           if (e.shiftKey) setFoc({ r: h.r, c: MAX_COLS - 1 }); else select({ r: h.r, c: 0 }, { r: h.r, c: MAX_COLS - 1 }, { scrollTo: false });
           drag.current = { type: 'rows', start: e.shiftKey ? act.r : h.r };
@@ -1573,9 +1614,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         setFillPreview({ fill: t });
       }
     };
+    // While a touch drag runs, the page doesn't scroll under the finger.
+    const noScroll = (ev) => { if (ev.cancelable) ev.preventDefault(); };
     const onUp = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('touchmove', noScroll);
       const d = drag.current;
       drag.current = null;
       setFillPreview(null);
@@ -1601,8 +1646,11 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       }
       if (d.type !== 'point') focusGrid();
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    // Pointer events: the same drag for a mouse, a pen or a finger.
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    if (touch) window.addEventListener('touchmove', noScroll, { passive: false });
   };
   /** Double-clicking the fill handle fills down as far as the data in the column beside the selection goes. */
   const autoFillDown = () => {
@@ -2593,7 +2641,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     mutate((sh) => sortRows(sh, engine, si, g, levels.map((l) => ({ c: l.c, desc: l.desc }))));
     focusGrid();
   };
-  const clearFilter = () => { setMenu(null); mutate((sh) => { if (sh.filter) sh.filter.hide = {}; delete sh.advFilter; }); };
+  const clearFilter = () => { setMenu(null); if (mine) { setMyHide((m) => ({ ...m, [s.id]: {} })); return; } mutate((sh) => { if (sh.filter) sh.filter.hide = {}; delete sh.advFilter; }); };
   const reapplyFilter = () => { setMenu(null); setCalcTick((x) => x + 1); toast('Filter reapplied to the current data', { type: 'info' }); };
   const openAdvanced = () => { setMenu(null); setXd({ type: 'advanced', list: absRef(regionOrSel()) }); };
   const doAdvanced = (v) => {
@@ -4267,9 +4315,17 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   /* ----- Filter popover ----- */
   const filterNode = () => {
     if (!filterPop || !s.filter) return null;
-    return <FilterPopover key={`${filterPop.c}`} pop={filterPop} sheet={s} engine={engine} si={si} onClose={() => { setFilterPop(null); focusGrid(); }}
+    // With others in the file, filtering can be just for this person (their rows stay as they are for everyone else).
+    const together = !!collab && peers.length > 0;
+    const applyMine = (hiddenVals) => {
+      setFilterPop(null);
+      setMyHide((m) => { const h = { ...(m[s.id] || s.filter.hide || {}) }; if (hiddenVals.length) h[filterPop.c] = hiddenVals; else delete h[filterPop.c]; return { ...m, [s.id]: h }; });
+      focusGrid();
+    };
+    return <FilterPopover key={`${filterPop.c}`} pop={filterPop} sheet={fs} engine={engine} si={si} onClose={() => { setFilterPop(null); focusGrid(); }}
+      personal={!!mine} together={together} onApplyMine={applyMine}
       onSort={(desc) => { setFilterPop(null); if (protectBlocks('sort')) return; const g = { ...s.filter, r1: s.filter.r1 + 1, r2: Math.max(s.filter.r2, used.rows - 1) }; mutate((sh) => sortRows(sh, engine, si, g, filterPop.c, desc)); focusGrid(); }}
-      onApply={(hiddenVals) => { setFilterPop(null); mutate((sh) => { const h = { ...(sh.filter.hide || {}) }; if (hiddenVals.length) h[filterPop.c] = hiddenVals; else delete h[filterPop.c]; sh.filter = { ...sh.filter, hide: h }; }); focusGrid(); }} />;
+      onApply={(hiddenVals) => { if (mine) { applyMine(hiddenVals); return; } setFilterPop(null); mutate((sh) => { const h = { ...(sh.filter.hide || {}) }; if (hiddenVals.length) h[filterPop.c] = hiddenVals; else delete h[filterPop.c]; sh.filter = { ...sh.filter, hide: h }; }); focusGrid(); }} />;
   };
 
   /* ----- Right-click menus ----- */
@@ -4680,7 +4736,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         )}
         {viewMode === 'pagelayout' ? plNode() : (
         <div className={`sx-scroll ${viewMode === 'pbreak' ? 'pbreak' : ''} ${painter ? 'painting' : ''} ${drawTool === 'eraser' ? 'erasing' : drawTool === 'lasso' ? 'lassoing' : drawTool ? 'inking' : ''}`} ref={scroller} onScroll={onScroll}>
-          <div className="sx-view" ref={viewRef} style={{ width: view.w, height: view.h }} onMouseDown={onMouseDown} onDoubleClick={onDoubleClick}
+          <div className="sx-view" ref={viewRef} style={{ width: view.w, height: view.h }} onMouseDown={(e) => onMouseDown(e)} onPointerDown={onPointerDown} onDoubleClick={onDoubleClick}
             role="grid" aria-label={`${s.name} sheet`} aria-rowcount={MAX_ROWS} aria-colcount={MAX_COLS} aria-multiselectable="true" aria-readonly={readOnly || undefined}
             onMouseMove={onViewMove} onMouseLeave={() => { if (noteHover) setNoteHover(null); if (cHover) setCHover(null); }}>
             <div className={`sx-zoom ${s.grid === false ? 'nogrid' : ''} fx-${theme.effects}`} style={{ zoom, width: vw, height: vh }}>
@@ -4877,6 +4933,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           {stats && stats.nums > 0 && <span>Average: {fmtStat(stats.avg)}</span>}
           {stats && <span>Count: {stats.count}</span>}
           {stats && stats.nums > 0 && <span>Sum: {fmtStat(stats.sum)}</span>}
+          {mine && (
+            <span className="sx-ro sx-myview" role="status">
+              Filtered just for you
+              {!readOnly && <button type="button" className="link-btn" onClick={() => { const h = mine; setMyHide((m) => { const n = { ...m }; delete n[s.id]; return n; }); mutate((sh) => { if (sh.filter) sh.filter = { ...sh.filter, hide: h }; }); }}>Apply to everyone</button>}
+              <button type="button" className="link-btn" onClick={() => setMyHide((m) => { const n = { ...m }; delete n[s.id]; return n; })}>Show the shared view</button>
+            </span>
+          )}
           {readOnly && <span className="sx-ro" title={book.truncated ? 'This workbook is larger than can be edited here (200,000 rows or 300 columns per sheet, 1.5 million filled cells in all), so only part of it was opened and this copy can’t be edited or saved. Download it to work on it in Excel.' : undefined}>{book.truncated ? 'Read-only (partly opened)' : 'Read-only'}</span>}
           {!readOnly && s.protect && <button type="button" className="sx-ro sx-prot-badge" onClick={protectSheetToggle} data-tip="This sheet is protected. Click to unprotect it."><Lock size={12} aria-hidden="true" /> Protected</button>}
           <div className="sx-viewbtns" role="group" aria-label="Views">
@@ -4990,7 +5053,7 @@ function uniqueCopyName(book, base) {
 }
 
 /** Excel's filter dropdown: sort, and tick the values to show. */
-function FilterPopover({ pop, sheet, engine, si, onClose, onApply, onSort }) {
+function FilterPopover({ pop, sheet, engine, si, onClose, onApply, onSort, together, personal, onApplyMine }) {
   const f = sheet.filter;
   const values = useMemo(() => {
     const set = new Map();
@@ -5020,7 +5083,12 @@ function FilterPopover({ pop, sheet, engine, si, onClose, onApply, onSort }) {
         </div>
         <div className="sx-dialog-actions">
           <button type="button" className="btn btn-secondary btn-sm" onClick={onClose}>Cancel</button>
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => onApply([...hiddenSet])}>OK</button>
+          {together && !personal ? (
+            <>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => onApplyMine([...hiddenSet])} title="Others editing this file keep seeing every row">Just for me</button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => onApply([...hiddenSet])} title="The filter changes for everyone in this file">For everyone</button>
+            </>
+          ) : <button type="button" className="btn btn-primary btn-sm" onClick={() => onApply([...hiddenSet])}>OK</button>}
         </div>
       </div>
     </>

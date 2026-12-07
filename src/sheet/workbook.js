@@ -112,8 +112,19 @@ export function effFmt(s, r, c) {
   const cf = s.colFmt?.[c];
   const rf = s.rowFmt?.[r];
   const f = s.fmt[key(r, c)];
-  if (!cf && !rf) return f || EMPTY;
-  return { ...cf, ...rf, ...f, ...(cf?.bd || rf?.bd || f?.bd ? { bd: { ...cf?.bd, ...rf?.bd, ...f?.bd } } : {}) };
+  const band = s.tables?.length ? tableBand(s, r, c) : null;
+  if (!cf && !rf && !band) return f || EMPTY;
+  return { ...(band ? { fill: band } : {}), ...cf, ...rf, ...f, ...(cf?.bd || rf?.bd || f?.bd ? { bd: { ...cf?.bd, ...rf?.bd, ...f?.bd } } : {}) };
+}
+/**
+ * The banded-row fill of a formatted table (Format as Table) at r,c, or null. Worked out from the row's place in
+ * the table, never stored in the cells: sorting, inserting rows or adding rows keeps the stripes alternating.
+ */
+export function tableBand(s, r, c) {
+  for (const t of s.tables) {
+    if (r > t.r1 && r <= t.r2 && c >= t.c1 && c <= t.c2) return t.band && (r - t.r1) % 2 === 1 ? t.band : null;
+  }
+  return null;
 }
 const EMPTY = Object.freeze({});
 

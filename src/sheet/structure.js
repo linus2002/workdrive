@@ -151,6 +151,7 @@ export function shiftSheetFields(s, axis, at, count, name = s.name) {
     }).filter(Boolean) };
   }
   s.merges = (s.merges || []).map((g) => remapRange(g, axis, at, count)).filter((g) => g && (g.r1 !== g.r2 || g.c1 !== g.c2));
+  if (s.tables) s.tables = s.tables.map((t) => { const g = remapRange(t, axis, at, count); return g ? { ...t, ...g } : null; }).filter(Boolean);
   s.cf = adjustRules((s.cf || []).map((rule) => { const g = remapRange(rule.range, axis, at, count); return g ? { ...rule, range: g } : null; }).filter(Boolean), shift);
   if (s.filter) { const g = remapRange(s.filter, axis, at, count); s.filter = g ? { ...s.filter, ...g, hide: axis === 'col' ? {} : s.filter.hide } : null; }
   if (s.advFilter?.list) { const g = remapRange(s.advFilter.list, axis, at, count); s.advFilter = g ? { ...s.advFilter, list: g } : null; }

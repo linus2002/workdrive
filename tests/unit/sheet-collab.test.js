@@ -209,3 +209,18 @@ describe('sorting while others edit (perm)', () => {
     expect(b.sheets[0].data[1][0]).toBe('Cara');
   });
 });
+
+describe('formatted tables keep their stripes', () => {
+  it('banding follows the row position, through sorts and inserts', async () => {
+    const { effFmt } = await import('../../src/sheet/workbook');
+    const b = ensureSheetIds({ sheets: [{ name: 'S', data: [['H'], ['c'], ['a'], ['b']], tables: [{ r1: 0, c1: 0, r2: 3, c2: 0, head: '#156082', band: '#C0E4F5' }] }] });
+    const sh = () => b.sheets[0];
+    const fills = () => [1, 2, 3].map((r) => effFmt(sh(), r, 0).fill || null);
+    expect(fills()).toEqual(['#C0E4F5', null, '#C0E4F5']);
+    applyOps(b, [{ t: 'perm', s: sh().id, r1: 1, c1: 0, c2: 0, order: [2, 3, 1] }]);
+    expect(fills()).toEqual(['#C0E4F5', null, '#C0E4F5']);
+    applyOps(b, [{ t: 'shift', s: sh().id, axis: 'row', at: 2, count: 1 }]);
+    expect(sh().tables[0].r2).toBe(4);
+    expect([1, 2, 3, 4].map((r) => effFmt(sh(), r, 0).fill || null)).toEqual(['#C0E4F5', null, '#C0E4F5', null]);
+  });
+});

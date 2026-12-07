@@ -346,7 +346,7 @@ function permPastShift(op, m) {
 /** A sheet name no sheet can have (sheet names are never empty): "some other sheet". */
 const OTHER_SHEET = '\u0000';
 /** Sheet fields (replaced whole by 'sf' operations) that hold row / column positions. */
-const SHIFTED_FIELDS = new Set(['merges', 'cf', 'hiddenRows', 'hiddenCols', 'filter', 'advFilter', 'validation', 'objects', 'freeze', 'print', 'outline', 'editRanges']);
+const SHIFTED_FIELDS = new Set(['tables', 'merges', 'cf', 'hiddenRows', 'hiddenCols', 'filter', 'advFilter', 'validation', 'objects', 'freeze', 'print', 'outline', 'editRanges']);
 
 /** Every op of `ops` moved past each of `past` in turn. */
 export function transformOps(ops, past, opFirst = false) {
