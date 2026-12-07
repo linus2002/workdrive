@@ -195,6 +195,18 @@ export function safeLink(l) {
   return null;
 }
 export const MAX_MEDIA = 8 * 1024 * 1024;
+/**
+ * The address an online video keeps: a known player's embed address (shown in the slide), or else any plain
+ * https web address (shown as a link that opens it in a new tab: other sites can't be embedded safely).
+ */
+export function onlineVideoSrc(u) {
+  const e = embedUrl(u);
+  if (e) return e;
+  const url = validUrl(u);
+  if (!url || !/^https:\/\//i.test(url)) return null;
+  try { const p = new URL(url); if (p.username || p.password) return null; } catch { return null; }
+  return url;
+}
 
 /* ---------------- Slide show settings, timings, custom shows ---------------- */
 

@@ -468,3 +468,6 @@
 .pp-peer { position: absolute; border: 2px solid var(--peer); box-sizing: border-box; pointer-events: none; z-index: 4; }
 .pp-peer.editing { background: color-mix(in srgb, var(--peer) 8%, transparent); }
 .pp-peer-tag { position: absolute; left: -2px; background: var(--peer); color: #fff; font-weight: 600; line-height: 1.5; white-space: nowrap; border-radius: 3px 3px 3px 0; }
+.pp-video-link { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 100%; color: inherit; text-decoration: none; }
+/* Touch: dragging a shape or a handle moves / resizes it instead of scrolling the page (and isn't cancelled). */
+.pp-root:not(.readonly) .pp-canvas-slide .pp-shape, .pp-h, .pp-h-rot { touch-action: none; }

@@ -930,7 +930,8 @@ export function DriveStoreProvider({ children }) {
     blobRegistry.failed.clear();
     blobRegistry.hidden.clear();
     afterSave.clear();
-    // Text read out of files for search, and preview images, must not stay on a shared computer.
+    // Text read out of files for search, preview images and copied slides must not stay on a shared computer.
+    try { localStorage.removeItem('workdrive-slide-clipboard'); } catch { /* storage unavailable */ }
     clearIndex();
     clearThumbs();
     linkTokens.current.clear();

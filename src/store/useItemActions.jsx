@@ -63,7 +63,12 @@ export async function fileBlob(item0) {
   const mime = MIME[item.ext] || 'application/octet-stream';
   if (cat === 'text') return new Blob([item.content ?? ''], { type: mime });
   if (cat === 'pdf') return makePdf(item.name.replace(/\.pdf$/i, ''), sampleText(item));
-  if (item.ext === 'pptx') { const dm = await import('../slides/deck'); return dm.deckToPptx(item.deck || dm.deckFromSlides(sampleSlides(item))); }
+  if (item.ext === 'pptx') {
+    // With the editor's picture renderers, so SmartArt, charts and Slide Zoom download as they look (as File → Download).
+    const [dm, rm] = await Promise.all([import('../slides/deck'), import('../slides/render.jsx')]);
+    const deck = item.deck || dm.deckFromSlides(sampleSlides(item));
+    return dm.deckToPptx(deck, rm.pptxOptions(deck));
+  }
   if (item.ext === 'docx') {
     // Never-edited samples too get a real Word file (styles, headings, real bullet numbering), not plain lines.
     const rt = await import('../editor/richText');

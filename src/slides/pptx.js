@@ -73,12 +73,19 @@ export async function openPackage(input) {
   };
   const text = async (path) => { const d = await get(path); return d ? new TextDecoder().decode(d) : null; };
   const xmlCache = new Map();
+  const damaged = [];
   const xml = async (path) => {
     if (!xmlCache.has(path)) {
       const t = await text(path);
-      const d = t == null ? null : parseXml(t);
-      // A damaged part would open as a truncated slide (and a save would then overwrite the original): refuse it instead.
-      if (d?.broken) throw new Error(`This presentation is damaged (${path.split('/').pop()}: ${d.broken}) and can’t be opened safely. Download it and open it in PowerPoint, which may be able to repair it.`);
+      let d = t == null ? null : parseXml(t);
+      if (d?.broken) {
+        // A damaged slide (or the presentation itself) would open truncated, and a save would then overwrite the
+        // original: refused. Any other damaged part (a notes page, comments, a chart, a layout…) is left out and
+        // the rest opens, with a notice.
+        if (CORE_PART.test(path)) throw new Error(`This presentation is damaged (${path.split('/').pop()}: ${d.broken}) and can’t be opened safely. Download it and open it in PowerPoint, which may be able to repair it.`);
+        damaged.push(path);
+        d = null;
+      }
       xmlCache.set(path, d);
     }
     return xmlCache.get(path);
@@ -103,10 +110,13 @@ export async function openPackage(input) {
     return out;
   };
   return {
-    blob, has: (p) => index.has(p), paths: () => [...index.keys()], size: (p) => index.get(p)?.size || 0, get, text, xml, rels,
+    blob, damaged, has: (p) => index.has(p), paths: () => [...index.keys()], size: (p) => index.get(p)?.size || 0, get, text, xml, rels,
     typeOf: (p) => types.overrides.get(p) || types.defaults.get(p.split('.').pop().toLowerCase()) || null,
   };
 }
+
+/** Parts a presentation can't be opened safely without (a damaged one refuses the file; any other is left out). */
+const CORE_PART = /^(\[Content_Types\]\.xml|_rels\/\.rels|ppt\/presentation\.xml|ppt\/_rels\/presentation\.xml\.rels|ppt\/slides\/[^/]+\.xml|ppt\/slides\/_rels\/[^/]+\.rels)$/;
 
 /* ================================================================ Writing */
 
@@ -718,7 +728,9 @@ export async function deckToPptx(deckIn, opts = {}) {
     const lay = own || layoutFor.get(LAYOUT_TYPE[sl.layout] || '') || layoutFor.get(sl.layout) || layoutFor.get('blank') || layoutFor.get('obj') || [...layoutFor.values()][0];
     rels.add(RT.slideLayout, relTarget(part, lay));
     const ctx = makeCtx(part, rels, { slide: sl, noPh: !!orig && !own });
-    const body = sl.shapes.filter((s) => !(s.ph && !htmlToText(s.html || '').trim() && s.kind !== 'ext'));
+    // Empty placeholders are written as placeholders (PowerPoint shows their prompt) when the slide uses a layout
+    // that has them; otherwise an empty box would be all that's left, so they're left out.
+    const body = sl.shapes.filter((s) => !(s.ph && !htmlToText(s.html || '').trim() && s.kind !== 'ext' && (ctx.noPh || !PH_TYPE[s.ph])));
     let shapes = await shapesXml(body, ctx);
     shapes += await shapesXml(hfShapes(deck, sl, i, { w, h }, date).map((s) => ({ ...s, id: `${s.id}-${i}` })), ctx);
     // Narration: an audio object marked as narration (PowerPoint's recorded narration), at the bottom right.
@@ -1082,7 +1094,9 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
           const align = { ctr: 'center', r: 'right', just: 'justify' }[inhAlgn];
           const text = { size: Math.round((tsize || defaultSize * scale) * 2) / 2, valign, ...(align ? { align } : {}), ...(isTitle ? { font: fonts.major } : { font: fonts.minor }), ...(txColor && txColor !== '#000000' ? { color: txColor } : {}) };
           if (!html && !key && isTextBox) continue; // empty text box
-          if (!html && key) continue; // empty placeholder
+          // An empty title / text placeholder of a slide is kept (it shows its "Click to add…" prompt here and in
+          // PowerPoint); empty date, footer, number and picture placeholders, and those of masters, are not.
+          if (!html && key && (decor || !['title', 'ctrTitle', 'subTitle', 'body', 'obj', ''].includes(type || ''))) continue;
           const ph = decor ? null : isTitle ? 'title' : type === 'subTitle' ? 'subtitle' : key ? 'body' : null;
           // shapes the editor has no outline for keep theirs (written back unchanged)
           const keepGeom = custom ? { geom: 'custom', custGeom: outerXml(custom), path: custPath(custom) } : prst && !PRST[prst] ? { prst, avLst: kid(desc(spPr, NS_A, 'prstGeom'), 'avLst') ? outerXml(kid(desc(spPr, NS_A, 'prstGeom'), 'avLst')) : undefined } : {};
@@ -1272,6 +1286,10 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
   if (notes.placeholders) importNotes.push(`${notes.placeholders} object${notes.placeholders === 1 ? '' : 's'} (charts, SmartArt, embedded objects, ink or pictures in formats browsers can't show) ${notes.placeholders === 1 ? 'is' : 'are'} shown as a placeholder here. ${notes.placeholders === 1 ? 'It is' : 'They are'} kept unchanged when you save or download, and can be moved, resized or deleted.`);
   if (notes.big) importNotes.push(`${notes.big} picture${notes.big === 1 ? ' is' : 's are'} larger than 50 MB and ${notes.big === 1 ? 'is' : 'are'} kept in the file without being opened here.`);
   if (!keepPackage) importNotes.push('Slide masters, layouts and objects the editor can’t edit are not kept.');
+  if (src.damaged.length) {
+    const kinds = [...new Set(src.damaged.map((p) => (/notesSlide/.test(p) ? 'speaker notes' : /comment/i.test(p) ? 'comments' : /chart/.test(p) ? 'charts' : /diagram/.test(p) ? 'SmartArt' : /slideLayout|slideMaster/.test(p) ? 'layouts' : /theme/.test(p) ? 'the theme' : 'other parts')))];
+    importNotes.unshift(`Some parts of this file are damaged and were left out: ${kinds.join(', ')}. The slides themselves opened; check them before saving over the file.`);
+  }
   importNotes.push('Text keeps its words, sizes, colours and bullets; some advanced effects (text gradients, 3-D, custom tab stops) are shown and saved in a simpler form.');
   const deck = normalizeDeck({ size, theme: 'office', slides, sections, customShows, ...(show ? { show } : {}), ...(keepPackage ? { pkg: { ref: pkgRef, size: blob.size || 0 }, layers } : {}) });
   deck.importNotes = importNotes;

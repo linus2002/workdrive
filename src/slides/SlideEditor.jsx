@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import { keep, menuKeys, Btn, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useF6Regions, useDrags, onDrag, offDrag } from '../editor/ribbon';
 import { Group, useRibbonFold, ConfirmDialog, useScrollHints, useEditorCss } from './editorUi';
-import { useMediaSrc, mediaUrl, putMedia, persistDeckMedia, releaseMedia } from './media';
+import { useMediaSrc, mediaUrl, putMedia, persistDeckMedia, releaseMedia, loadAll } from './media';
+import { setClip, getClip } from './clipboard';
 import { createHistory } from './history';
 import { diffDeck, applyDeckOps, MASTER } from './collab';
 import { smartArtShapes, scaleForSize, resizeGroup, dragBox, cropRotated, lineEnds, moveLineEnd } from './convert';
@@ -28,7 +29,7 @@ import {
   normalizeDeck, cloneDeck, deckToPptx, shapeText, linesToHtml, deckToSlides, pptxToDeck,
 } from './deck';
 import {
-  variantsOf, bgCss, validBg, validHf, hfShapes, sectionRanges, inkPath, thinPoints, inkShape, inkHit, embedUrl, validUrl, validShow, safeMediaSrc,
+  variantsOf, bgCss, validBg, validHf, hfShapes, sectionRanges, inkPath, thinPoints, inkShape, inkHit, embedUrl, onlineVideoSrc, validUrl, validShow, safeMediaSrc,
   showOrder, clock, accessibilityIssues, outlineOf,
 } from './extras';
 import { HeaderFooterDialog, LinkDialog, BackgroundPane, SetUpShowDialog, CustomShowsDialog, CommentsPane, RehearseBar, CustomColorsDialog, CustomFontsDialog, FONT_PAIRS } from './slideTools';
@@ -164,7 +165,9 @@ export function shapeAria(s) {
 function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live }) {
   const deckOf = useContext(DeckCtx);
   // Only stored / embedded media (and https pictures) are drawn, whatever the deck holds.
-  const mediaSrc = useMediaSrc(s.kind === 'media' && s.media === 'online' ? null : safeMediaSrc(s.kind === 'image' || s.kind === 'media' ? s.src : s.kind === 'ext' ? s.preview : null, { web: s.kind === 'image' }));
+  // Video and audio are loaded only where they play (the show, a live view); the editor and thumbnails draw a
+  // placeholder, so they don't hold whole video files in memory.
+  const mediaSrc = useMediaSrc(s.kind === 'media' && (s.media === 'online' || !live) ? null : safeMediaSrc(s.kind === 'image' || s.kind === 'media' ? s.src : s.kind === 'ext' ? s.preview : null, { web: s.kind === 'image' }));
   const d = textDefaults(s, theme);
   const flip = s.flipH || s.flipV ? `scale(${s.flipH ? -1 : 1},${s.flipV ? -1 : 1})` : undefined;
   const style = { left: s.x, top: s.y, width: Math.max(1, s.w), height: Math.max(1, s.h), transform: s.rot ? `rotate(${s.rot}deg)` : undefined, filter: effectFilter(s) || undefined, ...effectCss(s) };
@@ -210,6 +213,7 @@ function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live }) 
           {live && s.media === 'online' && embedUrl(s.src) ? <iframe src={embedUrl(s.src)} title={s.alt || s.title || 'Online video'} allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen sandbox="allow-scripts allow-same-origin allow-presentation allow-popups" referrerPolicy="strict-origin-when-cross-origin" />
             : live && s.media === 'video' ? <video src={mediaSrc || undefined} controls aria-label={s.alt || s.title} />
               : live && s.media === 'audio' ? <audio src={mediaSrc || undefined} controls aria-label={s.alt || s.title} />
+                : live && s.media === 'online' && s.src ? <a className="pp-video-link" href={s.src} target="_blank" rel="noopener noreferrer"><PlayIcon size={Math.min(56, s.h / 3)} aria-hidden="true" /><span>Open video</span><small>{(() => { try { return new URL(s.src).hostname; } catch { return ''; } })()}</small></a>
                 : <><PlayIcon size={Math.min(56, s.h / 3)} aria-hidden="true" />{s.media !== 'audio' && <span>{s.media === 'online' ? 'Online video' : label}</span>}{s.media !== 'audio' && <small>{s.title}</small>}</>}
         </div>
       </div>
@@ -788,8 +792,19 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
 /* ---------------- Printing ---------------- */
 
 /** Print / Save as PDF; with `perPage` (1, 2, 3, 4, 6 or 9) it prints handouts on portrait pages instead. */
+/** The pictures a printout shows (not video or audio, which print as placeholders). */
+function printRefs(deck) {
+  const out = [];
+  const shapes = (list) => (list || []).forEach((sh) => { if (sh.kind === 'image') out.push(sh.src); if (sh.kind === 'ext') out.push(sh.preview); });
+  (deck.slides || []).forEach((sl) => { if (!sl.hidden) shapes(sl.shapes); out.push(sl.bg?.src); });
+  shapes(deck.master?.shapes); out.push(deck.master?.bg?.src);
+  Object.values(deck.layers || {}).forEach((l) => { shapes(l?.master); shapes(l?.layout); });
+  return out.filter(Boolean);
+}
 async function printDeck(deck, title, perPage = 0) {
   const { renderToStaticMarkup } = await import('react-dom/server');
+  // Every picture loaded first: printing reads them as they are, so one still loading would print blank.
+  await loadAll(printRefs(deck)).catch(() => {});
   const { w, h } = SIZES[deck.size];
   const list = deck.slides.filter((s) => !s.hidden);
   if (perPage) {
@@ -819,8 +834,13 @@ function printHtml(title, css, body) {
   doc.close();
   const done = () => setTimeout(() => frame.remove(), 1000);
   frame.contentWindow.addEventListener('afterprint', done);
-  setTimeout(() => { frame.contentWindow.focus(); frame.contentWindow.print(); setTimeout(done, 60000); }, 300);
+  // Print once the pictures in the page have loaded (at most 15 s), not after a fixed moment.
+  const imgs = [...doc.images].map((im) => (im.complete ? null : new Promise((r) => { im.onload = r; im.onerror = r; }))).filter(Boolean);
+  Promise.race([Promise.all(imgs), new Promise((r) => setTimeout(r, 15000))]).then(() => setTimeout(() => { frame.contentWindow.focus(); frame.contentWindow.print(); setTimeout(done, 60000); }, 50));
 }
+
+// Touch screens get bigger resize / rotate handles (a fingertip, not a mouse pointer).
+const touchK = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches ? 2 : 1;
 
 /* ---------------- Editor ---------------- */
 
@@ -1497,16 +1517,20 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   /* ----- Clipboard ----- */
   const copyShapes = (e, cut) => {
     if (editing || !sel.length) return;
-    clip.current = { shapes: cloneDeck(selShapes), n: 0 };
+    // Shared with other presentations (and tabs): Paste in another deck works.
+    setClip('shapes', cloneDeck(selShapes));
     const text = selShapes.map(shapeText).filter(Boolean).join('\n');
     if (e?.clipboardData) { e.clipboardData.setData('text/plain', text || ' '); e.clipboardData.setData('application/x-workdrive-shapes', 'shapes'); e.preventDefault(); }
     if (cut) deleteShapes();
   };
   const pasteShapes = () => {
-    const c = clip.current;
+    const c = getClip('shapes');
     if (!c) return false;
-    c.n += 1;
-    addShapes(c.shapes.map((s) => ({ ...cloneDeck(s), id: uid('sh'), ph: null, x: s.x + 20 * c.n, y: s.y + 20 * c.n })));
+    // Each paste of the same copy lands a little further down and right; a new copy starts again.
+    if (clip.current?.at !== c.at) clip.current = { at: c.at, n: 0 };
+    clip.current.n += 1;
+    const n = clip.current.n;
+    addShapes(c.data.map((s) => ({ ...cloneDeck(s), id: uid('sh'), ph: null, x: s.x + 20 * n, y: s.y + 20 * n })));
     return true;
   };
   const insertPicture = async (file, at) => {
@@ -1804,18 +1828,19 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       startEditing(one.id); // at once, so the next keys land in the text
     }
   };
-  const slideClip = useRef(null);
   /** Copy slides (with fresh ids when pasted). */
   const copySlides = (cut) => {
     commitText();
-    slideClip.current = cloneDeck(deckRef.current.slides[cur]);
+    setClip('slide', cloneDeck(deckRef.current.slides[cur]));
     toast(cut ? 'Slide cut' : 'Slide copied', { type: 'info', duration: 1500 });
     if (cut) deleteSlide(cur);
   };
   const pasteSlides = () => {
-    const c = slideClip.current;
+    const c = getClip('slide')?.data;
     if (!c) { toast('Copy or cut a slide first', { type: 'info' }); return; }
     const copy = cloneDeck(c);
+    // From another presentation: its layout and original-file links don't apply here.
+    if (!deckRef.current.slides.some((x) => x.id === c.id) && c.srcPkg !== deckRef.current.pkg?.ref) { delete copy.srcLayout; delete copy.srcPkg; }
     copy.id = uid('sl');
     const map = {};
     copy.shapes.forEach((x) => { map[x.id] = uid('sh'); x.id = map[x.id]; });
@@ -1898,10 +1923,13 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const openFind = (replace) => { setFind((f) => ({ ...f, open: true, replace: replace && !readOnly, idx: 0 })); setTimeout(() => { findInput.current?.focus(); findInput.current?.select(); }, 0); };
 
   /** Options for writing .pptx here: pictures of slides (Slide Zoom) and of SmartArt drawn by the editor. */
-  const pptxOpts = () => ({
-    slideImage: async (sl) => (await import('./render.jsx')).slideImage(deckRef.current, sl, 960),
-    graphicImage: async (x) => { const g = graphicElement(x, themeOf(deckRef.current)); return svgToPng(g.el, g.w, g.h); },
-  });
+  const pptxOpts = () => {
+    const deck = deckRef.current;
+    return {
+      slideImage: async (sl) => (await import('./render.jsx')).slideImage(deck, sl, 960),
+      graphicImage: async (x) => { const g = graphicElement(x, themeOf(deck)); return svgToPng(g.el, g.w, g.h); },
+    };
+  };
   const download = async () => {
     setMenu(null);
     commitText();
@@ -1981,8 +2009,9 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     addShapes([{ id: uid('sh'), kind: 'media', media, src, title: file.name, alt: file.name.replace(/\.[^.]+$/, ''), x: Math.round((SW - w) / 2), y: Math.round((SH - h) / 2), w, h, rot: 0 }]);
   };
   const insertOnlineVideo = ({ url, title }) => {
-    const src = embedUrl(url);
-    if (!src) { toast('Paste a YouTube, Vimeo, Dailymotion, Loom or Microsoft Stream video link — other sites can’t be embedded', { type: 'warning' }); return; }
+    const src = onlineVideoSrc(url);
+    if (!src) { toast('Paste the https:// address of the video', { type: 'warning' }); return; }
+    if (!embedUrl(url)) toast('This site can’t be played inside the slide: in the slide show the video opens in a new tab. YouTube, Vimeo, Dailymotion, Loom and Stream videos play in the slide.', { type: 'info', duration: 7000 });
     setDlg(null);
     addShapes([{ id: uid('sh'), kind: 'media', media: 'online', src, title: title || url, alt: title || 'Online video', x: Math.round((SW - 640) / 2), y: Math.round((SH - 360) / 2), w: 640, h: 360, rot: 0 }]);
   };
@@ -3767,7 +3796,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     if (readOnly || !selShapes.length || animPlay) return null;
     if (cropId && one?.id === cropId && one.kind === 'image') {
       const F = fullBox(one);
-      const hs = 12 / scale;
+      const hs = (12 * touchK) / scale;
       const pos = { nw: [0, 0], n: [0.5, 0], ne: [1, 0], e: [1, 0.5], se: [1, 1], s: [0.5, 1], sw: [0, 1], w: [0, 0.5] };
       const cx = one.x + one.w / 2; const cy = one.y + one.h / 2;
       return (
@@ -3784,7 +3813,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     // A whole group selected: one box with handles around it (the group resizes as one).
     if (groupSel && !editing) {
       const b = bounds(selShapes);
-      const hs = 9 / scale;
+      const hs = (9 * touchK) / scale;
       const pos = { nw: [0, 0], n: [0.5, 0], ne: [1, 0], e: [1, 0.5], se: [1, 1], s: [0.5, 1], sw: [0, 1], w: [0, 0.5] };
       return (
         <>
@@ -3797,7 +3826,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     }
     // A line: a handle at each end.
     if (one && one.kind === 'line' && !one.rot && !editing) {
-      const hs = 10 / scale;
+      const hs = (10 * touchK) / scale;
       return (
         <>
           <div className="pp-sel" style={{ left: one.x, top: one.y, width: Math.max(1, one.w), height: Math.max(1, one.h), borderWidth: 1 / scale, borderStyle: 'dashed', opacity: 0.5 }} />
@@ -3807,7 +3836,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     }
     return selShapes.map((s) => {
       const showHandles = selShapes.length === 1 && !editing;
-      const hs = 9 / scale;
+      const hs = (9 * touchK) / scale;
       const pos = { nw: [0, 0], n: [0.5, 0], ne: [1, 0], e: [1, 0.5], se: [1, 1], s: [0.5, 1], sw: [0, 1], w: [0, 0.5] };
       return (
         <div key={s.id} className={`pp-sel ${editing === s.id ? 'editing' : ''}`} style={{ left: s.x, top: s.y, width: Math.max(1, s.w), height: Math.max(1, s.h), transform: s.rot ? `rotate(${s.rot}deg)` : undefined, borderWidth: 1.5 / scale }}>
@@ -4236,7 +4265,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       {dlg?.kind === 'smarttext' && one?.kind === 'smartart' && <SmartArtTextDialog shape={one} onCancel={() => setDlg(null)} onOk={(v) => { setDlg(null); updShapes([one.id], (x) => ({ ...x, ...v })); }} />}
       {dlg?.kind === 'video' && <FieldsDialog title="Online Video" okLabel="Insert" onCancel={() => setDlg(null)} note="Paste the address of a YouTube or Vimeo video, or any video page. It plays during the slide show."
         fields={[{ key: 'url', label: 'Video address', placeholder: 'https://www.youtube.com/watch?v=…' }, { key: 'title', label: 'Title (optional)', placeholder: 'Product demo' }]}
-        valid={(v) => !!embedUrl(v.url)} onOk={insertOnlineVideo} />}
+        valid={(v) => !!onlineVideoSrc(v.url)} onOk={insertOnlineVideo} />}
       {dlg?.kind === 'alt' && (() => { const target = slide.shapes.find((x) => x.id === (dlg.id || one?.id)); return target ? (
         <FieldsDialog title="Alt Text" okLabel="OK" onCancel={() => setDlg(null)} note="How would you describe this to someone who can’t see it? (1–2 sentences recommended)"
           fields={[{ key: 'alt', label: 'Description', value: target.alt || '' }]} onOk={(v) => { setDlg(null); updShapes([target.id], (x) => ({ ...x, alt: v.alt.trim() })); if (pane === 'a11y') setTimeout(runA11y, 0); }} />

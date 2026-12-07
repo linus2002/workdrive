@@ -286,3 +286,30 @@ describe('xml reader', () => {
     expect(d.documentElement.children.map((x) => x.localName)).toEqual(['b', 'c']);
   });
 });
+
+describe('opening files with damaged or empty parts', () => {
+  const rezip = async (blob, change) => {
+    const entries = (await readZip(blob)).map((e) => ({ path: e.path, data: e.data }));
+    change(entries);
+    return new Blob([makeZip(entries)]);
+  };
+  const deckWithNotes = () => { const d = deckFromSlides([{ title: 'One', body: 'Hi' }, { title: 'Two', body: 'There' }]); d.slides[0].notes = 'Remember this'; return d; };
+  it('a damaged notes page opens the rest, with a notice', async () => {
+    const blob = await rezip(await deckToPptx(deckWithNotes()), (es) => { const n = es.find((e) => /notesSlide1\.xml$/.test(e.path)); n.data = new TextEncoder().encode('<p:notes><p:cSld>cut off'); });
+    const deck = await pptxToDeck(blob);
+    expect(deck.slides).toHaveLength(2);
+    expect(deck.importNotes[0]).toMatch(/damaged.*speaker notes/);
+  });
+  it('a damaged slide still refuses the file (a save would overwrite it truncated)', async () => {
+    const blob = await rezip(await deckToPptx(deckWithNotes()), (es) => { const s = es.find((e) => /slides\/slide2\.xml$/.test(e.path)); s.data = new TextEncoder().encode('<p:sld><p:cSld>'); });
+    await expect(pptxToDeck(blob)).rejects.toThrow(/damaged/);
+  });
+  it('empty title and text placeholders survive a save and reopen', async () => {
+    const d = deckFromSlides([{ title: '', body: '' }, { title: 'Two', body: 'x' }]);
+    const phs = (deck) => deck.slides[0].shapes.filter((s) => s.ph).map((s) => s.ph).sort();
+    const before = phs(d);
+    expect(before.length).toBeGreaterThan(0);
+    const back = await pptxToDeck(await deckToPptx(d));
+    expect(phs(back)).toEqual(before);
+  });
+});

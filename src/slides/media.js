@@ -37,6 +37,7 @@ const idOf = (ref) => String(ref).slice(MEDIA_PREFIX.length);
 const DB_NAME = 'workdrive-slide-media';
 const STORE = 'media';
 const mem = new Map(); // id → { blob, url, stored }
+const using = new Map(); // id → how many views show it now (useMediaSrc): never dropped while shown
 const waiting = new Map(); // id → Promise<entry|null>
 const listeners = new Set();
 
@@ -97,7 +98,7 @@ const trim = (keep) => {
   if (memBytes <= MEM_BUDGET) return;
   for (const [id, e] of [...mem]) {
     if (memBytes <= MEM_BUDGET) break;
-    if (e.stored && id !== keep) drop(id); // never the entry just asked for
+    if (e.stored && id !== keep && !using.get(id)) drop(id); // never the entry just asked for, nor one on screen
   }
 };
 const remember = (id, blob, stored) => {
@@ -114,7 +115,23 @@ const remember = (id, blob, stored) => {
  * blobs dropped; anything still shown is loaded again. Held (unsaved) media stays.
  */
 export function releaseMedia() {
-  for (const [id, e] of [...mem]) if (e.stored) drop(id);
+  for (const [id, e] of [...mem]) if (e.stored && !using.get(id)) drop(id); // other open views keep theirs
+}
+/**
+ * Forget media only held in memory (never stored) for these references: a read-only .pptx preview closing. Its
+ * pictures and original package would otherwise stay in memory for the rest of the session.
+ */
+export function forgetHeld(refs) {
+  for (const ref of refs || []) {
+    if (!isMediaRef(ref)) continue;
+    const id = idOf(ref);
+    const e = mem.get(id);
+    if (e && !e.stored && !using.get(id)) drop(id);
+  }
+}
+/** Wait until these references are loaded (printing: pictures must be there before the print dialog opens). */
+export async function loadAll(refs) {
+  await Promise.all([...new Set(refs || [])].filter(isMediaRef).map((r) => load(idOf(r))));
 }
 
 /** Keep bytes in memory and return their reference (nothing is written until persistMedia). */
@@ -181,6 +198,13 @@ export function mediaUrl(src) {
 export function useMediaSrc(src) {
   const [, setN] = useState(0);
   const url = mediaUrl(src);
+  // Counted while shown, so the memory budget never drops (and revokes) a picture that is on screen.
+  useEffect(() => {
+    if (!isMediaRef(src)) return undefined;
+    const id = idOf(src);
+    using.set(id, (using.get(id) || 0) + 1);
+    return () => { const n = (using.get(id) || 1) - 1; if (n) using.set(id, n); else using.delete(id); };
+  }, [src]);
   useEffect(() => {
     if (!isMediaRef(src) || url) return undefined;
     const f = () => setN((n) => n + 1);

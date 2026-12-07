@@ -3,7 +3,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { deflateRawSync } from 'node:zlib';
 import { printDoc, joinDoc, splitDoc, DEFAULT_SETUP, cssString, xmlEsc } from '../../src/editor/richText.js';
-import { embedUrl, safeMediaSrc, safeLink } from '../../src/slides/extras.js';
+import { embedUrl, safeMediaSrc, safeLink, onlineVideoSrc } from '../../src/slides/extras.js';
 import { normalizeDeck } from '../../src/slides/deck.js';
 import { sequenceCss, buildSequence } from '../../src/slides/anim.js';
 import { xmlEsc as pptxXmlEsc } from '../../src/slides/pptxParts.js';
@@ -135,6 +135,16 @@ describe('zip bombs', () => {
     const data = Buffer.from('hello hello hello');
     const [e] = await readZip(zipWith(data, data.length));
     expect(Buffer.from(e.data).toString()).toBe('hello hello hello');
+  });
+});
+
+describe('online videos from other sites', () => {
+  it('keep their https address (shown as a link), known players embed, unsafe ones are dropped', () => {
+    expect(onlineVideoSrc('https://vimeo.com/123456789')).toBe('https://player.vimeo.com/video/123456789');
+    expect(onlineVideoSrc('https://videos.example.org/watch/42')).toBe('https://videos.example.org/watch/42');
+    expect(onlineVideoSrc('http://videos.example.org/watch/42')).toBeNull();
+    expect(onlineVideoSrc('javascript:alert(1)')).toBeNull();
+    expect(onlineVideoSrc('https://user:pw@example.org/v')).toBeNull();
   });
 });
 

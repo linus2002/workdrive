@@ -336,6 +336,13 @@ export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast, 
     if (!editing && !co && !item.deck && !uploadedBinary) loadDeck().then((m) => { if (alive) setFallback({ id: `${item.id}@${item.version || 1}`, deck: m.deckFromSlides(sampleSlides(item)) }); });
     return () => { alive = false; };
   }, [item.id, item.version, item.deck, editing, uploadedBinary]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A previewed .pptx's pictures and original package are only in memory (never stored): forgotten when the
+  // preview closes or shows another file, instead of staying for the rest of the session.
+  useEffect(() => {
+    const d = pptxDeck?.deck;
+    if (!d) return undefined;
+    return () => { import('../../slides/media').then((m) => m.forgetHeld(m.deckMediaRefs(d))).catch(() => {}); };
+  }, [pptxDeck]);
   // Server mode: the live, shared presentation (see ./coedit.js).
   if (co) {
     if (co.error) return <NoPreview item={item} text={t('This presentation couldn’t be opened: {error}', { error: co.error })} />;

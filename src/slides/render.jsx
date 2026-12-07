@@ -40,6 +40,21 @@ export async function slideCanvas(deck, slide, width = 1280, { hide = null, canv
   return cv;
 }
 /** A slide as a PNG data URL. */
+/**
+ * What deckToPptx needs to keep SmartArt, charts and Slide Zoom as they look (pictures drawn here): the same for
+ * File → Download in the editor and for downloading from the file list.
+ */
+export function pptxOptions(deck) {
+  return {
+    slideImage: (sl) => slideImage(deck, sl, 960),
+    graphicImage: async (x) => {
+      const [{ graphicElement }, { svgToPng }, { themeOf }] = await Promise.all([import('./graphics.jsx'), import('../editor/insertTools.jsx'), import('./deck.js')]);
+      const g = graphicElement(x, themeOf(deck));
+      return svgToPng(g.el, g.w, g.h);
+    },
+  };
+}
+
 export async function slideImage(deck, slide, width = 960) {
   await preload(deck);
   return (await slideCanvas(deck, slide, width)).toDataURL('image/png');

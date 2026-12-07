@@ -8,7 +8,7 @@
 
 import { sanitizeHtml, htmlToText } from '../editor/richText';
 import { validAnims } from './anim';
-import { applyVariant, validBg, validHf, validSections, validShow, validCustomShows, validComments, embedUrl, safeMediaSrc, safeLink } from './extras';
+import { applyVariant, validBg, validHf, validSections, validShow, validCustomShows, validComments, onlineVideoSrc, safeMediaSrc, safeLink } from './extras';
 import { isMediaRef } from './media';
 
 export const SIZES = {
@@ -162,7 +162,7 @@ const ID = /^[\w-]{1,80}$/;
 export function validShape(sh, extra = {}) {
   const o = { rot: 0, ...sh, ...extra, id: ID.test(sh?.id || '') ? sh.id : uid('sh') };
   if (o.html) o.html = sanitizeHtml(o.html);
-  if (o.kind === 'media' && o.media === 'online') { const u = embedUrl(o.src); if (u) o.src = u; else delete o.src; } else if ('src' in o) { const u = safeMediaSrc(o.src, { web: o.kind === 'image' }); if (u) o.src = u; else delete o.src; }
+  if (o.kind === 'media' && o.media === 'online') { const u = onlineVideoSrc(o.src); if (u) o.src = u; else delete o.src; } else if ('src' in o) { const u = safeMediaSrc(o.src, { web: o.kind === 'image' }); if (u) o.src = u; else delete o.src; }
   ['poster', 'png', 'preview'].forEach((k) => { if (k in o) { const u = safeMediaSrc(o[k]); if (u) o[k] = u; else delete o[k]; } });
   if ('link' in o) { const l = safeLink(o.link); if (l) o.link = l; else delete o.link; }
   if ('slideId' in o && !ID.test(String(o.slideId || ''))) delete o.slideId;
