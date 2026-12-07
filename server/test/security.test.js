@@ -331,7 +331,10 @@ describe('first-run setup', () => {
       const h = (await c.get('/api/health')).data;
       assert.equal(h.setup, true);
       assert.equal(h.setupTokenRequired, true);
-      const body = { name: 'Ada', email: 'ada@acme.test', password: 'password123', orgName: 'Acme Ltd' };
+      // A password everyone tries first is refused for the first admin (who chooses it).
+      assert.equal((await c.post('/api/setup', { name: 'Ada', email: 'ada@acme.test', password: 'password123', orgName: 'Acme Ltd', setupToken: 'tok-123456' })).data.code, 'weak_password');
+      assert.equal((await c.post('/api/setup', { name: 'Ada Lovelace', email: 'lovelace@acme.test', password: 'lovelace1', orgName: 'Acme Ltd', setupToken: 'tok-123456' })).status, 400);
+      const body = { name: 'Ada', email: 'ada@acme.test', password: 'blue river lantern', orgName: 'Acme Ltd' };
       const no = await c.post('/api/setup', body);
       assert.equal(no.status, 403);
       assert.equal(no.data.code, 'setup_token_invalid');

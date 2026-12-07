@@ -1551,6 +1551,7 @@ export function DriveStoreProvider({ children }) {
           const it = snap.items[id];
           return it && (canEdit(accessOf(snap, it)) || it.ownerId === snap.meId || it.trashedBy === snap.meId);
         });
+        o.restoreItems.restored = ids.length; // how many really came back (the messages say that number)
         if (!ids.length) return 0;
         const depth = (items, id) => ancestors(items, id).length;
         const restoring = new Set(ids);

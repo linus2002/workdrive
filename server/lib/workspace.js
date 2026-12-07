@@ -345,6 +345,28 @@ export class Workspace {
     this.usersArr ||= [...this.userRows.values()].map((u) => this.publicUser(u));
     return this.usersArr;
   }
+  /**
+   * The people this person gets in their workspace: everyone, for members and admins; for a guest (someone outside
+   * the organization) only the people they work with — themselves, the owners and sharers of what they can see,
+   * and their team folders' members — so a guest never receives the whole staff list with emails.
+   */
+  usersFor(userId, vis = null) {
+    const all = this.users();
+    if (this.userRows.get(userId)?.role !== 'Guest') return all;
+    const keep = this.guestContacts(userId, vis);
+    return all.filter((u) => keep.has(u.id));
+  }
+  guestContacts(userId, vis = null) {
+    const keep = new Set([userId]);
+    for (const id of vis || this.visibleItems(userId)) {
+      const it = this.items[id];
+      if (!it) continue;
+      keep.add(it.ownerId);
+      for (const x of arr(it.sharedWith)) { keep.add(x.userId); if (x.sharedBy) keep.add(x.sharedBy); }
+    }
+    for (const t of this.array('teams')) if (arr(t.members).some((m) => m.userId === userId)) for (const m of arr(t.members)) keep.add(m.userId);
+    return keep;
+  }
   /** A list collection as an array in display order (cached until it changes). */
   array(c) {
     let a = this.arrays.get(c);
@@ -531,7 +553,7 @@ export class Workspace {
       rows.sort((a, b) => a.ord - b.ord);
       state[c] = rows.map((e) => e.v);
     }
-    state.users = this.users();
+    state.users = this.usersFor(userId, vis);
     state.sessions = this.sessionsList().filter((s) => admin || s.userId === userId).sort((a, b) => b.lastActive - a.lastActive);
     Object.assign(state, this.clientPrefsOf(userId));
     return state;
@@ -645,7 +667,11 @@ export class Workspace {
       for (const u of users) {
         seen.add(u.id);
         const h = hashOf(u);
-        if (this.usersSent.get(u.id) !== h) { this.usersSent.set(u.id, h); toAll({ c: 'users', id: u.id, v: u, pos: 'back' }); }
+        if (this.usersSent.get(u.id) !== h) {
+          this.usersSent.set(u.id, h);
+          // Guests hear only about the people they work with (see usersFor).
+          for (const to of connected) if (this.userRows.get(to)?.role !== 'Guest' || this.guestContacts(to).has(u.id)) push(to, { c: 'users', id: u.id, v: u, pos: 'back' });
+        }
       }
       for (const id of [...this.usersSent.keys()]) if (!seen.has(id)) { this.usersSent.delete(id); toAll({ c: 'users', id, v: null }); }
     }

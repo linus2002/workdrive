@@ -123,7 +123,9 @@ export function TrashView() {
       confirmLabel: t('Restore all'), cancelLabel: t('Cancel'),
       onConfirm: () => {
         const relocated = api.restoreItems(items.map((i) => i.id)) || 0;
-        ui.toast(t('{n, plural, one {# item restored} other {# items restored}}', { n }), { type: 'success' });
+        const done = api.restoreItems.restored ?? n;
+        ui.toast(t('{n, plural, one {# item restored} other {# items restored}}', { n: done }), { type: done ? 'success' : 'error' });
+        if (done < n) ui.toast(t('{n, plural, one {# item stays in Trash: you can’t restore it} other {# items stay in Trash: you can’t restore them}}', { n: n - done }), { type: 'warning' });
         if (relocated) ui.toast(t('{n, plural, one {# item went back to the top level because the original folder no longer exists} other {# items went back to the top level because the original folder no longer exists}}', { n: relocated }), { type: 'info' });
       },
     });

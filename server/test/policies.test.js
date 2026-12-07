@@ -159,7 +159,7 @@ describe('first-run setup', () => {
   test('two setup requests at once create exactly one admin', async () => {
     const s = await startServer();
     try {
-      const body = (n) => ({ name: `Admin ${n}`, email: `admin${n}@example.com`, password: 'password123' });
+      const body = (n) => ({ name: `Admin ${n}`, email: `admin${n}@example.com`, password: 'blue river lantern' });
       const rs = await Promise.all([1, 2, 3].map((n) => client(s.base).post('/api/setup', body(n))));
       assert.equal(rs.filter((r) => r.status === 200).length, 1);
       assert.equal(rs.filter((r) => r.status === 409).length, 2);

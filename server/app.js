@@ -12,7 +12,7 @@ import { Workspace, Reject, lazyOf, CONTENT_FIELDS } from './lib/workspace.js';
 import { createFileStore, KEY_RE, itemIdOf } from './lib/files.js';
 import {
   COOKIE, parseCookies, cookieHeader, createSessions, createRateLimiter, verifyPassword, burnTime, hashPassword,
-  passwordProblem, deviceOf, sign, safeEqual, verifyLinkSecret, randomToken, BusyError,
+  passwordProblem, weakPassword, deviceOf, sign, safeEqual, verifyLinkSecret, randomToken, BusyError,
 } from './lib/auth.js';
 import { createProxyTrust } from './lib/proxy.js';
 import { PAGE_HEADERS, EMBED_HEADERS, HSTS } from './lib/securityHeaders.js';
@@ -81,6 +81,10 @@ export function createApp(config = {}) {
   // Failed sign-ins: 8 per account, and (since a whole office may share one address) 50 per IP, per 15 minutes.
   const loginLimit = createRateLimiter({ max: config.loginMax ?? 8, windowMs: 15 * 60000 });
   const ipLimit = createRateLimiter({ max: config.loginIpMax ?? 50, windowMs: 15 * 60000 });
+  // Wrong passwords are counted per account *and address* (someone guessing from their own connection only locks
+  // themselves out, not the colleague whose email they know); this looser per-account limit still stops guessing
+  // spread over many addresses.
+  const acctLimit = createRateLimiter({ max: config.loginAcctMax ?? 60, windowMs: 15 * 60000 });
   const linkLimit = createRateLimiter({ max: 10, windowMs: 15 * 60000 });
   const linkIpLimit = createRateLimiter({ max: 100, windowMs: 15 * 60000 }); // wrong link passwords per address, all links
   const logLimit = createRateLimiter({ max: 60, windowMs: 60000 });
@@ -516,7 +520,11 @@ export function createApp(config = {}) {
     }
     settingUp = true;
     let id;
-    try { id = await createUser(db, { ...body, role: 'Admin' }); } finally { settingUp = false; }
+    try {
+      const weak = weakPassword(body.password, { email: body.email, name: body.name });
+      if (weak) throw new HttpError(400, weak, { code: 'weak_password' });
+      id = await createUser(db, { ...body, role: 'Admin' });
+    } finally { settingUp = false; }
     ws.reloadUsers();
     ws.setOrgName(body.orgName);
     const { token, session } = sessions.create(id, { remember: true, device: deviceOf(req.headers['user-agent']), ip: ipOf(req) });
@@ -529,10 +537,12 @@ export function createApp(config = {}) {
     const body = await readJson(req, 64 * 1024);
     const email = String(body.email || '').trim().toLowerCase();
     const ip = ipOf(req);
-    const wait = loginLimit.check(`e:${email}`) || ipLimit.check(`ip:${ip}`);
+    const wait = loginLimit.check(`e:${email}|${ip}`) || acctLimit.check(`e:${email}`) || ipLimit.check(`ip:${ip}`);
     if (wait) throw new HttpError(429, `Too many sign-in attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`, { retryAfter: wait });
     // Counted before the (slow) password check, so many attempts sent at once can't all get past the limit.
-    const giveBack = loginLimit.reserve(`e:${email}`);
+    const giveBackOne = loginLimit.reserve(`e:${email}|${ip}`);
+    const giveBackAcct = acctLimit.reserve(`e:${email}`);
+    const giveBack = () => { giveBackOne(); giveBackAcct(); };
     const giveBackIp = ipLimit.reserve(`ip:${ip}`);
     const user = db.userByEmail(email);
     const ok = user ? await verifyPassword(body.password, user.password_hash) : (await burnTime(body.password), false);
@@ -550,7 +560,8 @@ export function createApp(config = {}) {
       }
     }
     giveBackIp();
-    loginLimit.clear(`e:${email}`);
+    giveBackAcct(); // a successful sign-in doesn't count against the account
+    loginLimit.clear(`e:${email}|${ip}`);
     const remember = body.remember !== false;
     const device = deviceOf(req.headers['user-agent']);
     const { token, session } = sessions.create(user.id, { remember, device, ip });
@@ -597,7 +608,7 @@ export function createApp(config = {}) {
     const { user, session } = requireUser(req, { setup: true, passwordChange: true });
     const body = await readJson(req, 64 * 1024);
     if (!(await checkOwnPassword(user, body.current))) throw new HttpError(400, 'Your current password is wrong', { code: 'wrong_password' });
-    const problem = passwordProblem(body.next);
+    const problem = passwordProblem(body.next) || weakPassword(body.next, { email: user.email, name: user.name });
     if (problem) throw new HttpError(400, problem);
     if (mustChange(user) && body.next === body.current) throw new HttpError(400, 'Choose a password different from the temporary one', { code: 'same_password' });
     db.setPassword(user.id, await hashPassword(body.next), false);

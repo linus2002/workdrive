@@ -300,7 +300,10 @@ export function useItemActions() {
 
   const restore = useCallback((items) => {
     const relocated = api.restoreItems(items.map((i) => i.id));
-    toast(items.length === 1 ? t('"{name}" restored', { name: items[0].name }) : t('{n} items restored', { n: items.length }), { type: 'success' });
+    const n = api.restoreItems.restored ?? items.length;
+    if (!n) { toast(t('Nothing was restored: you can’t restore these items'), { type: 'error' }); return; }
+    toast(items.length === 1 ? t('"{name}" restored', { name: items[0].name }) : t('{n} items restored', { n }), { type: 'success' });
+    if (n < items.length) toast(t('{n, plural, one {# item stays in Trash: you can’t restore it} other {# items stay in Trash: you can’t restore them}}', { n: items.length - n }), { type: 'warning' });
     if (relocated) toast(t('{n, plural, one {# item went back to the top level because the original folder no longer exists} other {# items went back to the top level because the original folder no longer exists}}', { n: relocated }), { type: 'info' });
   }, [api, toast, t]);
 

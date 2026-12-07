@@ -18,22 +18,20 @@ import { notificationBody } from '../../notifications/text';
 import { featureAvailable } from '../common/availability';
 
 export function CreateNewMenu({ label: labelProp, className = '' }) {
-  const { openDialog, cwd, toast } = useUI();
+  const { openDialog, cwd } = useUI();
   const t = useT();
   const label = t(labelProp ?? 'New'); // callers pass English; unknown strings fall back unchanged
   const uploads = useUploads();
   const pop = usePopover();
   const fileRef = useRef(null);
   const folderRef = useRef(null);
-  const guard = (fn) => () => {
-    if (!cwd.writable) { toast(t('You have view-only access to this folder'), { type: 'warning' }); return; }
-    fn();
-  };
+  // In a view-only folder nothing dead-ends: each dialog opens with My Folders as the place (and a picker to change it).
+  const guard = (fn) => () => fn();
   // Uploads never dead-end on a view-only folder: the Upload dialog lets you pick a writable destination
   // (it defaults to My Folders when the current folder isn't writable).
   const direct = cwd.inFolder && cwd.writable;
   const items = [
-    { label: t('New folder'), icon: FolderPlus, onClick: guard(() => openDialog('createFolder', { parentId: cwd.parentId, space: cwd.space })) },
+    { label: t('New folder'), icon: FolderPlus, onClick: guard(() => openDialog('createFolder', cwd.writable ? { parentId: cwd.parentId, space: cwd.space } : { parentId: null, space: 'my' })) },
     { divider: true },
     // Outside a writable folder page, go through the dialog so the destination is visible and choosable.
     { label: t('Upload files'), icon: FileUp, onClick: () => (direct ? fileRef.current?.click() : openDialog('upload')) },

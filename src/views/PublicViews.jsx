@@ -9,10 +9,10 @@ import { useDrive, useMe, registerBlob } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
 import { readUploadExtras, MAX_FILE_SIZE } from '../store/UploadContext';
 import { fileBlob } from '../store/useItemActions';
-import { accessOf, canEdit, quotaError, isTrashedDeep, folderRoute, parentRoute } from '../store/selectors';
+import { accessOf, canEdit, quotaError, isTrashedDeep, folderRoute, parentRoute, zipPlan } from '../store/selectors';
 import { getFileType } from '../utils/fileTypes';
 import { formatSize, formatDate, formatDateTime, splitName } from '../utils/format';
-import { saveBlob } from '../utils/exporters';
+import { saveBlob, makeZip } from '../utils/exporters';
 import { linkStatus, requestStatus, deviceLabel, sessionIp } from '../utils/sharing';
 import { verifySecret, hasSecret, storedSecret } from '../data/storage/secrets';
 import { checkShare, scanPending } from '../dlp/dlp';
@@ -190,6 +190,7 @@ export function PublicLinkView() {
   const [pwdError, setPwdError] = useState('');
   const [path, setPath] = useState([]); // folder ids below the shared folder
   const [openId, setOpenId] = useState(null); // file being viewed inside a shared folder
+  const [zipping, setZipping] = useState(null); // Download all: { done, total }
 
   const visitor = useMemo(() => ({ who: me ? { name: me.name, email: me.email } : null, device: deviceLabel(), ip: sessionIp() }), [me]);
   const logged = useRef({});
@@ -259,6 +260,49 @@ export function PublicLinkView() {
     saveBlob(blob, blob.type === 'text/plain' && !file.name.endsWith('.txt') && getFileType(file.ext).category !== 'text' ? `${file.name}.txt` : file.name);
     if (!previewOnly) api.logLinkAccess(id, { ...visitor, via, event: 'downloaded', file: file.name });
     ui.toast(previewOnly ? t('Downloading "{name}" (preview: not counted)', { name: file.name }) : t('Downloading "{name}"', { name: file.name }), { type: 'success' });
+  };
+
+  /**
+   * Download all: the folder being shown (and its subfolders) as one .zip. Each file goes through the same checks as
+   * downloading it alone (the link's download limit counts every file, data protection applies).
+   */
+  const downloadAll = async (fid) => {
+    const fresh = api.get();
+    const st = linkStatus(fresh, fresh.items[id]);
+    if (!st.ok || !st.canDownload) {
+      if (st.limitReached) ui.toast(t('The download limit for this link has been reached'), { type: 'error' });
+      return;
+    }
+    const folder = fresh.items[fid];
+    if (!folder) return;
+    const { files, empty } = zipPlan(fresh.items, [folder]);
+    if (!files.length) { ui.toast(t('This folder is empty.'), { type: 'info' }); return; }
+    const total = files.reduce((n, f) => n + (f.it.size || 0), 0);
+    if (total > 500 * 1024 * 1024) { ui.toast(t('This folder is {size}, too much for one .zip here. Download the files one by one.', { size: formatSize(total) }), { type: 'error', duration: 8000 }); return; }
+    if (st.link.access === 'anyone' && !hasAccess) {
+      if (!indexStatus().loaded || scanPending(fresh, folder)) { ui.toast(t('Still checking these files. Try again in a moment.'), { type: 'info' }); return; }
+      if (checkShare(fresh, folder, 'public').decision === 'block') { ui.toast(t('This folder can’t be downloaded: it contains sensitive information.'), { type: 'error' }); return; }
+    }
+    if (st.remaining != null && st.remaining < files.length) { ui.toast(t('This link allows {n} more downloads, and the folder has {total} files. Download the files you need one by one.', { n: st.remaining, total: files.length }), { type: 'warning', duration: 9000 }); return; }
+    setZipping({ done: 0, total: files.length });
+    const entries = [];
+    try {
+      for (const f of files) {
+        if (server && !previewOnly && !hasAccess) {
+          const err = await api.linkDownload(param, f.it.id, via); // eslint-disable-line no-await-in-loop
+          if (err) { ui.toast(err, { type: 'error' }); return; }
+        }
+        const blob = await fileBlob(f.it); // eslint-disable-line no-await-in-loop
+        if (blob) entries.push({ path: f.path, data: new Uint8Array(await blob.arrayBuffer()) }); // eslint-disable-line no-await-in-loop
+        setZipping({ done: entries.length, total: files.length });
+      }
+      for (const e of empty) entries.push({ path: e, data: new Uint8Array() });
+      saveBlob(makeZip(entries), `${folder.name}.zip`);
+      if (!previewOnly) api.logLinkAccess(id, { ...visitor, via, event: 'downloaded', file: `${folder.name}.zip (${files.length} files)` });
+      ui.toast(t('Downloading "{name}"', { name: `${folder.name}.zip` }), { type: 'success' });
+    } catch {
+      ui.toast(t('Download failed. Please try again.'), { type: 'error' });
+    } finally { setZipping(null); }
   };
 
   const owner = alive ? state.users.find((u) => u.id === item.ownerId) : null;
@@ -347,6 +391,13 @@ export function PublicLinkView() {
 
       {isFolder && !viewing && (
         <div className="public-folder">
+          {status.canDownload && children.some((c) => c.type !== 'shortcut') && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
+              <button className="btn btn-secondary btn-sm" onClick={() => downloadAll(folderId)} disabled={!!zipping}>
+                <Download size={14} /> {zipping ? t('Preparing… {done} of {total}', zipping) : t('Download all')}
+              </button>
+            </div>
+          )}
           <nav className="breadcrumbs" aria-label={t('Folder path')}>
             <button className="crumb" onClick={() => setPath([])}>{item.name}</button>
             {path.map((pid, i) => (

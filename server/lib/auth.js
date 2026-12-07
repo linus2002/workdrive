@@ -63,6 +63,30 @@ export async function burnTime(plain) {
   await verifyPassword(plain, dummyHash);
 }
 
+// The passwords people try first: refused for a password someone picks for themselves.
+const COMMON = new Set(`password password1 password12 password123 password1234 passw0rd p@ssw0rd p@ssword 12345678 123456789
+1234567890 0123456789 11111111 00000000 87654321 qwertyui qwerty12 qwerty123 qwertyuiop 1q2w3e4r 1qaz2wsx asdfghjk
+asdfasdf zxcvbnm1 iloveyou iloveyou1 sunshine princess football baseball welcome1 welcome123 letmein1 admin123 admin1234
+administrator abc12345 abcd1234 abcdefgh changeme changeme1 trustno1 starwars dragon12 monkey12 superman batman123
+computer internet whatever master12 freedom1 shadow12 michael1 jennifer jordan23 hello123 test1234 testtest secret12
+pilipinas philippines manila123 mahalkita iloveyou2 getmeds workdrive workdrive1 company1 company123 summer2026 winter2026
+spring2026 autumn2026 january1 december1 qazwsxedc`.split(/\s+/));
+/**
+ * Why a password someone chose for themselves is too easy to guess (null when fine): a well-known password, one
+ * character repeated, a straight run (12345678, abcdefgh), or their own name or email.
+ */
+export function weakPassword(pw, { email = '', name = '' } = {}) {
+  const p = String(pw || '').toLowerCase();
+  const tooEasy = 'This password is too easy to guess. Use a few words together, or mix in something only you would know.';
+  if (COMMON.has(p) || COMMON.has(p.replace(/[!.?@#$]+$/, ''))) return tooEasy;
+  if (/^(.)+$/.test(p)) return tooEasy;
+  const run = '0123456789abcdefghijklmnopqrstuvwxyz'; const back = [...run].reverse().join('');
+  if (p.length >= 6 && (run.includes(p) || back.includes(p) || 'qwertyuiopasdfghjklzxcvbnm'.includes(p))) return tooEasy;
+  const local = String(email).toLowerCase().split('@')[0].replace(/[^a-z0-9]/g, '');
+  const parts = [local, ...String(name).toLowerCase().split(/\s+/)].filter((x) => x.length >= 4);
+  if (parts.some((x) => p.replace(/[^a-z0-9]/g, '').includes(x) && p.length - x.length < 4)) return 'Don’t use your own name or email as most of your password.';
+  return null;
+}
 export const passwordProblem = (pw) => (typeof pw !== 'string' || pw.length < MIN_PASSWORD ? `Password must be at least ${MIN_PASSWORD} characters` : pw.length > 200 ? 'Password is too long' : null);
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
