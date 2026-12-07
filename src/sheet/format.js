@@ -54,8 +54,8 @@ export function display(v, f = {}) {
   switch (nf) {
     case 'number': return { text: grouped(v, dp, !!f.sep), align: 'right' };
     case 'comma': return { text: v < 0 ? `(${grouped(-v, dp)})` : grouped(v, dp), align: 'right' };
-    case 'currency': return { text: `${v < 0 ? '-' : ''}$${grouped(Math.abs(v), dp)}`, align: 'right' };
-    case 'accounting': return { text: v === 0 ? '-' : v < 0 ? `(${grouped(-v, dp)})` : `${grouped(v, dp)} `, align: 'right', prefix: '$' };
+    case 'currency': return { text: `${v < 0 ? '-' : ''}${f.sym || '$'}${grouped(Math.abs(v), dp)}`, align: 'right' };
+    case 'accounting': return { text: v === 0 ? '-' : v < 0 ? `(${grouped(-v, dp)})` : `${grouped(v, dp)} `, align: 'right', prefix: f.sym || '$' };
     case 'percent': return { text: `${grouped(v * 100, dp, false)}%`, align: 'right' };
     case 'scientific': return { text: v.toExponential(dp).toUpperCase().replace(/E([+-])(\d)$/, 'E$10$2'), align: 'right' };
     case 'fraction': return { text: fraction(v), align: 'right' };
@@ -110,6 +110,19 @@ export function autoDateFormat(raw) {
   return k ? { nf: k } : null;
 }
 
+/** Currency symbols offered in Format Cells (the peso first). */
+export const CURRENCY_SYMBOLS = ['₱', '$', '€', '£', '¥'];
+/**
+ * The symbol the ribbon's currency button applies: the last one chosen in Format Cells, else the peso on computers
+ * set to Philippine time, else the dollar.
+ */
+export function defaultCurrency() {
+  try { const v = globalThis.localStorage?.getItem('wd-currency'); if (CURRENCY_SYMBOLS.includes(v)) return v; } catch { /* storage off */ }
+  try { if (/Manila/.test(Intl.DateTimeFormat().resolvedOptions().timeZone)) return '₱'; } catch { /* no Intl */ }
+  return '$';
+}
+export const rememberCurrency = (sym) => { try { globalThis.localStorage?.setItem('wd-currency', sym); } catch { /* storage off */ } };
+
 /**
  * What typing `text` into a cell stores: { raw, fmt } where fmt is a format patch the input implies
  * (12% → percent, $1,200 → currency, 1,200 → thousands, dates → Short Date), like Excel.
@@ -125,17 +138,42 @@ export function parseInput(text, cur = {}) {
   if (cur.q) return { ...out, fmt: { ...(out.fmt || {}), q: undefined } };
   return out;
 }
+/**
+ * A value read from a CSV / text file → { raw, fmt? }: read as if it were typed (1,234.50 and dates become numbers,
+ * 12% a percentage), except what a number would change: leading zeros (0917…, 00123), more digits than a number
+ * keeps (account and card numbers), "+63…" phone numbers, and anything starting with "=" (a CSV must never run
+ * formulas). Those stay exactly as written, as text.
+ */
+export function csvValue(v) {
+  const s = String(v ?? '');
+  if (s === '') return { raw: '' };
+  const t = s.trim();
+  if (/^[-+]?0\d/.test(t) && /^[-+]?[\d\s-]+$/.test(t)) return { raw: s, fmt: { nf: 'text' } };
+  if (/^\+\d[\d\s-]{6,}$/.test(t)) return { raw: s, fmt: { nf: 'text' } };
+  if ((t.replace(/[^\d]/g, '').length > 15) && /^[-+]?[\d,.\s-]+$/.test(t)) return { raw: s, fmt: { nf: 'text' } };
+  // A file this app (or Excel) wrote puts an apostrophe before text that would otherwise run as a formula.
+  if (s[0] === "'" && /^'[=+\-@]/.test(s)) return { raw: s.slice(1), fmt: { nf: 'text', q: true } };
+  if (s[0] === '=' || s[0] === "'") return { raw: s, fmt: { nf: 'text', q: true } }; // q: shown as text, never calculated
+  const out = parseTyped(s, {});
+  return out.fmt ? out : { raw: out.raw };
+}
 function parseTyped(s, cur) {
   if (cur.nf === 'text') return { raw: s };
   const t = s.trim();
   let m = /^([-+]?)(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?%$/.exec(t);
   if (m) return { raw: String(Number(`${m[1]}${m[2].replace(/,/g, '')}${m[3] || ''}`) / 100), fmt: cur.nf === 'percent' ? null : { nf: 'percent', dp: (m[3] || '.').length - 1 } };
-  m = /^([-+]?)\$\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?$/.exec(t) || /^\$?\(\$?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\)$/.exec(t);
-  if (m && t.includes('$')) {
-    const neg = t.startsWith('-') || t.startsWith('(') || t.startsWith('$(');
+  // Money: $1,200  ₱1,500.50  PHP 1,500  €20, and negatives as -₱5 or (₱5). The symbol typed is kept.
+  const symT = /^[-+(]*\s*(PHP|[$₱€£¥])/i.exec(t)?.[1];
+  const sym = symT ? (/^php$/i.test(symT) ? '₱' : symT) : null;
+  const tm = sym ? t.replace(/PHP\s?|[$₱€£¥]\s?/i, '$') : t;
+  m = /^([-+]?)\$\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?$/.exec(tm) || /^\$?\(\$?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\)$/.exec(tm);
+  if (m && tm.includes('$')) {
+    const neg = tm.startsWith('-') || tm.startsWith('(') || tm.startsWith('$(');
     const digits = m.length === 4 ? m[2] : m[1];
     const frac = m.length === 4 ? m[3] : m[2];
-    return { raw: String((neg ? -1 : 1) * Number(`${digits.replace(/,/g, '')}${frac || ''}`)), fmt: ['currency', 'accounting'].includes(cur.nf) ? null : { nf: 'currency', dp: frac ? 2 : 0 } };
+    const symFmt = { sym: sym && sym !== '$' ? sym : undefined };
+    const sameSym = (cur.sym || '$') === (sym || '$');
+    return { raw: String((neg ? -1 : 1) * Number(`${digits.replace(/,/g, '')}${frac || ''}`)), fmt: ['currency', 'accounting'].includes(cur.nf) ? (sameSym ? null : symFmt) : { nf: 'currency', dp: frac ? 2 : 0, ...symFmt } };
   }
   // (500) is -500, as accountants write it.
   m = /^\((\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\)$/.exec(t);
@@ -193,8 +231,8 @@ export function toExcelFormat(f = {}) {
   switch (nf) {
     case 'number': return f.sep ? { code: `#,##0${zeros(dp)}` } : dp === 0 ? { id: 1 } : dp === 2 ? { id: 2 } : { code: `0${zeros(dp)}` };
     case 'comma': return { code: `_(* #,##0${zeros(dp)}_);_(* (#,##0${zeros(dp)});_(* "-"??_);_(@_)` };
-    case 'currency': return { code: `"$"#,##0${zeros(dp)}` };
-    case 'accounting': return { code: `_("$"* #,##0${zeros(dp)}_);_("$"* (#,##0${zeros(dp)});_("$"* "-"??_);_(@_)` };
+    case 'currency': { const q = `"${f.sym || '$'}"`; return { code: `${q}#,##0${zeros(dp)}` }; }
+    case 'accounting': { const q = `"${f.sym || '$'}"`; return { code: `_(${q}* #,##0${zeros(dp)}_);_(${q}* (#,##0${zeros(dp)});_(${q}* "-"??_);_(@_)` }; }
     case 'percent': return dp === 0 ? { id: 9 } : dp === 2 ? { id: 10 } : { code: `0${zeros(dp)}%` };
     case 'scientific': return dp === 2 ? { id: 11 } : { code: `0${zeros(dp)}E+00` };
     case 'fraction': return { id: 12 };
@@ -210,7 +248,11 @@ export function toExcelFormat(f = {}) {
 const BUILTIN = { 1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%', 11: '0.00E+00', 12: '# ?/?', 13: '# ??/??', 14: 'm/d/yyyy', 15: 'd-mmm-yy', 16: 'd-mmm', 17: 'mmm-yy', 18: 'h:mm AM/PM', 19: 'h:mm:ss AM/PM', 20: 'h:mm', 21: 'h:mm:ss', 22: 'm/d/yyyy h:mm', 37: '#,##0 ;(#,##0)', 38: '#,##0 ;[Red](#,##0)', 39: '#,##0.00;(#,##0.00)', 40: '#,##0.00;[Red](#,##0.00)', 44: '_("$"* #,##0.00_)', 45: 'mm:ss', 46: '[h]:mm:ss', 47: 'mmss.0', 49: '@' };
 /** xlsx number format (built-in id and/or code) → the closest format here. */
 export function fromExcelFormat(id, code) {
-  const c = (code ?? BUILTIN[id] ?? '').replace(/\[[^\]]*\]/g, '').replace(/"[^"]*"/g, (q) => (q.includes('$') ? '$' : ''));
+  const src = code ?? BUILTIN[id] ?? '';
+  // The currency symbol: "₱", [$₱-3409] (Excel's locale form), \₱, a bare symbol, or "PHP".
+  const symMatch = /\[\$([^\]-]+)(?:-[^\]]*)?\]/.exec(src) || /"\s*(PHP|[$₱€£¥])\s*"/i.exec(src) || /([₱€£¥])/.exec(src);
+  const sym = symMatch ? (/^php$/i.test(symMatch[1].trim()) ? '₱' : symMatch[1].trim()) : null;
+  const c = src.replace(/\[\$[^\]]*\]/g, '$').replace(/\[[^\]]*\]/g, '').replace(/"[^"]*"/g, (q) => (/[$₱€£¥]|PHP/i.test(q) ? '$' : '')).replace(/\\?[₱€£¥]/g, '$');
   if (!c || /^general$/i.test(c)) return null;
   if (c === '@') return { nf: 'text' };
   const dec = (/0\.(0+)/.exec(c)?.[1] || '').length;
@@ -220,7 +262,7 @@ export function fromExcelFormat(id, code) {
   if (c.includes('%')) return { nf: 'percent', dp: dec };
   if (/E\+/i.test(c)) return { nf: 'scientific', dp: dec };
   if (c.includes('?/?')) return { nf: 'fraction' };
-  if (c.includes('$') || c.includes('€') || c.includes('£')) return { nf: /\*/.test(c) ? 'accounting' : 'currency', dp: dec };
+  if (c.includes('$')) return { nf: /\*/.test(c) ? 'accounting' : 'currency', dp: dec, ...(sym && sym !== '$' ? { sym } : {}) };
   if (/_\(\*/.test(c)) return { nf: 'comma', dp: dec };
   if (/[0#]/.test(c)) return { nf: 'number', dp: dec, ...(c.includes(',') ? { sep: true } : {}) };
   return null;

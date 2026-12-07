@@ -56,7 +56,8 @@ const MAX_CONTENT_BYTES = 30 * 1024 * 1024;
 const PERSIST_MS = 3000;
 const VERSION_EVERY_MS = 10 * 60 * 1000;
 const MAX_VERSIONS = 25;
-const MAX_OPS = 5000;
+// Changes per batch. Browsers send bigger edits (a sort, a long fill) in several batches (src/data/sync/room.js).
+const MAX_OPS = 20000;
 
 export class RoomError extends Error {
   constructor(msg, status = 400, extra = {}) { super(msg); this.status = status; this.extra = extra; }
@@ -127,8 +128,25 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {} }) {
     return m;
   }
 
-  /** Write the content back to the file (and keep a version now and then). */
+  /**
+   * Write the content back to the file. If writing fails (disk full, database busy) nothing is lost: the room keeps
+   * the content, stays marked unsaved, and tries again shortly, instead of the error stopping the server.
+   */
   function persist(room) {
+    try { persistNow(room); } catch (e) {
+      room.dirty = true;
+      room.failures = (room.failures || 0) + 1;
+      console.error(`Couldn't save live edits to ${room.itemId} (attempt ${room.failures}): ${e?.message || e}`);
+      clearTimeout(room.timer);
+      room.timer = setTimeout(() => persist(room), Math.min(60000, 5000 * room.failures));
+      room.timer.unref?.();
+      return false;
+    }
+    room.failures = 0;
+    return true;
+  }
+  /** Write the content back to the file (and keep a version now and then). */
+  function persistNow(room) {
     clearTimeout(room.timer);
     room.timer = null;
     if (!room.dirty || !room.content || rooms.get(room.itemId) !== room) return;
@@ -187,7 +205,13 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {} }) {
     if (!room.members.size) {
       persist(room);
       // Keep it a moment (a reload rejoins), then let it go.
-      room.closeTimer = setTimeout(() => { if (!room.members.size) { persist(room); if (rooms.get(itemId) === room) rooms.delete(itemId); } }, 30000);
+      // Never let go of edits that couldn't be saved yet: try again until they are.
+      const close = () => {
+        if (room.members.size || rooms.get(itemId) !== room) return;
+        if (persist(room) && !room.dirty) rooms.delete(itemId);
+        else { room.closeTimer = setTimeout(close, 30000); room.closeTimer.unref?.(); }
+      };
+      room.closeTimer = setTimeout(close, 30000);
       room.closeTimer.unref?.();
     }
   }

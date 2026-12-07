@@ -44,9 +44,8 @@ Everything lives in `DATA_DIR` (gitignored):
 - `workdrive.db` (+ `-wal`, `-shm`) — SQLite: accounts, sessions, the workspace, settings.
 - `files/` — uploaded bytes, one file per blob, named by a hash of its key.
 
-Back up by copying the whole folder while the server is stopped (or use `sqlite3 workdrive.db ".backup x.db"`
-for a live copy of the database, then copy `files/`). Restore = put the folder back and start the server.
-All SQL is in `lib/db.js`, so moving to Postgres means re-implementing that one module.
+The server backs itself up every night (lib/backup.js: `BACKUP_DIR`, `BACKUP_HOUR`, `BACKUP_KEEP`; Admin Console →
+Backups). List, check and restore backups with `npm run server:backups` (see restore-backup.js).
 
 ## Shared state without lost updates
 

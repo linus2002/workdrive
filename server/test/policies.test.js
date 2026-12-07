@@ -46,6 +46,10 @@ describe('policies', () => {
     const swap = await a.post('/api/auth/2fa', { action: 'enable', secret: other, code: await totpCode(other), password: 'password123' });
     assert.equal(swap.data.code, 'current_code_required');
     assert.equal(s.app.ws.prefsOf(annId).settings.security.totpSecret, secret);
+    // The browser is told two-factor is set up, never the secret itself.
+    const seen = (await a.get('/api/state')).data.state;
+    assert.ok(!JSON.stringify(seen).includes(secret), 'the secret never reaches the browser');
+    assert.equal(seen.settings.security.totpSet, true);
 
     // Can't be turned off while the org requires it, nor wiped through settings.
     const next = await totpCode(secret, Date.now() + 30000); // the code just used to turn it on can't be used again

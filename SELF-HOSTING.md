@@ -233,73 +233,41 @@ Use the **3-2-1 rule**: 3 copies of the data, on 2 different devices, 1 of them 
 - Copy 3: off-site, either a second USB drive swapped weekly and taken home or to another branch, or a cloud bucket
   (for example Backblaze B2 or Wasabi, using `rclone`).
 
-### Nightly backup script
+### Nightly backups (built in)
 
-The script stops WorkDrive for a few seconds so the database is copied in a consistent state, then starts it again.
-Each night is a full, browsable snapshot. Files that didn't change are hard-linked to the previous night's copy, so
-they take no extra space. The script keeps 30 days.
+WorkDrive backs itself up every night at 2:00, without stopping. Each night is a complete, browsable snapshot (a
+consistent copy of the database plus every stored file). Files that didn't change are hard-linked to the previous
+night's copy, so they take no extra space. The last 14 nights are kept. **Admin Console → Backups** shows the last
+run, warns if backups are on the same disk as the data, and has a **Back up now** button.
 
-1. Mount the external backup drive at `/mnt/backup` (add it to `/etc/fstab` so it mounts on boot).
-2. Save this as `/usr/local/bin/workdrive-backup`:
+Point the backups at the external drive:
 
-   ```bash
-   #!/usr/bin/env bash
-   # Nightly WorkDrive backup: a dated snapshot of /srv/workdrive/data on the backup drive.
-   set -euo pipefail
+1. Mount the external backup drive at `/mnt/backup` (add it to `/etc/fstab` so it mounts on boot), then
+   `sudo mkdir -p /mnt/backup/workdrive && sudo chown 1000:1000 /mnt/backup/workdrive`.
+2. In `docker-compose.yml`, add to the `workdrive` service:
 
-   APP=/srv/workdrive/app
-   SRC=/srv/workdrive/data
-   DEST=/mnt/backup/workdrive
-   KEEP_DAYS=30
-   TODAY=$(date +%F)
-
-   mountpoint -q /mnt/backup || { echo "Backup drive is not mounted"; exit 1; }
-   mkdir -p "$DEST"
-
-   LINK=()
-   [ -d "$DEST/latest" ] && LINK=(--link-dest="$DEST/latest")
-
-   cd "$APP"
-   docker compose stop workdrive
-   trap 'docker compose start workdrive' EXIT      # always start WorkDrive again, even if the copy fails
-   rsync -a --delete "${LINK[@]}" "$SRC/" "$DEST/$TODAY/"
-   docker compose start workdrive
-   trap - EXIT
-
-   ln -sfn "$DEST/$TODAY" "$DEST/latest"
-   find "$DEST" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"$KEEP_DAYS" -exec rm -rf {} +
-   echo "Backup $TODAY done"
+   ```yaml
+       environment:
+         - BACKUP_DIR=/app/backups      # BACKUP_HOUR=2 and BACKUP_KEEP=14 are the defaults
+       volumes:
+         - /mnt/backup/workdrive:/app/backups
    ```
 
-3. Make it runnable and schedule it for 2:00 AM every night:
-
-   ```bash
-   sudo chmod +x /usr/local/bin/workdrive-backup
-   sudo crontab -e
-   # add this line:
-   0 2 * * * /usr/local/bin/workdrive-backup >> /var/log/workdrive-backup.log 2>&1
-   ```
-
-4. Run it once by hand and check the result:
-
-   ```bash
-   sudo /usr/local/bin/workdrive-backup
-   ls /mnt/backup/workdrive/latest
-   ```
-
-5. Check `/var/log/workdrive-backup.log` every week. A backup nobody checks is a backup that stopped working
-   months ago.
+3. `docker compose up -d`, then press **Back up now** in Admin Console → Backups and check the result:
+   `ls /mnt/backup/workdrive`.
+4. Look at Admin Console → Backups every week. A backup nobody checks is a backup that stopped working months ago.
 
 ### Off-site copy
 
 With a cloud bucket, install `rclone`, run `rclone config` once to add the bucket (for example as `offsite`), then
-add a second cron line after the backup:
+add a cron line (`sudo crontab -e`) that runs after the nightly backup:
 
 ```bash
-30 3 * * * rclone sync /mnt/backup/workdrive/latest/ offsite:workdrive-backup >> /var/log/workdrive-backup.log 2>&1
+30 3 * * * rclone sync "$(ls -d /mnt/backup/workdrive/20*_* | tail -1)" offsite:workdrive-backup/latest >> /var/log/workdrive-offsite.log 2>&1
 ```
 
-Turn on the bucket's **versioning** or **object lock**, so a ransomware attack on the server can't also wipe the
+This sends only the newest night (the bucket doesn't understand the hard links, so sending every night would store
+each file 14 times). Turn on the bucket's **versioning** or **object lock**: that keeps older nights off-site, and so a ransomware attack on the server can't also wipe the
 off-site copy.
 
 ### Restore
@@ -308,11 +276,14 @@ Practise this once before you need it, ideally on a spare PC.
 
 ```bash
 cd /srv/workdrive/app
+docker compose run --rm workdrive node server/restore-backup.js                    # list the backups
 docker compose stop workdrive
-sudo rsync -a --delete /mnt/backup/workdrive/2026-12-03/ /srv/workdrive/data/   # pick the night to go back to
-sudo chown -R 1000:1000 /srv/workdrive/data
+docker compose run --rm workdrive node server/restore-backup.js --restore latest  # or a name from the list
 docker compose start workdrive
 ```
+
+The restore first checks the backup (database integrity, every file present), and moves the current data aside to
+`/srv/workdrive/data/before-restore-<time>/` instead of deleting it. Delete that folder once you are happy.
 
 To move WorkDrive to a new server, do steps 2–3 on the new machine, copy a backup into its `/srv/workdrive/data`,
 then start it.
@@ -320,7 +291,7 @@ then start it.
 ## 7. Updating WorkDrive
 
 ```bash
-sudo /usr/local/bin/workdrive-backup      # always back up first
+# always back up first: Admin Console → Backups → Back up now
 cd /srv/workdrive/app
 git pull
 docker compose up -d --build

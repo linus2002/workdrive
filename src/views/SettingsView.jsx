@@ -292,7 +292,8 @@ function Security() {
   };
   const finishDisable = async (e) => {
     e.preventDefault();
-    if (!(await verifyTotp(sec.totpSecret, disabling.code))) { setDisabling({ code: '', error: t('That code isn’t right') }); return; }
+    // On a server the browser doesn't have the secret: the server checks the code.
+    if (!isServerMode() && !(await verifyTotp(sec.totpSecret, disabling.code))) { setDisabling({ code: '', error: t('That code isn’t right') }); return; }
     if (isServerMode()) {
       try { await serverApi.twoFactor({ action: 'disable', code: disabling.code }); } catch (er) { setDisabling({ code: '', error: er.message }); return; }
     } else api.updateSettings({ security: { ...sec, twoFactor: false, totpSecret: null } });

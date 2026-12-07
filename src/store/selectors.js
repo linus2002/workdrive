@@ -125,8 +125,22 @@ export function parentRoute(state, item) {
   return spaceRoute(item?.space);
 }
 
-/** Items in Trash that the current user should see (matches the Trash page). */
-export const trashedForMe = perItems((state) => Object.values(state.items).filter((i) => i.trashed && (i.space === 'my' || i.trashedBy === state.meId)));
+/**
+ * Items in Trash that the current user should see (matches the Trash page): what they deleted, what was deleted
+ * from their own My Folders, and what was deleted from a team folder they can edit (so a teammate's mistake can be
+ * undone by any member, not only by the person who made it).
+ */
+export const trashedForMe = perItems((state) => {
+  const teamEditor = new Map();
+  const canEditTeam = (space) => {
+    if (!teamEditor.has(space)) { const r = teamRoleOf(state, space); teamEditor.set(space, !!r && r !== 'viewer'); }
+    return teamEditor.get(space);
+  };
+  return Object.values(state.items).filter((i) => i.trashed && (
+    i.trashedBy === state.meId
+    || (i.space === 'my' && (!i.ownerId || i.ownerId === state.meId))
+    || ((i.space || '').startsWith('t') && canEditTeam(i.space))));
+});
 
 /** Can the current user see this item at all? */
 export const canSee = (state, item) => accessOf(state, item) !== 'none';
@@ -368,26 +382,44 @@ export function usageByCategory(state, filterFn) {
   return out;
 }
 
-/** Folders the current user can write into (for pickers). */
+/**
+ * Folders the current user can write into (for pickers): My Folders, each team folder they can edit, and folders
+ * other people shared with them as an editor ("Shared with me"). Built from the parent → children index, so it
+ * stays quick with many thousands of folders.
+ */
 export function writableFolders(state) {
   const items = state.items;
+  const idx = childIndex(items);
   const res = [];
-  const walk = (parentId, space, depth, prefix) => {
-    const kids = Object.values(items)
-      .filter((i) => i.type === 'folder' && !i.trashed && i.parentId === parentId && (parentId ? true : i.space === space))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    for (const k of kids) {
+  const seen = new Set();
+  const folderKids = (parentId) => (idx.get(parentId) || []).map((id) => items[id]).filter((i) => i && i.type === 'folder' && !i.trashed).sort((a, b) => a.name.localeCompare(b.name));
+  const walk = (list, space, depth, prefix) => {
+    for (const k of list) {
+      if (seen.has(k.id)) continue;
+      seen.add(k.id);
       res.push({ id: k.id, space, name: k.name, depth, path: `${prefix} / ${k.name}` });
-      walk(k.id, space, depth + 1, `${prefix} / ${k.name}`);
+      walk(folderKids(k.id), space, depth + 1, `${prefix} / ${k.name}`);
     }
   };
+  // My Folders: the top-level folders that are this person's own (others' shared folders are listed further down).
   res.push({ id: null, space: 'my', name: 'My Folders', depth: 0, path: 'My Folders', root: true });
-  walk(null, 'my', 1, 'My Folders');
+  walk(folderKids(null).filter((i) => i.space === 'my' && (!i.ownerId || i.ownerId === state.meId)), 'my', 1, 'My Folders');
   for (const t of state.teams) {
     const role = teamRoleOf(state, t.id);
     if (!role || role === 'viewer') continue;
     res.push({ id: null, space: t.id, name: t.name, depth: 0, path: t.name, root: true, team: true });
-    walk(null, t.id, 1, t.name);
+    walk(folderKids(null).filter((i) => i.space === t.id), t.id, 1, t.name);
+  }
+  // Shared with me as an editor: the top folder of each shared branch, then what's inside it.
+  const shared = Object.values(items).filter((f) => f.type === 'folder' && !f.trashed && !seen.has(f.id) && f.ownerId !== state.meId
+    && !(f.space || '').startsWith('t') && canEdit(accessOf(state, f))
+    && !(f.parentId && items[f.parentId] && canEdit(accessOf(state, items[f.parentId]))))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const f of shared) {
+    if (seen.has(f.id)) continue;
+    seen.add(f.id);
+    res.push({ id: f.id, space: f.space || 'my', name: f.name, depth: 0, path: `Shared with me / ${f.name}`, shared: true });
+    walk(folderKids(f.id), f.space || 'my', 1, `Shared with me / ${f.name}`);
   }
   return res;
 }
@@ -409,4 +441,41 @@ export function uniqueName(state, name, parentId, space, excludeId) {
 
 export function userById(state, id) {
   return state.users.find((u) => u.id === id);
+}
+
+/**
+ * What a .zip of `list` (files and folders) contains: files [{ it, path }] and empty folders ['Name/', …].
+ * A folder's files keep their place under it ("Folder/Sub/file.pdf"); trashed contents are left out. Two
+ * entries can't share a path (one would overwrite the other when extracted), so repeats are numbered:
+ * "a.pdf", "a (2).pdf".
+ */
+export function zipPlan(items, list) {
+  const files = [];
+  const empty = [];
+  const pathOf = (id, root) => {
+    const chain = ancestors(items, id);
+    const from = chain.findIndex((a) => a.id === root.id);
+    return [...chain.slice(from).map((a) => a.name), items[id].name].join('/');
+  };
+  for (const it of list) {
+    if (it.type === 'file') { files.push({ it, path: it.name }); continue; }
+    const ids = liveDescendantIds(items, it.id);
+    if (!ids.length) { empty.push(`${it.name}/`); continue; }
+    const hasChild = new Set(ids.map((id) => items[id].parentId));
+    for (const id of ids) {
+      const d = items[id];
+      if (d.type === 'file') files.push({ it: d, path: pathOf(id, it) });
+      else if (d.type === 'folder' && !hasChild.has(id)) empty.push(`${pathOf(id, it)}/`); // shortcuts are left out
+    }
+  }
+  const used = new Set();
+  for (const f of files) {
+    let p = f.path;
+    const dot = p.lastIndexOf('.');
+    const [stem, ext] = dot > p.lastIndexOf('/') + 1 ? [p.slice(0, dot), p.slice(dot)] : [p, '']; // ".env" stays whole
+    for (let n = 2; used.has(p.toLowerCase()); n++) p = `${stem} (${n})${ext}`;
+    used.add(p.toLowerCase());
+    f.path = p;
+  }
+  return { files, empty };
 }

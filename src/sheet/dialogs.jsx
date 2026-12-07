@@ -1,7 +1,7 @@
 // Dialogs for the spreadsheet editor: Format Cells, PivotTable, comments, Paste Special and Symbol.
 import { useState, useRef } from 'react';
 import { useDialogFocus } from '../utils/useDialogFocus';
-import { NUMBER_FORMATS, display } from './format';
+import { NUMBER_FORMATS, display, CURRENCY_SYMBOLS, rememberCurrency } from './format';
 import { PIVOT_AGGS, DEFAULT_FONT, DEFAULT_SIZE } from './workbook';
 import { SYMBOLS } from './objects';
 import { THEME_ROWS, STANDARD } from '../editor/ribbon';
@@ -57,10 +57,12 @@ export function FormatCellsDialog({ fmt, value, onOk, onCancel, initialTab = 'nu
   const nfDef = NUMBER_FORMATS.find((x) => x.key === nfKey) || NUMBER_FORMATS[0];
   const sample = typeof value === 'number' ? display(value, { ...f, nf: nfKey === 'general' ? undefined : nfKey }).text : nfDef.sample;
   const ok = () => {
-    const keys = ['nf', 'dp', 'sep', 'ha', 'va', 'wrap', 'indent', 'rot', 'font', 'size', 'b', 'i', 'u', 's', 'color', 'fill', 'unlocked', 'hideFx'];
+    const keys = ['nf', 'dp', 'sep', 'sym', 'ha', 'va', 'wrap', 'indent', 'rot', 'font', 'size', 'b', 'i', 'u', 's', 'color', 'fill', 'unlocked', 'hideFx'];
     const patch = {};
     for (const k of keys) if (f[k] !== fmt[k]) patch[k] = f[k] === '' ? undefined : f[k];
     if ('nf' in patch && patch.nf === 'general') patch.nf = undefined;
+    if ('sym' in patch) { if (patch.sym) rememberCurrency(patch.sym); if (patch.sym === '$') patch.sym = undefined; }
+    if ('nf' in patch && !['currency', 'accounting'].includes(patch.nf || '')) patch.sym = undefined;
     if ('font' in patch && patch.font === DEFAULT_FONT) patch.font = undefined;
     if ('size' in patch && Number(patch.size) === DEFAULT_SIZE) patch.size = undefined;
     onOk({ patch, border: border.kind ? border : null });
@@ -85,6 +87,13 @@ export function FormatCellsDialog({ fmt, value, onOk, onCancel, initialTab = 'nu
               {nfDef.dp != null && (
                 <label className="sx-field">Decimal places
                   <input className="input" type="number" min="0" max="15" value={f.dp ?? nfDef.dp} onChange={(e) => set('dp', Math.max(0, Math.min(15, Number(e.target.value) || 0)))} />
+                </label>
+              )}
+              {(nfKey === 'currency' || nfKey === 'accounting') && (
+                <label className="sx-field">Symbol
+                  <select className="select" value={f.sym || '$'} onChange={(e) => set('sym', e.target.value)}>
+                    {CURRENCY_SYMBOLS.map((c) => <option key={c} value={c}>{c === '₱' ? '₱ Philippine peso' : c === '$' ? '$ US dollar' : c === '€' ? '€ Euro' : c === '£' ? '£ Pound' : '¥ Yen'}</option>)}
+                  </select>
                 </label>
               )}
               {nfKey === 'number' && <label className="sx-check"><input type="checkbox" checked={!!f.sep} onChange={(e) => set('sep', e.target.checked || undefined)} /> Use 1000 Separator (,)</label>}

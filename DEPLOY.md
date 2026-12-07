@@ -71,11 +71,31 @@ email it resets the password, makes the account an active admin and signs it out
 
 ## Backups
 
-Everything is in the `/app/data` volume: `workdrive.db` (plus `-wal` and `-shm`) and the `files/` folder. Back up the
-whole volume. The simplest safe copy is with the container stopped. Automatic nightly backups are not set up yet. Until
-they are, take a manual copy before each deploy and at least once a week, and keep it off the server.
+Everything is in the `/app/data` volume: `workdrive.db` (plus `-wal` and `-shm`) and the `files/` folder.
 
-Restore = put the folder back into the volume and start the container.
+**The server backs itself up every night** at 2:00 (server time), while it keeps running. Each backup is a complete,
+dated folder: a consistent copy of the database plus every stored file. Files that didn't change since the night
+before are hard-linked, so they take no extra space. The last 14 are kept. Admins see the status, and can run one
+straight away, in **Admin Console → Backups**.
+
+| Variable | Default | |
+|---|---|---|
+| `BACKUP_DIR` | `/app/data/backups` | Where backups go. **Mount a second Coolify volume (ideally another disk) at `/app/backups` and set `BACKUP_DIR=/app/backups`.** The default is inside the data volume: it protects against mistakes and bad updates, not against losing the disk. |
+| `BACKUP_HOUR` | `2` | Hour of the nightly run (0-23), or `off`. |
+| `BACKUP_KEEP` | `14` | How many backups to keep. |
+
+Also copy the backup folder **off the server** regularly (for example `rclone sync` to a cloud bucket, see
+SELF-HOSTING.md → Off-site copy). Take a backup with **Back up now** before each deploy.
+
+**Restore** (Coolify → your app → Terminal, with the server stopped, or from a one-off container on the same volumes):
+
+```bash
+node server/restore-backup.js                      # list backups
+node server/restore-backup.js --verify latest      # check one: database integrity + every file present
+node server/restore-backup.js --restore latest     # put it back (the current data is moved aside, not deleted)
+```
+
+Practise a restore once before go-live, on a copy, so you know it works and how long it takes.
 
 ## Test the image before deploying
 
@@ -131,5 +151,7 @@ check passes. The data volume stays. People get the new version on their next vi
   - there were no blocked requests or console errors under the security policy;
   - with the server stopped, the app showed "Can't reach WorkDrive".
 - The Docker image itself was **not** built here, because Docker isn't installed on the machine this was prepared
-  on. Coolify's first build is the first real build. Watch its build log, and if anything fails there, send the
-  log.
+  on. What was checked instead: exactly the files the image copies (no `node_modules`), run with the image's
+  settings, went through first-run setup, an upload and download, a backup, and listing and verifying backups.
+  Coolify's first build is still the first real `docker build`. Watch its build log, and if anything fails there,
+  send the log.

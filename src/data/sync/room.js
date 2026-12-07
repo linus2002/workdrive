@@ -53,6 +53,20 @@ async function post(path, body) {
 }
 const clone = (v) => (typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v)));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// What one batch may hold: below the server's limits (server/lib/rooms.js MAX_OPS, 16 MB a request), with room to spare.
+export const CHUNK_OPS = 4000;
+export const CHUNK_BYTES = 3 * 1024 * 1024;
+/** How many of the waiting changes go in the next batch (always at least one). */
+export function chunkSize(ops) {
+  if (ops.length <= 1) return ops.length;
+  let bytes = 0;
+  const max = Math.min(ops.length, CHUNK_OPS);
+  for (let i = 0; i < max; i++) {
+    bytes += JSON.stringify(ops[i]).length;
+    if (bytes > CHUNK_BYTES && i > 0) return i;
+  }
+  return max;
+}
 let counter = 0;
 const newId = (p) => `${p}${Date.now().toString(36)}${(++counter).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
@@ -316,8 +330,11 @@ export class RoomClient {
         .finally(() => { this.seeding = null; if (!this.pendingSeed) this.flush(); });
       return;
     }
-    const ops = this.queued;
-    this.queued = [];
+    // A big edit (sorting thousands of rows, a long fill or paste) goes in several batches, one after another, each
+    // within what the server takes in one request (number of changes and size).
+    const n = chunkSize(this.queued);
+    const ops = n >= this.queued.length ? this.queued : this.queued.slice(0, n);
+    this.queued = n >= this.queued.length ? [] : this.queued.slice(n);
     const batch = { bid: newId(`${this.cid}.`), base: this.seq, orig: ops, ops };
     this.inflight = batch;
     this.status();

@@ -62,4 +62,17 @@ describe('co-editing safety', () => {
     s.app.rooms.flushAll();
     assert.deepEqual((await ann.state()).items[fid].book.sheets[0].data, [['a'], ['b'], ['c']]);
   });
+  test('a failed save (disk full) keeps the edits and tries again, instead of stopping the server', async () => {
+    const id = 'f_savefail';
+    await ann.ops([{ c: 'items', id, op: 'put', v: { ...newItem({ id, name: 'F.xlsx' }), ext: 'xlsx', book: { sheets: [sheet('S7')] } } }]);
+    const rr = (path, body) => ann.post(`/api/rooms/${id}/${path}`, { conn: annLive.connId, cid: 'f', ...body });
+    const j = await rr('join', { kind: 'book' });
+    assert.equal((await rr('ops', { base: j.data.seq, bid: 'sf1', ops: [{ t: 'cell', s: 'S7', r: 0, c: 0, v: 'kept' }] })).status, 200);
+    const real = s.app.ws.patchItem;
+    s.app.ws.patchItem = () => { throw new Error('SQLITE_FULL: database or disk is full'); };
+    const errors = console.error; console.error = () => {};
+    try { assert.doesNotThrow(() => s.app.rooms.flushAll()); } finally { s.app.ws.patchItem = real; console.error = errors; }
+    s.app.rooms.flushAll();
+    assert.equal(s.app.ws.items[id].book.sheets[0].data[0][0], 'kept', 'saved once writing works again');
+  });
 });

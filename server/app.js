@@ -18,6 +18,7 @@ import { createProxyTrust } from './lib/proxy.js';
 import { PAGE_HEADERS, EMBED_HEADERS, HSTS } from './lib/securityHeaders.js';
 import { createUser, InputError } from './lib/users.js';
 import { createRooms, RoomError } from './lib/rooms.js';
+import { createBackups } from './lib/backup.js';
 import { accessOf, isTrashedDeep, descendantIds, canEdit, canManage, canDownload, blocksPermanentDelete, teamRoleOf } from '../src/store/selectors.js';
 import { linkStatus } from '../src/utils/sharing.js';
 import { hashValue } from '../src/data/sync/core.js';
@@ -288,10 +289,22 @@ export function createApp(config = {}) {
   const sessionTicker = setInterval(() => { if (conns.size) { ws.touchSessions(); broadcast(); } }, 60000);
   sessionTicker.unref?.();
   heartbeat.unref?.();
-  const sweeper = setInterval(() => { db.pruneSessions(Date.now() - 90 * 86400000); cleanOrphanBlobs(); purgeTrash(); }, 6 * 3600000);
+  // Each step on its own: one failing (a busy disk) doesn't skip the others or stop the server.
+  const safely = (name, fn) => { Promise.resolve().then(fn).catch((e) => console.error(`${name} failed: ${e?.message || e}`)); }; // sync or async
+  const sweeper = setInterval(() => { safely('Pruning sessions', () => db.pruneSessions(Date.now() - 90 * 86400000)); safely('Cleaning unused files', cleanOrphanBlobs); safely('Emptying expired trash', purgeTrash); }, 6 * 3600000);
   sweeper.unref?.();
-  const firstSweep = setTimeout(() => purgeTrash(), 60000);
+  const firstSweep = setTimeout(() => safely('Emptying expired trash', purgeTrash), 60000);
   firstSweep.unref?.();
+
+  // Nightly backups (lib/backup.js): BACKUP_DIR, BACKUP_HOUR (0-23 or "off"), BACKUP_KEEP.
+  const backups = createBackups({
+    db, dataDir,
+    dir: config.backupDir ?? process.env.BACKUP_DIR,
+    hour: config.backupHour ?? process.env.BACKUP_HOUR ?? 2,
+    keep: Number(config.backupKeep ?? process.env.BACKUP_KEEP ?? 14) || 14,
+    beforeSnapshot: () => rooms.flushAll(),
+    log: config.quiet ? {} : console,
+  });
 
   /**
    * Bytes uploaded for an item that never arrived (upload abandoned): removed after a day. So is presentation
@@ -379,11 +392,13 @@ export function createApp(config = {}) {
     const queued = [...linkLogQueue];
     linkLogQueue.clear();
     for (const [id, q] of queued) {
-      ws.patchItem(id, (it) => ({
-        ...it,
-        linkLog: [...q.entries, ...(Array.isArray(it.linkLog) ? it.linkLog : [])].slice(0, 300),
-        ...(q.downloads && it.link ? { link: { ...it.link, downloads: (it.link.downloads || 0) + q.downloads } } : {}),
-      }));
+      try {
+        ws.patchItem(id, (it) => ({
+          ...it,
+          linkLog: [...q.entries, ...(Array.isArray(it.linkLog) ? it.linkLog : [])].slice(0, 300),
+          ...(q.downloads && it.link ? { link: { ...it.link, downloads: (it.link.downloads || 0) + q.downloads } } : {}),
+        }));
+      } catch (e) { console.error(`Couldn't record share-link visits for ${id}: ${e?.message || e}`); } // runs from a timer: never stop the server
     }
     if (!quiet) broadcast();
   }
@@ -631,6 +646,18 @@ export function createApp(config = {}) {
     broadcast();
   });
 
+  // ---- Admin Console: backups ----
+  route('GET', '/api/admin/backup', async (req, res) => {
+    requireAdmin(req);
+    send(res, 200, backups.status());
+  });
+  route('POST', '/api/admin/backup', async (req, res) => {
+    const { user } = requireAdmin(req);
+    const r = await backups.run();
+    audit(user.id, r.ok ? 'Backup made' : 'Backup failed', r.name || '', r.ok ? '' : r.error, ipOf(req));
+    send(res, r.ok ? 200 : 500, backups.status());
+  });
+
   // ---- Admin Console: accounts ----
   // Accounts an admin creates (one by one or imported) start with a temporary password the person must change.
   route('POST', '/api/admin/users', async (req, res) => {
@@ -727,7 +754,8 @@ export function createApp(config = {}) {
   const cidOf = (b) => String(b.cid || '').slice(0, 80);
   route('POST', '/api/rooms/:id/join', roomCall((c, user, p, b) => rooms.join(c.id, cidOf(b), user.id, p.id, String(b.kind || ''), Number.isInteger(b.since) ? b.since : null, typeof b.epoch === 'string' ? b.epoch : null)));
   route('POST', '/api/rooms/:id/seed', roomCall((c, user, p, b) => rooms.seed(c.id, cidOf(b), user.id, p.id, b.content), 32 * MB));
-  route('POST', '/api/rooms/:id/ops', roomCall((c, user, p, b) => rooms.ops(c.id, cidOf(b), user.id, p.id, Number(b.base), b.ops, b.derived, b.bid ? String(b.bid).slice(0, 120) : null)));
+  // 16 MB: one document paragraph can hold several pictures (and its previous text travels with it).
+  route('POST', '/api/rooms/:id/ops', roomCall((c, user, p, b) => rooms.ops(c.id, cidOf(b), user.id, p.id, Number(b.base), b.ops, b.derived, b.bid ? String(b.bid).slice(0, 120) : null), 16 * MB));
   route('POST', '/api/rooms/:id/presence', roomCall((c, user, p, b) => { rooms.presence(c.id, cidOf(b), user.id, p.id, b.cursor); }));
   route('POST', '/api/rooms/:id/leave', roomCall((c, user, p, b) => { rooms.leave(c.id, cidOf(b), p.id); }));
 
@@ -749,7 +777,7 @@ export function createApp(config = {}) {
     }
     if (r.removedBlobs.length) await removeItemBlobs(r.removedBlobs);
     settleBytes(r.superseded, r.droppedBlobs);
-    send(res, 200, { changes: r.changes, rejected: r.rejected });
+    send(res, 200, { changes: r.changes, rejected: r.rejected, ...(r.transferred ? { transferred: r.transferred } : {}) });
     // Deactivated users and ended sessions lose their live streams (checked only when accounts or sessions changed).
     if (r.accountsChanged) {
       const activeIds = new Set([...ws.userRows.values()].filter((u) => u.status === 'active').map((u) => u.id));
@@ -1210,7 +1238,7 @@ export function createApp(config = {}) {
   });
 
   return {
-    server, db, ws, sessions, rooms,
+    server, db, ws, sessions, rooms, backups,
     /** The one-time first-run setup token (null once an account exists, or when not required): printed at start. */
     get setupToken() { return db.userCount() === 0 ? setupToken : null; },
     /** Write waiting share-link visits now (tests; shutdown). */
@@ -1221,10 +1249,11 @@ export function createApp(config = {}) {
     close() {
       rooms.flushAll();
       clearTimeout(linkLogTimer); flushLinkLog(true);
+      const backupDone = backups.stop(); // a backup still running finishes before the database closes
       clearInterval(heartbeat); clearInterval(sweeper); clearTimeout(firstSweep); clearInterval(sessionTicker); clearInterval(uploadSweeper);
       for (const c of conns) { try { c.res.end(); } catch { /* closed */ } }
       conns.clear();
-      return new Promise((resolve) => { server.close(() => { db.close(); resolve(); }); server.closeAllConnections?.(); });
+      return new Promise((resolve) => { server.close(() => { backupDone.finally(() => { db.close(); resolve(); }); }); server.closeAllConnections?.(); });
     },
   };
 }

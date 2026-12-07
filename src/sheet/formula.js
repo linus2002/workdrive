@@ -591,6 +591,24 @@ export class Engine {
       return { rows };
     }
     const s = span[0];
+    // The same range is read by many formulas (5,000 VLOOKUPs into one table): read it once per calculation. Not
+    // while one of its cells is still being worked out (a circular reference), whose value isn't final yet.
+    const rk = `${s}|${n.r1}|${n.c1}|${n.r2}|${n.c2}`;
+    const hit = this.ranges?.get(rk);
+    if (hit) return hit;
+    const out = this.readRange(n, s);
+    let settled = true;
+    for (const k of this.busy) {
+      const [bs, br, bc] = k.split(':').map(Number);
+      if (bs === s && br >= n.r1 && br <= n.r2 && bc >= n.c1 && bc <= n.c2) { settled = false; break; }
+    }
+    if (settled) {
+      for (const row of out.rows) Object.freeze(row); // shared from now on: nothing may change it
+      (this.ranges ||= new Map()).set(rk, out);
+    }
+    return out;
+  }
+  readRange(n, s) {
     const H = n.r2 - n.r1 + 1; const W = n.c2 - n.c1 + 1;
     const u = this.used(s);
     const whole = H * W <= PAD_LIMIT;
@@ -766,6 +784,31 @@ function logicals(args) {
 }
 const grid = (a) => (a && typeof a === 'object' && a.rows ? a.rows : [[a]]);
 
+/**
+ * Which cells of a grid meet a COUNTIF-style criterion: { rows: boolean[][], count, blank } (blank: whether an
+ * empty cell meets it). Remembered per grid and criterion, so 5,000 SUMIFs over the same table with the same
+ * condition test it once. Grids are never changed after they're read (shared ranges are frozen).
+ */
+const maskCache = new WeakMap();
+function maskOf(g, crit) {
+  if (isErr(crit)) throw crit;
+  const key = `${typeof crit}:${String(crit ?? '')}`;
+  let byCrit = maskCache.get(g);
+  if (!byCrit) { byCrit = new Map(); maskCache.set(g, byCrit); }
+  let m = byCrit.get(key);
+  if (!m) {
+    const t = matcher(crit);
+    let count = 0;
+    const rows = g.map((row) => row.map((v) => { const ok = !!t(v); if (ok) count++; return ok; }));
+    m = { rows, count, blank: !!t(null) };
+    if (byCrit.size > 200) byCrit.clear();
+    byCrit.set(key, m);
+  }
+  return m;
+}
+/** Does cell (i, j) meet the mask's criterion? Cells past the part that was read are blank. */
+const meets = (m, i, j) => { const v = m.rows[i]?.[j]; return v === undefined ? m.blank : v; };
+
 /** COUNTIF-style criteria: 5, ">5", "<>x", "a*", "=". */
 /** A criteria test as COUNTIF uses it: 5, ">5", "<>x", "a*", "=" (also used by Advanced Filter and validation). */
 export function matcher(crit) {
@@ -893,9 +936,9 @@ const isWorkday = (d, off) => { const w = dowOf(d); return w !== 0 && w !== 6 &&
 /** Numbers of `target` whose criteria ranges all match (AVERAGEIFS / MAXIFS / MINIFS). */
 function ifsNums(target, a) {
   const s = grid(target);
-  const pairs = []; for (let i = 0; i < a.length; i += 2) pairs.push([grid(a[i]), matcher(a[i + 1])]);
+  const masks = []; for (let i = 0; i < a.length; i += 2) masks.push(maskOf(grid(a[i]), a[i + 1]));
   const out = [];
-  s.forEach((row, i) => row.forEach((x, j) => { if (typeof x === 'number' && pairs.every(([g, t]) => t(g[i]?.[j] ?? null))) out.push(x); }));
+  s.forEach((row, i) => row.forEach((x, j) => { if (typeof x === 'number' && masks.every((m) => meets(m, i, j))) out.push(x); }));
   return out;
 }
 
@@ -911,15 +954,13 @@ const fns = {
   COUNTA: (...a) => flat(a).filter(({ v }) => v !== null && v !== undefined).length,
   COUNTBLANK: (...a) => flat(a).filter(({ v }) => v === null || v === '').length + a.reduce((n, x) => n + virtualBlanks(x), 0),
   COUNTIF: (range, crit) => {
-    const t = matcher(crit);
-    let n = 0;
-    for (const row of grid(range)) for (const v of row) if (t(v)) n++;
-    return n + (t(null) ? virtualBlanks(range) : 0);
+    const m = maskOf(grid(range), crit);
+    return m.count + (m.blank ? virtualBlanks(range) : 0);
   },
   SUMIF: (range, crit, sumRange) => {
-    const t = matcher(crit); const g = grid(range); const s = sumRange ? grid(sumRange) : g;
+    const g = grid(range); const m = maskOf(g, crit); const s = sumRange ? grid(sumRange) : g;
     let total = 0;
-    g.forEach((row, i) => row.forEach((v, j) => { if (t(v)) { const x = s[i]?.[j]; if (typeof x === 'number') total += x; } }));
+    m.rows.forEach((row, i) => row.forEach((ok, j) => { if (ok) { const x = s[i]?.[j]; if (typeof x === 'number') total += x; } }));
     return total;
   },
   AVERAGEIF: (range, crit, avgRange) => {
@@ -930,20 +971,20 @@ const fns = {
   },
   COUNTIFS: (...a) => {
     if (!a.length || a.length % 2) return ERR.value;
-    const pairs = []; for (let i = 0; i < a.length; i += 2) pairs.push([a[i], matcher(a[i + 1])]);
+    const pairs = []; for (let i = 0; i < a.length; i += 2) pairs.push([a[i], maskOf(grid(a[i]), a[i + 1])]);
     const d0 = dims(pairs[0][0]);
     if (pairs.some(([g]) => { const d = dims(g); return d.h !== d0.h || d.w !== d0.w; })) return ERR.value; // ranges of different sizes
     const R = Math.max(...pairs.map(([g]) => grid(g).length)); const C = d0.w;
     let n = 0;
-    for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) if (pairs.every(([g, t]) => t(itemAt(g, i, j) ?? null))) n++;
-    if (pairs.every(([, t]) => t(null))) n += Math.max(0, (d0.h - R) * C);
+    for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) if (pairs.every(([, m]) => meets(m, i, j))) n++;
+    if (pairs.every(([, m]) => m.blank)) n += Math.max(0, (d0.h - R) * C);
     return n;
   },
   SUMIFS: (sumRange, ...a) => {
     const s = grid(sumRange);
-    const pairs = []; for (let i = 0; i < a.length; i += 2) pairs.push([grid(a[i]), matcher(a[i + 1])]);
+    const masks = []; for (let i = 0; i < a.length; i += 2) masks.push(maskOf(grid(a[i]), a[i + 1]));
     let total = 0;
-    s.forEach((row, i) => row.forEach((x, j) => { if (typeof x === 'number' && pairs.every(([g, t]) => t(g[i]?.[j] ?? null))) total += x; }));
+    s.forEach((row, i) => row.forEach((x, j) => { if (typeof x === 'number' && masks.every((m) => meets(m, i, j))) total += x; }));
     return total;
   },
   SUMPRODUCT: (...a) => {

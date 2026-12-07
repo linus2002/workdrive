@@ -30,7 +30,7 @@ import { parseDelimited, rowsFromJson, flashFill, validates, ruleAt, listItems, 
 import { ImportDialog, SortDialog, AdvancedFilterDialog, TextToColumnsDialog, RemoveDuplicatesDialog, ValidationDialog, ValidationAlert, ConsolidateDialog, GoalSeekDialog, ForecastDialog, SubtotalDialog } from './dataDialogs';
 import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useRibbonFit, useF6Regions } from '../editor/ribbon';
 import { Engine, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal, formulaProblem, moveRefsInFormula, qualifyRefs, maxOf } from './formula';
-import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat } from './format';
+import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat, csvValue, defaultCurrency } from './format';
 import {
   normalizeBook, cloneBook, newSheet, getRaw, setRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis as shiftAxis0, renameSheet as renameSheet0, freshSheetName,
   copyBlock, pasteBlock, fillRange, sortRows, currentRegion, filteredRows, textOf, cfFor, CF_STYLES, SCALES, bookToXlsx, valuesOf, toCsv,
@@ -939,7 +939,10 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     }
   };
   const setNumber = (nf, dp, sep) => mutate((sh) => {
-    patchFmt(sh, sel, { nf: nf === 'general' ? undefined : nf, dp: dp ?? undefined, sep: nf === 'number' ? sep ?? af.sep : undefined });
+    // Currency and Accounting use the default symbol (₱ on computers set to Philippine time; see defaultCurrency).
+    const money = nf === 'currency' || nf === 'accounting';
+    const sym = money ? defaultCurrency() : undefined;
+    patchFmt(sh, sel, { nf: nf === 'general' ? undefined : nf, dp: dp ?? undefined, sep: nf === 'number' ? sep ?? af.sep : undefined, sym: sym === '$' ? undefined : sym });
     widenFor(sh, sel);
   });
   const changeDecimals = (d) => {
@@ -2435,12 +2438,12 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         ts = newSheet(freshName(b, source));
         b.sheets.splice(si + 1, 0, ts); r0 = 0; c0 = 0;
       }
-      // Values are read like typed ones (1,000 and $5 are numbers, 2024-01-15 a date), but never as formulas:
-      // imported text that starts with = stays text.
+      // Values are read like typed ones (1,000 and $5 are numbers, 2024-01-15 a date), but never as formulas
+      // (imported text that starts with = stays text), and leading zeros and long ids are kept (csvValue).
       rows.forEach((row, i) => row.forEach((v, j) => {
         const text = v == null ? '' : String(v);
         if (text[0] === '=' && text.length > 1) { setRaw(ts, r0 + i, c0 + j, text); patchFmt(ts, { r1: r0 + i, c1: c0 + j, r2: r0 + i, c2: c0 + j }, { nf: 'text', q: true }); return; }
-        const { raw, fmt } = typeof v === 'number' ? { raw: String(v) } : typeof v === 'boolean' ? { raw: v ? 'TRUE' : 'FALSE' } : parseInput(text, effFmt(ts, r0 + i, c0 + j));
+        const { raw, fmt } = typeof v === 'number' ? { raw: String(v) } : typeof v === 'boolean' ? { raw: v ? 'TRUE' : 'FALSE' } : effFmt(ts, r0 + i, c0 + j).nf === 'text' ? { raw: text } : csvValue(text); // 0917…, long ids stay text
         setRaw(ts, r0 + i, c0 + j, raw);
         if (fmt) patchFmt(ts, { r1: r0 + i, c1: c0 + j, r2: r0 + i, c2: c0 + j }, fmt);
       }));
@@ -3122,7 +3125,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
             </div>
           </div>
           <div className="wd-row">
-            <Btn icon={DollarSign} label="Accounting Number Format" onClick={() => setNumber('accounting', 2)} active={af.nf === 'accounting'} />
+            <Btn icon={DollarSign} label={`Accounting Number Format (${defaultCurrency()})`} onClick={() => setNumber('accounting', 2)} active={af.nf === 'accounting'} />
             <Btn icon={Percent} label="Percent Style" tip="Percent Style (Ctrl+Shift+%)" onClick={() => setNumber('percent', 0)} active={af.nf === 'percent'} />
             <Btn label="Comma Style" tip="Comma Style" className="sx-g-comma" onClick={() => setNumber('comma', 2)} active={af.nf === 'comma'} />
             <Btn icon={ArrowLeftFromLine} label="Increase Decimal" className="sx-g-inc" onClick={() => changeDecimals(1)} />

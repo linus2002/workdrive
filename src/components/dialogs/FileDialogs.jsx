@@ -53,11 +53,11 @@ export function ConfirmDialog({ title, message, confirmLabel, cancelLabel, dange
 /** Folder <select> listing writable destinations. value = `${space}|${id||''}` */
 // The folder list names the root "My Folders" in English (it is also the stored path); show it translated.
 const optName = (o) => (o.root && o.space === 'my' ? t(o.name) : o.name);
-const optPath = (o) => (o.space === 'my' ? o.path.replace(/^My Folders/, t('My Folders')) : o.path);
+const optPath = (o) => (o.shared ? o.path.replace(/^Shared with me/, t('Shared with Me')) : o.space === 'my' ? o.path.replace(/^My Folders/, t('My Folders')) : o.path);
 
 export function FolderSelect({ value, onChange, id }) {
   const { state } = useDrive();
-  const options = useMemo(() => writableFolders(state), [state]);
+  const options = useMemo(() => writableFolders(state), [state.items, state.teams, state.meId]); // eslint-disable-line react-hooks/exhaustive-deps
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const [pos, setPos] = useState(null);
@@ -252,7 +252,7 @@ export function MoveCopyDialog({ ids, mode = 'move', onClose }) {
     for (const it of items) if (it.type === 'folder') { s.add(it.id); descendantIds(state.items, it.id).forEach((d) => s.add(d)); }
     return s;
   }, [items, state.items]);
-  const options = useMemo(() => writableFolders(state), [state]);
+  const options = useMemo(() => writableFolders(state), [state.items, state.teams, state.meId]); // eslint-disable-line react-hooks/exhaustive-deps
   const first = items[0];
   const [dest, setDest] = useState(first ? `${first.space === 'user' ? 'my' : first.space}|${first.parentId || ''}` : 'my|');
   const shown = filter ? options.filter((o) => o.name.toLowerCase().includes(filter.toLowerCase())) : options;
@@ -311,7 +311,7 @@ export function MoveCopyDialog({ ids, mode = 'move', onClose }) {
         </button>
         <span className="grow" />
         <button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button>
-        <button className="btn btn-primary" onClick={submit} disabled={sameAsCurrent || intoItself}>{m === 'move' ? t('Move here') : m === 'shortcut' ? t('Add shortcut here') : t('Copy here')}</button>
+        <button className="btn btn-primary" onClick={submit} disabled={sameAsCurrent || intoItself || !destName}>{m === 'move' ? t('Move here') : m === 'shortcut' ? t('Add shortcut here') : t('Copy here')}</button>
       </>}>
       <div className="seg full" role="radiogroup">
         <button role="radio" aria-checked={m === 'move'} className={m === 'move' ? 'active' : ''} onClick={() => setM('move')}>{t('Move')}</button>

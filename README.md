@@ -51,14 +51,19 @@ a demo account, everything stored in that browser. It is for trying the interfac
 
 ## Current limits
 
-- **One server process** with SQLite; measured comfortably at 500 people and 100,000 files (server/README.md).
+- **One server process** with SQLite. The load test (server/README.md) measured 500 people and 100,000 files, but
+  with empty files: documents, sheets and decks edited in the app keep their contents and versions in the database
+  and in memory, so real capacity is lower. Watch the server's memory as use grows.
 - **No email.** Notifications are in the app only; admins hand out temporary passwords themselves and reset
   forgotten ones (Admin Console → Users → ⋮ → Reset password).
 - **Not available on a server yet** (hidden there; they work only in the browser-only demo): file requests (upload
   links for outsiders), signature requests, embed codes for websites, the recovery drill, and restoring a backup
-  .zip into the workspace. Back up and restore the server's data folder instead (SELF-HOSTING.md → Backups).
-- Data-protection checks on public links run in the browser, not on the server.
-- Offboarding transfers only the items the admin can see.
+  .zip into the workspace. The server makes its own nightly backups instead (Admin Console → Backups;
+  DEPLOY.md → Backups).
+- Data protection with "block" is enforced by the server for content made or edited in the app (documents,
+  sheets, decks, text files). Text inside uploaded PDFs and pictures is read by the browser only, so for those the
+  check happens in the browser.
+- Storage quotas (per person and per team folder, Admin Console → Storage) are enforced by the server.
 
 ## Develop and test
 

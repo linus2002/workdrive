@@ -10,7 +10,6 @@ import { PresenceStack } from '../files/Collaboration';
 import { getFileType } from '../../utils/fileTypes';
 import { formatSize, formatDate } from '../../utils/format';
 import { sampleSheet, sampleSlides, sampleText } from '../../utils/sampleContent';
-import { parseCsv } from '../../utils/csv';
 import { FileIcon } from '../common';
 import { DetailsContent } from '../files/FileDetailsPanel';
 import { PdfViewer, TextViewer, DocViewer, SheetViewer, SlidesViewer, VideoViewer, AudioViewer, ArchiveViewer, NoPreview, realUrl, newTabUrl, pdfNeedsCanvas, isUploadedCsv, TEXT_PREVIEW_MAX } from './Viewers';
@@ -312,7 +311,7 @@ export default function FilePreview() {
           if (b.truncated) throw new Error(t('This file is too large to edit here — download it to edit it in Excel.'));
           return b;
         }
-        return wb.bookOf({ name: item.name, sheet: parseCsv(await blob.text()) });
+        return wb.bookFromCsv(item, await blob.text());
       }
       return wb.bookOf(item, sampleSheet(item));
     },
@@ -528,7 +527,7 @@ export default function FilePreview() {
             if (b.truncated) { setTooBig(item.id); ui.toast(t('This file is too large to edit here — download it to edit it in Excel.'), { type: 'warning', duration: 8000 }); return; }
             setSheet(b);
           } catch (e) { ui.toast(e?.message || t('This Excel file can’t be opened for editing'), { type: 'error' }); return; }
-        } else setSheet(wb.bookOf({ name: item.name, sheet: parseCsv(await blob.text()) }));
+        } else setSheet(wb.bookFromCsv(item, await blob.text()));
       } else setSheet(wb.bookOf(item, sampleSheet(item)));
       if (window.innerWidth < 1700) setInfo(false);
     } else if (cat === 'presentation') {

@@ -11,7 +11,7 @@ import { isServerMode } from '../data/storage';
 import { formatSize } from '../utils/format';
 import { linkPath } from '../utils/sharing';
 import { useUI } from './UIContext';
-import { accessOf, canEdit, folderRoute, parentRoute, liveDescendantIds, ancestors, isTrashedDeep, lockedByOther, lockedInside, canForceUnlock, openCommentCount, isPinned, shortcutTarget, uniqueName, canCommentAccess, blocksPermanentDelete, canManage, canDownload, quotaError, shareActive } from './selectors';
+import { accessOf, canEdit, folderRoute, parentRoute, isTrashedDeep, lockedByOther, lockedInside, canForceUnlock, openCommentCount, isPinned, shortcutTarget, uniqueName, canCommentAccess, blocksPermanentDelete, canManage, canDownload, quotaError, shareActive, zipPlan } from './selectors';
 import { getFileType, MIME, genThumb } from '../utils/fileTypes';
 import { makeZip, makePdf, makeXlsx, svgToRaster, svgToRasterNatural, dataUrlToBlob, saveBlob } from '../utils/exporters';
 import { sampleSheet, sampleText, sampleSlides, sampleArchive } from '../utils/sampleContent';
@@ -176,21 +176,7 @@ export function useItemActions() {
       }
       // Folders or multiple items -> ZIP (built in memory, so there's a size limit)
       const s = api.get();
-      const files = []; // [{ it, path }]
-      const empty = [];
-      for (const it of list) {
-        if (it.type === 'file') files.push({ it, path: it.name });
-        else {
-          const ids = liveDescendantIds(s.items, it.id); // not trashed subfolders' contents either
-          for (const id of ids) {
-            const d = s.items[id];
-            if (d.type !== 'file') continue;
-            const rel = ancestors(s.items, id).slice(ancestors(s.items, it.id).length).map((a) => a.name).join('/');
-            files.push({ it: d, path: rel });
-          }
-          if (!ids.length) empty.push(`${it.name}/`);
-        }
-      }
+      const { files, empty } = zipPlan(s.items, list);
       const total = files.reduce((n, f) => n + (f.it.size || 0), 0);
       if (total > ZIP_MAX_BYTES) {
         toast(t('This selection is {size}, too much to put in one .zip here (the limit is {max}). Download fewer files, or download big files on their own.', { size: formatSize(total), max: formatSize(ZIP_MAX_BYTES) }), { type: 'error', duration: 9000 });

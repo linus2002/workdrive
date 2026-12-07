@@ -9,7 +9,8 @@
 // Fmt = { b, i, u, s, font, size, color, fill, ha, va, wrap, indent, rot, nf, dp, sep, bd: { t, r, b, l } }
 
 import { Engine, shiftFormula, colName, cellName, isErr, literal, MAX_ROWS, MAX_COLS, setFilterHook, toFileFormula, fromFileFormula, parseDateText, maxOf, minOf } from './formula';
-import { display, toExcelFormat, fromExcelFormat } from './format';
+import { display, toExcelFormat, fromExcelFormat, csvValue } from './format';
+import { parseDelimited } from './dataTools';
 import { makeZip } from '../utils/exporters';
 import { readZip } from '../utils/zip';
 import { trim, shiftAxis, renameSheet, deleteSheetAt } from './structure.js';
@@ -65,6 +66,21 @@ export function visibleActive(sheets, i) {
 export function bookOf(item, fallbackRows = []) {
   if (item?.book) return normalizeBook(structuredCloneSafe(item.book));
   return normalizeBook({ sheets: [newSheet(sheetNameFor(item), (item?.sheet || fallbackRows).map((r) => [...r]))] });
+}
+/**
+ * Workbook for the text of a .csv / .tsv file. Every line is kept (blank ones too), quoted values may hold commas
+ * and line breaks, and each value is read without losing anything (see csvValue: 0917…, long ids stay text).
+ */
+export function bookFromCsv(item, text) {
+  const sheet = newSheet(sheetNameFor(item), []);
+  const { rows } = parseDelimited(text, /\.tsv$/i.test(item?.name || '') ? '\t' : 'auto');
+  rows.forEach((row, r) => row.forEach((v, c) => {
+    const { raw, fmt } = csvValue(v);
+    if (raw === '') return;
+    setRaw(sheet, r, c, raw);
+    if (fmt) sheet.fmt[key(r, c)] = fmt;
+  }));
+  return normalizeBook({ sheets: [sheet] });
 }
 /** The sheet name for a file without its own workbook: its name without the extension (as the preview shows it). */
 export function sheetNameFor(item) {

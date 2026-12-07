@@ -23,6 +23,15 @@ app.server.listen(port, host, () => {
     else if (app.setupToken) console.log(`First-run setup token (the setup page asks for it; a new one is made at each start until setup is done): ${app.setupToken}`);
   }
 });
+// Last line of defence. A failed promise is logged and the server carries on. Any other unexpected error leaves the
+// server in an unknown state: write what live editing still holds, then exit, so Docker / Coolify (restart:
+// unless-stopped) starts a clean one.
+process.on('unhandledRejection', (e) => { console.error('Unhandled error (the server carries on):', e); });
+process.on('uncaughtException', (e) => {
+  console.error('Unexpected error, restarting:', e);
+  try { app.rooms.flushAll(); } catch (e2) { console.error("Couldn't save live edits before restarting:", e2); }
+  process.exit(1);
+});
 const stop = () => { console.log('Stopping…'); app.close().then(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); };
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);

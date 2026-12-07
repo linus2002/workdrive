@@ -17,6 +17,7 @@
     "test:load": "node server/load/loadtest.js",
     "server": "node server/index.js",
     "server:create-admin": "node server/create-admin.js",
+    "server:backups": "node server/restore-backup.js",
     "dev:full": "node server/dev.js",
     "test:e2e": "node tests/e2e/run.mjs",
     "check": "npm run lint && npm test && npm run build"

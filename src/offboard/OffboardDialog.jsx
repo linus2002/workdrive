@@ -7,6 +7,7 @@ import { formatSize } from '../utils/format';
 import { Modal, Avatar } from '../components/common';
 import { offboardSummary, transferCandidates, DEFAULT_OFFBOARD } from './offboard';
 import { useT } from '../i18n';
+import { isServerMode, serverApi } from '../data/storage';
 
 /**
  * Offboard a departing user: review everything they own or are responsible for, pick who takes it over,
@@ -23,6 +24,7 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
   const [to, setTo] = useState(state.meId);
   const [opt, setOpt] = useState({ ...DEFAULT_OFFBOARD, account });
   const [result, setResult] = useState(null);
+  const [busy, setBusy] = useState(false);
   if (!user && !result) return null;
   const toUser = state.users.find((u) => u.id === to);
   const set = (k) => (e) => setOpt((o) => ({ ...o, [k]: e.target.checked }));
@@ -72,17 +74,29 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
   const del = opt.account === 'delete';
   const blocked = del && sum.owned.length > 0 && !opt.transferFiles;
 
-  const run = () => {
-    const r = api.offboardUser(userId, { ...opt, newOwnerId: to });
+  const run = async () => {
+    // On a server, the server moves their files itself: all of them, including ones only they could see (an admin's
+    // browser only has what the admin can see). Everything else is handed over here as before.
+    let moved = null;
+    if (opt.transferFiles && isServerMode()) {
+      setBusy(true);
+      try {
+        const res = await serverApi.ops([{ c: 'users', id: userId, op: 'transfer', to }]);
+        if (res.rejected?.length) throw new Error(res.rejected[0].reason);
+        moved = res.transferred || { files: 0, folders: 0 };
+      } catch (e) { setBusy(false); ui.toast(t('Could not transfer their files: {error}', { error: e.message }), { type: 'error', duration: 8000 }); return; }
+      setBusy(false);
+    }
+    const r = api.offboardUser(userId, { ...opt, newOwnerId: to, ...(moved ? { transferFiles: false } : {}) });
     if (!r) { ui.toast(t('Could not offboard this user'), { type: 'error' }); return; }
-    setResult({ ...r, name: user.name, toName: toUser?.name, account: opt.account, folderName: `Transferred from ${user.name}` });
+    setResult({ ...r, ...(moved ? { files: moved.files, folders: moved.folders, folderId: moved.folderId, movedToMe: moved.folderId && to === state.meId ? 1 : 0 } : {}), name: user.name, toName: toUser?.name, account: opt.account, folderName: moved ? `Files from ${user.name}` : `Transferred from ${user.name}` });
   };
 
   return (
     <Modal title={t('Offboard {name}', { name: user.name })} subtitle={user.email} icon={<UserMinus size={18} />} onClose={onClose} width={620} className="offb-modal"
       footer={<>
         <button className="btn" onClick={onClose}>{t('Cancel')}</button>
-        <button className={`btn ${del ? 'btn-danger' : 'btn-primary'}`} disabled={blocked || (needsTo && !to)} onClick={run}>{del ? t('Transfer and delete user') : opt.account === 'deactivate' ? t('Transfer and deactivate') : t('Transfer')}</button>
+        <button className={`btn ${del ? 'btn-danger' : 'btn-primary'}`} disabled={busy || blocked || (needsTo && !to)} onClick={run}>{del ? t('Transfer and delete user') : opt.account === 'deactivate' ? t('Transfer and deactivate') : t('Transfer')}</button>
       </>}>
       <div className="offb-who">
         <Avatar user={user} size={36} />

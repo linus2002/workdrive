@@ -39,7 +39,7 @@ ENV NODE_ENV=production \
 # The server uses only Node's built-in modules: it needs the build, its own code and the shared logic in src/.
 COPY --chown=node:node package.json ./
 COPY --chown=node:node --from=build /app/dist ./dist
-COPY --chown=node:node server/app.js server/index.js server/create-admin.js ./server/
+COPY --chown=node:node server/app.js server/index.js server/create-admin.js server/restore-backup.js ./server/
 COPY --chown=node:node server/lib ./server/lib
 COPY --chown=node:node src ./src
 

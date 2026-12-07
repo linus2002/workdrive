@@ -32,7 +32,8 @@ export async function passwordPatch(state, plain) {
 }
 
 /** 2FA is on and set up (has a secret to check codes against). */
-export const twoFactorOn = (state) => !!(securityOf(state).twoFactor && securityOf(state).totpSecret);
+// On a server the secret stays there: the browser only learns that one is set (totpSet).
+export const twoFactorOn = (state) => !!(securityOf(state).twoFactor && (securityOf(state).totpSecret || securityOf(state).totpSet));
 
 /** The organization requires 2FA and you haven't set it up yet. */
 export const twoFactorMissing = (state) => !!state.org?.policies?.twoFactor && !twoFactorOn(state);

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { NavLink, useParams, Navigate, useNavigate } from 'react-router-dom';
+import { DatabaseBackup } from 'lucide-react';
 import { Users, FolderKanban, HardDrive, Building2, ShieldCheck, ScrollText, UserPlus, Search, MoreVertical, Download, Ban, CheckCircle2, Trash2, PenLine, Mail, Tag, ListPlus, Plus, Archive, MonitorSmartphone, ScanText, ShieldAlert, UserMinus, Palette, UserRoundSearch } from 'lucide-react';
 import GuestsTab from '../sharing/GuestsTab';
 import BrandingTab from '../sharing/BrandingTab';
@@ -24,6 +25,7 @@ import { useT } from '../i18n';
 import { featureAvailable } from '../components/common/availability';
 
 const ImportUsersDialog = lazy(() => import('../users/ImportUsersDialog'));
+const BackupsTab = lazy(() => import('./BackupsTab'));
 
 /** Users → Excel or CSV download (the layout Import reads back). */
 function exportUsers(users, format, orgName) {
@@ -47,6 +49,7 @@ const TABS = [
   { id: 'retention', label: 'Data retention', icon: Archive },
   { id: 'sessions', label: 'Sessions & devices', icon: MonitorSmartphone },
   { id: 'audit', label: 'Audit logs', icon: ScrollText },
+  { id: 'backups', label: 'Backups', icon: DatabaseBackup, server: true },
 ];
 
 const userUsage = (state, id) => itemList(state).filter((i) => i.type === 'file' && i.ownerId === id).reduce((s, i) => s + i.size, 0);
@@ -282,7 +285,7 @@ function TeamsTab() {
                   <td style={{ minWidth: 140 }}><div className="team-usage inline"><ProgressBar value={(used / tm.quota) * 100} /><span>{formatSize(used)}</span></div></td>
                   <td className="hide-sm">
                     <select className="select select-sm" value={tm.quota} onChange={(e) => { api.updateTeam(tm.id, { quota: Number(e.target.value) }); ui.toast(t('Quota updated'), { type: 'success' }); }} aria-label={t('Quota for {name}', { name: tm.name })}>
-                      {[10, 25, 50, 75, 100, 250].map((g) => <option key={g} value={g * 1024 ** 3}>{g} GB</option>)}
+                      {[...new Set([10, 25, 50, 75, 100, 250, 500, 1024, 2048, 5120, (tm.quota || 0) / 1024 ** 3])].filter(Boolean).sort((a, b) => a - b).map((g) => <option key={g} value={g * 1024 ** 3}>{formatSize(g * 1024 ** 3)}</option>)}
                     </select>
                   </td>
                   <td className="t-right"><button className="btn btn-secondary btn-sm" onClick={() => ui.openDialog('teamActivity', { teamId: tm.id })}>{t('Activity')}</button></td>
@@ -311,7 +314,7 @@ function StorageTab() {
       <Section title={t('Quotas')} desc={t('{used} of {quota} used across the organization', { used: formatSize(total), quota: formatSize(state.org.quota) })}>
         <SettingRow title={t('Per-user storage quota')} desc={t("Applies to each user's My Folders space.")}>
           <select className="select" aria-label={t('Per-user storage quota')} value={state.org.userQuota} onChange={(e) => { api.updateOrg({ userQuota: Number(e.target.value) }); toast(t('User quota updated'), { type: 'success' }); }}>
-            {[0.5, 1, 5, 15, 100].map((g) => <option key={g} value={g * 1024 ** 3}>{g >= 1 ? `${g} GB` : `${g * 1024} MB`}</option>)}
+            {[...new Set([0.5, 1, 5, 15, 50, 100, 250, 500, 1024, (state.org.userQuota || 0) / 1024 ** 3])].filter(Boolean).sort((a, b) => a - b).map((g) => <option key={g} value={g * 1024 ** 3}>{formatSize(g * 1024 ** 3)}</option>)}
           </select>
         </SettingRow>
       </Section>
@@ -557,16 +560,17 @@ export default function AdminView() {
   const me = useMe();
   const t = useT();
   if (me?.role !== 'Admin') return <div className="page"><EmptyState icon={ShieldCheck} title={t('Admins only')} text={t('You need administrator access to manage the organization.')} /></div>;
-  if (!TABS.find((x) => x.id === tab)) return <Navigate to="/admin/users" replace />;
-  const Panel = { users: UsersTab, teams: TeamsTab, storage: StorageTab, organization: OrgTab, organize: OrganizeTab, policies: PoliciesTab, retention: RetentionTab, sessions: SessionsTab, search: SearchTab, dlp: DataProtectionTab, guests: GuestsTab, branding: BrandingTab, audit: AuditTab }[tab];
+  const tabs = TABS.filter((x) => !x.server || isServerMode());
+  if (!tabs.find((x) => x.id === tab)) return <Navigate to="/admin/users" replace />;
+  const Panel = { backups: BackupsTab, users: UsersTab, teams: TeamsTab, storage: StorageTab, organization: OrgTab, organize: OrganizeTab, policies: PoliciesTab, retention: RetentionTab, sessions: SessionsTab, search: SearchTab, dlp: DataProtectionTab, guests: GuestsTab, branding: BrandingTab, audit: AuditTab }[tab];
   return (
     <div className="page admin-console">
       <PageHeader title={t('Admin Console')} subtitle={t('Manage users, teams, storage and security for your organization.')} />
       <div className="settings-layout">
         <nav className="settings-nav" aria-label={t('Admin sections')}>
-          {TABS.map((x) => <NavLink key={x.id} to={`/admin/${x.id}`} className={({ isActive }) => `settings-link ${isActive ? 'active' : ''}`}><x.icon size={16} /> {t(x.label)}</NavLink>)}
+          {tabs.map((x) => <NavLink key={x.id} to={`/admin/${x.id}`} className={({ isActive }) => `settings-link ${isActive ? 'active' : ''}`}><x.icon size={16} /> {t(x.label)}</NavLink>)}
         </nav>
-        <div className="settings-content wide"><Panel /></div>
+        <div className="settings-content wide"><Suspense fallback={null}><Panel /></Suspense></div>
       </div>
     </div>
   );

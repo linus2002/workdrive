@@ -111,4 +111,16 @@ describe('co-editing rooms', () => {
     await r(ann, annLive, other, 'join', { kind: 'doc' });
     assert.equal((await r(ann, annLive, other, 'seed', { content: { nope: 1 } })).status, 400);
   });
+  test('a big edit (a sort of 600 rows x 10 columns) is taken, in one batch or several', async () => {
+    const big = 'f_bigbook';
+    await ann.ops([{ c: 'items', id: big, op: 'put', v: { ...newItem({ id: big, name: 'Ledger.xlsx' }), ext: 'xlsx' } }]);
+    const r = (path, body) => ann.post(`/api/rooms/${big}/${path}`, { conn: annLive.connId, ...body });
+    await r('join', { kind: 'book' });
+    assert.equal((await r('seed', { content: book('S9') })).status, 200);
+    const ops = [];
+    for (let row = 0; row < 600; row++) for (let c = 0; c < 10; c++) ops.push({ t: 'cell', s: 'S9', r: row, c, v: `v${row}-${c}` });
+    const res = await r('ops', { base: 1, bid: 'big1', ops });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.equal(res.data.seq, 2);
+  });
 });

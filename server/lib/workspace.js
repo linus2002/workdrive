@@ -12,6 +12,7 @@ import { hashValue, entityKey, LIST_COLLECTIONS } from '../../src/data/sync/core
 import { ORG, LABELS, DATA_TEMPLATES, BRANDING } from '../../src/data/defaults.js';
 import { randomToken } from './auth.js';
 import { employeeIdOwner } from './users.js';
+import { scanText, SEVERITY } from '../../src/dlp/detect.js';
 import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem, labelsProblem, templatesProblem } from './validate.js';
 
 export class Reject extends Error {
@@ -68,6 +69,7 @@ export const defaultOrg = (name = '') => JSON.parse(JSON.stringify({
   ...ORG,
   name: String(name || '').trim().slice(0, 120) || 'My organization',
   domain: '',
+  userQuota: 100 * 1024 ** 3, // 100 GB each (the server enforces it; the demo's 1 GB is too small for real work)
   policies: { ...ORG.policies, allowedDomains: '' },
   labels: LABELS,
   dataTemplates: DATA_TEMPLATES,
@@ -91,6 +93,17 @@ const takeFrom = (map, key, id) => { const s = map.get(key); if (s) { s.delete(i
  * What changed since live updates were last sent (see drain()). items: id -> the item before the first change
  * (undefined when it didn't exist); lists: key -> { c, id, prev }.
  */
+/** Where an item's bytes count against a quota: its owner's My Folders, or its team folder. */
+const usageKey = (it) => (it.space === 'my' || !it.space ? `my:${it.ownerId}` : String(it.space));
+/** The text the server has for a file, for the data protection check (it never parses uploaded bytes). */
+const itemText = (it) => {
+  const parts = [it.name];
+  if (typeof it.content === 'string') parts.push(it.content);
+  if (typeof it.html === 'string') parts.push(it.html.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&'));
+  if (Array.isArray(it.sheet)) for (const row of it.sheet) if (Array.isArray(row)) parts.push(row.join(' '));
+  if (Array.isArray(it.slides)) parts.push(JSON.stringify(it.slides));
+  return parts.join('\n').slice(0, 5_000_000);
+};
 const newJournal = () => ({ items: new Map(), bytes: new Set(), lists: new Map(), teamsBefore: null, users: false, org: false, prefs: new Set(), sessions: false, resync: new Set(), resyncAll: false });
 /** Item fields whose shown value depends on who is looking (or that are masked): a change to them sends the whole item. */
 const VIEW_FIELDS = new Set([...PER_VIEW, 'link', 'ownerId']);
@@ -134,6 +147,7 @@ export class Workspace {
     this.bySpace = new Map(); // space -> Set(ids)
     this.ownedBy = new Map(); // userId -> Set(ids)
     this.sharedTo = new Map(); // userId -> Set(ids shared with them directly)
+    this.usage = new Map(); // usageKey -> bytes of files stored there (each person's My Folders, each team folder)
     for (const it of Object.values(this.items)) this.index(it);
     adoptChildIndex(this.items, this.kids);
     this.arrays = new Map();
@@ -183,6 +197,7 @@ export class Workspace {
     addTo(this.bySpace, it.space, it.id);
     if (it.ownerId) addTo(this.ownedBy, it.ownerId, it.id);
     for (const s of arr(it.sharedWith)) if (s.userId) addTo(this.sharedTo, s.userId, it.id);
+    if (it.type === 'file' && Number(it.size) > 0) { const k = usageKey(it); this.usage.set(k, (this.usage.get(k) || 0) + Number(it.size)); }
   }
   unindex(it) {
     const key = it.parentId ?? null;
@@ -191,6 +206,20 @@ export class Workspace {
     takeFrom(this.bySpace, it.space, it.id);
     if (it.ownerId) takeFrom(this.ownedBy, it.ownerId, it.id);
     for (const s of arr(it.sharedWith)) if (s.userId) takeFrom(this.sharedTo, s.userId, it.id);
+    if (it.type === 'file' && Number(it.size) > 0) { const k = usageKey(it); this.usage.set(k, Math.max(0, (this.usage.get(k) || 0) - Number(it.size))); }
+  }
+  /**
+   * Storage quotas set in Admin Console, checked here so they hold whatever the browser does: each person's My
+   * Folders (org.userQuota) and each team folder (its quota). Throws when `adding` bytes would take the place over
+   * its quota. Going down is always allowed, even when already over.
+   */
+  checkQuota(item, adding) {
+    if (!(adding > 0)) return;
+    const k = usageKey(item);
+    let quota = 0; let where = 'My Folders';
+    if (k.startsWith('my:')) quota = Number(this.org?.userQuota) || 0;
+    else { const team = this.lists.get('teams')?.map.get(item.space)?.v; quota = Number(team?.quota) || 0; where = team?.name || 'this team folder'; }
+    if (quota > 0 && (this.usage.get(k) || 0) + adding > quota) throw new Reject(`Not enough storage space in ${where}`, 413);
   }
   /** Remember an item's value before its first change (for live updates, and for the request being applied). */
   noteItem(id, prev) {
@@ -333,6 +362,14 @@ export class Workspace {
     }));
   }
 
+  /** What the person's browser gets: their settings without the two-factor secret (only the server checks codes). */
+  clientPrefsOf(userId) {
+    const p = this.prefsOf(userId);
+    const sec = p.settings?.security;
+    if (!isObj(sec) || !('totpSecret' in sec)) return p;
+    const { totpSecret, ...rest } = sec;
+    return { ...p, settings: { ...p.settings, security: { ...rest, totpSet: !!totpSecret } } };
+  }
   prefsOf(userId) {
     const p = this.db.prefs(userId) || {};
     return { settings: isObj(p.settings) ? p.settings : {}, recentSearches: Array.isArray(p.recentSearches) ? p.recentSearches : [] };
@@ -412,7 +449,7 @@ export class Workspace {
     }
     state.users = this.users();
     state.sessions = this.sessionsList().filter((s) => admin || s.userId === userId).sort((a, b) => b.lastActive - a.lastActive);
-    Object.assign(state, this.prefsOf(userId));
+    Object.assign(state, this.clientPrefsOf(userId));
     return state;
   }
 
@@ -543,7 +580,7 @@ export class Workspace {
       this.sessionsSent = next;
     }
     if (p.org) toAll({ c: 'org', id: 'org', v: this.org });
-    for (const u of p.prefs) push(u, { c: 'prefs', id: u, v: this.prefsOf(u) });
+    for (const u of p.prefs) push(u, { c: 'prefs', id: u, v: this.clientPrefsOf(u) });
     return { out, resync };
   }
 
@@ -640,7 +677,7 @@ export class Workspace {
       seen.add(k);
       changes.push(this.entityFor(userId, c, id, S, sees));
     }
-    return { changes, rejected, removedBlobs: ctx.removedBlobs, superseded: ctx.superseded, droppedBlobs: ctx.droppedBlobs, changed: ctx.dirty.size > 0 || ctx.usersChanged || !!ctx.prefs || ctx.sessionsChanged, accountsChanged: ctx.usersChanged || ctx.sessionsChanged };
+    return { changes, rejected, transferred: ctx.transferred || null, removedBlobs: ctx.removedBlobs, superseded: ctx.superseded, droppedBlobs: ctx.droppedBlobs, changed: ctx.dirty.size > 0 || ctx.usersChanged || !!ctx.prefs || ctx.sessionsChanged, accountsChanged: ctx.usersChanged || ctx.sessionsChanged };
   }
 
   /** Put back what one failed operation changed (items it touched, lists, the organization settings). */
@@ -657,7 +694,7 @@ export class Workspace {
     const gone = { c, id, v: null };
     if (c === 'items') { const it = this.items[id]; return it && sees(id) ? { c, id, v: this.viewItem(it, S, userId) } : gone; }
     if (c === 'org') return { c, id, v: this.org };
-    if (c === 'prefs') return id === userId ? { c, id, v: this.prefsOf(userId) } : gone;
+    if (c === 'prefs') return id === userId ? { c, id, v: this.clientPrefsOf(userId) } : gone;
     if (c === 'users') { const u = this.users().find((x) => x.id === id); return u ? { c, id, v: u, pos: 'back' } : gone; }
     if (c === 'sessions') {
       const s = this.sessionsList().find((x) => x.id === id);
@@ -706,6 +743,32 @@ export class Workspace {
     }
   }
 
+  /**
+   * Data protection policy (Admin Console → Data protection) with action "block": a public link, or a share with
+   * someone outside the organization, is refused when the file (or anything in the folder) holds sensitive data.
+   * The server scans the text it has: documents, spreadsheets, presentations and text files made or edited here.
+   * (Text the browser extracts from uploaded PDFs and pictures stays in the browser, which checks those itself.)
+   */
+  checkDlp(prev, next) {
+    const p = this.org?.policies?.dlp;
+    if (!p?.enabled || p.action !== 'block') return;
+    const linkOn = (l) => !!(l?.enabled && l.access === 'anyone' && !(l.expires && l.expires < Date.now()));
+    const domain = String(this.org?.domain || '').toLowerCase();
+    const external = (x) => { const e = String(this.userRows.get(x.userId)?.email || '').toLowerCase(); return !!domain && !!e && e.split('@')[1] !== domain; };
+    const had = new Set(arr(prev?.sharedWith).map((x) => x.userId));
+    const goingPublic = p.publicLinks !== false && linkOn(next.link) && !linkOn(prev?.link);
+    const goingOut = p.external !== false && arr(next.sharedWith).some((x) => !had.has(x.userId) && external(x));
+    if (!goingPublic && !goingOut) return;
+    const min = SEVERITY[p.minSeverity || 'medium']?.rank ?? 2;
+    const files = next.type === 'folder' ? descendantIds(this.items, next.id).map((d) => this.items[d]) : [next];
+    for (const f of files) {
+      if (!f || f.type !== 'file' || f.trashed) continue;
+      const ignore = (f.dlpIgnoreOf ?? 1) === (f.version || 1) ? arr(f.dlpIgnore) : [];
+      const found = scanText(itemText(f), p.detectors).filter((x) => !ignore.includes(x.id) && SEVERITY[x.severity].rank >= min);
+      if (found.length) throw new Reject(`Blocked by the data protection policy: "${f.name}" contains ${found.map((x) => x.name.toLowerCase()).join(', ')}`, 403);
+    }
+  }
+
   canWriteTo(S, parentId, space, userId) {
     if (parentId) {
       const p = this.items[parentId];
@@ -738,8 +801,10 @@ export class Workspace {
       for (const f of SERVER_FIELDS) if (!(f in it)) it[f] = {};
       if (it.link) it.link = this.sanitizeLink(it.link, null, it.id);
       this.checkSharePolicy([], it.sharedWith);
+      this.checkDlp(null, it);
       const big = itemSizeProblem(it, Object.keys(it));
       if (big) throw new Reject(big, 413);
+      if (it.type === 'file') this.checkQuota(it, Number(it.size) || 0);
       this.setItem(it);
       ctx.dirty.add(entityKey('items', it.id));
       return;
@@ -862,6 +927,12 @@ export class Workspace {
     next = Object.fromEntries(Object.entries(next).filter(([, v]) => v !== undefined));
     const big = itemSizeProblem(next, Object.keys(set));
     if (big) throw new Reject(big, 413);
+    if ('link' in set || 'sharedWith' in set) this.checkDlp(cur, next);
+    // Storage: a file growing, or anything moving to another person's My Folders or another team folder.
+    if (usageKey(next) !== usageKey(cur)) {
+      const bytes = cur.type === 'file' ? Number(next.size) || 0 : descendantIds(this.items, cur.id).reduce((n, d) => n + (this.items[d]?.type === 'file' ? Number(this.items[d].size) || 0 : 0), 0);
+      this.checkQuota(next, bytes);
+    } else if (cur.type === 'file') this.checkQuota(next, (Number(next.size) || 0) - (Number(cur.size) || 0));
     this.setItem(next);
     ctx.dirty.add(entityKey('items', cur.id));
     // Stored bytes that this change makes outdated (handled by the server once the change is saved): a new version
@@ -1013,20 +1084,71 @@ export class Workspace {
       const { passwordHash, ...security } = next.settings?.security || {}; // eslint-disable-line no-unused-vars
       const was = cur.settings?.security || {};
       for (const f of ['twoFactor', 'totpSecret', 'twoFactorSince']) { if (f in was) security[f] = was[f]; else delete security[f]; }
+      delete security.totpSet; // only ever shown to the browser, not stored
       next.settings = { ...next.settings, security };
     }
     if (!Array.isArray(next.recentSearches)) next.recentSearches = [];
     ctx.prefs = next;
   }
 
+  /**
+   * Give everything `from` owns to `toId`. Their own top-level items (My Folders) go into one new folder,
+   * "Files from <name>", in the receiver's My Folders; items they added inside other people's or team folders stay
+   * where they are, with the new owner. Returns { files, folders, folderId }.
+   */
+  transferOwned(ctx, from, toId) {
+    const owned = [...(this.ownedBy.get(from.id) || [])].map((id) => this.items[id]).filter(Boolean);
+    const out = { files: 0, folders: 0, folderId: null };
+    if (!owned.length) return out;
+    const now = Date.now();
+    const tops = owned.filter((i) => (i.space === 'my' || !i.space) && !i.parentId);
+    if (tops.length) {
+      const taken = new Set((this.kids.get(null) || []).map((id) => this.items[id]).filter((i) => i && i.space === 'my' && i.ownerId === toId).map((i) => i.name.toLowerCase()));
+      let name = `Files from ${from.name || from.email}`.slice(0, 200);
+      for (let n = 2; taken.has(name.toLowerCase()); n++) name = `Files from ${from.name || from.email} (${n})`;
+      const folder = {
+        id: `d_x${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`, name, type: 'folder', ext: '', size: 0, parentId: null, space: 'my',
+        ownerId: toId, createdAt: now, modifiedAt: now, modifiedBy: ctx.userId, lastOpened: null, trashed: false, trashedAt: null, trashedBy: null,
+        sharedWith: [], link: null, content: null, description: `Transferred from ${from.name || ''} <${from.email}>`, version: 1, versions: [], comments: [],
+        lock: null, labels: [], color: null, meta: null, linkLog: [], favoriteBy: {}, openedBy: {},
+      };
+      this.setItem(folder);
+      ctx.dirty.add(entityKey('items', folder.id));
+      out.folderId = folder.id;
+    }
+    const topIds = new Set(tops.map((i) => i.id));
+    for (const it of owned) {
+      const next = { ...it, ownerId: toId, sharedWith: arr(it.sharedWith).filter((x) => x.userId !== toId) };
+      if (topIds.has(it.id)) { next.parentId = out.folderId; next.space = 'my'; }
+      this.setItem(next);
+      ctx.dirty.add(entityKey('items', it.id));
+      if (it.type === 'folder') out.folders++; else out.files++;
+    }
+    if (tops.length) ctx.moved.add(out.folderId); // their contents follow the folder's space
+    this.record('audit', { id: `a_x${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`, actorId: ctx.userId, action: 'Files transferred', target: from.email, details: `${out.files} files, ${out.folders} folders → ${this.userRows.get(toId)?.email || toId}`, at: now, ip: ctx.ip || '' });
+    return out;
+  }
+
   applyUser(ctx, op) {
     const row = this.userRows.get(op.id);
     if (op.op === 'put') throw new Reject('Add people in Admin Console → Users', 403);
     if (!row) { if (op.op === 'del') return; throw new Reject('Unknown user', 404); }
+    if (op.op === 'transfer') {
+      // Admin Console → Offboard: everything this person owns goes to someone else, including files only they could see.
+      if (!ctx.admin) throw new Reject('Only admins can transfer files', 403);
+      const to = this.userRows.get(op.to);
+      if (!to || to.status === 'disabled' || op.to === op.id) throw new Reject('Choose an active person to receive the files', 400);
+      ctx.transferred = this.transferOwned(ctx, row, op.to);
+      return;
+    }
     if (op.op === 'del') {
       if (!ctx.admin) throw new Reject('Only admins can remove users', 403);
       if (op.id === ctx.userId) throw new Reject('You can’t remove your own account', 400);
       if (row.role === 'Admin' && this.activeAdmins().length <= 1) throw new Reject('This is the last admin', 400);
+      // Nothing may be left owned by an account that no longer exists (nobody could open it): whatever they still own
+      // goes to the person named in transferTo, else to the admin removing them.
+      const heir = op.transferTo && this.userRows.get(op.transferTo)?.status !== 'disabled' && op.transferTo !== op.id ? op.transferTo : ctx.userId;
+      this.transferOwned(ctx, row, heir);
       this.db.deleteUser(op.id);
       ctx.usersChanged = true; ctx.sessionsChanged = true;
       this.reloadUsers();
