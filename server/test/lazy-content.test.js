@@ -6,11 +6,11 @@ import { startServer, addUser, client, newItem, liveStream, until } from './help
 import { hashValue } from '../../src/data/sync/core.js';
 
 describe('large file contents on request', () => {
-  let s; let ann; let bo; let annId; let boId; let live;
+  let s; let ann; let bo; let boId; let live;
   const big = `<p>${'x'.repeat(200000)}</p>`;
   before(async () => {
     s = await startServer();
-    annId = await addUser(s.app, { name: 'Ann', email: 'ann@example.com' });
+    await addUser(s.app, { name: 'Ann', email: 'ann@example.com' });
     boId = await addUser(s.app, { name: 'Bo', email: 'bo@example.com' });
     ann = client(s.base); bo = client(s.base);
     await ann.login('ann@example.com'); await bo.login('bo@example.com');
