@@ -61,8 +61,9 @@ describe('workbook co-editing operations', () => {
       const before = randomBook();
       const sid = before.sheets[0].id;
       const macros = [];
-      const k = int(4);
-      if (k === 0) macros.push({ t: 'shift', s: sid, axis: 'row', at: 1 + int(5), count: -(1 + int(2)) });
+      const k = int(5);
+      if (k === 4) macros.push({ t: 'perm', s: sid, r1: 1, c1: 0, c2: 3, order: [3, 1, 4, 2] });
+      else if (k === 0) macros.push({ t: 'shift', s: sid, axis: 'row', at: 1 + int(5), count: -(1 + int(2)) });
       else if (k === 1) macros.push({ t: 'shift', s: sid, axis: 'col', at: int(4), count: 1 + int(2) });
       else if (k === 2) macros.push({ t: 'rename', s: sid, name: `Renamed${n}` });
       else macros.push({ t: 'delSheet', s: before.sheets[1].id });
@@ -84,6 +85,37 @@ describe('workbook co-editing operations', () => {
     b.sheets[0].data = Array.from({ length: 12 }, (_, r) => [`row${r}`, '', `col${r}`]);
     return b;
   };
+  const shuffled = (lo, n) => { const o = Array.from({ length: n }, (_, i) => lo + i); for (let i = n - 1; i > 0; i--) { const j = int(i + 1); [o[i], o[j]] = [o[j], o[i]]; } return o; };
+  it('a cell edit follows its row past a sort (random sorts)', () => {
+    for (let n = 0; n < 300; n++) {
+      const base = tagged();
+      const s = base.sheets[0].id;
+      const r1 = int(6); const len = 2 + int(6);
+      const m = { t: 'perm', s, r1, c1: 0, c2: 2, order: shuffled(r1, len) };
+      const row = int(12);
+      const after = applyOps(clone(base), [m]);
+      applyOps(after, transformOps([{ t: 'cell', s, r: row, c: 1, v: `edit${n}` }], [m]));
+      const data = after.sheets[0].data;
+      expect(data[data.findIndex((r) => r[0] === `row${row}`)][1]).toBe(`edit${n}`);
+      expect(data.filter((r) => r[1] === `edit${n}`)).toHaveLength(1);
+    }
+  });
+  it('a sort past an insert or delete keeps its records in the order it chose', () => {
+    for (let n = 0; n < 300; n++) {
+      const base = tagged();
+      const s = base.sheets[0].id;
+      const r1 = int(6); const len = 2 + int(5);
+      const p = { t: 'perm', s, r1, c1: 0, c2: 2, order: shuffled(r1, len) };
+      const wanted = p.order.map((r) => `row${r}`); // the sorter's intended order of these records
+      const m = { t: 'shift', s, axis: 'row', at: int(12), count: rnd() < 0.5 ? 1 + int(3) : -(1 + int(3)) };
+      const after = applyOps(clone(base), [m]);
+      const moved = transformOps([p], [m]);
+      applyOps(after, moved);
+      if (!moved.length) continue; // dropped: some of its rows were deleted meanwhile
+      const got = after.sheets[0].data.map((r) => r?.[0]).filter((t) => wanted.includes(t));
+      expect(got, `case ${n} ${JSON.stringify(m)}`).toEqual(wanted);
+    }
+  });
   it('a cell edit follows its row and column past inserts and deletes', () => {
     for (let n = 0; n < 400; n++) {
       const base = tagged();
@@ -126,5 +158,54 @@ describe('workbook co-editing operations', () => {
         expect(left.has(t), `case ${n}: ${t} del ${JSON.stringify(del)} m ${JSON.stringify(m)}`).toBe(!meant.has(t) && !goneByM.has(t));
       }
     }
+  });
+});
+
+describe('sorting while others edit (perm)', () => {
+  const book = () => ensureSheetIds({ sheets: [{ name: 'S', data: [['Name', 'Qty'], ['Cara', '3'], ['Ana', '1'], ['Ben', '2']], fmt: { '1,1': { b: true } } }] });
+  const sort = (b) => ({ t: 'perm', s: b.sheets[0].id, r1: 1, c1: 0, c2: 1, order: [2, 3, 1] }); // by name
+  it('reorders the rows with their formatting', () => {
+    const b = book();
+    applyOps(b, [sort(b)]);
+    expect(b.sheets[0].data.map((r) => r[0])).toEqual(['Name', 'Ana', 'Ben', 'Cara']);
+    expect(b.sheets[0].fmt).toEqual({ '3,1': { b: true } });
+  });
+  it('an edit made meanwhile in a sorted row lands in that row', () => {
+    const b = book();
+    const p = sort(b);
+    const edit = { t: 'cell', s: b.sheets[0].id, r: 1, c: 1, v: '30' }; // Cara's quantity, typed before the sort arrived
+    applyOps(b, [p, ...transformOps([edit], [p])]);
+    expect(b.sheets[0].data[3]).toEqual(['Cara', '30']);
+    expect(b.sheets[0].data[1]).toEqual(['Ana', '1']);
+  });
+  it('undo puts the rows back', () => {
+    const b0 = book(); const b = clone(b0);
+    const p = sort(b);
+    applyOps(b, [p]);
+    applyOps(b, invertOps(b0, b, [p]));
+    expect(strip(b)).toEqual(strip(b0));
+  });
+  it('two people sorting the same block: the later order is kept', () => {
+    const b = book();
+    const first = { ...sort(b), order: [3, 2, 1] }; // by quantity, descending: Cara, Ben, Ana… (rows 1, 3, 2 → here simply reversed)
+    const later = sort(b); // by name
+    applyOps(b, [first, ...transformOps([later], [first])]);
+    expect(b.sheets[0].data.map((r) => r[0])).toEqual(['Name', 'Ana', 'Ben', 'Cara']);
+  });
+  it('rows inserted above move the sort down; inside keep their place', () => {
+    const b = book();
+    const p = sort(b);
+    const above = { t: 'shift', s: b.sheets[0].id, axis: 'row', at: 0, count: 1 };
+    applyOps(b, [above, ...transformOps([p], [above])]);
+    expect(b.sheets[0].data.map((r) => r[0] ?? '')).toEqual(['', 'Name', 'Ana', 'Ben', 'Cara']);
+    const b2 = book();
+    const inside = { t: 'shift', s: b2.sheets[0].id, axis: 'row', at: 2, count: 1 };
+    applyOps(b2, [inside, ...transformOps([sort(b2)], [inside])]);
+    expect(b2.sheets[0].data.map((r) => r[0] ?? '')).toEqual(['Name', 'Ana', '', 'Ben', 'Cara']);
+  });
+  it('a malformed order is ignored', () => {
+    const b = book();
+    applyOps(b, [{ ...sort(b), order: [1, 1, 2] }]);
+    expect(b.sheets[0].data[1][0]).toBe('Cara');
   });
 });

@@ -13,14 +13,16 @@
  *                                          the sheet's name then, so others' formulas pointing at it can follow too)
  *   { t: 'rename', s, name, from }         rename a sheet; formulas that refer to it follow
  *   { t: 'delSheet', s, name }             delete a sheet; formulas that referred to it show #REF!
+ *   { t: 'perm', s, r1, c1, c2, order }    a sort: row r1 + i of columns c1…c2 gets what row order[i] held, so
+ *                                          an edit someone makes meanwhile in a sorted row follows that row
  *
  * Sheets are addressed by a stable id (`s`), never by position. Cell-level operations are last-writer-wins: the
  * server's order decides. Row / column inserts and deletes move other people's cell operations with them
  * (transform), so an edit made at row 10 while someone inserts a row above lands in the cell that moved to row 11.
  * Pure functions with no browser APIs: the server imports this file too.
  */
-import { shiftAxis, renameSheet, deleteSheetAt, trim, shiftSheetFields, shiftOtherSheetRules } from './structure.js';
-import { adjustFormula, renameSheetInFormula, deleteSheetInFormula } from './formula.js';
+import { shiftAxis, renameSheet, deleteSheetAt, trim, shiftSheetFields, shiftOtherSheetRules, permuteRows, isRowOrder } from './structure.js';
+import { adjustFormula, renameSheetInFormula, deleteSheetInFormula, shiftFormula } from './formula.js';
 
 /** Per-cell maps keyed "r,c". */
 export const CELL_MAPS = ['fmt', 'notes', 'links', 'sparks', 'comments', 'notesShown', 'xv'];
@@ -28,7 +30,7 @@ export const CELL_MAPS = ['fmt', 'notes', 'links', 'sparks', 'comments', 'notesS
 export const INDEX_MAPS = { rowFmt: 'row', rowH: 'row', colFmt: 'col', colW: 'col' };
 const OWN = new Set(['id', 'name', 'data', ...CELL_MAPS, ...Object.keys(INDEX_MAPS)]);
 const BOOK_SKIP = new Set(['sheets', 'active']); // the open sheet is each person's own
-export const MACROS = new Set(['shift', 'rename', 'delSheet']);
+export const MACROS = new Set(['shift', 'rename', 'delSheet', 'perm']);
 
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -169,6 +171,7 @@ export function applyOps(book, ops) {
       case 'shift': { const i = sheetIndex(book, op.s); if (i >= 0 && op.count) shiftAxis(book, i, op.axis, op.at, op.count); break; }
       case 'rename': { const i = sheetIndex(book, op.s); if (i >= 0) renameSheet(book, i, op.name); break; }
       case 'delSheet': { const i = sheetIndex(book, op.s); if (i >= 0 && book.sheets.length > 1) deleteSheetAt(book, i); break; }
+      case 'perm': { const sh = book.sheets.find((x) => x.id === op.s); if (sh) permuteRows(sh, op.r1, op.c1, op.c2, op.order); break; }
       default: break;
     }
   }
@@ -207,6 +210,8 @@ export function transformOp(op, m, opFirst = false) {
     if (op.t === 'cell' && m.from && isF(op.v)) return [{ ...op, v: renameSheetInFormula(op.v, m.from, m.name) }];
     return [op];
   }
+  if (m.t === 'perm') return transformPastPerm(op, m);
+  if (op.t === 'perm') return op.s === m.s && m.axis === 'row' ? permPastShift(op, m) : [op];
   if (m.t !== 'shift') return [op];
   // Formulas in the operation follow the rows / columns too (=A10 typed while a row was inserted above row 10
   // becomes =A11), on this sheet and on others that point at it.
@@ -274,6 +279,70 @@ export function transformOp(op, m, opFirst = false) {
   }
 }
 
+/** Where row r went in a sort m (null when the sort didn't move it). */
+const permInv = new WeakMap(); // sort op -> Map(old row -> new row), worked out once per op
+function permTarget(m, r) {
+  if (r < m.r1 || r >= m.r1 + m.order.length) return null;
+  let inv = permInv.get(m);
+  if (!inv) { inv = new Map(); m.order.forEach((from, i) => inv.set(from, m.r1 + i)); permInv.set(m, inv); }
+  return inv.get(r) ?? null;
+}
+/** `op` moved past a sort `m` applied before it: cell edits in the sorted block follow their row. */
+function transformPastPerm(op, m) {
+  if (!isRowOrder(m.r1, m.order) || op.s !== m.s) return [op];
+  const inCols = (c) => c >= m.c1 && c <= m.c2;
+  switch (op.t) {
+    case 'cell': {
+      const r = inCols(op.c) ? permTarget(m, op.r) : null;
+      if (r == null || r === op.r) return [op];
+      const v = typeof op.v === 'string' && op.v[0] === '=' ? shiftFormula(op.v, r - op.r, 0) : op.v;
+      return [{ ...op, r, v }];
+    }
+    case 'map': {
+      if (CELL_MAPS.includes(op.f)) {
+        const [r0, c0] = String(op.k).split(',').map(Number);
+        const r = inCols(c0) ? permTarget(m, r0) : null;
+        return r == null ? [op] : [{ ...op, k: `${r},${c0}` }];
+      }
+      if (op.f === 'rowH') { const r = permTarget(m, Number(op.k)); return r == null ? [op] : [{ ...op, k: String(r) }]; }
+      return [op];
+    }
+    case 'perm': {
+      // Two sorts at once: the later one still means "this order of these records". Over the same block it's
+      // rebuilt on where the earlier sort put each record; over a partly overlapping block it's dropped (the
+      // earlier sort stands), elsewhere it's unchanged.
+      const n = op.order.length; const k = m.order.length;
+      const apart = op.r1 + n <= m.r1 || m.r1 + k <= op.r1 || op.c2 < m.c1 || m.c2 < op.c1;
+      if (apart) return [op];
+      if (op.r1 !== m.r1 || n !== k || op.c1 !== m.c1 || op.c2 !== m.c2) return [];
+      return [{ ...op, order: op.order.map((from) => permTarget(m, from) ?? from) }];
+    }
+    default: return [op];
+  }
+}
+/** A sort moved past rows inserted or deleted before it. */
+function permPastShift(op, m) {
+  const n = op.order.length;
+  const lo = op.r1; const hi = op.r1 + n; // [lo, hi)
+  if (m.count > 0) {
+    if (m.at >= hi) return [op];
+    if (m.at <= lo) return [{ ...op, r1: lo + m.count, order: op.order.map((r) => r + m.count) }];
+    // Rows inserted inside the sorted block stay where they are; the sorted rows around them keep their order.
+    const ins = m.at - lo;
+    const order = [];
+    for (let t = 0; t < n + m.count; t++) {
+      if (t >= ins && t < ins + m.count) { order.push(lo + t); continue; }
+      const from = op.order[t < ins ? t : t - m.count];
+      order.push(from >= m.at ? from + m.count : from);
+    }
+    return [{ ...op, order }];
+  }
+  const dlo = m.at; const dhi = m.at - m.count;
+  if (dlo >= hi) return [op];
+  if (dhi <= lo) return [{ ...op, r1: lo + m.count, order: op.order.map((r) => r + m.count) }];
+  return []; // rows of the sorted block were deleted meanwhile: the sort is dropped
+}
+
 /** A sheet name no sheet can have (sheet names are never empty): "some other sheet". */
 const OTHER_SHEET = '\u0000';
 /** Sheet fields (replaced whole by 'sf' operations) that hold row / column positions. */
@@ -307,6 +376,12 @@ export function invertOps(before, after, ops) {
     if (m.t === 'shift') inv.push({ ...m, at: m.at, count: -m.count });
     else if (m.t === 'rename') { const s = before.sheets.find((x) => x.id === m.s); if (s) inv.push({ t: 'rename', s: m.s, name: s.name, from: m.name }); }
     else if (m.t === 'delSheet') { const at = sheetIndex(before, m.s); if (at >= 0) inv.push({ t: 'addSheet', s: m.s, at, sheet: clone(before.sheets[at]) }); }
+    else if (m.t === 'perm' && isRowOrder(m.r1, m.order)) {
+      // Back again: the row now at r1 + i returns to order[i].
+      const back = new Array(m.order.length);
+      m.order.forEach((from, i) => { back[from - m.r1] = m.r1 + i; });
+      inv.push({ t: 'perm', s: m.s, r1: m.r1, c1: m.c1, c2: m.c2, order: back });
+    }
   }
   if (!inv.length) return diffBook(after, before); // nothing structural: just put back what differs
   const back = applyOps(copyBook(after), inv);

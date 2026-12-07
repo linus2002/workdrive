@@ -10,7 +10,7 @@
  * The content is written back to the file every few seconds (so the file list, previews and search follow), and
  * an automatic version is kept at most every 10 minutes of editing (Version history).
  */
-import { applyOps as applyBookOps, transformOps as transformBookOps, ensureSheetIds, MACROS as BOOK_MACROS } from '../../src/sheet/collab.js';
+import { applyOps as applyBookOps, transformOps as transformBookOps, ensureSheetIds, copyBook, MACROS as BOOK_MACROS } from '../../src/sheet/collab.js';
 import { applyDeckOps } from '../../src/slides/collab.js';
 import { applyDocOps, docHtml } from '../../src/editor/docCollab.js';
 import { accessOf, canEdit, blocksPermanentDelete } from '../../src/store/selectors.js';
@@ -28,6 +28,8 @@ const KINDS = {
     apply: (c, ops) => applyBookOps(c, ops),
     transform: (ops, past) => transformBookOps(ops, past),
     hasMacros: (ops) => ops.some((o) => BOOK_MACROS.has(o.t)),
+    // A copy to go back to if changes fail half-way: rows are copied, cell text shared (fast on big workbooks).
+    snapshot: (c) => copyBook(c),
   },
   // Presentations: slides and shapes have ids, so changes never need moving past each other.
   deck: {
@@ -153,7 +155,9 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {} }) {
     if (!room.dirty || !room.content || rooms.get(room.itemId) !== room) return;
     room.dirty = false;
     const field = room.k.field;
-    const saved = room.k.save(JSON.parse(JSON.stringify(room.content)));
+    const text = JSON.stringify(room.content);
+    room.bytes = text.length;
+    const saved = room.k.save(JSON.parse(text));
     const by = room.lastBy;
     const derived = room.derived || {};
     // The file's stored bytes (an uploaded .xlsx/.docx/.pptx) no longer match what was edited live: they become
@@ -284,9 +288,14 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {} }) {
         if (e.reset) throw new RoomError('The file was reloaded: open it again', 409, { rejoin: true });
         if (room.k.hasMacros(e.ops)) moved = room.k.transform(moved, e.ops);
       }
-      const before = JSON.stringify(room.content);
-      if (before.length > MAX_CONTENT_BYTES) throw new RoomError('This file is too large to edit live', 413);
-      try { room.k.apply(room.content, moved); } catch { room.content = JSON.parse(before); throw new RoomError('These changes couldn’t be applied', 400); }
+      // Size: measured when the content is saved (every few seconds), not by writing out the whole file per change.
+      if (room.bytes == null) room.bytes = JSON.stringify(room.content).length;
+      if (room.bytes > MAX_CONTENT_BYTES) throw new RoomError('This file is too large to edit live', 413);
+      const before = room.k.snapshot ? room.k.snapshot(room.content) : JSON.stringify(room.content);
+      try { room.k.apply(room.content, moved); } catch {
+        room.content = typeof before === 'string' ? JSON.parse(before) : before;
+        throw new RoomError('These changes couldn’t be applied', 400);
+      }
       room.seq += 1;
       room.log.push({ seq: room.seq, ops: moved, bid: bid || null });
       // The log keeps the latest changes, bounded by count and by size (it's for browsers catching up).

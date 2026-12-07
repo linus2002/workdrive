@@ -33,7 +33,7 @@ import { Engine, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COL
 import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat, csvValue, defaultCurrency } from './format';
 import {
   normalizeBook, cloneBook, newSheet, getRaw, setRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis as shiftAxis0, renameSheet as renameSheet0, freshSheetName,
-  copyBlock, pasteBlock, fillRange, sortRows, currentRegion, filteredRows, textOf, cfFor, CF_STYLES, SCALES, bookToXlsx, valuesOf, toCsv,
+  copyBlock, pasteBlock, fillRange, sortRows as sortRows0, currentRegion, filteredRows, textOf, cfFor, CF_STYLES, SCALES, bookToXlsx, valuesOf, toCsv,
   printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt as deleteSheetAt0, xlsxExportGaps,
   isSheetHidden, visibleActive,
 } from './workbook';
@@ -41,10 +41,13 @@ import { ensureSheetIds, diffBook, applyOps as applyBookOps, invertOps, transfor
 
 // Live co-editing: structural changes (rows / columns inserted or deleted, sheets renamed or deleted) are sent as
 // one operation each that every copy replays (see ./collab.js). These wrappers note them while a change runs.
+const FILTER_TEXT = new Intl.Collator(undefined, { numeric: true }); // one collator for the filter's value list (big columns)
 const macroLog = { list: null };
 // (The sheet's name goes along, so a co-editor's formulas that point at the sheet can follow the change too.)
 const shiftAxis = (book, si, axis, at, count) => { macroLog.list?.push({ t: 'shift', s: book.sheets[si]?.id, name: book.sheets[si]?.name, axis, at, count }); return shiftAxis0(book, si, axis, at, count); };
 const renameSheet = (book, si, name) => { macroLog.list?.push({ t: 'rename', s: book.sheets[si]?.id, name, from: book.sheets[si]?.name }); return renameSheet0(book, si, name); };
+// A sort goes as one reordering of rows (see 'perm' in ./collab.js): edits others make meanwhile follow their rows.
+const sortRows = (sh, ...args) => { const order = sortRows0(sh, ...args); const g = args[2]; macroLog.list?.push({ t: 'perm', s: sh.id, r1: g.r1, c1: g.c1, c2: g.c2, order }); return order; };
 const deleteSheetAt = (book, si) => { macroLog.list?.push({ t: 'delSheet', s: book.sheets[si]?.id, name: book.sheets[si]?.name }); return deleteSheetAt0(book, si); };
 /** Rough memory an undo step takes (to keep the history within a budget instead of a fixed count of copies). */
 function opsSize(ops) {
@@ -4874,7 +4877,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           {stats && stats.nums > 0 && <span>Average: {fmtStat(stats.avg)}</span>}
           {stats && <span>Count: {stats.count}</span>}
           {stats && stats.nums > 0 && <span>Sum: {fmtStat(stats.sum)}</span>}
-          {readOnly && <span className="sx-ro" title={book.truncated ? 'Only the first 20,000 rows and 300 columns of each sheet were opened, so this copy can’t be edited or saved.' : undefined}>{book.truncated ? 'Read-only (partly opened)' : 'Read-only'}</span>}
+          {readOnly && <span className="sx-ro" title={book.truncated ? 'This workbook is larger than can be edited here (200,000 rows or 300 columns per sheet, 1.5 million filled cells in all), so only part of it was opened and this copy can’t be edited or saved. Download it to work on it in Excel.' : undefined}>{book.truncated ? 'Read-only (partly opened)' : 'Read-only'}</span>}
           {!readOnly && s.protect && <button type="button" className="sx-ro sx-prot-badge" onClick={protectSheetToggle} data-tip="This sheet is protected. Click to unprotect it."><Lock size={12} aria-hidden="true" /> Protected</button>}
           <div className="sx-viewbtns" role="group" aria-label="Views">
             {[['normal', Grid3x3, 'Normal'], ['pagelayout', PanelsTopLeft, 'Page Layout'], ['pbreak', SeparatorHorizontal, 'Page Break Preview']].map(([m, Icon, l]) => (
@@ -4994,7 +4997,7 @@ function FilterPopover({ pop, sheet, engine, si, onClose, onApply, onSort }) {
     const last = Math.max(f.r2, usedRange(sheet).rows - 1);
     for (let r = f.r1 + 1; r <= last; r++) { const t = textOf(engine, sheet, si, r, pop.c); set.set(t, (set.get(t) || 0) + 1); }
     for (const v of f.hide?.[pop.c] || []) if (!set.has(v)) set.set(v, 0);
-    return [...set.keys()].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b, undefined, { numeric: true })));
+    return [...set.keys()].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : FILTER_TEXT.compare(a, b)));
   }, [f, sheet, engine, si, pop.c]);
   const [hiddenSet, setHidden] = useState(() => new Set(f.hide?.[pop.c] || []));
   const [q, setQ] = useState('');

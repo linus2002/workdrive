@@ -13,7 +13,7 @@ import { display, toExcelFormat, fromExcelFormat, csvValue, DATE_FORMATS } from 
 import { parseDelimited } from './dataTools';
 import { makeZip } from '../utils/exporters';
 import { readZip } from '../utils/zip';
-import { trim, shiftAxis, renameSheet, deleteSheetAt } from './structure.js';
+import { trim, shiftAxis, renameSheet, deleteSheetAt, permuteRows } from './structure.js';
 import { pageSetup, themeOf } from './layout';
 import {
   NS, hyperlinksXml, commentsParts, makePeople, conditionalXml, validationXml, printXml, sparklinesExt, drawingXml, definedNamesXml, exportGaps,
@@ -264,47 +264,30 @@ export function fillRange(s, src, dst) {
 }
 const range = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
 
+// One collator for every comparison: localeCompare with options builds a new one per call (a 100,000-row sort
+// went from ~26 s to well under a second).
+export const SORT_TEXT = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 /** Sort the rows of `g` by column `col` (values, then text, blanks last). */
 /** Sort the rows of g by column `col` (or by several keys: col = [{ c, desc }], first key first). */
 export function sortRows(s, engine, si, g, col, desc) {
   const keys = Array.isArray(col) ? col : [{ c: col, desc }];
   const rows = [];
   for (let r = g.r1; r <= g.r2; r++) {
-    rows.push({ r, vs: keys.map((k) => engine.value(si, r, k.c)), cells: copyBlock(s, { r1: r, r2: r, c1: g.c1, c2: g.c2 })[0] });
+    rows.push({ r, vs: keys.map((k) => engine.value(si, r, k.c)) });
   }
   const rank = (v) => (v === null || v === '' ? 3 : typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : 2);
   const one = (av, bv, d) => {
     const ra = rank(av); const rb = rank(bv);
     if (ra === 3 || rb === 3) return ra - rb; // blanks always last
     if (ra !== rb) return (ra - rb) * (d ? -1 : 1);
-    const cmp = typeof av === 'string' ? av.localeCompare(bv, undefined, { numeric: true, sensitivity: 'base' }) : av < bv ? -1 : av > bv ? 1 : 0;
+    const cmp = typeof av === 'string' ? SORT_TEXT.compare(av, bv) : av < bv ? -1 : av > bv ? 1 : 0;
     return d ? -cmp : cmp;
   };
   rows.sort((a, b) => { for (let i = 0; i < keys.length; i++) { const x = one(a.vs[i], b.vs[i], keys[i].desc); if (x) return x; } return a.r - b.r; });
-  // Notes, comments, links, sparklines and Excel's saved results go with their cells; row heights with their rows.
-  const maps = ['notes', 'comments', 'links', 'sparks', 'notesShown', 'xv'].filter((f) => s[f] && Object.keys(s[f]).length);
-  const moved = Object.fromEntries(maps.map((f) => [f, { ...s[f] }]));
-  const heights = { ...(s.rowH || {}) };
-  const width = g.c2 - g.c1 + 1;
-  rows.forEach((row, i) => {
-    const target = g.r1 + i;
-    row.cells.forEach((cell, j) => {
-      setRaw(s, target, g.c1 + j, shiftFormula(cell.raw, target - row.r, 0));
-      if (cell.fmt) s.fmt[key(target, g.c1 + j)] = cell.fmt; else delete s.fmt[key(target, g.c1 + j)];
-    });
-  });
-  for (const f of maps) {
-    const out = { ...moved[f] };
-    for (const k of Object.keys(moved[f])) { const [r, c] = k.split(',').map(Number); if (r >= g.r1 && r <= g.r2 && c >= g.c1 && c < g.c1 + width) delete out[k]; }
-    rows.forEach((row, i) => {
-      for (let c = g.c1; c < g.c1 + width; c++) { const v = moved[f][key(row.r, c)]; if (v !== undefined) out[key(g.r1 + i, c)] = v; }
-    });
-    s[f] = out;
-  }
-  if (Object.keys(heights).length) {
-    s.rowH = { ...s.rowH };
-    rows.forEach((row, i) => { const h = heights[row.r]; if (h !== undefined) s.rowH[g.r1 + i] = h; else delete s.rowH[g.r1 + i]; });
-  }
+  // The rows move as one reordering (live co-editing sends it as such, so others' edits follow their rows).
+  const order = rows.map((row) => row.r);
+  permuteRows(s, g.r1, g.c1, g.c2, order);
+  return order;
 }
 
 /**
@@ -357,24 +340,30 @@ export function pivotRows(s, engine, si, g, rowCol, valCol, agg = 'sum') {
   const keys = [...groups.keys()].sort((a, b) => {
     const na = Number(a); const nb = Number(b);
     if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
-    return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+    return SORT_TEXT.compare(a, b);
   });
   const head = [textOf(engine, s, si, g.r1, rowCol) || 'Row Labels', `${PIVOT_AGGS[agg]} of ${textOf(engine, s, si, g.r1, valCol) || 'Values'}`];
   return [head, ...keys.map((k) => [k, num(reduce(groups.get(k)))]), ['Grand Total', num(reduce(all))]];
 }
 
+/**
+ * The block of filled cells around r,c (Ctrl+A, sort, filter…), as Excel finds it: grows while a neighbouring row
+ * or column (diagonals included) has something in it. Each side grows in a tight loop that looks only at the new
+ * row or column, so a 100,000-row table is found in a few milliseconds.
+ */
 export function currentRegion(s, r, c) {
   const filled = (rr, cc) => rr >= 0 && cc >= 0 && getRaw(s, rr, cc) !== '';
-  let g = { r1: r, r2: r, c1: c, c2: c };
+  const rowHas = (rr, c1, c2) => { const row = s.data[rr]; if (!row) return false; for (let cc = Math.max(0, c1); cc <= c2 && cc < row.length; cc++) if (row[cc] !== '' && row[cc] != null) return true; return false; };
+  const colHas = (cc, r1, r2) => { if (cc < 0) return false; for (let rr = Math.max(0, r1); rr <= r2 && rr < s.data.length; rr++) if (filled(rr, cc)) return true; return false; };
+  let r1 = r; let r2 = r; let c1 = c; let c2 = c;
   for (let changed = true; changed;) {
     changed = false;
-    const grow = (k, d, test) => { if (test()) { g = { ...g, [k]: g[k] + d }; changed = true; } };
-    grow('r1', -1, () => g.r1 > 0 && range(g.c1 - 1, g.c2 + 1).some((cc) => filled(g.r1 - 1, cc)));
-    grow('r2', 1, () => range(g.c1 - 1, g.c2 + 1).some((cc) => filled(g.r2 + 1, cc)));
-    grow('c1', -1, () => g.c1 > 0 && range(g.r1 - 1, g.r2 + 1).some((rr) => filled(rr, g.c1 - 1)));
-    grow('c2', 1, () => range(g.r1 - 1, g.r2 + 1).some((rr) => filled(rr, g.c2 + 1)));
+    while (r1 > 0 && rowHas(r1 - 1, c1 - 1, c2 + 1)) { r1--; changed = true; }
+    while (r2 + 1 < s.data.length && rowHas(r2 + 1, c1 - 1, c2 + 1)) { r2++; changed = true; }
+    while (c1 > 0 && colHas(c1 - 1, r1 - 1, r2 + 1)) { c1--; changed = true; }
+    while (colHas(c2 + 1, r1 - 1, r2 + 1)) { c2++; changed = true; }
   }
-  return g;
+  return { r1, r2, c1, c2 };
 }
 
 /** Rows hidden by the sheet's filter. */
@@ -655,7 +644,10 @@ export function bookToXlsx(bookIn) {
 
 /* ---------------- .xlsx import ---------------- */
 
-const MAX_IMPORT_ROWS = 20000;
+// How much of a very large .xlsx is opened: rows per sheet, columns, and cells in the whole workbook (what a
+// browser edits smoothly and live co-editing can hold). Past these the copy opens read-only ("partly opened").
+const MAX_IMPORT_ROWS = 200000;
+const MAX_IMPORT_CELLS = 1500000;
 const MAX_IMPORT_COLS = 300;
 const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -809,6 +801,7 @@ export async function xlsxToBook(blob) {
 
   const sheets = [];
   let truncated = false;
+  let cells = 0;
   for (const sh of wb.getElementsByTagNameNS(S, 'sheet')) {
     const name = sh.getAttribute('name') || `Sheet${sheets.length + 1}`;
     const target = rels[sh.getAttributeNS(RNS, 'id') || sh.getAttribute('r:id')] || '';
@@ -830,7 +823,7 @@ export async function xlsxToBook(blob) {
       const rAttr = Number(row.getAttribute('r'));
       const r = Number.isInteger(rAttr) && rAttr >= 1 ? rAttr - 1 : rIdx + 1;
       rIdx = r;
-      if (r >= MAX_IMPORT_ROWS) { truncated = true; break; }
+      if (r >= MAX_IMPORT_ROWS || cells >= MAX_IMPORT_CELLS) { truncated = true; break; }
       if (row.getAttribute('customHeight') === '1' && row.getAttribute('ht')) s.rowH[r] = Math.round(Number(row.getAttribute('ht')) / 0.75);
       if (row.getAttribute('hidden') === '1') s.hiddenRows.push(r);
       let cIdx = -1;
@@ -886,7 +879,7 @@ export async function xlsxToBook(blob) {
             if (Number.isFinite(n)) raw = String(n + 1462);
           }
         }
-        if (raw !== '') setRaw(s, r, c, raw);
+        if (raw !== '') { setRaw(s, r, c, raw); cells += 1; }
       }
     }
     if (Object.keys(saved).length) s.xv = saved;

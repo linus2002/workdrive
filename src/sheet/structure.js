@@ -3,7 +3,58 @@
  * formatting, merges and ranges pointing at the same cells. No browser APIs and explicit import extensions, so the
  * server (live co-editing) can replay these exactly as the browser does.
  */
-import { adjustFormula, renameSheetInFormula, deleteSheetInFormula, MAX_ROWS, MAX_COLS } from './formula.js';
+import { adjustFormula, renameSheetInFormula, deleteSheetInFormula, shiftFormula, MAX_ROWS, MAX_COLS } from './formula.js';
+
+/** Is `order` a reordering of the rows r1 … r1 + order.length - 1? */
+export function isRowOrder(r1, order) {
+  if (!Array.isArray(order) || !Number.isInteger(r1) || r1 < 0 || order.length > MAX_ROWS) return false;
+  const seen = new Uint8Array(order.length);
+  for (const r of order) {
+    const i = r - r1;
+    if (!Number.isInteger(r) || i < 0 || i >= order.length || seen[i]) return false;
+    seen[i] = 1;
+  }
+  return true;
+}
+
+const PERM_MAPS = ['fmt', 'notes', 'comments', 'links', 'sparks', 'notesShown', 'xv'];
+/**
+ * Reorder rows inside a block (a sort): row r1 + i of columns c1 … c2 gets what row order[i] held. Formatting,
+ * notes, comments, links, sparklines and Excel's saved results go with their cells, heights with their rows, and
+ * relative references in formulas follow their row (as Excel's sort does).
+ */
+export function permuteRows(s, r1, c1, c2, order) {
+  if (!isRowOrder(r1, order) || !(c2 >= c1) || c1 < 0) return;
+  const n = order.length;
+  const cols = c2 - c1 + 1;
+  const raws = order.map((from) => { const row = s.data[from] || []; return Array.from({ length: cols }, (_, j) => row[c1 + j] ?? ''); });
+  raws.forEach((vals, i) => {
+    const target = r1 + i;
+    const dr = target - order[i];
+    vals.forEach((raw, j) => {
+      const v = raw && raw[0] === '=' && dr ? shiftFormula(raw, dr, 0) : raw;
+      if (v === '' && !s.data[target]?.[c1 + j]) return;
+      while (s.data.length <= target) s.data.push([]);
+      const row = s.data[target];
+      while (row.length <= c1 + j) row.push('');
+      row[c1 + j] = v;
+    });
+  });
+  for (const f of PERM_MAPS) {
+    const m = s[f];
+    if (!m || typeof m !== 'object' || !Object.keys(m).length) continue;
+    const out = { ...m };
+    for (let i = 0; i < n; i++) for (let c = c1; c <= c2; c++) delete out[`${r1 + i},${c}`];
+    for (let i = 0; i < n; i++) for (let c = c1; c <= c2; c++) { const v = m[`${order[i]},${c}`]; if (v !== undefined) out[`${r1 + i},${c}`] = v; }
+    s[f] = out;
+  }
+  if (s.rowH && Object.keys(s.rowH).length) {
+    const h = s.rowH; const out = { ...h };
+    for (let i = 0; i < n; i++) { const v = h[order[i]]; if (v !== undefined) out[r1 + i] = v; else delete out[r1 + i]; }
+    s.rowH = out;
+  }
+  trim(s);
+}
 
 /** Drop empty trailing cells and rows. */
 export function trim(s) {
