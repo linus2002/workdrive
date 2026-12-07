@@ -3047,6 +3047,7 @@ export default {
   "Upload failed": "Error al subir",
   "new version": "nueva versión",
   "A change to “{name}” couldn’t be saved and was undone: {error}": "No se pudo guardar un cambio en «{name}» y se deshizo: {error}",
+  "The server is out of storage space, so changes can’t be saved right now. Your admin needs to free up space on the server. Your work is kept in this browser until then.": "El servidor se quedó sin espacio de almacenamiento, así que los cambios no se pueden guardar ahora. Tu administrador debe liberar espacio en el servidor. Tu trabajo se conserva en este navegador hasta entonces.",
   "The server is busy. Your changes will be saved in a moment.": "El servidor está ocupado. Tus cambios se guardarán en un momento.",
   "This selection is {size}, too much to put in one .zip here (the limit is {max}). Download fewer files, or download big files on their own.": "Esta selección ocupa {size}, demasiado para un solo .zip aquí (el límite es {max}). Descarga menos archivos o descarga los archivos grandes por separado.",
   "Preparing ZIP archive… {done} of {total} files": "Preparando el archivo ZIP… {done} de {total} archivos",

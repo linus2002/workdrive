@@ -3047,6 +3047,7 @@ export default {
   "Upload failed": "Pumalya ang pag-upload",
   "new version": "bagong bersyon",
   "A change to “{name}” couldn’t be saved and was undone: {error}": "Hindi na-save ang isang pagbabago sa “{name}” kaya ibinalik ito: {error}",
+  "The server is out of storage space, so changes can’t be saved right now. Your admin needs to free up space on the server. Your work is kept in this browser until then.": "Wala nang espasyo ang server, kaya hindi pa mase-save ang mga pagbabago ngayon. Kailangang magbakante ng espasyo ang admin mo sa server. Nakatabi ang gawa mo sa browser na ito hanggang doon.",
   "The server is busy. Your changes will be saved in a moment.": "Abala ang server. Mase-save ang mga pagbabago mo maya-maya.",
   "This selection is {size}, too much to put in one .zip here (the limit is {max}). Download fewer files, or download big files on their own.": "{size} ang napili, sobra para sa iisang .zip dito (ang limit ay {max}). Mag-download ng mas kaunting file, o i-download nang hiwalay ang malalaking file.",
   "Preparing ZIP archive… {done} of {total} files": "Inihahanda ang ZIP archive… {done} sa {total} file",

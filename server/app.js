@@ -768,19 +768,34 @@ export function createApp(config = {}) {
   };
   const cidOf = (b) => String(b.cid || '').slice(0, 80);
   route('POST', '/api/rooms/:id/join', roomCall((c, user, p, b) => rooms.join(c.id, cidOf(b), user.id, p.id, String(b.kind || ''), Number.isInteger(b.since) ? b.since : null, typeof b.epoch === 'string' ? b.epoch : null)));
-  route('POST', '/api/rooms/:id/seed', roomCall((c, user, p, b) => rooms.seed(c.id, cidOf(b), user.id, p.id, b.content), 32 * MB));
+  route('POST', '/api/rooms/:id/seed', roomCall((c, user, p, b) => refuseIfDiskFull() ?? rooms.seed(c.id, cidOf(b), user.id, p.id, b.content), 32 * MB));
   // 16 MB: one document paragraph can hold several pictures (and its previous text travels with it).
-  route('POST', '/api/rooms/:id/ops', roomCall((c, user, p, b) => rooms.ops(c.id, cidOf(b), user.id, p.id, Number(b.base), b.ops, b.derived, b.bid ? String(b.bid).slice(0, 120) : null), 16 * MB));
+  route('POST', '/api/rooms/:id/ops', roomCall((c, user, p, b) => refuseIfDiskFull() ?? rooms.ops(c.id, cidOf(b), user.id, p.id, Number(b.base), b.ops, b.derived, b.bid ? String(b.bid).slice(0, 120) : null), 16 * MB));
   route('POST', '/api/rooms/:id/presence', roomCall((c, user, p, b) => { rooms.presence(c.id, cidOf(b), user.id, p.id, b.cursor); }));
   route('POST', '/api/rooms/:id/leave', roomCall((c, user, p, b) => { rooms.leave(c.id, cidOf(b), p.id); }));
 
 
   // Answers { changes, rejected }: a refused change is listed in `rejected` with its reason, and `changes` carries
   // what the server has for it, so the browser puts its copy back; the rest of the batch still goes through.
+  /**
+   * Refuse new data while the data folder's disk is nearly full (MIN_FREE_MB), with a message people understand.
+   * Without it a write fails half-way inside the database, the server reloads the whole workspace and every open
+   * browser downloads everything again: each retry makes it worse. Checked at most every few seconds.
+   */
+  let disk = { at: 0, free: Infinity };
+  function refuseIfDiskFull(adding = 0, req = null) {
+    if (Date.now() - disk.at > 3000) disk = { at: Date.now(), free: freeBytes() };
+    if (disk.free - Math.max(0, adding) >= minFreeBytes) return;
+    req?.resume();
+    throw new HttpError(507, 'The server is out of storage space, so changes can’t be saved right now. Your admin needs to free up space on the server. Your work is kept in this browser until then.', { code: 'disk_full' });
+  }
+
   route('POST', '/api/ops', async (req, res) => {
     const { user } = requireUser(req, { setup: true });
     const body = await readJson(req, 32 * MB);
     if (!Array.isArray(body.ops)) throw new HttpError(400, 'ops must be a list');
+    // Deleting (emptying Trash…) and sign-out still work, so space can be freed.
+    if (!body.ops.every((o) => o?.op === 'del' || o?.c === 'sessions')) refuseIfDiskFull(Buffer.byteLength(JSON.stringify(body.ops)));
     if (body.ops.length > MAX_OPS) throw new HttpError(413, 'Too many changes at once');
     if (needs2fa(user) && body.ops.some((o) => o?.c !== 'prefs' && o?.c !== 'sessions')) throw new HttpError(403, 'Set up two-factor authentication to continue (Settings → Security).', { needs2fa: true });
     let r;
@@ -879,6 +894,7 @@ export function createApp(config = {}) {
     if (!KEY_RE.test(key)) throw new HttpError(400, 'Invalid file key');
     if (!Number.isSafeInteger(total) || total < 0) throw new HttpError(400, 'Invalid size');
     if (total > maxUpload) throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`);
+    refuseIfDiskFull(total);
     checkWrite(user.id, key, total);
     checkQuota(user.id, total);
     if (!key.includes('@')) quotaFor(key, total);
@@ -896,6 +912,7 @@ export function createApp(config = {}) {
     const offset = Number(new URL(req.url, 'http://x').searchParams.get('offset'));
     if (u.busy) { req.resume(); throw new HttpError(409, 'A piece of this upload is still arriving', { offset: u.part.size }); }
     if (offset !== u.part.size) { req.resume(); throw new HttpError(409, 'Upload is out of step', { offset: u.part.size }); }
+    refuseIfDiskFull(Number(req.headers['content-length'] || 0), req);
     const room = Math.min(PART_MAX, u.total - u.part.size);
     u.busy = true;
     try {
@@ -935,7 +952,7 @@ export function createApp(config = {}) {
     if (!KEY_RE.test(key)) throw new HttpError(400, 'Invalid file key');
     const len = Number(req.headers['content-length'] || 0);
     if (len > maxUpload) { req.resume(); throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`); }
-    try { checkWrite(user.id, key, len); checkQuota(user.id, len); if (!key.includes('@')) quotaFor(key, len); } catch (e) { req.resume(); throw e; }
+    try { refuseIfDiskFull(len); checkWrite(user.id, key, len); checkQuota(user.id, len); if (!key.includes('@')) quotaFor(key, len); } catch (e) { req.resume(); throw e; }
     let r;
     try { r = await files.write(key, req, maxUpload); } catch (e) {
       if (e.code === 'TOO_LARGE') throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`);
@@ -959,6 +976,7 @@ export function createApp(config = {}) {
     const src = db.blob(from);
     if (!src) throw new HttpError(404, 'No stored contents');
     checkWrite(user.id, p.key, src.size);
+    refuseIfDiskFull(src.size);
     checkQuota(user.id, src.size);
     if (!p.key.includes('@')) quotaFor(p.key, src.size);
     await files.copy(from, p.key);
@@ -1084,6 +1102,7 @@ export function createApp(config = {}) {
         send(res, 200, { ok: true, existed: true });
         return;
       }
+      refuseIfDiskFull(len);
       checkQuota(user.id, len);
       r = await files.write(key, req, maxUpload, { fnv, verify: (x) => mediaMatches(p.id, x) });
     } catch (e) {
@@ -1212,13 +1231,14 @@ export function createApp(config = {}) {
 
   /** Why the server can't work properly right now (null when fine): the database or the disk. */
   const minFreeBytes = (config.minFreeMb ?? Number(process.env.MIN_FREE_MB || 500)) * MB;
+  /** Free bytes in the data folder (Infinity when the system can't say). */
+  function freeBytes() {
+    try { const st = fs.statfsSync(dataDir); return st.bavail * st.bsize; } catch { return Infinity; }
+  }
   function healthProblem() {
     try { db.metaGet('cookie_secret'); } catch (e) { return `database: ${e.message}`; }
-    try {
-      const st = fs.statfsSync(dataDir);
-      const free = st.bavail * st.bsize;
-      if (free < minFreeBytes) return `disk almost full: ${Math.round(free / MB)} MB free in the data folder`;
-    } catch { /* statfs not available here: skip the disk check */ }
+    const free = freeBytes();
+    if (free < minFreeBytes) return `disk almost full: ${Math.round(free / MB)} MB free in the data folder`;
     return null;
   }
 

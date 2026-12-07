@@ -586,6 +586,8 @@ const journalSnapshot = (it) => ({ name: it.name, parentId: it.parentId, space: 
  */
 function journalChanges(s, ns) {
   if (ns === s) return s;
+  // On a server the journal is written by the server itself (from what it really changed): nothing to add here.
+  if (isServerMode()) { if (!ns.__journal) return ns; const o = { ...ns }; delete o.__journal; return o; }
   let entries = ns.__journal || null;
   if (entries) { ns = { ...ns }; delete ns.__journal; } // eslint-disable-line no-param-reassign
   else if (ns.items !== s.items && s.items && ns.items) {
@@ -994,7 +996,8 @@ export function DriveStoreProvider({ children }) {
       } else {
         sy.retry++;
         again = Math.min(30000, 1000 * 2 ** sy.retry);
-        setSyncError(e.status === 429 ? tr('The server is busy. Your changes will be saved in a moment.') : tr('Can’t reach the WorkDrive server. Your changes will be saved when the connection is back.'));
+        if (e.status === 507) sy.retry = Math.min(sy.retry, 4); // out of space: keep trying every ~30 s, never faster
+        setSyncError(e.status === 507 ? tr('The server is out of storage space, so changes can’t be saved right now. Your admin needs to free up space on the server. Your work is kept in this browser until then.') : e.status === 429 ? tr('The server is busy. Your changes will be saved in a moment.') : tr('Can’t reach the WorkDrive server. Your changes will be saved when the connection is back.'));
       }
     } finally {
       sy.inFlight = false;

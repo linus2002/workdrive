@@ -26,6 +26,17 @@ function fnvHasher() {
   };
 }
 
+/**
+ * Make a finished file (and its folder entry) reach the disk before it's recorded: after a power cut a stored file is
+ * then either complete or not there at all, never a zero-length file the database points at.
+ */
+async function syncFile(file) {
+  const fh = await fsp.open(file, 'r+');
+  try { await fh.sync(); } finally { await fh.close(); }
+}
+async function syncDir(dir) {
+  try { const fh = await fsp.open(dir, 'r'); try { await fh.sync(); } finally { await fh.close(); } } catch { /* not possible on Windows: the rename is still atomic */ }
+}
 const tooLarge = () => { const e = new Error('File is too large'); e.code = 'TOO_LARGE'; return e; };
 
 export function createFileStore(dataDir) {
@@ -80,7 +91,9 @@ export function createFileStore(dataDir) {
       }
       const dest = pathOf(key);
       await fsp.mkdir(path.dirname(dest), { recursive: true });
+      await syncFile(tmpFile);
       await fsp.rename(tmpFile, dest);
+      await syncDir(path.dirname(dest));
       return r;
     },
     /** Read `req` through without storing it: { size, etag, fnv } (to check bytes against a content id). */
@@ -155,7 +168,9 @@ export function createFileStore(dataDir) {
     async finishPart(part, key) {
       const dest = pathOf(key);
       await fsp.mkdir(path.dirname(dest), { recursive: true });
+      await syncFile(part.file);
       await fsp.rename(part.file, dest);
+      await syncDir(path.dirname(dest));
       return { size: part.size, etag: part.hash.digest('hex').slice(0, 32) };
     },
     async dropPart(part) { await fsp.rm(part.file, { force: true }); },

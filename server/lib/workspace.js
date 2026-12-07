@@ -310,6 +310,34 @@ export class Workspace {
     if (this.batch && !this.batch.has(id)) this.batch.set(id, prev);
     if (this.opPrev && !this.opPrev.has(id)) this.opPrev.set(id, prev);
   }
+  /**
+   * Journal entries for the items this request changed, from their real earlier values: create (before null),
+   * change (name, place, trash or version), delete. Items carried along by a moved or deleted folder get none of
+   * their own (the folder's entry covers them), as in the browser's journal.
+   */
+  journalItems(ctx) {
+    const at = Date.now();
+    const snap = (it) => ({ name: it.name, parentId: it.parentId, space: it.space, trashed: !!it.trashed, version: it.version || 1, type: it.type, ext: it.ext, size: it.size });
+    const FIELDS = ['name', 'parentId', 'space', 'trashed', 'version'];
+    const add = (itemId, kind, before) => {
+      const e = { id: `j_${randomToken(9)}`, at, itemId, kind, actorId: ctx.userId, before };
+      const l = this.lists.get('journal');
+      this.noteList('journal', e.id, undefined);
+      l.map = new Map(l.map).set(e.id, { ord: --l.min, v: e });
+      this.arrays.delete('journal');
+      ctx.dirty.add(entityKey('journal', e.id));
+    };
+    for (const [id, a] of ctx.prev) {
+      const b = this.items[id];
+      if (a === b) continue;
+      if (!a && b) { add(id, 'create', null); continue; }
+      if (a && !b) { if (a.parentId && ctx.prev.has(a.parentId) && !this.items[a.parentId]) continue; add(id, 'delete', snap(a)); continue; }
+      const changed = FIELDS.filter((f) => (a[f] ?? null) !== (b[f] ?? null) && !(f === 'version' && (a.version || 1) === (b.version || 1)) && !(f === 'trashed' && !!a.trashed === !!b.trashed));
+      if (!changed.length) continue;
+      if (changed.length === 1 && changed[0] === 'space' && b.parentId) continue; // carried along by a moved folder
+      add(id, 'change', snap(a));
+    }
+  }
   noteList(c, id, prev) {
     if (c === 'teams' && !this.pend.teamsBefore) this.pend.teamsBefore = this.array('teams');
     const k = entityKey(c, id);
@@ -764,6 +792,7 @@ export class Workspace {
     }
     try {
       this.fixSpaces(ctx);
+      this.journalItems(ctx);
       this.sideEffects(ctx, before);
       this.trimLists(ctx);
       this.persist(ctx);
@@ -1493,7 +1522,9 @@ export class Workspace {
         v = { ...v, actorId: userId, ip: ctx.ip || '', client: true }; // written by a browser (see trimLists)
         if (JSON.stringify(v).length > AUDIT_ENTRY_BYTES) throw new Reject('This activity entry is too large', 413);
       }
-      if (c === 'journal') v.actorId = v.actorId && ctx.admin ? v.actorId : userId;
+      // The change journal ("restore a folder to a date") is written by the server from what it really changed
+      // (journalItems); entries sent by browsers are not kept, so the history can't be made up.
+      if (c === 'journal') return;
       v = this.newListEntry(ctx, c, v);
       if (!this.listAllowed(ctx, c, v, S, 'put')) throw new Reject('You can’t add this', 403);
       if (c === 'teams') {

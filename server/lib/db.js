@@ -44,7 +44,8 @@ const json = (s, fallback = null) => { try { return s == null ? fallback : JSON.
 
 export function openDb(file) {
   const db = new DatabaseSync(file);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  // synchronous = FULL: a change the server has confirmed is on disk, even after a power cut (WAL keeps it fast).
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
   // Columns added after the first release (older databases get them here).
   const userCols = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
