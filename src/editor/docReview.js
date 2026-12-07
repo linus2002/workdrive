@@ -86,7 +86,18 @@ export function trackDelete(range, author, root) {
 /** Accept (keep the change) or reject (undo it) one tracked change. */
 export function settle(el, accept) {
   const keep = el.matches('ins.rev-ins') ? accept : !accept;
+  // The outermost block (table, list, paragraph…) inserted as a whole while tracking, if any.
+  let block = null;
+  for (let b = el.parentElement?.closest('.rev-block'); b; b = b.parentElement?.closest('.rev-block')) block = b;
   if (keep) el.replaceWith(...el.childNodes); else el.remove();
+  if (!block?.isConnected) return;
+  if (block.querySelector('ins.rev-ins')) return; // other insertions in it are still waiting
+  const empty = !block.textContent.replace(/[\s\u200B\u00A0]/g, '') && !block.querySelector('img, svg, hr, iframe, video, [contenteditable="false"]');
+  // Rejected: the whole inserted table / list goes, not just its text (no empty table left behind).
+  if (!accept && empty) { block.remove(); return; }
+  block.classList.remove('rev-block');
+  block.querySelectorAll('.rev-block').forEach((b) => b.classList.remove('rev-block'));
+  if (!block.classList.length) block.removeAttribute('class');
 }
 
 /**
@@ -117,6 +128,8 @@ export function markInserted(nodes, author, doc = document) {
     ins.append(...nodes);
     return [ins];
   }
+  // Whole blocks inserted (a table, a list…): marked, so rejecting their contents removes the block too.
+  nodes.forEach((n) => { if (n.nodeType === 1 && (CONTAINER.test(n.tagName) || LEAF.test(n.tagName))) n.classList.add('rev-block'); });
   nodes.forEach(visit);
   return nodes;
 }

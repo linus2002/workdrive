@@ -178,7 +178,7 @@ const CLASSES = new Set(['no-spacing', 'doc-title', 'doc-subtitle', 'doc-quote',
   // Mailings tab: merge fields and label sheets.
   'doc-mf', 'label-sheet', 'lbl-gap',
   // Review tab: tracked insertions and deletions.
-  'rev-ins', 'rev-del',
+  'rev-ins', 'rev-del', 'rev-block',
   // Presentation tables: table styles and Table Style Options.
   'pp-tbl', 'ts-plain', 'ts-light1', 'ts-light2', 'ts-medium2', 'ts-medium2b', 'ts-medium4', 'ts-dark1', 'ts-themed', 'tb-hdr', 'tb-total', 'tb-band', 'tb-first', 'tb-last', 'tb-bandc']);
 // Generated blocks and fields are kept whole; only the References commands change them.
@@ -1831,6 +1831,14 @@ export const PAGE_CSS = `
 .wd-body.ie-outline img{border:2px solid var(--doc-a);padding:2px;}
 `;
 
+/** Does this browser print @page margin boxes (headers and footers with page numbers)? Chrome and Edge do. */
+function printsMarginBoxes() {
+  if (typeof navigator === 'undefined') return true;
+  const brands = navigator.userAgentData?.brands;
+  if (brands) return brands.some((b) => /Chromium|Chrome|Edge/i.test(b.brand));
+  return /Chrome\/|Edg\//.test(navigator.userAgent) && !/Firefox\//.test(navigator.userAgent);
+}
+
 /** Open the browser's print dialog (also "Save as PDF") for a document. */
 /** opts.markup: the review view to print, as on screen ('all' | 'simple' | 'none' | 'original'); comments: show them. */
 export function printDoc(html, title = 'Document', opts = {}) {
@@ -1843,7 +1851,19 @@ export function printDoc(html, title = 'Document', opts = {}) {
   const cssContent = (t) => String(t).split(/(\{PAGE\}|\{NUMPAGES\})/).filter(Boolean)
     .map((part) => (part === '{PAGE}' ? 'counter(page)' : part === '{NUMPAGES}' ? 'counter(pages)' : cssString(hfFill(part, { title: docTitle })))).join(' ');
   const box = (where, t, align) => (t ? `@${where}-${align}{content:${cssContent(t)};font:9pt '${DEFAULT_FONT}',Calibri,Arial,sans-serif;color:#444;}` : '');
-  const margins = box('top', setup.header, setup.headerAlign) + box('bottom', setup.footer, setup.footerAlign);
+  // Page margin boxes (@top-center…) are drawn by Chrome and Edge only. Other browsers (Firefox, Safari) repeat
+  // fixed elements on every printed page instead: the header and footer go there, without page numbers (they
+  // can't count pages), "Page {PAGE} of {NUMPAGES}" left out rather than printed wrong.
+  const marginBoxes = printsMarginBoxes();
+  const margins = marginBoxes ? box('top', setup.header, setup.headerAlign) + box('bottom', setup.footer, setup.footerAlign) : '';
+  const fixedHF = (t, align, top) => {
+    const text = hfFill(String(t || '').replace(/(page\s*)?\{PAGE\}(\s*of\s*\{NUMPAGES\})?|\{NUMPAGES\}/gi, ''), { title: docTitle })
+      .replace(/(\s*[·|\-–—]\s*)+$|^(\s*[·|\-–—]\s*)+/g, '').trim();
+    if (marginBoxes || !text) return '';
+    const place = top ? `top:${-mt}in;height:${mt}in` : `bottom:${-mb}in;height:${mb}in`;
+    return `<div style="position:fixed;left:0;right:0;${place};display:flex;align-items:center;justify-content:${align === 'left' ? 'flex-start' : align === 'right' ? 'flex-end' : 'center'};font:9pt '${DEFAULT_FONT}',Calibri,Arial,sans-serif;color:#444;white-space:pre;">${esc(text)}</div>`;
+  };
+  const hfFixed = fixedHF(setup.header, setup.headerAlign, true) + fixedHF(setup.footer, setup.footerAlign, false);
   // Design: theme variables, page colour, and a watermark / page border repeated on every printed page (fixed elements).
   const dz = setup.design;
   const pw = w * 96; const ph = h * 96;
@@ -1857,7 +1877,7 @@ export function printDoc(html, title = 'Document', opts = {}) {
   document.body.appendChild(frame);
   const d = frame.contentDocument;
   d.open();
-  d.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>@page{size:${w}in ${h}in;margin:${mt}in ${mr}in ${mb}in ${ml}in;${margins}}html,body{margin:0;background:#fff;}${PAGE_CSS}.wd-body .page-break{border:0;}.wd-body .doc-comment{background:none;border:0;}*{-webkit-print-color-adjust:exact;print-color-adjust:exact;}${pageBg}</style></head><body>${wm}${border}<div class="wd-body ${designClass(dz)}${mk}${setup.hyphenate ? ' hyph' : ''}" lang="en" style="${(cssVarText(designVars(dz)) + (setup.columns.n > 1 ? `;column-count:${setup.columns.n};column-gap:${setup.columns.gap}in${setup.columns.line ? ';column-rule:1px solid #000' : ''}` : '')).replace(/"/g, '&quot;')}">${sanitizeHtml(body)}</div></body></html>`);
+  d.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>@page{size:${w}in ${h}in;margin:${mt}in ${mr}in ${mb}in ${ml}in;${margins}}html,body{margin:0;background:#fff;}${PAGE_CSS}.wd-body .page-break{border:0;}.wd-body .doc-comment{background:none;border:0;}*{-webkit-print-color-adjust:exact;print-color-adjust:exact;}${pageBg}</style></head><body>${wm}${border}${hfFixed}<div class="wd-body ${designClass(dz)}${mk}${setup.hyphenate ? ' hyph' : ''}" lang="en" style="${(cssVarText(designVars(dz)) + (setup.columns.n > 1 ? `;column-count:${setup.columns.n};column-gap:${setup.columns.gap}in${setup.columns.line ? ';column-rule:1px solid #000' : ''}` : '')).replace(/"/g, '&quot;')}">${sanitizeHtml(body)}</div></body></html>`);
   d.close();
   const done = () => setTimeout(() => frame.remove(), 1000);
   frame.contentWindow.addEventListener('afterprint', done);

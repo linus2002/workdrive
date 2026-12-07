@@ -28,7 +28,7 @@ import { InsertFunctionDialog, NameManagerDialog, DefineNameDialog, CreateNamesD
 import { formulaRefs, dependentsOf, errorCells, evaluationSteps } from './audit';
 import { parseDelimited, rowsFromJson, flashFill, validates, ruleAt, listItems, describeRule, advancedMatches, consolidate, goalSeek, linearForecast } from './dataTools';
 import { ImportDialog, SortDialog, AdvancedFilterDialog, TextToColumnsDialog, RemoveDuplicatesDialog, ValidationDialog, ValidationAlert, ConsolidateDialog, GoalSeekDialog, ForecastDialog, SubtotalDialog } from './dataDialogs';
-import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useRibbonFit, useF6Regions } from '../editor/ribbon';
+import { keep, menuKeys, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useRibbonFit, useF6Regions } from '../editor/ribbon';
 import { Engine, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal, formulaProblem, moveRefsInFormula, qualifyRefs, maxOf, staleFormulas } from './formula';
 import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat, csvValue, defaultCurrency } from './format';
 import {
@@ -3078,7 +3078,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           <button type="button" className="wd-btn big" onMouseDown={keep} onClick={() => pasteFromMenu('all')} aria-label="Paste" data-tip="Paste (Ctrl+V)"><ClipboardPaste size={24} strokeWidth={1.6} /><span className="wd-btn-label">Paste</span></button>
           <button type="button" className="wd-btn wd-drop-btn arrow-only under" onMouseDown={keep} onClick={() => setMenu(menu === 'paste' ? null : 'paste')} aria-label="Paste options" aria-expanded={menu === 'paste'}><ChevronDown size={12} /></button>
           {menu === 'paste' && (
-            <div className="wd-pop" role="menu">
+            <div className="wd-pop" role="menu" onKeyDown={menuKeys}>
               <MenuItem icon={ClipboardPaste} label="Paste" detail="Ctrl+V" onClick={() => pasteFromMenu('all')} />
               <MenuItem icon={Hash} label="Paste Values" onClick={() => pasteFromMenu('values')} />
               <MenuItem icon={Paintbrush} label="Paste Formatting" onClick={() => pasteFromMenu('formats')} />
@@ -3156,7 +3156,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
                 <span>{nf.label}</span><ChevronDown size={13} />
               </button>
               {menu === 'nf' && (
-                <div className="wd-pop sx-nf-pop" role="menu">
+                <div className="wd-pop sx-nf-pop" role="menu" onKeyDown={menuKeys}>
                   {NUMBER_FORMATS.map((x) => (
                     <MenuItem key={x.key} label={x.label} active={nf.key === x.key} detail={typeof actVal === 'number' && x.key !== 'general' ? display(actVal, { nf: x.key }).text : x.sample} onClick={() => { setMenu(null); setNumber(x.key, x.dp); }} />
                   ))}
@@ -3410,7 +3410,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
                 <span className="sx-pen-size" style={{ width: Math.min(18, Math.max(3, p.size)), height: Math.min(18, Math.max(3, p.size)), background: p.color }} />
               </button>
               {menu === id && (
-                <div className="wd-pop sx-pen-pop" role="menu">
+                <div className="wd-pop sx-pen-pop" role="menu" onKeyDown={menuKeys}>
                   <div className="wd-pal-title">Thickness</div>
                   <div className="sx-pen-sizes">
                     {PEN_SIZES[p.kind].map((n) => (
@@ -4598,7 +4598,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
             <div className="wd-drop" data-menu="file">
               <button type="button" className={`wd-tab wd-file sx-file ${menu === 'file' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMenu(menu === 'file' ? null : 'file')} aria-haspopup="true" aria-expanded={menu === 'file'} aria-keyshortcuts="Alt+F">File{keyTips && <span className="sx-keytip" aria-hidden="true">F</span>}</button>
               {menu === 'file' && (
-                <div className="wd-pop" role="menu">
+                <div className="wd-pop" role="menu" onKeyDown={menuKeys}>
                   {onSave && <MenuItem icon={Save} label="Save" detail="Ctrl+S" onClick={() => { setMenu(null); if (edit) commitEdit(); setTimeout(() => onSave(), 0); }} />}
                   <MenuItem icon={FileDown} label="Download as Excel (.xlsx)" onClick={() => download('xlsx')} />
                   <MenuItem icon={FileDown} label="Download this sheet as CSV" onClick={() => download('csv')} />

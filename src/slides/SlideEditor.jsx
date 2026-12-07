@@ -13,7 +13,7 @@ import {
   BookOpen, NotebookText, ListTree, Contrast, ListChecks, Users, Captions, PanelBottom, ALargeSmall, Play as PlayIcon,
   Group as GroupIcon, Ungroup, Combine, Crop, SunMedium, Droplet, Grid2x2, TableCellsMerge, TableCellsSplit, Columns3, ArrowLeftToLine, ArrowRightToLine, ListPlus, ArrowRightLeft, MousePointerClick, Sigma, Monitor, Disc, Mic, Film, BadgeCheck, Captions as CaptionsIcon, Box as BoxIcon, ZoomIn as ZoomIcon, Lasso, History, GitCompare, Languages, Globe, ArrowDownUp, Columns2,
 } from 'lucide-react';
-import { keep, Btn, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useF6Regions, useDrags, onDrag, offDrag } from '../editor/ribbon';
+import { keep, menuKeys, Btn, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useF6Regions, useDrags, onDrag, offDrag } from '../editor/ribbon';
 import { Group, useRibbonFold, ConfirmDialog, useScrollHints, useEditorCss } from './editorUi';
 import { useMediaSrc, mediaUrl, putMedia, persistDeckMedia, releaseMedia } from './media';
 import { createHistory } from './history';
@@ -2553,7 +2553,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         <div className="wd-drop split big-split" data-menu="paste">
           <button type="button" className="wd-btn big" onMouseDown={keep} onClick={async () => { if (!pasteShapes()) { try { const t = await navigator.clipboard.readText(); if (t) addShapes([{ id: uid('sh'), kind: 'text', x: 120, y: 200, w: SW - 240, h: 80, rot: 0, html: sanitizeHtml(t.split('\n').map((l) => `<p>${l.replace(/&/g, '&amp;').replace(/</g, '&lt;') || '<br>'}</p>`).join('')), text: { size: 18 } }]); } catch { toast('Press Ctrl+V to paste', { type: 'info' }); } } }} aria-label="Paste" data-tip="Paste (Ctrl+V)"><ClipboardPaste size={24} strokeWidth={1.6} /><span className="wd-btn-label">Paste</span></button>
           <button type="button" className="wd-btn wd-drop-btn arrow-only under" onMouseDown={keep} onClick={() => setMenu(menu === 'paste' ? null : 'paste')} aria-label="Paste options" aria-expanded={menu === 'paste'}><ChevronDown size={12} /></button>
-          {menu === 'paste' && <div className="wd-pop" role="menu"><MenuItem icon={ClipboardPaste} label="Paste" detail="Ctrl+V" onClick={() => { setMenu(null); if (!pasteShapes()) toast('Press Ctrl+V to paste from other apps', { type: 'info' }); }} /><MenuItem icon={ImageIcon} label="Picture…" onClick={() => { setMenu(null); fileInput.current?.click(); }} /></div>}
+          {menu === 'paste' && <div className="wd-pop" role="menu" onKeyDown={menuKeys}><MenuItem icon={ClipboardPaste} label="Paste" detail="Ctrl+V" onClick={() => { setMenu(null); if (!pasteShapes()) toast('Press Ctrl+V to paste from other apps', { type: 'info' }); }} /><MenuItem icon={ImageIcon} label="Picture…" onClick={() => { setMenu(null); fileInput.current?.click(); }} /></div>}
         </div>
         <div className="wd-col">
           <Btn icon={Scissors} label="Cut" tip="Cut (Ctrl+X)" disabled={!sel.length && !editing} onClick={() => { if (editing) { restoreRange(); document.execCommand('cut'); } else { copyShapes(null, true); } }} />
@@ -2566,7 +2566,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           <button type="button" className="wd-btn big" onMouseDown={keep} onClick={() => addSlide()} aria-label="New Slide" data-tip="New Slide (Ctrl+M)"><Plus size={24} strokeWidth={1.6} /><span className="wd-btn-label">New Slide</span></button>
           <button type="button" className="wd-btn wd-drop-btn arrow-only under" onMouseDown={keep} onClick={() => setMenu(menu === 'newslide' ? null : 'newslide')} aria-label="New Slide layouts" aria-expanded={menu === 'newslide'}><ChevronDown size={12} /></button>
           {menu === 'newslide' && (
-            <div className="wd-pop" role="menu">
+            <div className="wd-pop" role="menu" onKeyDown={menuKeys}>
               <div className="pp-layouts">
                 {Object.entries(LAYOUTS).map(([k, l]) => (
                   <button key={k} type="button" className="pp-layout" onMouseDown={keep} onClick={() => { setMenu(null); addSlide(k); }}>
@@ -3855,7 +3855,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
             <div className="wd-drop" data-menu="file">
               <button type="button" className={`wd-tab wd-file pp-file ${menu === 'file' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMenu(menu === 'file' ? null : 'file')} aria-haspopup="true" aria-expanded={menu === 'file'}>File</button>
               {menu === 'file' && (
-                <div className="wd-pop" role="menu">
+                <div className="wd-pop" role="menu" onKeyDown={menuKeys}>
                   {onSave && <MenuItem icon={Save} label="Save" detail="Ctrl+S" onClick={() => { setMenu(null); commitText(); setTimeout(() => onSave(), 0); }} />}
                   <MenuItem icon={FileDown} label="Download as PowerPoint (.pptx)" onClick={download} />
                   <MenuItem icon={Printer} label="Print / Save as PDF" detail="Ctrl+P" onClick={() => { setMenu(null); commitText(); printDeck(deckRef.current, name); }} />

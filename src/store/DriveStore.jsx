@@ -40,6 +40,7 @@ import { clearBootState } from '../data/storage/mode';
 import { roomBus } from '../data/sync/room';
 import { t as tr } from '../i18n/core.js';
 import { diffState, applyChanges, getEntity, mergeEntity, rebase } from '../data/sync/core';
+import { trimVersions } from '../data/versionTrim.js';
 
 const SESSION_KEY = 'workvault-drive:session';
 
@@ -1179,11 +1180,12 @@ export function DriveStoreProvider({ children }) {
       // Retention policy caps how many old versions are kept; nothing is discarded while a legal hold applies.
       const keep = holdOn(get(), id) ? Infinity : (get().org.policies.maxVersions || MAX_VERSIONS);
       const nextNo = (it.version || 1) + 1;
-      const unneeded = [...replaced, ...all.slice(keep).map((v) => versionKey(id, v.no))].filter((k) => blobRegistry.known(k));
+      const { kept, dropped } = trimVersions(all, keep);
+      const unneeded = [...replaced, ...dropped.map((v) => versionKey(id, v.no))].filter((k) => blobRegistry.known(k));
       if (isServerMode()) dropServerBytes(id, unneeded, (sentItem) => (sentItem.version || 1) >= nextNo);
       else unneeded.forEach((k) => unregisterBlob(k));
       update((s) => log(
-        patchItems(s, { [id]: { ...patch, version: nextNo, versionNote: note, versions: all.slice(0, keep), modifiedAt: Date.now(), modifiedBy: s.meId } }),
+        patchItems(s, { [id]: { ...patch, version: nextNo, versionNote: note, versions: kept, modifiedAt: Date.now(), modifiedBy: s.meId } }),
         action, it.name, `Version ${nextNo}${details ? ` · ${details}` : ''}`, { itemId: id },
       ));
       return nextNo;

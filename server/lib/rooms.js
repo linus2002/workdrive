@@ -14,6 +14,7 @@ import { applyOps as applyBookOps, transformOps as transformBookOps, ensureSheet
 import { applyDeckOps } from '../../src/slides/collab.js';
 import { applyDocOps, docHtml } from '../../src/editor/docCollab.js';
 import { accessOf, canEdit, blocksPermanentDelete } from '../../src/store/selectors.js';
+import { trimVersions } from '../../src/data/versionTrim.js';
 
 // Each kind: how its content is read from the file (load: null = the first editor provides it), written back
 // (save), and changed (apply, transform).
@@ -174,9 +175,10 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {} }) {
         };
         const keep = ws.org?.policies?.maxVersions || MAX_VERSIONS;
         const all = [v, ...(Array.isArray(it.versions) ? it.versions : [])];
-        droppedKeys = all.slice(keep).filter((x) => Number.isInteger(x?.no)).map((x) => `${it.id}@v${x.no}`);
+        const { kept, dropped } = trimVersions(all, keep);
+        droppedKeys = dropped.filter((x) => Number.isInteger(x?.no)).map((x) => `${it.id}@v${x.no}`);
         if (hasBytes) supersededNo = it.version || 1;
-        n = { ...n, version: (it.version || 1) + 1, versions: all.slice(0, keep), autoVersionAt: now };
+        n = { ...n, version: (it.version || 1) + 1, versions: kept, autoVersionAt: now };
       }
       return n;
     });

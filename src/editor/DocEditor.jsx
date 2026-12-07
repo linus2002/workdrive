@@ -37,7 +37,7 @@ import { hashSecret, verifySecret } from '../data/storage/secrets';
 import { Spin, PageSetupDialog, ParagraphDialog, ColumnsDialog, SelectionPane, CM } from './layoutTools';
 import { saveBlob, makeZip } from '../utils/exporters';
 import { xlsxGrid } from '../search/extract';
-import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useRibbonFit, useF6Regions, useTipPlacement, tabListKeys, useDrags, onDrag, offDrag } from './ribbon';
+import { keep, menuKeys, Btn, Group, Drop, MenuItem, Palette, Combo, useRibbonFit, useF6Regions, useTipPlacement, tabListKeys, useDrags, onDrag, offDrag } from './ribbon';
 import { NavigationPane, HRuler, VRuler, ZoomDialog, ReadMode } from './viewUI';
 import {
   validView, validImmersive, COLUMN_WIDTHS, PAGE_COLORS, LINE_FOCUS, LEVEL_LABELS, levelOfTag, tagOfLevel, shiftLevel, outlineRows,
@@ -73,6 +73,31 @@ function PageDecor({ design, pages, pin }) {
       )}
     </Fragment>
   ));
+}
+
+/**
+ * The header and footer on every page, in the page margins, with that page's number ({PAGE}), as printed.
+ * onEdit: double-click opens the header / footer editor (the editor; not the read-only view, which passes none).
+ */
+function PageHF({ setup, mar, pages, pin, title, onEdit }) {
+  const ph = pin.h * pxPerIn;
+  const n = Math.max(1, pages || 1);
+  const one = (where, i) => {
+    const text = setup[where];
+    if (!text && !onEdit) return null;
+    const top = where === 'header';
+    const h = (top ? mar[0] : mar[2]) * pxPerIn;
+    return (
+      <div key={`${where}${i}`} className={`wd-hf ${top ? 'top' : 'bottom'} ${setup[`${where}Align`] || 'center'} ${text ? '' : 'empty'}`}
+        style={{ top: top ? i * ph : (i + 1) * ph - h, bottom: 'auto', height: h, left: `${mar[3]}in`, right: `${mar[1]}in` }}
+        aria-hidden={i > 0 ? 'true' : undefined}
+        onDoubleClick={onEdit ? () => onEdit(where) : undefined}
+        title={onEdit && text ? `Double-click to edit the ${where}` : undefined}>
+        <span>{text ? hfFill(text, { page: i + 1, pages: n, title }) : `Double-click to add a ${where}`}</span>
+      </div>
+    );
+  };
+  return Array.from({ length: n }, (_, i) => <Fragment key={i}>{one('header', i)}{one('footer', i)}</Fragment>);
 }
 
 /* ---------------- Constants ---------------- */
@@ -3338,7 +3363,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           <button type="button" className="wd-btn big" onMouseDown={keep} onClick={() => clip('html')} aria-label="Paste" data-tip="Paste (Ctrl+V)"><ClipboardPaste size={24} strokeWidth={1.6} /><span className="wd-btn-label">Paste</span></button>
           <button type="button" className="wd-btn wd-drop-btn arrow-only under" onMouseDown={keep} onClick={() => setMenu(menu === 'paste' ? null : 'paste')} aria-label="Paste options" aria-expanded={menu === 'paste'}><ChevronDown size={12} /></button>
           {menu === 'paste' && (
-            <div className="wd-pop" role="menu">
+            <div className="wd-pop" role="menu" onKeyDown={menuKeys}>
               <MenuItem icon={ClipboardPaste} label="Keep Source Formatting" onClick={() => { setMenu(null); clip('html'); }} />
               <MenuItem icon={Type} label="Keep Text Only" detail="Ctrl+Shift+V" onClick={() => { setMenu(null); clip('text'); }} />
             </div>
@@ -3462,7 +3487,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           </div>
           <button type="button" className="wd-styles-more" onMouseDown={keep} onClick={() => setMenu(menu === 'styles' ? null : 'styles')} aria-label="All styles" aria-expanded={menu === 'styles'} data-tip="All styles"><ChevronDown size={14} /></button>
           {menu === 'styles' && (
-            <div className="wd-pop wd-styles-pop" role="menu">
+            <div className="wd-pop wd-styles-pop" role="menu" onKeyDown={menuKeys}>
               {STYLES.map((s) => (
                 <button key={s.key} type="button" role="menuitem" className={`wd-menu-item ${fmt.style === s.key ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); setStyle(s.key); }}>
                   <span className={`wd-style-sample s-${s.key}`}>{s.label}</span>
@@ -3761,7 +3786,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           </div>
           <button type="button" className="wd-styles-more" onMouseDown={keep} onClick={() => setMenu(menu === 'stylesets' ? null : 'stylesets')} aria-label="All style sets" aria-expanded={menu === 'stylesets'} data-tip="All style sets"><ChevronDown size={14} /></button>
           {menu === 'stylesets' && (
-            <div className="wd-pop wd-styles-pop" role="menu">
+            <div className="wd-pop wd-styles-pop" role="menu" onKeyDown={menuKeys}>
               <div className="wd-ss-grid">
                 {Object.entries(STYLE_SETS).map(([k, v]) => (
                   <button key={k} type="button" role="menuitem" className={`wd-ss ${design.styleSet === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); setDesign({ styleSet: k }); }} aria-label={v.label}>
@@ -4407,7 +4432,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         <div className="wd-drop" data-menu="file">
           <button type="button" className={`wd-tab wd-file ${menu === 'file' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMenu(menu === 'file' ? null : 'file')} aria-haspopup="true" aria-expanded={menu === 'file'}>File</button>
           {menu === 'file' && (
-            <div className="wd-pop" role="menu">
+            <div className="wd-pop" role="menu" onKeyDown={menuKeys}>
               {onSave && <MenuItem icon={Save} label="Save" detail="Ctrl+S" onClick={() => { setMenu(null); onSave(); }} />}
               <MenuItem icon={FileDown} label="Download as Word (.docx)" onClick={() => { setMenu(null); downloadDocx(); }} />
               <MenuItem icon={Printer} label="Print / Save as PDF" detail="Ctrl+P" onClick={() => { setMenu(null); printDoc(joinDoc(setupRef.current, ed.current.innerHTML), name, { markup: markup.insdel ? markup.view : 'none', comments: markup.comments }); }} />
@@ -4501,16 +4526,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           {vw.ruler && printLike && <VRuler pageH={pin.h} mar={mar} pages={counts.pages} />}
           {printLike && <PageDecor design={design} pages={counts.pages} pin={pin} />}
           {printLike && lineNums.map((l) => <span key={l.top} className="wd-ln" aria-hidden="true" style={{ top: l.top, height: l.h, lineHeight: `${l.h}px`, right: `calc(100% - ${mar[3]}in + 0.12in)` }}>{l.n}</span>)}
-          {/* Header and footer sit in the page margins; double-click to edit them, as in Word. Here they show on the first
-              and last page; printing and Word downloads put them on every page. */}
-          {printLike && <div className={`wd-hf top ${setup.headerAlign || 'center'} ${setup.header ? '' : 'empty'}`} style={{ height: `${mar[0]}in`, left: `${mar[3]}in`, right: `${mar[1]}in` }}
-            onDoubleClick={() => openHF('header')} title={setup.header ? 'Double-click to edit the header' : undefined}>
-            <span>{setup.header ? hfFill(setup.header, { page: 1, pages: counts.pages, title: docTitle }) : 'Double-click to add a header'}</span>
-          </div>}
-          {printLike && <div className={`wd-hf bottom ${setup.footerAlign || 'center'} ${setup.footer ? '' : 'empty'}`} style={{ height: `${mar[2]}in`, left: `${mar[3]}in`, right: `${mar[1]}in` }}
-            onDoubleClick={() => openHF('footer')} title={setup.footer ? 'Double-click to edit the footer' : undefined}>
-            <span>{setup.footer ? hfFill(setup.footer, { page: counts.pages, pages: counts.pages, title: docTitle }) : 'Double-click to add a footer'}</span>
-          </div>}
+          {/* Header and footer sit in the margins of every page, as printed; double-click to edit them, as in Word. */}
+          {printLike && <PageHF setup={setup} mar={mar} pages={counts.pages} pin={pin} title={docTitle} onEdit={openHF} />}
           <div ref={ed} className={`wd-body wd-editable ${designClass(design)}${setup.hyphenate ? ' hyph' : ''} mk-${markup.insdel ? markup.view : 'none'}${markup.comments ? '' : ' mk-nocomments'}`} lang={rv.lang} spellCheck={!rv.noProof} style={columnStyle(setup)} contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" tabIndex={0}
             aria-label={`Document body of ${name}`} onInput={onInput} onKeyDown={onKeyDown} onKeyUp={onKeyUp} onMouseUp={onMouseUp} onClick={onClickPage}
             onPaste={onPaste} onDrop={onDrop}
@@ -4814,8 +4831,7 @@ export function RichDocView({ html, item, fallbackText = '', zoom = 1 }) {
       <div className="wd-page" style={{ '--wd-pw': `${pin.w * pxPerIn}px`, '--wd-ph': `${pin.h * pxPerIn}px`, zoom: narrow ? 1 : zoom * fit, padding: `${mar[0]}in ${mar[1]}in ${mar[2]}in ${mar[3]}in`, minHeight: narrow ? undefined : `${pin.h * pxPerIn * pages}px`, ...designVars(setup.design), ...(setup.design.pageColor ? { backgroundColor: setup.design.pageColor } : {}) }}>
         {!narrow && <PageDecor design={setup.design} pages={pages} pin={pin} />}
         {narrow && setup.header && <div className="wd-hf-flow" style={{ textAlign: setup.headerAlign }}>{hfFill(setup.header, { page: 1, pages, title })}</div>}
-        {!narrow && setup.header && <div className={`wd-hf top ${setup.headerAlign}`} style={{ height: `${mar[0]}in`, left: `${mar[3]}in`, right: `${mar[1]}in` }}><span>{hfFill(setup.header, { page: 1, pages, title })}</span></div>}
-        {!narrow && setup.footer && <div className={`wd-hf bottom ${setup.footerAlign}`} style={{ height: `${mar[2]}in`, left: `${mar[3]}in`, right: `${mar[1]}in` }}><span>{hfFill(setup.footer, { page: pages, pages, title })}</span></div>}
+        {!narrow && <PageHF setup={setup} mar={mar} pages={pages} pin={pin} title={title} />}
         <div className={`wd-body ${designClass(setup.design)}${setup.hyphenate ? ' hyph' : ''}`} lang="en" style={columnStyle(setup)} ref={bodyRef} onClick={onClick}
           onMouseOver={(e) => { const c = commentAt(e.target); if (c && cmt?.cid !== c.cid) setCmt(c); }}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { const c = commentAt(e.target); if (c) { e.preventDefault(); setCmt((cur) => (cur?.cid === c.cid ? null : c)); } } }}

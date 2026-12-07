@@ -44,11 +44,58 @@ export function Group({ label, children, className = '', launcher, launcherTip }
   );
 }
 
+const ITEMS = 'button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), [role=menuitem], [tabindex="0"]';
+/**
+ * Arrow keys in an open menu, as in Office: Up / Down move through the items (wrapping), Home / End jump to the
+ * ends; in a colour grid Left / Right move one swatch and Up / Down one row. Typing in a box in the menu is left alone.
+ */
+export function menuKeys(e) {
+  const pop = e.currentTarget;
+  const t = e.target;
+  if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  if (t.matches?.('input:not([type=color]):not([type=checkbox]):not([type=radio]), textarea, select')) return;
+  const items = [...pop.querySelectorAll(ITEMS)].filter((el) => el.offsetParent !== null || el === t);
+  if (!items.length) return;
+  let i = items.indexOf(t.closest?.(ITEMS) || t);
+  const grid = t.classList?.contains('wd-color') ? t.parentElement : null;
+  if (grid && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+    const cells = [...grid.children];
+    const cols = Math.max(1, Math.round(grid.clientWidth / (cells[0]?.offsetWidth || 1))) || 10;
+    const k = cells.indexOf(t);
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols }[e.key];
+    if (cells[k + step]) { e.preventDefault(); cells[k + step].focus(); return; }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); return; }
+    // past the grid's top or bottom row: on to the item before / after the grid
+    i = items.indexOf(e.key === 'ArrowUp' ? cells[0] : cells[cells.length - 1]);
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') return;
+  e.preventDefault();
+  if (e.key === 'Home') i = 0;
+  else if (e.key === 'End') i = items.length - 1;
+  else if (i < 0) i = e.key === 'ArrowUp' ? items.length - 1 : 0;
+  else i = (i + (e.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+  items[i].focus();
+}
+/** Focus the first item of a menu opened from the keyboard. */
+export function focusFirst(pop) {
+  const el = pop?.querySelector(ITEMS);
+  el?.focus({ preventScroll: true });
+}
+
 /** A button with a dropdown arrow; `id` names its popover in the editor's single open-menu state. */
 export function Drop({ id, menu, setMenu, icon, label, tip, active, children, main, wide, showLabel, big, swatch, className = '', disabled }) {
   const open = menu === id && !disabled;
+  const kbd = useRef(false); // opened from the keyboard: its first item takes the focus
+  const pop = useRef(null);
+  useEffect(() => {
+    if (open && kbd.current) focusFirst(pop.current);
+    if (!open) kbd.current = false;
+  }, [open]);
   const btn = (
     <button type="button" className={`wd-btn wd-drop-btn ${big ? 'big' : ''} ${active ? 'on' : ''} ${main ? 'arrow-only' : ''}`} onMouseDown={keep}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') kbd.current = true;
+        if (e.key === 'ArrowDown' && !open) { e.preventDefault(); kbd.current = true; setMenu(id); }
+      }}
       onClick={() => setMenu(open ? null : id)} aria-label={main ? `${label} options` : label} aria-haspopup="true" aria-expanded={open} data-tip={tip || label} disabled={disabled}>
       {!main && icon && (() => { const I = icon; return <I size={big ? 24 : 16} strokeWidth={big ? 1.6 : 2} />; })()}
       {!main && (big || showLabel) && <span className="wd-btn-label">{label}</span>}
@@ -59,7 +106,7 @@ export function Drop({ id, menu, setMenu, icon, label, tip, active, children, ma
     <div className={`wd-drop ${main ? 'split' : ''} ${className}`} data-menu={id}>
       {main && (() => { const I = icon; return <button type="button" className={`wd-btn split-main ${active ? 'on' : ''}`} onMouseDown={keep} onClick={main} aria-label={label} data-tip={tip || label}><I size={16} />{swatch && <span className="wd-swatch" style={{ background: swatch }} />}</button>; })()}
       {btn}
-      {open && <div className={`wd-pop ${wide ? 'wide' : ''}`} role="menu" onMouseDown={(e) => { if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) e.preventDefault(); }}>{children}</div>}
+      {open && <div ref={pop} className={`wd-pop ${wide ? 'wide' : ''}`} role="menu" onKeyDown={menuKeys} onMouseDown={(e) => { if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) e.preventDefault(); }}>{children}</div>}
     </div>
   );
 }
@@ -86,13 +133,31 @@ export function Palette({ onPick, none, noneLabel = 'No Color', automatic, custo
         {STANDARD.map((c) => <button key={c} type="button" className="wd-color" style={{ background: `#${c}` }} onMouseDown={keep} onClick={() => onPick(`#${c}`)} aria-label={`#${c}`} data-tip={`#${c}`} />)}
       </div>
       {none && <button type="button" className="wd-menu-item" onMouseDown={keep} onClick={() => onPick(null)}><span className="wd-chip none" /> {noneLabel}</button>}
-      {custom && (
-        <label className="wd-menu-item wd-custom-color">
-          <span className="wd-chip rainbow" /> More Colors…
-          <input type="color" onChange={(e) => onPick(e.target.value)} aria-label="Pick a custom colour" />
-        </label>
-      )}
+      {custom && <CustomColor onPick={onPick} />}
     </div>
+  );
+}
+
+/**
+ * "More Colors…": the browser's colour picker. The colour is applied once the picker is closed (the native
+ * `change` event), not on every move inside it (React's onChange is `input`): applying closes the menu, and that
+ * took the picker away after the first drag.
+ */
+function CustomColor({ onPick }) {
+  const ref = useRef(null);
+  const pick = useRef(onPick);
+  pick.current = onPick;
+  useEffect(() => {
+    const el = ref.current;
+    const done = () => pick.current(el.value);
+    el?.addEventListener('change', done);
+    return () => el?.removeEventListener('change', done);
+  }, []);
+  return (
+    <label className="wd-menu-item wd-custom-color">
+      <span className="wd-chip rainbow" /> More Colors…
+      <input ref={ref} type="color" defaultValue="#000000" aria-label="Pick a custom colour" />
+    </label>
   );
 }
 
@@ -113,7 +178,7 @@ export function Combo({ value, options, onPick, label, width, render, menu, setM
         }} />
       <button type="button" className="wd-combo-btn" onMouseDown={keep} onClick={() => setMenu(open ? null : id)} aria-label={`${label} list`} aria-expanded={open}><ChevronDown size={13} /></button>
       {open && (
-        <div className="wd-pop wd-combo-list" role="listbox">
+        <div className="wd-pop wd-combo-list" role="listbox" onKeyDown={menuKeys}>
           {options.map((o) => (
             <button key={o} type="button" role="option" aria-selected={String(o) === String(value)} className={`wd-menu-item ${String(o) === String(value) ? 'on' : ''}`} onMouseDown={keep} onClick={() => { onPick(String(o)); setMenu(null); }}>
               {render ? render(o) : o}

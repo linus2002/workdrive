@@ -1,6 +1,6 @@
 // Safety of the document and presentation editors: print header/footer escaping, online-video and link checks,
 // shape ids in animation CSS, XML-illegal characters in exports, zip bombs, damaged parts, and co-editing merges.
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { deflateRawSync } from 'node:zlib';
 import { printDoc, joinDoc, splitDoc, DEFAULT_SETUP, cssString, xmlEsc } from '../../src/editor/richText.js';
 import { embedUrl, safeMediaSrc, safeLink } from '../../src/slides/extras.js';
@@ -14,8 +14,9 @@ import { fixBids } from '../../src/editor/docLive.js';
 
 describe('printing a document', () => {
   const realDocument = globalThis.document;
-  afterEach(() => { globalThis.document = realDocument; });
-  const printed = (setup) => {
+  afterEach(() => { globalThis.document = realDocument; vi.unstubAllGlobals(); });
+  const printed = (setup, ua = 'Mozilla/5.0 Chrome/130.0 Safari/537.36') => {
+    vi.stubGlobal('navigator', { userAgent: ua });
     let written = '';
     const frame = { setAttribute() {}, style: {}, contentDocument: { open() {}, write(s) { written += s; }, close() {} }, contentWindow: { addEventListener() {}, focus() {}, print() {} }, remove() {} };
     globalThis.document = { createElement: () => frame, body: { appendChild() {} } };
@@ -33,6 +34,13 @@ describe('printing a document', () => {
   it('keeps the page fields as print counters', () => {
     const out = printed({ header: 'Page {PAGE} of {NUMPAGES}' });
     expect(out).toContain('"Page " counter(page) " of " counter(pages)');
+  });
+  it('other browsers (no page margin boxes) print the header on every page, without page numbers', () => {
+    const out = printed({ header: 'Acme · Page {PAGE} of {NUMPAGES}', footer: '{PAGE}' }, 'Mozilla/5.0 Firefox/133.0');
+    expect(out).not.toContain('@top-');
+    expect(out).toContain('position:fixed');
+    expect(out).toContain('>Acme</div>');
+    expect(out).not.toMatch(/PAGE|Page/);
   });
   it('CSS strings escape quotes, backslashes, markup and control characters', () => {
     expect(cssString('a"b\\c<d>&\n')).toBe('"a\\22 b\\5c c\\3c d\\3e \\26 \\a "');
