@@ -48,6 +48,16 @@ afterAll(async () => { await Promise.race([browser?.close(), new Promise((r) => 
 const run = BROWSER ? it : it.skip;
 
 describe('.xlsx import', () => {
+  run('Excel 365 array formulas spill again instead of #SPILL! (their saved results are dropped)', async () => {
+    const r = await page.evaluate(async () => {
+      const xml = '<row r="1"><c r="A1"><f t="array" ref="A1:A3">_xlfn.SEQUENCE(3)</f><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row><row r="3"><c r="A3"><v>3</v></c></row><row r="4"><c r="A4"><v>9</v></c></row>';
+      const b = await window.WB.xlsxToBook(window.xlsx([{ name: 'S', xml }]));
+      const e = new window.Engine(b);
+      return { data: b.sheets[0].data.map((row) => row[0]), vals: [0, 1, 2, 3].map((i) => e.value(0, i, 0)) };
+    });
+    expect(r.data[1] ?? '').toBe('');
+    expect(r.vals).toEqual([1, 2, 3, 9]);
+  });
   run('lists what the file has that cannot be kept (pivot tables, slicers…), without storing the list', async () => {
     const r = await page.evaluate(async () => {
       const types = '<Override PartName="/xl/pivotTables/pivotTable1.xml" ContentType="x"/><Override PartName="/xl/slicers/slicer1.xml" ContentType="x"/>';

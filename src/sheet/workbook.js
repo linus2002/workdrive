@@ -820,6 +820,9 @@ export async function xlsxToBook(blob) {
     if (state === 'hidden' || state === 'veryHidden') s.hidden = state;
     if (!doc) { sheets.push(s); continue; }
     const shared = {};
+    // Cells an array formula fills (Excel 365's UNIQUE, FILTER, SORT… and older Ctrl+Shift+Enter arrays): Excel saves
+    // their results as plain values; kept, they would block the formula from spilling (#SPILL!). They stay empty.
+    const spillArea = new Set();
     const saved = {}; // Excel's results of formula cells (used when a formula can't be calculated here)
     let rIdx = -1;
     for (const row of doc.getElementsByTagNameNS(S, 'row')) {
@@ -850,6 +853,14 @@ export async function xlsxToBook(blob) {
             const base = shared[si];
             raw = base ? (base.r === r && base.c === c ? `=${base.text}` : shiftFormula(`=${base.text}`, r - base.r, c - base.c)) : '';
           } else if (fEl.textContent) raw = `=${fromFileFormula(fEl.textContent)}`;
+          if (fEl.getAttribute('t') === 'array' && raw) {
+            const am = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(fEl.getAttribute('ref') || '');
+            if (am && am[3]) {
+              const col = (x) => [...x].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+              const r1 = Number(am[2]) - 1; const r2 = Math.min(Number(am[4]) - 1, MAX_IMPORT_ROWS - 1); const c1 = col(am[1]); const c2 = Math.min(col(am[3]), MAX_IMPORT_COLS - 1);
+              if ((r2 - r1 + 1) * (c2 - c1 + 1) <= 1_000_000) for (let y = r1; y <= r2; y++) for (let x = c1; x <= c2; x++) if (y !== r || x !== c) spillArea.add(key(y, x));
+            }
+          }
           // Keep Excel's own result: shown if the formula uses something we can't calculate (a structured
           // reference like Table1[Col], a function we don't have) instead of #NAME?.
           if (raw && vEl) {
@@ -858,6 +869,7 @@ export async function xlsxToBook(blob) {
             if (v !== null && !(typeof v === 'number' && Number.isNaN(v))) saved[key(r, c)] = v;
           }
         }
+        if (!raw && spillArea.has(key(r, c))) continue; // filled by an array formula above / to the left
         if (!raw) {
           if (t === 's') raw = strings[Number(vEl?.textContent)] ?? '';
           else if (t === 'inlineStr') raw = [...cell.getElementsByTagNameNS(S, 't')].map((x) => x.textContent).join('');

@@ -1,5 +1,5 @@
 // Cell number formats (display), typed-input recognition, and the Excel format codes they map to.
-import { formatGeneral, isErr, serialToDate, parseDateText, dateToSerial, parsed } from './formula';
+import { formatGeneral, isErr, serialToDate, parseDateText, dateToSerial, parsed, formatWith } from './formula';
 
 export const NUMBER_FORMATS = [
   { key: 'general', label: 'General', sample: 'No specific format' },
@@ -14,7 +14,21 @@ export const NUMBER_FORMATS = [
   { key: 'fraction', label: 'Fraction', sample: '1 1/4' },
   { key: 'scientific', label: 'Scientific', sample: '1.23E+03', dp: 2 },
   { key: 'text', label: 'Text', sample: 'As typed' },
+  { key: 'custom', label: 'Custom', sample: 'dd/mm/yyyy, [h]:mm, #,##0;[Red](#,##0)…' },
 ];
+/** Colours a custom format can name ([Red] …), as Excel draws them. */
+const CODE_COLORS = { black: '#000000', blue: '#0000FF', cyan: '#00FFFF', green: '#008000', magenta: '#FF00FF', red: '#FF0000', white: '#FFFFFF', yellow: '#FFFF00' };
+/** The section of a custom format that applies to v (positive;negative;zero;text) and its [Color], if any. */
+function codeColor(code, v) {
+  const parts = []; let cur = ''; let q = false;
+  for (const ch of String(code)) { if (ch === '"') q = !q; if (ch === ';' && !q) { parts.push(cur); cur = ''; } else cur += ch; }
+  parts.push(cur);
+  const sec = typeof v !== 'number' ? parts[3] : v < 0 && parts.length > 1 ? parts[1] : v === 0 && parts.length > 2 ? parts[2] : parts[0];
+  const m = /\[(black|blue|cyan|green|magenta|red|white|yellow)\]/i.exec(sec || '');
+  return m ? CODE_COLORS[m[1].toLowerCase()] : null;
+}
+/** Does a custom format show dates or times (so editing shows a date, as Excel does)? */
+export const isDateCode = (code) => /[dyhs]|(^|[^"])m/i.test(String(code || '').replace(/"[^"]*"|\[[^\]]*\]|\\./g, '')) && !/[0#?]/.test(String(code || '').replace(/"[^"]*"/g, ''));
 export const DATE_FORMATS = new Set(['shortDate', 'longDate', 'time', 'dateTime']);
 const MN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -52,6 +66,14 @@ export function display(v, f = {}) {
   if (v < 0 && ['number', 'comma', 'currency', 'accounting', 'percent'].includes(nf) && Number(Math.abs(shown).toFixed(dp)) === 0) v = 0;
   else if (v < 0 && nf === 'general' && f.dp != null && Number(Math.abs(v).toFixed(f.dp)) === 0) v = 0;
   switch (nf) {
+    // An Excel format code kept as it is (dd/mm/yyyy, [h]:mm, #,##0;[Red](#,##0), 0,,"M"…).
+    case 'custom': {
+      let text = null;
+      if (f.code) { try { text = formatWith(v, f.code); } catch { text = null; } }
+      // A value the code can't show (a negative time…): Excel fills the cell with #.
+      if (text == null || typeof text === 'object') return { text: f.code && isDateCode(f.code) ? '########' : formatGeneral(v), align: 'right' };
+      return { text: String(text), align: 'right', color: codeColor(f.code, v) };
+    }
     case 'number': return { text: grouped(v, dp, !!f.sep), align: 'right' };
     case 'comma': return { text: v < 0 ? `(${grouped(-v, dp)})` : grouped(v, dp), align: 'right' };
     case 'currency': return { text: `${v < 0 ? '-' : ''}${f.sym || '$'}${grouped(Math.abs(v), dp)}`, align: 'right' };
@@ -217,6 +239,7 @@ export function editText(raw, f = {}) {
   const n = Number(s);
   if (s.trim() === '' || Number.isNaN(n)) return s;
   if (f.nf === 'percent') return `${Number((n * 100).toPrecision(12))}%`;
+  if (f.nf === 'custom' && isDateCode(f.code)) { const d = serialToDate(n); return `${d.m}/${d.d}/${d.y}${n % 1 ? ` ${display(n, { nf: 'time' }).text}` : ''}`; }
   if (f.nf === 'shortDate' || f.nf === 'longDate') { const d = serialToDate(n); return `${d.m}/${d.d}/${d.y}${n % 1 ? ` ${display(n, { nf: 'time' }).text}` : ''}`; }
   if (f.nf === 'time') return display(n, { nf: 'time' }).text;
   if (f.nf === 'dateTime') { const d = serialToDate(n); return `${d.m}/${d.d}/${d.y} ${display(n, { nf: 'time' }).text}`; }
@@ -231,6 +254,7 @@ export function toExcelFormat(f = {}) {
   const nf = f.nf || 'general';
   const dp = f.dp ?? NUMBER_FORMATS.find((x) => x.key === nf)?.dp ?? 0;
   switch (nf) {
+    case 'custom': return f.code ? { code: f.code } : { id: 0 };
     case 'number': return f.sep ? { code: `#,##0${zeros(dp)}` } : dp === 0 ? { id: 1 } : dp === 2 ? { id: 2 } : { code: `0${zeros(dp)}` };
     case 'comma': return { code: `_(* #,##0${zeros(dp)}_);_(* (#,##0${zeros(dp)});_(* "-"??_);_(@_)` };
     case 'currency': { const q = `"${f.sym || '$'}"`; return { code: `${q}#,##0${zeros(dp)}` }; }
@@ -250,6 +274,26 @@ export function toExcelFormat(f = {}) {
 const BUILTIN = { 1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%', 11: '0.00E+00', 12: '# ?/?', 13: '# ??/??', 14: 'm/d/yyyy', 15: 'd-mmm-yy', 16: 'd-mmm', 17: 'mmm-yy', 18: 'h:mm AM/PM', 19: 'h:mm:ss AM/PM', 20: 'h:mm', 21: 'h:mm:ss', 22: 'm/d/yyyy h:mm', 37: '#,##0 ;(#,##0)', 38: '#,##0 ;[Red](#,##0)', 39: '#,##0.00;(#,##0.00)', 40: '#,##0.00;[Red](#,##0.00)', 44: '_("$"* #,##0.00_)', 45: 'mm:ss', 46: '[h]:mm:ss', 47: 'mmss.0', 49: '@' };
 /** xlsx number format (built-in id and/or code) → the closest format here. */
 export function fromExcelFormat(id, code) {
+  const near = nearestFormat(id, code);
+  // Kept as the file has it when the nearest built-in format would show the values differently (dd/mm/yyyy,
+  // [h]:mm timesheets, red negatives, thousands as "K"…): what Excel shows is what you see here, and it's saved back.
+  const src = code ?? BUILTIN[id];
+  if (src && !/^general$/i.test(src) && src !== '@' && !sameDisplay(src, near)) return { nf: 'custom', code: src };
+  return near;
+}
+const SAMPLES = [1234.5678, -1234.5678, 0, 0.25, 46000.75, 1.5, 7];
+function sameDisplay(code, near) {
+  try {
+    return SAMPLES.every((v) => {
+      const a = formatWith(v, code);
+      const d = display(v, near || {});
+      // Spacing and the accounting symbol's place at the cell's edge don't count as a difference.
+      const norm = (x) => String(x).replace(/\s+/g, '');
+      return norm(a) === norm(`${d.prefix || ''}${d.text}`);
+    });
+  } catch { return true; }
+}
+function nearestFormat(id, code) {
   const src = code ?? BUILTIN[id] ?? '';
   // The currency symbol: "₱", [$₱-3409] (Excel's locale form), \₱, a bare symbol, or "PHP".
   const symMatch = /\[\$([^\]-]+)(?:-[^\]]*)?\]/.exec(src) || /"\s*(PHP|[$₱€£¥])\s*"/i.exec(src) || /([₱€£¥])/.exec(src);

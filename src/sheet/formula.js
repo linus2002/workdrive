@@ -76,7 +76,7 @@ const TOKEN_RE = new RegExp([
   String.raw`(?<num>(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)`,
   String.raw`(?<bool>TRUE|FALSE)(?![\w(])`,
   String.raw`(?<name>[A-Za-z_][\w.]*)`,
-  String.raw`(?<op><>|<=|>=|[-+*/^&=<>%(),:;])`,
+  String.raw`(?<op><>|<=|>=|[-+*/^&=<>%(),:;{}])`,
 ].join('|'), 'iyu');
 
 export function tokenize(src) {
@@ -159,6 +159,28 @@ export function parse(src) {
       }
       case 'name': return { t: 'name', v: t.text.toUpperCase() };
       case 'op':
+        if (t.text === '{') {
+          // Array constant: {1,2,3} is a row, {1;2;3} a column, {1,2;3,4} two rows. Items are values, not formulas.
+          const rows = [[]];
+          for (;;) {
+            let x = next();
+            if (!x) fail();
+            let sign = 1;
+            if (x.type === 'op' && (x.text === '-' || x.text === '+')) { sign = x.text === '-' ? -1 : 1; x = next(); if (!x) fail(); }
+            if (x.type === 'num') rows[rows.length - 1].push(sign * Number(x.text));
+            else if (sign === 1 && x.type === 'str') rows[rows.length - 1].push(x.text.slice(1, -1).replace(/""/g, '"'));
+            else if (sign === 1 && x.type === 'bool') rows[rows.length - 1].push(x.text.toUpperCase() === 'TRUE');
+            else if (sign === 1 && x.type === 'err') rows[rows.length - 1].push(ERR_BY_CODE[x.text.toUpperCase()] || ERR.value);
+            else fail();
+            const sep = next();
+            if (sep?.text === '}') break;
+            if (sep?.text === ',') continue;
+            if (sep?.text === ';') { rows.push([]); continue; }
+            fail();
+          }
+          if (rows.some((r) => r.length !== rows[0].length)) fail();
+          return { t: 'arr', rows };
+        }
         if (t.text === '(') { const e = expr(0); if (next()?.text !== ')') fail(); return e; }
         if (t.text === '-' || t.text === '+') return { t: 'un', op: t.text, a: expr(6) };
         fail();
@@ -636,8 +658,11 @@ export class Engine {
         return this.value(span[0], n.r, n.c);
       }
       case 'range': return this.rangeValues(n, si);
+      case 'arr': return { rows: n.rows };
       case 'name': {
         if (n.v === 'TRUE' || n.v === 'FALSE') return n.v === 'TRUE';
+        // LET's own names come first (innermost LET wins).
+        for (let k = (this.scopes?.length || 0) - 1; k >= 0; k--) if (this.scopes[k].has(n.v)) return this.scopes[k].get(n.v);
         // Defined names (Formulas → Name Manager): book.names[UPPER] = { name, ref } — a reference or a formula.
         const def = this.book.names?.[n.v];
         if (!def) return ERR.name;
@@ -932,6 +957,42 @@ function newton(g, x) {
 const daysIn = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate(); // m may run past 12 / below 1
 const transpose = (g) => (g[0] || []).map((_, j) => g.map((row) => row[j]));
 /** Holiday serials from a range / list argument (WORKDAY, NETWORKDAYS). */
+/** Weekend days (0 = Sunday … 6 = Saturday) for the .INTL functions: a code 1–7 / 11–17 or "0000011" (Mon…Sun). */
+function weekendDays(w) {
+  if (w == null) return new Set([0, 6]);
+  const x = scalar(w);
+  if (typeof x === 'string') {
+    if (!/^[01]{7}$/.test(x)) return null;
+    return new Set([...x].map((ch, i) => (ch === '1' ? (i + 1) % 7 : -1)).filter((d) => d >= 0));
+  }
+  const k = Math.trunc(toNum(x));
+  if (k >= 1 && k <= 7) { const a = (k + 5) % 7; return new Set([a, (a + 1) % 7]); } // 1: Sat+Sun, 2: Sun+Mon … 7: Fri+Sat
+  if (k >= 11 && k <= 17) return new Set([(k - 11) % 7]); // 11: Sunday … 17: Saturday
+  return null;
+}
+/** TEXTBEFORE / TEXTAFTER: text before (after) the nth delimiter (negative n counts from the end). */
+function textAround(before, text, delim, inst, matchMode, matchEnd, ifNotFound) {
+  const t = toStr(scalar(text));
+  const ds = grid(delim).flat().map((x) => toStr(x));
+  const ci = matchMode != null && toNum(scalar(matchMode)) === 1;
+  let n = inst == null ? 1 : Math.trunc(toNum(scalar(inst)));
+  if (n === 0 || Math.abs(n) > t.length + 1) return ERR.value;
+  const hay = ci ? t.toLowerCase() : t;
+  const hits = [];
+  for (let i = 0; i <= hay.length; i++) {
+    for (const d0 of ds) { const d = ci ? d0.toLowerCase() : d0; if (d === '' ? true : hay.startsWith(d, i)) { hits.push({ i, len: d.length }); break; } }
+  }
+  if (matchEnd != null && toBool(scalar(matchEnd))) { hits.push({ i: t.length, len: 0 }); if (n < 0) hits.unshift({ i: 0, len: 0 }); }
+  const h = n > 0 ? hits[n - 1] : hits[hits.length + n];
+  if (!h) return ifNotFound === undefined ? ERR.na : scalar(ifNotFound);
+  return before ? t.slice(0, h.i) : t.slice(h.i + h.len);
+}
+/** Items of an array in reading order (or by column); ignore 1 skips blanks, 2 errors, 3 both. */
+function toList(arr, ignore, byCol) {
+  const g = byCol != null && toBool(byCol) ? transpose(grid(arr)) : grid(arr);
+  const ig = ignore == null ? 0 : Math.trunc(toNum(scalar(ignore)));
+  return g.flat().filter((v) => !((ig === 1 || ig === 3) && (v === null || v === '')) && !((ig === 2 || ig === 3) && isErr(v)));
+}
 const holidays = (h) => new Set(h == null ? [] : flat([h]).map(({ v }) => v).filter((v) => v !== null && v !== '').map((v) => Math.floor(toNum(v))));
 const isWorkday = (d, off) => { const w = dowOf(d); return w !== 0 && w !== 6 && !off.has(d); };
 /** Numbers of `target` whose criteria ranges all match (AVERAGEIFS / MAXIFS / MINIFS). */
@@ -1344,6 +1405,201 @@ const fns = {
     if (R * C > 1_000_000) return ERR.num;
     return { rows: Array.from({ length: R }, (_, i) => Array.from({ length: C }, (__, j) => st + (i * C + j) * sp)) };
   },
+  'RANK.EQ': (v, r, order) => FUNCS.RANK.fn(v, r, order),
+  'RANK.AVG': (v, r, order) => {
+    const x = toNum(v); const desc = !order || toNum(order) === 0;
+    const n = nums([r]).sort((p, q) => (desc ? q - p : p - q));
+    const first = n.indexOf(x); if (first < 0) return ERR.na;
+    const count = n.filter((y) => y === x).length;
+    return first + 1 + (count - 1) / 2;
+  },
+  // AVERAGEA: text counts as 0 and TRUE as 1 (blanks are skipped), as in Excel.
+  AVERAGEA: (...a) => {
+    const vals = [];
+    for (const { v } of flat(a)) { if (isErr(v)) throw v; if (v === null || v === undefined) continue; vals.push(typeof v === 'number' ? v : typeof v === 'boolean' ? (v ? 1 : 0) : 0); }
+    return vals.length ? vals.reduce((s, x) => s + x, 0) / vals.length : ERR.div0;
+  },
+  T: (v) => { const x = scalar(v); if (isErr(x)) return x; return typeof x === 'string' ? x : ''; },
+  NUMBERVALUE: (text, dec, grp) => {
+    const d = dec == null ? '.' : toStr(dec)[0] || '.'; const g = grp == null ? ',' : toStr(grp)[0] || ',';
+    let t = toStr(scalar(text)).replace(/\s/g, '');
+    if (!t) return 0;
+    let pct = 0; while (t.endsWith('%')) { pct++; t = t.slice(0, -1); }
+    t = t.split(g).join('');
+    if (t.split(d).length > 2) return ERR.value;
+    t = t.replace(d, '.');
+    if (!/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(t)) return ERR.value;
+    return Number(t) / 100 ** pct;
+  },
+  XIRR: (values, dates, guess) => {
+    const cf = grid(values).flat(); const ds = grid(dates).flat();
+    if (cf.length !== ds.length || cf.length < 2) return ERR.num;
+    const c = cf.map(toNum); const d = ds.map((x) => Math.floor(toNum(x)));
+    if (!c.some((x) => x > 0) || !c.some((x) => x < 0)) return ERR.num;
+    const d0 = d[0];
+    return newton((r) => c.reduce((s, x, i) => s + x / (1 + r) ** ((d[i] - d0) / 365), 0), toNum(guess ?? 0.1));
+  },
+  // AGGREGATE(function 1–19, options, ref, [k]): options 2, 3, 6 and 7 leave errors out (hidden rows are counted).
+  AGGREGATE: (fn, opt, ref, k) => {
+    const f = Math.trunc(toNum(fn)); const o = Math.trunc(toNum(opt ?? 0));
+    const names = { 1: 'AVERAGE', 2: 'COUNT', 3: 'COUNTA', 4: 'MAX', 5: 'MIN', 6: 'PRODUCT', 7: 'STDEV.S', 8: 'STDEV.P', 9: 'SUM', 10: 'VAR.S', 11: 'VAR.P', 12: 'MEDIAN', 13: 'MODE', 14: 'LARGE', 15: 'SMALL', 16: 'PERCENTILE.INC', 17: 'QUARTILE.INC' };
+    const name = names[f]; if (!name || !FUNCS[name]) return ERR.value;
+    const skipErr = [2, 3, 6, 7].includes(o);
+    const vals = grid(ref).flat().filter((v) => !(skipErr && isErr(v)));
+    const arr = { rows: [vals] };
+    return f >= 14 ? FUNCS[name].fn(arr, k) : FUNCS[name].fn(arr);
+  },
+  SORTBY: (arr, ...a) => {
+    const g = grid(arr).map((r) => [...r]);
+    const keys = [];
+    for (let i = 0; i < a.length; i += 2) {
+      const by = grid(a[i]).flat();
+      if (by.length !== g.length) return ERR.value;
+      keys.push({ by, desc: a[i + 1] != null && toNum(scalar(a[i + 1])) === -1 });
+    }
+    const rank = (v) => (v == null || v === '' ? 4 : typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : typeof v === 'boolean' ? 2 : 3);
+    const order = g.map((row, i) => i).sort((x, y) => {
+      for (const { by, desc } of keys) {
+        const p = by[x]; const q = by[y]; const rp = rank(p); const rq = rank(q);
+        if (rp === 4 || rq === 4) { if (rp !== rq) return rp - rq; continue; }
+        let c = rp - rq;
+        if (!c) c = compare(p, q, '<') ? -1 : compare(p, q, '>') ? 1 : 0;
+        if (c) return desc ? -c : c;
+      }
+      return x - y;
+    });
+    return { rows: order.map((i) => g[i]) };
+  },
+  TEXTSPLIT: (text, colDelim, rowDelim, ignoreEmpty, matchMode, pad) => {
+    const t = toStr(scalar(text));
+    const ci = matchMode != null && toNum(scalar(matchMode)) === 1;
+    const delims = (d) => (d == null ? [] : grid(d).flat().map((x) => toStr(x)).filter((x) => x !== ''));
+    const split = (str, ds) => {
+      if (!ds.length) return [str];
+      const esc = ds.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+      return str.split(new RegExp(esc, ci ? 'i' : ''));
+    };
+    const skip = ignoreEmpty != null && toBool(scalar(ignoreEmpty));
+    let rows = split(t, delims(rowDelim)).map((r) => split(r, delims(colDelim)));
+    if (skip) rows = rows.map((r) => r.filter((x) => x !== '')).filter((r) => r.length);
+    if (!rows.length) return ERR.calc;
+    const w = Math.max(...rows.map((r) => r.length));
+    const fill = pad === undefined ? ERR.na : scalar(pad);
+    return { rows: rows.map((r) => [...r, ...Array(w - r.length).fill(fill)]) };
+  },
+  TEXTBEFORE: (text, delim, inst, matchMode, matchEnd, ifNotFound) => textAround(true, text, delim, inst, matchMode, matchEnd, ifNotFound),
+  TEXTAFTER: (text, delim, inst, matchMode, matchEnd, ifNotFound) => textAround(false, text, delim, inst, matchMode, matchEnd, ifNotFound),
+  VSTACK: (...a) => {
+    const parts = a.map(grid); const w = Math.max(...parts.map((g) => g[0]?.length || 0));
+    return { rows: parts.flatMap((g) => g.map((r) => [...r, ...Array(w - r.length).fill(ERR.na)])) };
+  },
+  HSTACK: (...a) => {
+    const parts = a.map(grid); const h = Math.max(...parts.map((g) => g.length));
+    return { rows: Array.from({ length: h }, (_, i) => parts.flatMap((g) => g[i] || Array(g[0]?.length || 1).fill(ERR.na))) };
+  },
+  CHOOSECOLS: (arr, ...idx) => {
+    const g = grid(arr); const w = g[0]?.length || 0;
+    const cols = idx.map((x) => { const k = Math.trunc(toNum(scalar(x))); return k < 0 ? w + k : k - 1; });
+    if (!cols.length || cols.some((c) => c < 0 || c >= w)) return ERR.value;
+    return { rows: g.map((r) => cols.map((c) => r[c])) };
+  },
+  CHOOSEROWS: (arr, ...idx) => {
+    const g = grid(arr); const h = g.length;
+    const rs = idx.map((x) => { const k = Math.trunc(toNum(scalar(x))); return k < 0 ? h + k : k - 1; });
+    if (!rs.length || rs.some((r) => r < 0 || r >= h)) return ERR.value;
+    return { rows: rs.map((r) => [...g[r]]) };
+  },
+  TAKE: (arr, rows, cols) => {
+    const g = grid(arr);
+    const pick = (list, n) => (n == null ? list : n >= 0 ? list.slice(0, n) : list.slice(n));
+    const out = pick(g, rows == null ? null : Math.trunc(toNum(scalar(rows)))).map((r) => pick(r, cols == null ? null : Math.trunc(toNum(scalar(cols)))));
+    return out.length && out[0].length ? { rows: out } : ERR.calc;
+  },
+  DROP: (arr, rows, cols) => {
+    const g = grid(arr);
+    const cut = (list, n) => (n == null || n === 0 ? list : n > 0 ? list.slice(n) : list.slice(0, n));
+    const out = cut(g, rows == null ? null : Math.trunc(toNum(scalar(rows)))).map((r) => cut(r, cols == null ? null : Math.trunc(toNum(scalar(cols)))));
+    return out.length && out[0].length ? { rows: out } : ERR.calc;
+  },
+  TOCOL: (arr, ignore, byCol) => { const v = toList(arr, ignore, byCol); return v.length ? { rows: v.map((x) => [x]) } : ERR.calc; },
+  TOROW: (arr, ignore, byCol) => { const v = toList(arr, ignore, byCol); return v.length ? { rows: [v] } : ERR.calc; },
+  FIXED: (n, dec, noCommas) => {
+    const d = dec == null ? 2 : Math.trunc(toNum(dec)); const x = round(toNum(n), d);
+    const s0 = Math.abs(x).toFixed(Math.max(0, d));
+    const [i, f] = s0.split('.');
+    const int = noCommas != null && toBool(noCommas) ? i : i.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return `${x < 0 ? '-' : ''}${int}${f ? `.${f}` : ''}`;
+  },
+  DOLLAR: (n, dec) => {
+    const d = dec == null ? 2 : Math.trunc(toNum(dec)); const x = round(toNum(n), d);
+    const [i, f] = Math.abs(x).toFixed(Math.max(0, d)).split('.');
+    const body = `$${i.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}${f ? `.${f}` : ''}`;
+    return x < 0 ? `(${body})` : body;
+  },
+  'CEILING.MATH': (n, sig, mode) => {
+    const x = toNum(n); const s = Math.abs(sig == null ? 1 : toNum(sig)); if (s === 0) return 0;
+    const away = mode != null && toNum(mode) !== 0;
+    return x < 0 && away ? -Math.ceil(-x / s) * s : Math.ceil(x / s) * s;
+  },
+  'FLOOR.MATH': (n, sig, mode) => {
+    const x = toNum(n); const s = Math.abs(sig == null ? 1 : toNum(sig)); if (s === 0) return 0;
+    const toward = mode != null && toNum(mode) !== 0;
+    return x < 0 && toward ? -Math.floor(-x / s) * s : Math.floor(x / s) * s;
+  },
+  'NETWORKDAYS.INTL': (a, b, weekend, hol) => {
+    const off = holidays(hol); const we = weekendDays(weekend);
+    if (!we) return ERR.value;
+    let s = Math.floor(checkSerial(toNum(a))); const e = Math.floor(checkSerial(toNum(b)));
+    let n = 0; const step = s <= e ? 1 : -1;
+    for (; step > 0 ? s <= e : s >= e; s += step) if (!we.has(dowOf(s)) && !off.has(s)) n += step;
+    return n;
+  },
+  'WORKDAY.INTL': (start, days, weekend, hol) => {
+    const off = holidays(hol); const we = weekendDays(weekend);
+    if (!we || we.size === 7) return ERR.value;
+    let d = Math.floor(checkSerial(toNum(start))); let k = Math.trunc(toNum(days));
+    const step = k < 0 ? -1 : 1;
+    while (k !== 0) {
+      d += step;
+      if (d < 0 || d > MAX_SERIAL) return ERR.num;
+      if (!we.has(dowOf(d)) && !off.has(d)) k -= step;
+    }
+    return d;
+  },
+  // DAYS360: the US (NASD) method, or the European one with method TRUE.
+  DAYS360: (a, b, method) => {
+    const x = serialToDate(Math.floor(toNum(a))); const y = serialToDate(Math.floor(toNum(b)));
+    let d1 = x.d; let d2 = y.d;
+    if (method != null && toBool(method)) { d1 = Math.min(d1, 30); d2 = Math.min(d2, 30); } else {
+      const lastFeb = (d) => d.m === 2 && d.d === daysIn(d.y, 2);
+      if (lastFeb(x) && lastFeb(y)) d2 = 30;
+      if (lastFeb(x)) d1 = 30;
+      if (d2 === 31 && d1 >= 30) d2 = 30;
+      if (d1 === 31) d1 = 30;
+    }
+    return (y.y - x.y) * 360 + (y.m - x.m) * 30 + (d2 - d1);
+  },
+  EFFECT: (r, n) => { const x = toNum(r); const k = Math.trunc(toNum(n)); if (x <= 0 || k < 1) return ERR.num; return (1 + x / k) ** k - 1; },
+  NOMINAL: (r, n) => { const x = toNum(r); const k = Math.trunc(toNum(n)); if (x <= 0 || k < 1) return ERR.num; return k * ((1 + x) ** (1 / k) - 1); },
+  DB: (cost, salvage, life, period, month) => {
+    const c = toNum(cost); const sv = toNum(salvage); const l = toNum(life); const p = Math.trunc(toNum(period)); const m = month == null ? 12 : Math.trunc(toNum(month));
+    if (c < 0 || sv < 0 || l <= 0 || p < 1 || p > l + 1 || m < 1 || m > 12) return ERR.num;
+    const rate = Math.round((1 - (sv / c) ** (1 / l)) * 1000) / 1000;
+    let total = 0; let dep = 0;
+    for (let i = 1; i <= p; i++) {
+      dep = i === 1 ? (c * rate * m) / 12 : i === Math.floor(l) + 1 ? ((c - total) * rate * (12 - m)) / 12 : (c - total) * rate;
+      total += dep;
+    }
+    return dep;
+  },
+  DDB: (cost, salvage, life, period, factor) => {
+    const c = toNum(cost); const sv = toNum(salvage); const l = toNum(life); const p = toNum(period); const f = factor == null ? 2 : toNum(factor);
+    if (c < 0 || sv < 0 || l <= 0 || p <= 0 || p > l || f <= 0) return ERR.num;
+    let book = c; let dep = 0;
+    for (let i = 1; i <= p; i++) { dep = Math.min(book * (f / l), Math.max(0, book - sv)); book -= dep; }
+    return dep;
+  },
+  TYPE: (v) => (isArr(v) ? 64 : isErr(v) ? 16 : typeof v === 'number' || v == null ? 1 : typeof v === 'string' ? 2 : typeof v === 'boolean' ? 4 : 16),
   ROWS: (r) => dims(r).h,
   COLUMNS: (r) => dims(r).w,
   PMT: (rate, n, pv, fv, type) => pmt(toNum(rate), toNum(n), toNum(pv), toNum(fv ?? 0), toNum(type ?? 0)),
@@ -1405,6 +1661,26 @@ function offsetRef(args, ev, eng, si) {
 
 // Functions that need unevaluated arguments (short-circuit / error trapping / references).
 const lazy = {
+  // LET(name1, value1, [name2, value2, …], calculation): names usable in the later values and the calculation.
+  LET: (args, ev, eng) => {
+    if (args.length < 3 || args.length % 2 === 0) return ERR.value;
+    const scope = new Map();
+    (eng.scopes ||= []).push(scope);
+    try {
+      for (let i = 0; i + 1 < args.length; i += 2) {
+        if (args[i]?.t !== 'name') return ERR.value;
+        scope.set(args[i].v, ev(args[i + 1]));
+      }
+      return ev(args[args.length - 1]);
+    } finally { eng.scopes.pop(); }
+  },
+  ISFORMULA: (args, ev, eng, si) => {
+    const n = args[0];
+    if (!n || (n.t !== 'ref' && n.t !== 'range')) return ERR.value;
+    const s = eng.sheetSpan(n.sheet, si)[0];
+    const raw = eng.raw(s, n.r ?? n.r1, n.c ?? n.c1);
+    return typeof raw === 'string' && raw.length > 1 && raw[0] === '=';
+  },
   IF: (args, ev) => {
     const c0 = ev(args[0]);
     if (isArr(c0)) { // IF over an array works item by item (=SUM(IF(A1:A5>2, B1:B5)))
@@ -1482,6 +1758,19 @@ const lazy = {
   COLUMN: (args, ev, eng) => (args[0] ? args[0].c ?? args[0].c1 : eng.cur?.c ?? 0) + 1,
 };
 
+// A criterion given as an array (=SUM(COUNTIF(A:A,{"x","y"}))) gives one result per item, as in Excel.
+for (const [name, at] of [['COUNTIF', 1], ['SUMIF', 1], ['AVERAGEIF', 1]]) {
+  const f = fns[name];
+  fns[name] = (...a) => (isArr(a[at]) ? mapItems(a[at], (c) => f(...a.slice(0, at), c, ...a.slice(at + 1))) : f(...a));
+}
+for (const name of ['COUNTIFS', 'SUMIFS']) {
+  const f = fns[name];
+  const first = name === 'SUMIFS' ? 2 : 1; // positions of the criteria: every second argument
+  fns[name] = (...a) => {
+    const k = a.findIndex((x, i) => i >= first && (i - first) % 2 === 0 && isArr(x));
+    return k < 0 ? f(...a) : mapItems(a[k], (c) => fns[name](...a.slice(0, k), c, ...a.slice(k + 1)));
+  };
+}
 export const FUNCS = {
   ...Object.fromEntries(Object.entries(fns).map(([k, fn]) => [k, { fn: (...a) => { try { return fn(...a); } catch (e) { passDeep(e); if (isErr(e)) return e; return ERR.value; } } }])),
   ...Object.fromEntries(Object.entries(lazy).map(([k, fn]) => [k, { lazy: true, fn: (...a) => { try { return fn(...a); } catch (e) { passDeep(e); if (isErr(e)) return e; return ERR.value; } } }])),
@@ -1569,13 +1858,14 @@ function formatDate(v, code) {
 /** Number format codes: 0 / # / ? digits, decimals, thousands separators, %, E+00, and text around them. */
 function formatNumber(v, code, signed) {
   const lits = (t) => t.replace(/"([^"]*)"|\\(.)|[_*](.)/g, (_, q, e) => q ?? e ?? '');
-  const m = /^((?:"[^"]*"|\\.|[^0#?.,%Ee])*)([0#?,]*)(\.[0#?]*)?([Ee][+-][0#]+)?(.*)$/s.exec(code);
+  // Thousands-scaling commas may also follow the decimals: 0.0,,"M" shows 2,500,000 as 2.5M.
+  const m = /^((?:"[^"]*"|\\.|[^0#?.,%Ee])*)([0#?,]*)(\.[0#?]*)?(,*)([Ee][+-][0#]+)?(.*)$/s.exec(code);
   if (!m || !/[0#?]/.test(`${m[2]}${m[3] || ''}`)) return `${lits(code)}`;
-  const pre = lits(m[1]); const intPart = m[2]; const decPart = (m[3] || '').slice(1); const exp = m[4]; const post = lits(m[5] || '');
+  const pre = lits(m[1]); const intPart = m[2]; const decPart = (m[3] || '').slice(1); const exp = m[5]; const post = lits(m[6] || '');
   let n = Math.abs(v);
   const pct = (code.replace(/"[^"]*"/g, '').match(/%/g) || []).length;
   n *= 100 ** pct;
-  const trailing = (/,+$/.exec(intPart)?.[0].length) || 0; // 0, → thousands, 0,, → millions
+  const trailing = ((/,+$/.exec(intPart)?.[0].length) || 0) + m[4].length; // 0, → thousands, 0,, → millions
   n /= 1000 ** trailing;
   const minDec = (decPart.match(/0/g) || []).length; const maxDec = decPart.length;
   const minInt = (intPart.match(/0/g) || []).length;
@@ -1594,7 +1884,9 @@ function formatNumber(v, code, signed) {
   return `${neg ? '-' : ''}${pre}${out}${post}`;
 }
 /** TEXT(value, format): Excel's format codes for numbers, percentages, dates and times. */
-function formatWith(v0, f) {
+export function formatWith(v0, f0) {
+  // Excel's locale currency form [$₱-3409] shows just the symbol.
+  const f = String(f0).replace(/\[\$([^\]-]*)(?:-[^\]]*)?\]/g, (_, sym) => (sym ? `"${sym}"` : ''));
   let v = v0;
   if (typeof v === 'string') { const n = literal(v); const d = typeof n === 'number' ? n : parseDateText(v); if (d == null || Number.isNaN(d)) { const t = sections(f)[3]; return t ? t.replace(/@/g, v).replace(/"/g, '') : v; } v = d; }
   if (typeof v === 'boolean' || v == null) return toStr(v ?? '');

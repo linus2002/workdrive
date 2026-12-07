@@ -57,12 +57,14 @@ export function FormatCellsDialog({ fmt, value, onOk, onCancel, initialTab = 'nu
   const nfDef = NUMBER_FORMATS.find((x) => x.key === nfKey) || NUMBER_FORMATS[0];
   const sample = typeof value === 'number' ? display(value, { ...f, nf: nfKey === 'general' ? undefined : nfKey }).text : nfDef.sample;
   const ok = () => {
-    const keys = ['nf', 'dp', 'sep', 'sym', 'ha', 'va', 'wrap', 'indent', 'rot', 'font', 'size', 'b', 'i', 'u', 's', 'color', 'fill', 'unlocked', 'hideFx'];
+    const keys = ['nf', 'dp', 'sep', 'sym', 'code', 'ha', 'va', 'wrap', 'indent', 'rot', 'font', 'size', 'b', 'i', 'u', 's', 'color', 'fill', 'unlocked', 'hideFx'];
     const patch = {};
     for (const k of keys) if (f[k] !== fmt[k]) patch[k] = f[k] === '' ? undefined : f[k];
     if ('nf' in patch && patch.nf === 'general') patch.nf = undefined;
     if ('sym' in patch) { if (patch.sym) rememberCurrency(patch.sym); if (patch.sym === '$') patch.sym = undefined; }
     if ('nf' in patch && !['currency', 'accounting'].includes(patch.nf || '')) patch.sym = undefined;
+    if ((patch.nf ?? f.nf) !== 'custom') patch.code = undefined;
+    else if (!String(f.code || '').trim()) { patch.nf = undefined; patch.code = undefined; } // no code: General
     if ('font' in patch && patch.font === DEFAULT_FONT) patch.font = undefined;
     if ('size' in patch && Number(patch.size) === DEFAULT_SIZE) patch.size = undefined;
     onOk({ patch, border: border.kind ? border : null });
@@ -94,6 +96,12 @@ export function FormatCellsDialog({ fmt, value, onOk, onCancel, initialTab = 'nu
                   <select className="select" value={f.sym || '$'} onChange={(e) => set('sym', e.target.value)}>
                     {CURRENCY_SYMBOLS.map((c) => <option key={c} value={c}>{c === '₱' ? '₱ Philippine peso' : c === '$' ? '$ US dollar' : c === '€' ? '€ Euro' : c === '£' ? '£ Pound' : '¥ Yen'}</option>)}
                   </select>
+                </label>
+              )}
+              {nfKey === 'custom' && (
+                <label className="sx-field">Type
+                  <input className="input" value={f.code || ''} placeholder="dd/mm/yyyy" onChange={(e) => set('code', e.target.value)} list="sx-custom-codes" />
+                  <datalist id="sx-custom-codes">{['dd/mm/yyyy', 'yyyy-mm-dd', 'd-mmm-yy', 'mmm-yy', 'dddd, d mmmm yyyy', '[h]:mm', '[h]:mm:ss', 'h:mm AM/PM', '#,##0;[Red](#,##0)', '#,##0.00;[Red](#,##0.00)', '0,,"M"', '#,##0,"K"', '0.0%', '"₱"#,##0.00;[Red]-"₱"#,##0.00', '@'].map((c) => <option key={c} value={c} />)}</datalist>
                 </label>
               )}
               {nfKey === 'number' && <label className="sx-check"><input type="checkbox" checked={!!f.sep} onChange={(e) => set('sep', e.target.checked || undefined)} /> Use 1000 Separator (,)</label>}

@@ -1695,7 +1695,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       left: colX(c) - bx, top: rowY(r) - by, width: w + spill, height: h,
       fontWeight: f.b ? 700 : undefined, fontStyle: f.i ? 'italic' : undefined,
       textDecoration: f.u || f.s || link ? [(f.u || link) && 'underline', f.s && 'line-through'].filter(Boolean).join(' ') : undefined,
-      color: cf?.color || f.color || (link ? '#0563C1' : undefined), background: fill || (spill ? 'var(--sx-cell)' : undefined),
+      color: cf?.color || d.color || f.color || (link ? '#0563C1' : undefined), // d.color: a format's [Red] etc. background: fill || (spill ? 'var(--sx-cell)' : undefined),
       fontFamily: f.font ? FONT_STACK(f.font) : undefined, fontSize: f.size ? `${f.size}pt` : undefined,
       alignItems: f.va === 'top' ? 'flex-start' : f.va === 'middle' ? 'center' : 'flex-end',
       zIndex: spill ? 1 : undefined,

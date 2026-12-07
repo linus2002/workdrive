@@ -21,7 +21,8 @@ describe('peso and other currencies', () => {
     expect(fromExcelFormat(null, '"₱"#,##0.00')).toEqual({ nf: 'currency', dp: 2, sym: '₱' });
     expect(fromExcelFormat(null, '[$₱-3409]#,##0.00')).toEqual({ nf: 'currency', dp: 2, sym: '₱' });
     expect(fromExcelFormat(null, '_("₱"* #,##0.00_);_("₱"* (#,##0.00);_("₱"* "-"??_);_(@_)')).toEqual({ nf: 'accounting', dp: 2, sym: '₱' });
-    expect(fromExcelFormat(null, '"PHP "#,##0.00')).toEqual({ nf: 'currency', dp: 2, sym: '₱' });
+    // Shown exactly as Excel shows it ("PHP 1,234.50"): the format code is kept.
+    expect(fromExcelFormat(null, '"PHP "#,##0.00')).toEqual({ nf: 'custom', code: '"PHP "#,##0.00' });
     expect(fromExcelFormat(null, '"$"#,##0.00')).toEqual({ nf: 'currency', dp: 2 });
     expect(fromExcelFormat(null, '#,##0.00')).toEqual({ nf: 'number', dp: 2, sep: true });
   });
