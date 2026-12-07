@@ -428,9 +428,27 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const syncHist = () => { const h = hist.current; setHistState({ undo: h.i > 0, redo: h.i < h.stack.length - 1 }); };
   // Undo covers the page setup and design too (margins, size, orientation, columns, watermark, page colour, header
   // and footer, style set…), not Track Changes, protection, mail merge or sources.
-  const snapOf = (sel = saveOffsets()) => ({ html: ed.current.innerHTML, sel, setup: setupKey(setupRef.current), layout: pickUndo(setupRef.current) });
-  // Each step is a whole copy of the page, so the history is capped by size as well as by count (a large document
-  // with pictures would otherwise use gigabytes). Co-editing has its own undo (docLive), so no copies are kept then.
+  // Pictures are kept once, in a pool shared by all undo steps; each step holds a short reference instead of the
+  // picture's data. A document with photos then keeps its undo history (every step used to repeat every picture).
+  const imgPool = useRef({ byData: new Map(), byTok: new Map(), n: 0 });
+  const packImgs = (html) => html.replace(/(\ssrc=")(data:image\/[^"]{1024,})"/g, (m, pre, data) => {
+    const pool = imgPool.current;
+    let tok = pool.byData.get(data);
+    if (!tok) { tok = `wdimg:${++pool.n}`; pool.byData.set(data, tok); pool.byTok.set(tok, data); }
+    return `${pre}${tok}"`;
+  });
+  const unpackImgs = (html) => html.replace(/(\ssrc=")(wdimg:\d+)"/g, (m, pre, tok) => `${pre}${imgPool.current.byTok.get(tok) || ''}"`);
+  /** Forget pooled pictures no undo step refers to any more. */
+  const prunePool = (stack) => {
+    const pool = imgPool.current;
+    if (!pool.byTok.size) return;
+    const used = new Set();
+    for (const x of stack) for (const m of x.html.matchAll(/wdimg:\d+/g)) used.add(m[0]);
+    for (const [tok, data] of pool.byTok) if (!used.has(tok)) { pool.byTok.delete(tok); pool.byData.delete(data); }
+  };
+  const snapOf = (sel = saveOffsets()) => ({ html: packImgs(ed.current.innerHTML), sel, setup: setupKey(setupRef.current), layout: pickUndo(setupRef.current) });
+  // Each step is a copy of the page's text and layout (pictures are pooled, above), so the history is capped by size as
+  // well as by count. Co-editing has its own undo (docLive), so no copies are kept then.
   const pushHistory = () => {
     const el = ed.current;
     if (!el) return;
@@ -443,7 +461,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     h.stack = h.stack.slice(0, h.i + 1);
     h.stack.push(snap);
     let bytes = h.stack.reduce((n, x) => n + x.html.length * 2, 0);
-    while (h.stack.length > 1 && (h.stack.length > HISTORY_STEPS || bytes > HISTORY_BYTES)) bytes -= h.stack.shift().html.length * 2;
+    let dropped = false;
+    while (h.stack.length > 1 && (h.stack.length > HISTORY_STEPS || bytes > HISTORY_BYTES)) { bytes -= h.stack.shift().html.length * 2; dropped = true; }
+    if (dropped || h.stack.length % 20 === 0) prunePool(h.stack);
     h.i = h.stack.length - 1;
     syncHist();
   };
@@ -452,7 +472,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       setupRef.current = { ...setupRef.current, ...s.layout };
       setSetupState(setupRef.current);
     }
-    ed.current.innerHTML = s.html;
+    ed.current.innerHTML = unpackImgs(s.html);
     ed.current.focus({ preventScroll: true });
     restoreOffsets(s.sel);
     setSelImg(null);

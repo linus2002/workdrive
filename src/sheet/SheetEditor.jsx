@@ -713,7 +713,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     });
   }, [collab]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const focusGrid = () => setTimeout(() => (sink.current || plRef.current)?.focus({ preventScroll: true }), 0);
+  // Focus goes back to the grid at once (not a tick later): a key typed straight after Enter — fast typing, a barcode
+  // scanner — would otherwise land nowhere and the next entry would lose its first character. Again after this
+  // event, for the cases where the grid only appears with the next render.
+  const focusGrid = () => {
+    (sink.current || plRef.current)?.focus({ preventScroll: true });
+    setTimeout(() => { if (!cellInput.current || document.activeElement !== cellInput.current) (sink.current || plRef.current)?.focus({ preventScroll: true }); }, 0);
+  };
   useEffect(() => { focusGrid(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ----- Selection ----- */

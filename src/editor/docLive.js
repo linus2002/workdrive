@@ -237,14 +237,23 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
     let skipped = 0;
     const safe = ops.filter((op) => {
       if ((op.t !== 'put' && op.t !== 'del') || !want.has(op.id)) return true;
-      const ok = (now.has(op.id) ? now.get(op.id) : null) === want.get(op.id);
+      const has = now.has(op.id) ? now.get(op.id) : null;
+      const exp = want.get(op.id);
+      // Redrawing a paragraph cleans its HTML (attributes may come back reordered or normalised, as on a picture):
+      // compare in that same cleaned form, so only a real change by someone else counts as one.
+      const ok = has === exp || (has != null && exp != null && sanitizeHtml(has) === sanitizeHtml(exp));
       if (!ok) skipped += 1;
       return ok;
     });
     if (safe.length) {
-      const target = applyDocOps(clone(read()), safe);
+      // Each paragraph was checked unchanged (above), so this replaces it outright: here, based on what the page has;
+      // for the room, on its own last copy of the paragraph. Leaving the recorded base (which may differ only in how
+      // the HTML is written) made it look like someone else's edit, and the paragraph was kept twice.
+      const local = safe.map((op) => (op.t === 'put' && now.has(op.id) ? { ...op, base: now.get(op.id) } : op));
+      const remote = safe.map((op) => (op.t === 'put' && viewHtml.current.has(op.id) ? { ...op, base: viewHtml.current.get(op.id) } : op));
+      const target = applyDocOps(clone(read()), local);
       show(target, false);
-      collab.send(safe);
+      collab.send(remote);
     }
     setHist({ undo: o.i > 0, redo: o.i < o.stack.length });
     return { done: true, skipped };

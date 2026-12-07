@@ -730,9 +730,12 @@ export function createApp(config = {}) {
     if (gzip) { out = zlib.createGzip({ flush: zlib.constants.Z_SYNC_FLUSH }); out.pipe(res); out.on('error', () => res.destroy()); }
     const c = { id: randomToken(12), userId: user.id, sessionId: session.id, res: out, raw: res, ip, limited: needs2fa(user) };
     out.write('retry: 3000\n\n');
-    sendSnapshot(c);
+    // The connection id first, in a tiny event: an open file can join live editing at once, without waiting for
+    // the workspace snapshot (which can be large) to arrive.
     conns.add(c);
     connById.set(c.id, c);
+    writeEvent(out, 'hello', { connId: c.id });
+    sendSnapshot(c);
     req.on('close', () => { dropConn(c); if (out !== res) out.destroy(); });
   });
 

@@ -1043,6 +1043,7 @@ export function DriveStoreProvider({ children }) {
       es = me;
       const mine = (fn) => (e) => { if (es === me && !closed) fn(e); };
       me.addEventListener('snapshot', mine((e) => { alive(); const d = JSON.parse(e.data); takeSnapshot(d.state, d.me); setSyncError(null); roomBus.setConn(d.connId || null); }));
+      me.addEventListener('hello', mine((e) => { alive(); try { roomBus.setConn(JSON.parse(e.data).connId || null); } catch { /* the snapshot brings it too */ } })); // before the (possibly large) snapshot
       me.addEventListener('room', mine((e) => { alive(); roomBus.dispatch(JSON.parse(e.data)); })); // live co-editing (src/data/sync/room.js)
       me.addEventListener('delta', mine((e) => { alive(); takeChanges(normalizeChanges(JSON.parse(e.data).changes)); }));
       me.addEventListener('ping', mine(alive));
