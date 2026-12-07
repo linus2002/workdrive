@@ -27,6 +27,8 @@ const COMMENT_FIELDS = new Set(['comments', 'annotations']);
 // linkLog: written by the server only (share-link visits); the owner may clear it.
 const MANAGE_FIELDS = new Set(['sharedWith', 'link', 'ownerId', 'linkLog']);
 /** An item's contents: frozen while a legal hold covers it (held data can't be rewritten or emptied). */
+/** What a version holds of the file's contents: kept in version_data, not in the item (see externalize). */
+const VERSION_HEAVY = ['content', 'html', 'book', 'deck', 'sheet', 'slides', 'dataUrl'];
 const HELD_FIELDS = new Set(['content', 'html', 'book', 'deck', 'sheet', 'slides', 'dataUrl', 'versions']);
 const SERVER_FIELDS = new Set(['favoriteBy', 'openedBy']);
 /** Set by the server on each item it sends: { blobKey: etag } for the bytes it stores (read-only for clients). */
@@ -147,7 +149,13 @@ export class Workspace {
     this.bySpace = new Map(); // space -> Set(ids)
     this.ownedBy = new Map(); // userId -> Set(ids)
     this.sharedTo = new Map(); // userId -> Set(ids shared with them directly)
+    // Items saved before version contents were kept apart carry them inline: move them out once.
+    for (const [id, it] of Object.entries(this.items)) {
+      const x = this.externalize(it);
+      if (x !== it) { this.items[id] = x; this.db.putEntity('items', id, 0, x); }
+    }
     this.usage = new Map(); // usageKey -> bytes of files stored there (each person's My Folders, each team folder)
+    this.counted = new Map(); // file id -> the bytes it counts for in `usage` (see sizeOf)
     for (const it of Object.values(this.items)) this.index(it);
     adoptChildIndex(this.items, this.kids);
     this.arrays = new Map();
@@ -167,12 +175,23 @@ export class Workspace {
 
   /** Stored bytes of an item changed (upload, copy, delete): re-read them. */
   bytesChanged(itemId) {
+    // The stored bytes changed size: count the file again (sizeOf).
+    const cur = this.items[itemId];
+    if (cur?.type === 'file') { this.unindexUsage(cur); this.indexUsage(cur); }
     const m = {};
     for (const b of this.db.blobsOfItem(itemId)) m[b.key] = b.etag;
     if (Object.keys(m).length) this.bytes.set(itemId, m); else this.bytes.delete(itemId);
     if (this.items[itemId]) { this.noteItem(itemId, this.items[itemId]); this.pend.bytes.add(itemId); } // everyone who sees it gets the new etags
   }
   bytesOf(itemId) { return this.bytes.get(itemId) || {}; }
+  indexUsage(it) { const n = this.sizeOf(it); this.counted.set(it.id, n); const k = usageKey(it); this.usage.set(k, (this.usage.get(k) || 0) + n); }
+  unindexUsage(it) { const n = this.counted.get(it.id) || 0; this.counted.delete(it.id); const k = usageKey(it); this.usage.set(k, Math.max(0, (this.usage.get(k) || 0) - n)); }
+  /** Storing `size` bytes as file itemId's contents: refused when that would take its place over quota. */
+  checkBytesQuota(itemId, size) {
+    const it = this.items[itemId];
+    if (!it || it.type !== 'file') return; // bytes before their item: counted when the item arrives
+    this.checkQuota(it, Math.max(Number(it.size) || 0, Number(size) || 0) - (this.counted.get(it.id) || 0));
+  }
 
   reloadUsers() {
     const old = this.userRows || new Map();
@@ -197,8 +216,13 @@ export class Workspace {
     addTo(this.bySpace, it.space, it.id);
     if (it.ownerId) addTo(this.ownedBy, it.ownerId, it.id);
     for (const s of arr(it.sharedWith)) if (s.userId) addTo(this.sharedTo, s.userId, it.id);
-    if (it.type === 'file' && Number(it.size) > 0) { const k = usageKey(it); this.usage.set(k, (this.usage.get(k) || 0) + Number(it.size)); }
+    if (it.type === 'file') { const n = this.sizeOf(it); this.counted.set(it.id, n); if (n > 0) { const k = usageKey(it); this.usage.set(k, (this.usage.get(k) || 0) + n); } }
   }
+  /**
+   * The bytes a file counts for against a quota: what it says (its size) or what is really stored for it, whichever
+   * is more. A browser can't make a file count for less than it takes on disk.
+   */
+  sizeOf(it) { return Math.max(Number(it?.size) || 0, Number(this.db.blob(it?.id)?.size) || 0); }
   unindex(it) {
     const key = it.parentId ?? null;
     const kids = this.kids.get(key);
@@ -206,7 +230,7 @@ export class Workspace {
     takeFrom(this.bySpace, it.space, it.id);
     if (it.ownerId) takeFrom(this.ownedBy, it.ownerId, it.id);
     for (const s of arr(it.sharedWith)) if (s.userId) takeFrom(this.sharedTo, s.userId, it.id);
-    if (it.type === 'file' && Number(it.size) > 0) { const k = usageKey(it); this.usage.set(k, Math.max(0, (this.usage.get(k) || 0) - Number(it.size))); }
+    if (it.type === 'file') { const n = this.counted.get(it.id) ?? (Number(it.size) || 0); this.counted.delete(it.id); if (n > 0) { const k = usageKey(it); this.usage.set(k, Math.max(0, (this.usage.get(k) || 0) - n)); } }
   }
   /**
    * Storage quotas set in Admin Console, checked here so they hold whatever the browser does: each person's My
@@ -824,9 +848,10 @@ export class Workspace {
       if (it.link) it.link = this.sanitizeLink(it.link, null, it.id);
       this.checkSharePolicy([], it.sharedWith);
       this.checkDlp(null, it);
+      Object.assign(it, this.externalize(it)); // version contents are stored apart (externalize)
       const big = itemSizeProblem(it, Object.keys(it));
       if (big) throw new Reject(big, 413);
-      if (it.type === 'file') this.checkQuota(it, Number(it.size) || 0);
+      if (it.type === 'file') this.checkQuota(it, this.sizeOf(it)); // bytes that arrived first count, whatever it says
       this.setItem(it);
       ctx.dirty.add(entityKey('items', it.id));
       return;
@@ -947,14 +972,15 @@ export class Workspace {
     }
     if (hashValue(next) === hashOf(cur)) return;
     next = Object.fromEntries(Object.entries(next).filter(([, v]) => v !== undefined));
+    next = this.externalize(next); // version contents are stored apart (externalize)
     const big = itemSizeProblem(next, Object.keys(set));
     if (big) throw new Reject(big, 413);
     if ('link' in set || 'sharedWith' in set) this.checkDlp(cur, next);
     // Storage: a file growing, or anything moving to another person's My Folders or another team folder.
     if (usageKey(next) !== usageKey(cur)) {
-      const bytes = cur.type === 'file' ? Number(next.size) || 0 : descendantIds(this.items, cur.id).reduce((n, d) => n + (this.items[d]?.type === 'file' ? Number(this.items[d].size) || 0 : 0), 0);
+      const bytes = cur.type === 'file' ? this.sizeOf(next) : descendantIds(this.items, cur.id).reduce((n, d) => n + (this.counted.get(d) || 0), 0);
       this.checkQuota(next, bytes);
-    } else if (cur.type === 'file') this.checkQuota(next, (Number(next.size) || 0) - (Number(cur.size) || 0));
+    } else if (cur.type === 'file') this.checkQuota(next, this.sizeOf(next) - (this.counted.get(cur.id) || 0));
     this.setItem(next);
     ctx.dirty.add(entityKey('items', cur.id));
     // Stored bytes that this change makes outdated (handled by the server once the change is saved): a new version
@@ -1565,12 +1591,49 @@ export class Workspace {
     this.db.putEntity(c, entry.id, l.map.get(entry.id).ord, entry);
   }
 
+  /**
+   * Keep each version's contents (document HTML, workbook, deck, text…) out of the item: they go to version_data and
+   * the version keeps `stored: true`. Items then stay small however long their history, in memory, in every
+   * snapshot sent to browsers, and against the item size limit. Returns the item (a new object if anything moved).
+   */
+  externalize(it) {
+    if (!it || !Array.isArray(it.versions) || !it.versions.length) return it;
+    let changed = false;
+    const versions = it.versions.map((v) => {
+      if (!v || typeof v !== 'object' || typeof v.id !== 'string') return v;
+      const heavy = {};
+      let any = false;
+      for (const f of VERSION_HEAVY) if (v[f] !== undefined && v[f] !== null) { heavy[f] = v[f]; any = true; }
+      if (!any) return v;
+      // A version's contents are written once: what's stored for an existing version is never replaced.
+      if (!this.db.versionData(it.id, v.id)) this.db.putVersionData(it.id, v.id, heavy);
+      changed = true;
+      const light = { ...v, stored: true };
+      for (const f of VERSION_HEAVY) delete light[f];
+      return light;
+    });
+    return changed ? { ...it, versions } : it;
+  }
+  /** A version's contents (null when it has none stored). */
+  versionContent(itemId, versionId) { return this.db.versionData(itemId, versionId); }
+  /** Drop stored version contents whose item or version is gone (run with the other periodic clean-ups). */
+  cleanVersionData() {
+    let n = 0;
+    for (const { item_id: id, version_id: vid } of this.db.versionDataKeys()) {
+      const it = this.items[id];
+      if (it && arr(it.versions).some((v) => v?.id === vid)) continue;
+      this.db.deleteVersionData(id, vid); n++;
+    }
+    return n;
+  }
+
   /** Change one stored item on the server's own behalf (share-link visits and download counts). */
   patchItem(id, fn) {
     const it = this.items[id];
     if (!it) return null;
-    const next = fn(it);
+    let next = fn(it);
     if (!next || next === it) return it;
+    next = this.externalize(next);
     this.setItem(next);
     this.db.putEntity('items', id, 0, next);
     return next;

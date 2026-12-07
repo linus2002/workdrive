@@ -30,9 +30,9 @@ beforeAll(async () => {
   await page.evaluate(() => {
     const NSM = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
     // A minimal workbook: sheets = [{ name, state, xml }] (xml: the <sheetData> content), extra workbook XML.
-    window.xlsx = (sheets, { workbookPr = '', activeTab = 0, broken = false } = {}) => {
+    window.xlsx = (sheets, { workbookPr = '', activeTab = 0, broken = false, types = '' } = {}) => {
       const parts = [
-        { path: '[Content_Types].xml', data: '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>' },
+        { path: '[Content_Types].xml', data: `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${types}</Types>` },
         { path: 'xl/workbook.xml', data: `<?xml version="1.0"?><workbook ${NSM}>${workbookPr}<bookViews><workbookView activeTab="${activeTab}"/></bookViews><sheets>${sheets.map((s, i) => `<sheet name="${s.name}" sheetId="${i + 1}"${s.state ? ` state="${s.state}"` : ''} r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>` },
         { path: 'xl/_rels/workbook.xml.rels', data: `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}</Relationships>` },
         { path: 'xl/styles.xml', data: `<?xml version="1.0"?><styleSheet ${NSM}><fonts count="1"><font><sz val="11"/><name val="Aptos"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" quotePrefix="1"/></cellXfs></styleSheet>` },
@@ -48,6 +48,17 @@ afterAll(async () => { await Promise.race([browser?.close(), new Promise((r) => 
 const run = BROWSER ? it : it.skip;
 
 describe('.xlsx import', () => {
+  run('lists what the file has that cannot be kept (pivot tables, slicers…), without storing the list', async () => {
+    const r = await page.evaluate(async () => {
+      const types = '<Override PartName="/xl/pivotTables/pivotTable1.xml" ContentType="x"/><Override PartName="/xl/slicers/slicer1.xml" ContentType="x"/>';
+      const b = await window.WB.xlsxToBook(window.xlsx([{ name: 'S', xml: '<row r="1"><c r="A1"><v>1</v></c></row>' }], { types }));
+      const plain = await window.WB.xlsxToBook(window.xlsx([{ name: 'S', xml: '' }]));
+      return { notes: b.importNotes, stored: Object.keys(b).includes('importNotes'), plain: plain.importNotes || null };
+    });
+    expect(r.notes).toEqual(['pivot tables', 'slicers']);
+    expect(r.stored).toBe(false);
+    expect(r.plain).toBe(null);
+  });
   run('keeps hidden sheets (formulas read them) and opens the tab Excel had open', async () => {
     const res = await page.evaluate(async () => {
       const book = await window.WB.xlsxToBook(window.xlsx([

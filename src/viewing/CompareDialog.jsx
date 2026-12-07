@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { GitCompare, ChevronsUpDown } from 'lucide-react';
-import { useDrive, blobRegistry, versionKey, loadBlob } from '../store/DriveStore';
+import { useDrive, blobRegistry, versionKey, loadBlob, withVersionContent } from '../store/DriveStore';
 import { versionNo } from '../store/selectors';
 import { getFileType, genThumb } from '../utils/fileTypes';
 import { formatDateTime } from '../utils/format';
@@ -12,10 +12,11 @@ import { t as tr, useActiveT as useT } from '../i18n';
 import { diffLines, diffSheets, foldRows } from './diff';
 
 /** A version (or the current file) as an item-shaped object, so the normal readers work on it. */
-function sideItem(item, ref) {
+function sideItem(item, ref, full = null) {
   if (ref === 'current') return { item, label: tr('Current (v{n})', { n: versionNo(item) }), at: item.modifiedAt, by: item.modifiedBy };
-  const v = (item.versions || []).find((x) => x.id === ref);
-  if (!v) return null;
+  const v0 = (item.versions || []).find((x) => x.id === ref);
+  if (!v0) return null;
+  const v = full || v0;
   return {
     item: { ...item, id: versionKey(item.id, v.no), content: v.content, html: v.html, book: v.book, deck: v.deck, sheet: v.sheet, slides: v.slides, dataUrl: v.dataUrl, mime: v.mime, size: v.size, thumb: item.thumb },
     label: tr('Version {n}', { n: v.no }), at: v.at, by: v.by,
@@ -201,10 +202,12 @@ export default function CompareDialog({ itemId, left, right, onClose }) {
     if (!item) return undefined;
     let alive = true;
     setData(null);
-    const sa = sideItem(item, a); const sb = sideItem(item, b);
-    if (!sa || !sb) { setData({ error: tr('That version no longer exists.') }); return undefined; }
-    Promise.all([loadComparable(sa.item), loadComparable(sb.item)])
-      .then(([x, y]) => alive && setData({ x, y, sa, sb }))
+    if (!sideItem(item, a) || !sideItem(item, b)) { setData({ error: tr('That version no longer exists.') }); return undefined; }
+    // Versions kept on the server bring their contents first (see withVersionContent).
+    const side = async (ref) => (ref === 'current' ? sideItem(item, ref) : sideItem(item, ref, await withVersionContent(item.id, (item.versions || []).find((x) => x.id === ref))));
+    Promise.all([side(a), side(b)])
+      .then(([sa, sb]) => Promise.all([loadComparable(sa.item), loadComparable(sb.item)]).then(([x, y]) => ({ x, y, sa, sb })))
+      .then((d) => alive && setData(d))
       .catch(() => alive && setData({ error: tr('Could not read one of these versions.') }));
     return () => { alive = false; };
   }, [item?.id, item?.version, a, b]); // eslint-disable-line react-hooks/exhaustive-deps

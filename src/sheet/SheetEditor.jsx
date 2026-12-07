@@ -29,7 +29,7 @@ import { formulaRefs, dependentsOf, errorCells, evaluationSteps } from './audit'
 import { parseDelimited, rowsFromJson, flashFill, validates, ruleAt, listItems, describeRule, advancedMatches, consolidate, goalSeek, linearForecast } from './dataTools';
 import { ImportDialog, SortDialog, AdvancedFilterDialog, TextToColumnsDialog, RemoveDuplicatesDialog, ValidationDialog, ValidationAlert, ConsolidateDialog, GoalSeekDialog, ForecastDialog, SubtotalDialog } from './dataDialogs';
 import { keep, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useRibbonFit, useF6Regions } from '../editor/ribbon';
-import { Engine, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal, formulaProblem, moveRefsInFormula, qualifyRefs, maxOf } from './formula';
+import { Engine, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal, formulaProblem, moveRefsInFormula, qualifyRefs, maxOf, staleFormulas } from './formula';
 import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat, csvValue, defaultCurrency } from './format';
 import {
   normalizeBook, cloneBook, newSheet, getRaw, setRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis as shiftAxis0, renameSheet as renameSheet0, freshSheetName,
@@ -346,6 +346,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     return () => { for (const el of els) el.removeEventListener('scroll', update); ro?.disconnect(); window.removeEventListener('resize', update); };
   }, [tab, readOnly, book.sheets.length, ver]); // eslint-disable-line react-hooks/exhaustive-deps
   // The active sheet's tab stays in view (on narrow screens the tab strip scrolls).
+  // Opened with formulas that can't be calculated here (Excel's saved values are shown): say so once, plainly.
+  useEffect(() => {
+    try {
+      const st = staleFormulas(bookRef.current);
+      if (st.count) toast(`${st.count} formula ${st.count === 1 ? 'cell uses' : 'cells use'} ${st.names.length ? `functions WorkDrive can’t calculate (${st.names.join(', ')})` : 'something WorkDrive can’t calculate'}. ${st.count === 1 ? 'It shows' : 'They show'} Excel’s last result (marked with an orange corner) and won’t update when their inputs change.`, { type: 'warning', duration: 15000 });
+    } catch { /* only a notice */ }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { rootRef.current?.querySelector('.sx-tablist .sx-tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [si, book.sheets.length]);
   // Alt key tips: tapping Alt shows a letter on each ribbon tab; pressing it opens that tab (F opens File).
   const [keyTips, setKeyTips] = useState(false);
@@ -1700,6 +1707,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         {bd && <span className="sx-bd" style={{ borderTop: BORDER_CSS[bd.t], borderRight: BORDER_CSS[bd.r], borderBottom: BORDER_CSS[bd.b], borderLeft: BORDER_CSS[bd.l] }} />}
         {spark && <span className="sx-spark-wrap"><Sparkline kind={spark.kind} values={sparkValues(engine, s, si, spark.range)} w={w} h={h} /></span>}
         {note && <span className="sx-note-mark" aria-hidden="true" />}
+        {engine.fromExcel?.has(`${si}:${r}:${c}`) && <span className="sx-stale-mark" title="Calculated by Excel: this formula can’t be calculated here, so it shows the value Excel saved and won’t update when its inputs change." />}
         {comment && <span className={`sx-comment-mark ${comment.resolved ? 'resolved' : ''}`} aria-hidden="true" />}
         {filterBtn && !readOnly && (
           <button type="button" className={`sx-filter-btn ${s.filter.hide?.[c]?.length ? 'on' : ''}`} aria-label={`Filter ${colName(c)}`}

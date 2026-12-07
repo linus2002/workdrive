@@ -10,6 +10,8 @@
  *   entities  the shared workspace, one row per entity: (coll, id) -> JSON, plus a sort key for lists
  *   prefs     each user's private settings + recent searches (JSON)
  *   blobs     file bytes kept on disk: which item they belong to, size, type, who uploaded them
+ *   version_data  the contents of each version of a document / workbook / deck (kept out of the item itself, so
+ *             items stay small in memory and on the wire; read only when someone opens that version)
  */
 import { DatabaseSync } from 'node:sqlite';
 
@@ -35,6 +37,7 @@ CREATE TABLE IF NOT EXISTS blobs (
 );
 CREATE INDEX IF NOT EXISTS blobs_item ON blobs(item_id);
 CREATE INDEX IF NOT EXISTS blobs_uploader ON blobs(uploader);
+CREATE TABLE IF NOT EXISTS version_data (item_id TEXT NOT NULL, version_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (item_id, version_id));
 `;
 
 const json = (s, fallback = null) => { try { return s == null ? fallback : JSON.parse(s); } catch { return fallback; } };
@@ -85,6 +88,12 @@ export function openDb(file) {
     blobAll: q('SELECT key, item_id, size, etag, uploader, created_at FROM blobs'),
     blobsOfUploader: q('SELECT key, item_id, size, created_at FROM blobs WHERE uploader = ?'),
     bytesOfUploader: q('SELECT COALESCE(SUM(size), 0) AS n FROM blobs WHERE uploader = ?'),
+
+    vdPut: q('INSERT INTO version_data (item_id, version_id, data) VALUES (?, ?, ?) ON CONFLICT(item_id, version_id) DO UPDATE SET data = excluded.data'),
+    vdGet: q('SELECT data FROM version_data WHERE item_id = ? AND version_id = ?'),
+    vdKeys: q('SELECT item_id, version_id FROM version_data'),
+    vdDelete: q('DELETE FROM version_data WHERE item_id = ? AND version_id = ?'),
+    vdMedia: q("SELECT data FROM version_data WHERE data LIKE '%wdmedia:%'"),
   };
 
   const userRow = (r) => (r ? { ...r, profile: json(r.profile, {}) } : null);
@@ -134,5 +143,12 @@ export function openDb(file) {
     allBlobs: () => st.blobAll.all(),
     blobsOfUploader: (userId) => st.blobsOfUploader.all(userId),
     bytesOfUploader: (userId) => st.bytesOfUploader.get(userId).n,
+
+    putVersionData: (itemId, versionId, data) => st.vdPut.run(itemId, versionId, JSON.stringify(data)),
+    versionData: (itemId, versionId) => json(st.vdGet.get(itemId, versionId)?.data, null),
+    versionDataKeys: () => st.vdKeys.all(),
+    deleteVersionData: (itemId, versionId) => st.vdDelete.run(itemId, versionId),
+    /** Version contents that use presentation media (for the unused-media sweep). */
+    versionDataWithMedia: () => st.vdMedia.all().map((r) => r.data),
   };
 }

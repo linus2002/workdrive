@@ -209,6 +209,12 @@ const pageZoom = (page, fallback = 1) => {
 async function inlineWebPictures(html) {
   if (!/<img[^>]*\ssrc\s*=\s*["']?https?:/i.test(html) || typeof DOMParser === 'undefined') return { html, failed: 0 };
   const doc = new DOMParser().parseFromString(html, 'text/html');
+  // Tracking pixels (pasted emails are full of them) are dropped without being fetched: fetching one tells the sender
+  // who opened their message, and from where.
+  const tiny = (im) => { const w = Number(im.getAttribute('width')); const h = Number(im.getAttribute('height')); return (w > 0 && w <= 3) || (h > 0 && h <= 3); };
+  const hidden = (im) => /display\s*:\s*none|visibility\s*:\s*hidden|(^|;)\s*(width|height)\s*:\s*[0-3]px/i.test(im.getAttribute('style') || '');
+  const tracker = (src) => /[/._-](pixel|beacon|track|tracking|open|wf\/open|o\.gif|t\.gif|1x1|spacer)([/._?-]|$)/i.test(src);
+  for (const im of [...doc.querySelectorAll('img')]) if (/^https?:/i.test(im.getAttribute('src') || '') && (tiny(im) || hidden(im) || tracker(im.getAttribute('src')))) im.remove();
   const imgs = [...doc.querySelectorAll('img')].filter((im) => /^https?:/i.test(im.getAttribute('src') || '')).slice(0, 20);
   let failed = 0;
   await Promise.all(imgs.map(async (im) => {
@@ -1158,7 +1164,15 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   });
 
   /** Insert block content (tables, page breaks, lines) after the paragraph holding the caret. */
+  // Restrict Editing (read only / comments only): nothing may be inserted or pasted, whichever way it's asked for.
+  const protectedNow = () => {
+    const mode = setupRef.current.review.protect.mode;
+    if (!['readonly', 'comments'].includes(mode)) return false;
+    toast(`This document is protected (${PROTECT_MODES[mode]}). Review → Protect to stop protection.`, { type: 'info' });
+    return true;
+  };
   const insertBlock = (html, focusSel) => {
+    if (protectedNow()) return;
     const r = restoreSel();
     if (!r) return;
     pushHistory();
@@ -1185,6 +1199,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   const insertHtmlInline = (html) => {
+    if (protectedNow()) return;
     // Track Changes: placed as exactly given (insertHTML can't be marked), any selection struck through first.
     if (setupRef.current.review.track) { insertFragment(html); return; }
     if (!restoreSel()) return;
@@ -1200,6 +1215,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
    * current paragraph, inline content at the cursor, replacing any selection.
    */
   const insertFragment = (html) => {
+    if (protectedNow()) return;
     const tpl = document.createElement('template');
     tpl.innerHTML = html;
     if ([...tpl.content.children].some((n) => BLOCK_TAGS.test(n.tagName))) { insertBlock(html); return; }
@@ -2653,6 +2669,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Clipboard */
   const clip = async (mode) => {
+    if (mode !== 'copy' && protectedNow()) return;
     if (mode === 'cut' && setupRef.current.review.track) {
       const r = restoreSel();
       document.execCommand('copy');
@@ -2679,6 +2696,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     }
   };
   const insertText = (t) => {
+    if (protectedNow()) return;
     if (!restoreSel()) return;
     if (setupRef.current.review.track) { replaceSelection(t); return; }
     pushHistory();
@@ -2920,6 +2938,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   const plainPaste = useRef(false);
+  const pasting = useRef(false); // a paste waiting for web pictures (a second Ctrl+V waits for it)
   const escTab = useRef(false);
   const onPaste = async (e) => {
     const dt = e.clipboardData;
@@ -2940,8 +2959,15 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (file && !html) { await insertPicture(file); return; }
     if (html && !plainPaste.current) {
       // Pictures from web pages point at their website: bring them in when that site allows it, else say so.
-      const web = await inlineWebPictures(html);
+      // While they download the caret may move: the paste still goes where it was asked for, once.
+      if (pasting.current) { toast('Still pasting the previous content…', { type: 'info' }); return; }
+      const at = rangeRef.current?.cloneRange?.() || null;
+      if (/<img[^>]*\ssrc\s*=\s*["']?https?:/i.test(html)) toast('Pasting pictures from the web…', { type: 'info', duration: 3000 });
+      pasting.current = true;
+      let web;
+      try { web = await inlineWebPictures(html); } finally { pasting.current = false; }
       html = web.html;
+      if (at && ed.current?.contains(at.startContainer)) { rangeRef.current = at; }
       // Word adds a lot of its own markup; only the formatting the editor understands is kept.
       insertHtmlInline(sanitizeHtml(html.replace(/<!--\[if[\s\S]*?endif\]-->/g, '').replace(/^[\s\S]*<!--StartFragment-->|<!--EndFragment-->[\s\S]*$/g, '')));
       if (web.failed) toast(`${web.failed} picture${web.failed === 1 ? '' : 's'} from the web couldn’t be pasted (the website doesn’t allow copying ${web.failed === 1 ? 'it' : 'them'}). Save ${web.failed === 1 ? 'it' : 'them'} to your computer, then use Insert → Pictures.`, { type: 'warning', duration: 8000 });
@@ -4382,7 +4408,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           <Btn icon={Redo2} label="Redo" tip="Redo (Ctrl+Y)" onClick={redo} disabled={!histState.redo} />
         </div>
       </div>
-      <div className="wd-ribbon" ref={ribbonRef} id="wd-ribbon-panel" role="tabpanel" aria-labelledby={`wd-tab-${activeTab}`}>
+      <div className="wd-ribbon" ref={ribbonRef} id="wd-ribbon-panel" role="tabpanel" aria-labelledby={`wd-tab-${activeTab}`}
+        // Protected: the overlay stops the mouse; this also stops the keyboard (Tab + Enter) on editing commands.
+        onClickCapture={(e) => { if (blockedEdit() && !['review', 'view', 'immersive'].includes(activeTab) && e.target.closest('button,select,input,[role="menuitem"]')) { e.preventDefault(); e.stopPropagation(); } }}
+        onKeyDownCapture={(e) => { if (blockedEdit() && !['review', 'view', 'immersive'].includes(activeTab) && ['Enter', ' '].includes(e.key) && e.target.closest('button,select,[role="menuitem"]')) { e.preventDefault(); e.stopPropagation(); } }}>
         {activeTab === 'home' && home}
         {activeTab === 'insert' && insert}
         {activeTab === 'design' && designTab}

@@ -36,6 +36,7 @@
 /* Sparklines, comments and links in cells */
 .sx-spark-wrap { position: absolute; inset: 0; pointer-events: none; }
 .sx-spark-wrap svg { display: block; }
+.sx-stale-mark { position: absolute; top: 0; left: 0; width: 0; height: 0; border-style: solid; border-width: 7px 7px 0 0; border-color: #E08A00 transparent transparent transparent; }
 .sx-note-mark { position: absolute; top: 0; right: 0; width: 0; height: 0; border-style: solid; border-width: 0 7px 7px 0; border-color: transparent #C00000 transparent transparent; pointer-events: none; }
 .sx-note-pop { position: absolute; z-index: 30; max-width: 240px; padding: 6px 9px; background: #FFFFE1; color: #000; border: 1px solid #c9c79a; border-radius: 3px; box-shadow: 2px 3px 8px rgba(0, 0, 0, 0.18); font: 12px/1.4 'Aptos Narrow', Aptos, Calibri, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; }
 

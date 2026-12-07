@@ -291,7 +291,7 @@ export function createApp(config = {}) {
   heartbeat.unref?.();
   // Each step on its own: one failing (a busy disk) doesn't skip the others or stop the server.
   const safely = (name, fn) => { Promise.resolve().then(fn).catch((e) => console.error(`${name} failed: ${e?.message || e}`)); }; // sync or async
-  const sweeper = setInterval(() => { safely('Pruning sessions', () => db.pruneSessions(Date.now() - 90 * 86400000)); safely('Cleaning unused files', cleanOrphanBlobs); safely('Emptying expired trash', purgeTrash); }, 6 * 3600000);
+  const sweeper = setInterval(() => { safely('Pruning sessions', () => db.pruneSessions(Date.now() - 90 * 86400000)); safely('Cleaning unused files', cleanOrphanBlobs); safely('Emptying expired trash', purgeTrash); safely('Cleaning old version contents', () => ws.cleanVersionData()); }, 6 * 3600000);
   sweeper.unref?.();
   const firstSweep = setTimeout(() => safely('Emptying expired trash', purgeTrash), 60000);
   firstSweep.unref?.();
@@ -319,6 +319,7 @@ export function createApp(config = {}) {
         if (!usedMedia) {
           usedMedia = new Set();
           for (const it of Object.values(ws.items)) if (it.deck || it.versions) for (const m of JSON.stringify(it).matchAll(/wdmedia:([\w-]+)/g)) usedMedia.add(m[1]);
+          for (const d of db.versionDataWithMedia()) for (const m of d.matchAll(/wdmedia:([\w-]+)/g)) usedMedia.add(m[1]); // old versions' decks
         }
         const id = b.key.slice('media_'.length);
         if (!usedMedia.has(id) && !recentMedia.has(id)) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); }
@@ -799,6 +800,13 @@ export function createApp(config = {}) {
     for (const b of db.blobsOfUploader(userId)) if (b.item_id !== '~media' && !ws.items[b.item_id]) { count++; bytes += b.size; }
     return { count, bytes };
   };
+  /** Admin Console quotas (My Folders, team folders) for new contents of an existing file, by their real size. */
+  const quotaFor = (key, size) => {
+    try { ws.checkBytesQuota(itemIdOf(key), size); } catch (e) {
+      if (e instanceof Reject) throw new HttpError(e.status || 413, e.message, { code: 'quota_exceeded' });
+      throw e;
+    }
+  };
   /** Refuse when storing `adding` more bytes would take this person over the storage limit (USER_QUOTA_MB). */
   const checkQuota = (userId, adding) => {
     if (userQuota > 0 && db.bytesOfUploader(userId) + Math.max(0, adding) > userQuota) {
@@ -859,6 +867,7 @@ export function createApp(config = {}) {
     if (total > maxUpload) throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`);
     checkWrite(user.id, key, total);
     checkQuota(user.id, total);
+    if (!key.includes('@')) quotaFor(key, total);
     if ([...uploads.values()].filter((x) => x.userId === user.id).length >= 50) throw new HttpError(429, 'Too many uploads at once. Wait for some to finish.');
     const id = randomToken(18);
     uploads.set(id, { key, userId: user.id, total, mime: String(body.type || 'application/octet-stream').slice(0, 200), part: files.newPart(), busy: false, at: Date.now() });
@@ -912,7 +921,7 @@ export function createApp(config = {}) {
     if (!KEY_RE.test(key)) throw new HttpError(400, 'Invalid file key');
     const len = Number(req.headers['content-length'] || 0);
     if (len > maxUpload) { req.resume(); throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`); }
-    try { checkWrite(user.id, key, len); checkQuota(user.id, len); } catch (e) { req.resume(); throw e; }
+    try { checkWrite(user.id, key, len); checkQuota(user.id, len); if (!key.includes('@')) quotaFor(key, len); } catch (e) { req.resume(); throw e; }
     let r;
     try { r = await files.write(key, req, maxUpload); } catch (e) {
       if (e.code === 'TOO_LARGE') throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`);
@@ -937,6 +946,7 @@ export function createApp(config = {}) {
     if (!src) throw new HttpError(404, 'No stored contents');
     checkWrite(user.id, p.key, src.size);
     checkQuota(user.id, src.size);
+    if (!p.key.includes('@')) quotaFor(p.key, src.size);
     await files.copy(from, p.key);
     db.putBlob({ key: p.key, itemId: itemIdOf(p.key), size: src.size, mime: src.mime, etag: src.etag, uploader: user.id });
     ws.bytesChanged(itemIdOf(p.key));
@@ -1000,6 +1010,16 @@ export function createApp(config = {}) {
     fs.createReadStream(files.pathOf(key), { start, end }).on('error', () => res.destroy()).pipe(res);
   }
 
+  // A version's contents (document, workbook, deck, text): read when someone previews, compares or restores it.
+  route('GET', '/api/items/:id/versions/:vid', (req, res, p) => {
+    const { user } = requireUser(req);
+    const it = ws.items[p.id];
+    if (!it || !canReadBytes(user.id, p.id)) throw new HttpError(404, 'Not found');
+    if (!canDownload(ws.stateFor(user.id), it)) throw new HttpError(403, 'You can’t open earlier versions of this file');
+    if (!Array.isArray(it.versions) || !it.versions.some((v) => v?.id === p.vid)) throw new HttpError(404, 'No such version');
+    sendJson(res, 200, JSON.stringify(ws.versionContent(p.id, p.vid) || {}));
+  });
+
   route('GET', '/api/files/:key', (req, res, p) => {
     const { user } = requireUser(req);
     if (!KEY_RE.test(p.key)) throw new HttpError(400, 'Invalid file key');
@@ -1019,7 +1039,8 @@ export function createApp(config = {}) {
   const MEDIA_RE = /^([0-9a-f]{32}|f[0-9a-f]{3,40})$/;
   const mediaKey = (id) => `media_${id}`;
   const recentMedia = new Map(); // id → user id: lets the uploader read it back before their deck is saved
-  const usesMedia = (items, ref) => items.some((it) => it && (it.deck || it.versions) && JSON.stringify(it).includes(ref));
+  const usesMedia = (items, ref) => items.some((it) => it && (it.deck || it.versions) && JSON.stringify(it).includes(ref))
+    || db.versionDataWithMedia().some((d) => d.includes(ref)); // a picture an old version of a deck still shows
   const mediaMatches = (id, r) => (id.startsWith('f') && id.length !== 32 ? r.fnv === id : r.etag === id);
 
   route('PUT', '/api/media/:id', async (req, res, p) => {

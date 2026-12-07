@@ -502,7 +502,8 @@ export class Engine {
       this.depth -= 1;
     }
     // A function we don't have (or a structured reference like Table1[Col]): keep the value Excel saved.
-    if (v === ERR.name) { const x = this.savedValue(si, r, c); if (x !== undefined) v = x; }
+    // Noted (fromExcel), so the sheet can mark these cells: their value doesn't update when the inputs change.
+    if (v === ERR.name) { const x = this.savedValue(si, r, c); if (x !== undefined) { v = x; (this.fromExcel ||= new Set()).add(key); } }
     this.cache.set(key, v);
     return v;
   }
@@ -1738,4 +1739,25 @@ export function moveRefsInFormula(raw, { formulaSheet, fromSheet, g, toSheet, dr
 export function qualifyRefs(raw, sheetName) {
   if (typeof raw !== 'string' || raw[0] !== '=') return raw;
   return `=${rewrite(raw.slice(1), ({ sheet, a, b }) => (sheet == null ? { sheet: sheetName, a, b } : { a, b }))}`;
+}
+
+/**
+ * Formula cells of a workbook that can't be calculated here and show the value Excel saved instead (they don't
+ * update): { count, names: [function names we don't have] }.
+ */
+export function staleFormulas(book, engine = new Engine(book)) {
+  let count = 0;
+  const names = new Set();
+  book.sheets.forEach((s, si) => {
+    for (const k of Object.keys(s.xv || {})) {
+      const [r, c] = k.split(',').map(Number);
+      const raw = s.data[r]?.[c];
+      if (typeof raw !== 'string' || raw[0] !== '=') continue;
+      engine.value(si, r, c);
+      if (!engine.fromExcel?.has(`${si}:${r}:${c}`)) continue;
+      count++;
+      for (const m of raw.toUpperCase().matchAll(/([A-Z][A-Z0-9._]*)\s*\(/g)) if (!FUNCS[m[1]] && !FUNCS[m[1].replace(/^_XLFN\.|^_XLWS\./, '')]) names.add(m[1].replace(/^_XLFN\.|^_XLWS\./, ''));
+    }
+  });
+  return { count, names: [...names].slice(0, 8) };
 }

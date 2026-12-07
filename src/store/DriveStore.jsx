@@ -1849,11 +1849,17 @@ export function DriveStoreProvider({ children }) {
       },
 
       /** Make an older version current again. The current contents are kept as a version too. */
-      restoreVersion(id, versionId) {
+      restoreVersion(id, versionId, loaded = null) {
         if (!blobsLoaded) { blobsReady.then(() => o.restoreVersion(id, versionId)); return !lockedByOther(get(), get().items[id]); }
         const it = get().items[id];
-        const v = it?.versions?.find((x) => x.id === versionId);
-        if (!it || !v || lockedByOther(get(), it)) return false;
+        const v0 = it?.versions?.find((x) => x.id === versionId);
+        if (!it || !v0 || lockedByOther(get(), it)) return false;
+        // On a server, a version's contents are fetched when needed (they aren't sent with the file): restore then.
+        if (v0.stored && !loaded) {
+          withVersionContent(id, v0).then((full) => o.restoreVersion(id, versionId, full)).catch(() => {});
+          return true;
+        }
+        const v = loaded || v0;
         const snap = snapshotVersion(it);
         const vkey = versionKey(id, v.no);
         const fromBytes = blobRegistry.known(vkey);
@@ -2740,3 +2746,13 @@ export const useMe = () => {
   const { state } = useDrive();
   return state.users.find((u) => u.id === state.meId);
 };
+
+/**
+ * A version with its contents: on a server they're kept apart from the file (they'd make every file huge) and
+ * fetched here when a version is previewed, downloaded, compared or restored. Other versions are returned as they are.
+ */
+export async function withVersionContent(itemId, v) {
+  if (!v?.stored || !isServerMode()) return v;
+  const c = await serverApi.versionContent(itemId, v.id);
+  return { ...v, ...(c || {}) };
+}

@@ -676,7 +676,7 @@ function tint(hex, t) {
 export async function xlsxToBook(blob) {
   const entries = await readZip(blob, {
     maxEntries: 5000,
-    only: (p) => /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|styles\.xml|theme\/theme1\.xml|worksheets\/[^/]+\.xml|worksheets\/_rels\/[^/]+\.rels|comments[^/]*\.xml|threadedComments\/[^/]+\.xml|persons\/[^/]+\.xml|drawings\/[^/]+\.xml|drawings\/_rels\/[^/]+\.rels|charts\/[^/]+\.xml|media\/[^/]+)$/.test(p),
+    only: (p) => p === '[Content_Types].xml' || /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|styles\.xml|theme\/theme1\.xml|worksheets\/[^/]+\.xml|worksheets\/_rels\/[^/]+\.rels|comments[^/]*\.xml|threadedComments\/[^/]+\.xml|persons\/[^/]+\.xml|drawings\/[^/]+\.xml|drawings\/_rels\/[^/]+\.rels|charts\/[^/]+\.xml|media\/[^/]+)$/.test(p),
   });
   const byPath = new Map(entries.map((e) => [e.path, e]));
   const get = (p) => byPath.get(p);
@@ -932,6 +932,20 @@ export async function xlsxToBook(blob) {
   if (sheets.length && sheets.every(isSheetHidden)) delete sheets[0].hidden;
   const book = normalizeBook({ sheets, active: activeTab, names });
   if (truncated) book.truncated = true;
+  // What this file has that the editor doesn't keep (a save here replaces the file without it): listed from the
+  // package's table of contents, so nothing big has to be read. Not stored with the workbook (not enumerable).
+  const types = get('[Content_Types].xml') ? new TextDecoder().decode(get('[Content_Types].xml').data) : '';
+  const notes = [];
+  const has = (re) => re.test(types);
+  if (has(/PartName="\/xl\/tables\//i)) notes.push('Excel tables (their names, styles and structured references)');
+  if (has(/PartName="\/xl\/pivotTables\//i)) notes.push('pivot tables');
+  if (has(/PartName="\/xl\/slicers\//i) || has(/PartName="\/xl\/slicerCaches\//i)) notes.push('slicers');
+  if (has(/PartName="\/xl\/timelines\//i)) notes.push('timelines');
+  if (has(/vbaProject|macroEnabled/i)) notes.push('macros');
+  if (has(/PartName="\/xl\/connections\.xml"/i) || has(/PartName="\/xl\/queryTables\//i)) notes.push('data connections and queries');
+  if (has(/PartName="\/xl\/externalLinks\//i)) notes.push('links to other workbooks');
+  if (has(/PartName="\/xl\/model\//i)) notes.push('the data model (Power Pivot)');
+  if (notes.length) Object.defineProperty(book, 'importNotes', { value: notes, enumerable: false });
   return book;
 }
 /** A workbook part that isn't valid XML: the whole file is refused with this message. */

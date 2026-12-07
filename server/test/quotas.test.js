@@ -50,4 +50,19 @@ describe('storage quotas', () => {
     assert.match(rejected(move), /Not enough storage space in Finance/);
     assert.equal(s.app.ws.items.d_q.space, 'my', 'nothing moved');
   });
+
+  test('the real stored size counts, not the size a browser says', async () => {
+    const used = s.app.ws.usage.get(`my:${annId}`) || 0; // what earlier tests left
+    s.app.ws.org = { ...s.app.ws.org, userQuota: used + 2 * MB };
+    const big = Buffer.alloc(3 * MB, 1);
+    // Bytes first (as uploads do), then an item claiming 1 byte: refused, the 3 MB on disk count.
+    assert.equal((await ann.put('/api/files/f_lie1', big)).status, 200);
+    assert.match(rejected(await put('f_lie1', { size: 1 })), /Not enough storage space/);
+    // Item first (1 byte), then 3 MB of contents for it: refused by the upload.
+    assert.equal(rejected(await put('f_lie2', { size: 1 })), undefined);
+    const up = await ann.put('/api/files/f_lie2', big);
+    assert.equal(up.status, 413);
+    assert.equal(up.data.code, 'quota_exceeded');
+    s.app.ws.org = { ...s.app.ws.org, userQuota: 0 };
+  });
 });

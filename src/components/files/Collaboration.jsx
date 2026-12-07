@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MessageSquare, Send, CheckCircle2, RotateCcw, Trash2, PenLine, Reply, History, Upload, Download, Lock, Unlock, Eye, GitCompare } from 'lucide-react';
 import { comparable } from '../../viewing/CompareDialog';
-import { useDrive, versionKey } from '../../store/DriveStore';
+import { useDrive, versionKey, withVersionContent } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { fileBlob } from '../../store/useItemActions';
 import { usePresence } from '../../store/usePresence';
@@ -259,7 +259,9 @@ const readAs = (file, kind) => new Promise((resolve, reject) => {
   if (kind === 'text') r.readAsText(file); else r.readAsDataURL(file);
 });
 
-async function versionDownload(item, v) {
+async function versionDownload(item, v0) {
+  let v = v0;
+  try { v = await withVersionContent(item.id, v0); } catch { /* bytes may still be there */ }
   const [base, ext] = splitName(item.name);
   const name = `${base} (version ${v.no})${ext ? `.${ext}` : ''}`;
   let blob = null;

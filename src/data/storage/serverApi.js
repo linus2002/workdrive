@@ -50,6 +50,7 @@ export const serverApi = {
   resetPassword: (userId, password) => call('POST', `/api/admin/users/${encodeURIComponent(userId)}/password`, { password }),
   ops: (ops) => call('POST', '/api/ops', { ops }),
   files: () => call('GET', '/api/files'),
+  versionContent: (itemId, versionId) => call('GET', `/api/items/${encodeURIComponent(itemId)}/versions/${encodeURIComponent(versionId)}`),
   openLink: (token) => call('GET', `/api/links/${encodeURIComponent(token)}`),
   unlockLink: (token, password) => call('POST', `/api/links/${encodeURIComponent(token)}/unlock`, { password }),
   logLink: (token, body) => call('POST', `/api/links/${encodeURIComponent(token)}/log`, body),

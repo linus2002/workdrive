@@ -320,6 +320,7 @@ export default function FilePreview() {
           const b = await wb.xlsxToBook(blob);
           // Only part of it could be read: editing it live would save that part over the whole file.
           if (b.truncated) throw new Error(t('This file is too large to edit here — download it to edit it in Excel.'));
+          if (b.importNotes?.length) ui.toast(t('This Excel file has {list}, which can’t be kept here. Saving changes here removes them (the original stays in Version history). To keep them, download it and edit it in Excel.', { list: b.importNotes.join(', ') }), { type: 'warning', duration: 15000 });
           return b;
         }
         return wb.bookFromCsv(item, await blob.text());
@@ -538,6 +539,7 @@ export default function FilePreview() {
             const b = await wb.xlsxToBook(blob);
             // Only part of it could be read: never edit (and save) that part over the whole file. It stays read-only.
             if (b.truncated) { setTooBig(item.id); ui.toast(t('This file is too large to edit here — download it to edit it in Excel.'), { type: 'warning', duration: 8000 }); return; }
+            if (b.importNotes?.length) ui.toast(t('This Excel file has {list}, which can’t be kept here. Saving changes here removes them (the original stays in Version history). To keep them, download it and edit it in Excel.', { list: b.importNotes.join(', ') }), { type: 'warning', duration: 15000 });
             setSheet(b);
           } catch (e) { ui.toast(e?.message || t('This Excel file can’t be opened for editing'), { type: 'error' }); return; }
         } else setSheet(wb.bookFromCsv(item, await blob.text()));
