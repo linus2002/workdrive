@@ -479,6 +479,12 @@ function PoliciesTab() {
   return (
     <>
       <Section title={t('Sharing policies')} desc={t('Control how members can share files inside and outside the organization.')}>
+        <SettingRow title={t('Who can create team folders')} desc={t('Team folders hold a team’s shared files. Limit creating them to admins to keep the list tidy.')}>
+          <select className="select" value={p.teamCreation === 'admins' ? 'admins' : 'members'} onChange={(e) => set('teamCreation', e.target.value)} aria-label={t('Who can create team folders')}>
+            <option value="members">{t('All members')}</option>
+            <option value="admins">{t('Admins only')}</option>
+          </select>
+        </SettingRow>
         <SettingRow title={t('Allow external sharing')} desc={t('Members can share with people outside your domain.')}><Switch checked={p.externalSharing} onChange={(v) => set('externalSharing', v)} label={t('Allow external sharing')} /></SettingRow>
         <SettingRow title={t('Allow public links')} desc={t('“Anyone with the link” access for shared links.')}><Switch checked={p.publicLinks} onChange={(v) => set('publicLinks', v)} label={t('Allow public links')} /></SettingRow>
         <SettingRow title={t('Require password for public links')}><Switch checked={p.linkPasswordRequired} onChange={(v) => set('linkPasswordRequired', v)} label={t('Require password for public links')} /></SettingRow>

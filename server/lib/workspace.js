@@ -1227,7 +1227,8 @@ export class Workspace {
       case 'notifications': return e.userId === userId;
       case 'audit': case 'journal': return kind === 'put';
       case 'teams': {
-        if (kind === 'put') return this.userRows.get(userId)?.role !== 'Guest';
+        // Creating one: members (not guests), or only admins when the organization says so (Permission policies).
+        if (kind === 'put') { const role = this.userRows.get(userId)?.role; return role === 'Admin' || (role !== 'Guest' && this.org?.policies?.teamCreation !== 'admins'); }
         return ['admin', 'organizer'].includes(teamRoleOf(S, e.id, userId));
       }
       // Tasks: anyone who can see the file may add one; its creator and assignee change it; its creator (or the

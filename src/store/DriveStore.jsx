@@ -1297,6 +1297,7 @@ export function DriveStoreProvider({ children }) {
           if (!existing) {
             pid = o.createFolder(seg, pid, space, opts);
             pendingFolders.add(pid);
+            opts.created?.push(pid); // the caller wants to know which folders are new (to tidy up if the upload is cancelled)
           } else pid = existing;
           folderCache.set(key, pid);
         }

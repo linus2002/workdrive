@@ -3135,4 +3135,8 @@ export default {
   "Can view and edit": "Puede ver y editar",
   "Share…": "Compartir…",
   "Could not transfer their files: {error}": "No se pudieron transferir sus archivos: {error}",
+  "Who can create team folders": "Quién puede crear carpetas de equipo",
+  "Team folders hold a team’s shared files. Limit creating them to admins to keep the list tidy.": "Las carpetas de equipo guardan los archivos compartidos de un equipo. Limita su creación a los administradores para mantener la lista ordenada.",
+  "All members": "Todos los miembros",
+  "{n, plural, one {Restored # name} other {Restored # names}}": "{n, plural, one {Se restauró # nombre} other {Se restauraron # nombres}}",
 };

@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import { useTapBehaviour } from './tap';
 import { useNavigate } from 'react-router-dom';
 import { Star, MoreVertical, Share2, ChevronUp, ChevronDown, Download, RotateCcw, Lock, MessageSquare, Clock, XCircle, ShieldAlert } from 'lucide-react';
 import { FileIcon, Highlight } from '../common';
@@ -67,9 +68,11 @@ export { Checkbox };
 
 export const FileRow = memo(function FileRow({
   item, state, columns, selected, focused, onRowClick, onOpen, onContext, onMore, onQuickShare, onQuickDownload, onQuickRestore, toggleSelect,
-  query, selectedIds, draggable, canDropInto, context, teamColor, showSnippets, rowIndex,
+  query, selectedIds, draggable, canDropInto, context, teamColor, showSnippets, rowIndex, selectionMode,
 }) {
   const t = useT();
+  // Touch works as in the grid: a tap opens (or toggles while selecting), a long press selects.
+  const tap = useTapBehaviour(item, { selectionMode, onClick: onRowClick, onOpen, toggleSelect });
   const drop = useDropTarget(item.id, item.space, item.type === 'folder' && canDropInto);
   const sub = item.type === 'folder' ? t('Folder') : item.type === 'shortcut' ? t('Shortcut') : `${getFileType(item.ext).label} · ${formatSize(item.size)}`;
   return (
@@ -80,7 +83,7 @@ export const FileRow = memo(function FileRow({
       aria-rowindex={rowIndex}
       aria-selected={selected}
       data-id={item.id}
-      onClick={(e) => onRowClick(e, item)}
+      {...tap}
       onDoubleClick={() => onOpen(item)}
       onContextMenu={(e) => onContext(e, item)}
       {...dragSourceProps(item, selectedIds, draggable)}

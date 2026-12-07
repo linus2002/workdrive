@@ -22,6 +22,9 @@ import { isServerMode } from '../../data/storage';
 import { useCoEdit } from './coedit';
 import { featureAvailable } from '../common/availability';
 import { canShareItem } from '../../sharing/canShare';
+
+// Files in a folder in Explorer order (2 before 10), for previous / next.
+const SIB_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const loadRich = () => import('../../editor/richText');
 const loadBook = () => import('../../sheet/workbook');
 // prepare: what the server does to content it is given, done here too, so a browser's own copy matches it exactly.
@@ -259,8 +262,16 @@ export default function FilePreview() {
   const siblings = useMemo(() => {
     if (!preview) return [];
     const list = (preview.siblings || []).filter((id) => state.items[id] && !state.items[id].trashed);
-    return list.includes(preview.id) ? list : [preview.id];
-  }, [preview, state.items]);
+    if (list.includes(preview.id)) return list;
+    // Opened from a link, a notification or after a refresh: the other files in its folder, by name.
+    const it = state.items[preview.id];
+    if (!it) return [preview.id];
+    const near = Object.values(state.items).filter((x) => x.type === 'file' && !x.trashed && (x.parentId || null) === (it.parentId || null)
+      && (it.parentId || x.space === it.space) && accessOf(state, x) !== 'none');
+    near.sort((a, b) => SIB_COLLATOR.compare(a.name, b.name));
+    const ids = near.map((x) => x.id);
+    return ids.includes(preview.id) ? ids : [preview.id];
+  }, [preview, state.items]); // eslint-disable-line react-hooks/exhaustive-deps
   const idx = siblings.indexOf(preview?.id);
   const imageSiblings = useMemo(() => siblings.filter((id) => getFileType(state.items[id]?.ext).category === 'image'), [siblings, state.items]);
 

@@ -3135,4 +3135,8 @@ export default {
   "Can view and edit": "Maaaring tumingin at mag-edit",
   "Share…": "Ibahagi…",
   "Could not transfer their files: {error}": "Hindi mailipat ang kanilang mga file: {error}",
+  "Who can create team folders": "Sino ang puwedeng gumawa ng team folder",
+  "Team folders hold a team’s shared files. Limit creating them to admins to keep the list tidy.": "Nasa team folder ang mga file na pinaghahatian ng isang team. Limitahan sa mga admin ang paggawa nito para maayos ang listahan.",
+  "All members": "Lahat ng miyembro",
+  "{n, plural, one {Restored # name} other {Restored # names}}": "{n, plural, one {Naibalik ang # pangalan} other {Naibalik ang # pangalan}}",
 };

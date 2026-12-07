@@ -62,8 +62,12 @@ export function BulkRenameDialog({ ids, onClose }) {
 
   const ready = rows.filter((r) => r.changed && !r.error);
   const apply = () => {
+    const before = ready.map((r) => ({ id: r.it.id, name: r.it.name })); // for Undo
     const n = api.bulkRename(ready.map((r) => ({ id: r.it.id, name: r.name })));
-    toast(n ? t('{n, plural, one {Renamed # item} other {Renamed # items}}', { n }) : t('Nothing to rename'), { type: n ? 'success' : 'info' });
+    toast(n ? t('{n, plural, one {Renamed # item} other {Renamed # items}}', { n }) : t('Nothing to rename'), {
+      type: n ? 'success' : 'info',
+      ...(n ? { duration: 10000, action: { label: t('Undo'), onClick: () => { const back = api.bulkRename(before); toast(t('{n, plural, one {Restored # name} other {Restored # names}}', { n: back }), { type: 'success' }); } } } : {}),
+    });
     onClose();
   };
 

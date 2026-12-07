@@ -85,7 +85,10 @@ export function UploadProvider({ children }) {
   const statusOf = useRef({}); // entry id -> current status, readable from timers without stale closures
   // Several files uploaded together get one activity entry for the batch (not one per file).
   const batches = useRef({}); // batch id -> { pending: Set(entry ids), done, parentId, space }
-  const batchOf = useRef({}); // entry id -> batch id
+  const batchOf = useRef({});
+  // Folders a folder upload created, per upload: removed again if they're still empty once the uploads are
+  // dismissed (cancelled or failed), so a cancelled folder upload leaves nothing behind.
+  const folderSets = useRef([]); // [{ folders: [ids, outermost first], entries: [entry ids] }] // entry id -> batch id
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -239,6 +242,7 @@ export function UploadProvider({ children }) {
     // Bytes this batch has already claimed, checked against My Folders or the team folder's quota.
     let claimed = 0;
     const entries = [];
+    const created = [];
     for (const [index, file] of [...files].entries()) {
       const decision = opts.decisions?.[index];
       if (decision === 'skip') continue;
@@ -246,7 +250,7 @@ export function UploadProvider({ children }) {
       const rel = file.webkitRelativePath || file.relativePath;
       if (rel && rel.includes('/')) {
         const segs = rel.split('/').slice(0, -1);
-        pid = api.ensureFolderPath(segs, parentId || null, space, { silent: many });
+        pid = api.ensureFolderPath(segs, parentId || null, space, { silent: many, created });
       }
       const replaceId = decision === 'replace' ? opts.replaceIds?.[index] : null;
       let error = null;
@@ -256,6 +260,7 @@ export function UploadProvider({ children }) {
       if (!error) claimed += file.size;
       entries.push({ id: uid('up'), file, name: file.name, size: file.size, parentId: pid, space, replaceId, status: error ? 'error' : 'queued', progress: 0, error, retryable: !error });
     }
+    if (created.length) folderSets.current.push({ folders: created, entries: entries.map((e) => e.id) });
     if (!entries.length) {
       if (emptyDirs.length) toast(tr('{n, plural, one {Created # folder} other {Created # folders}}', { n: emptyDirs.length }), { type: 'success' });
       return;
@@ -301,17 +306,37 @@ export function UploadProvider({ children }) {
     ids.forEach(cancel);
   }, [cancel]);
 
+  /** Remove the folders a finished folder upload created that ended up empty (every file cancelled or failed). */
+  const tidyFolders = () => {
+    const keep = [];
+    for (const set of folderSets.current) {
+      if (set.entries.some((id) => !FINAL.has(statusOf.current[id]))) { keep.push(set); continue; }
+      const items = stateRef.current.items;
+      const gone = new Set();
+      // Innermost first, so a folder whose only content was an empty subfolder goes too.
+      for (const id of [...set.folders].reverse()) {
+        const f = items[id];
+        if (!f || f.trashed) continue;
+        const busy = Object.values(items).some((i) => i.parentId === id && !i.trashed && !gone.has(i.id));
+        if (!busy) gone.add(id);
+      }
+      if (gone.size) api.deleteForever([...gone], { reason: 'upload cancelled' });
+    }
+    folderSets.current = keep;
+  };
+
   const clearFinished = useCallback(() => {
+    tidyFolders();
     setQueue((q) => q.filter((x) => x.status === 'uploading' || x.status === 'queued'));
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Hide the panel. Uploads in progress keep going (the caller confirms before cancelling them). */
   const closePanel = useCallback(({ cancel: stop = false } = {}) => {
     if (stop) cancelAll();
     const busy = Object.keys(timers.current).length + Object.keys(starts.current).length;
-    if (!busy || stop) setQueue([]);
+    if (!busy || stop) { tidyFolders(); setQueue([]); }
     setPanelOpen(false);
-  }, [cancelAll]);
+  }, [cancelAll]); // eslint-disable-line react-hooks/exhaustive-deps -- tidyFolders reads refs only
 
   const value = useMemo(() => ({ queue, upload, cancel, retry, cancelAll, clearFinished, panelOpen, closePanel, minimized, setMinimized }),
     [queue, upload, cancel, retry, cancelAll, clearFinished, panelOpen, closePanel, minimized]);

@@ -12,6 +12,9 @@ import { useT } from '../i18n';
 export default function TeamFoldersView() {
   const t = useT();
   const { state, api } = useDrive();
+  // Permission policies → Who can create team folders (the server checks this too).
+  const orgRole = state.users.find((u) => u.id === state.meId)?.role;
+  const canCreate = orgRole === 'Admin' || (orgRole !== 'Guest' && state.org.policies?.teamCreation !== 'admins');
   const ui = useUI();
   const navigate = useNavigate();
   const [scope, setScope] = useState('mine');
@@ -47,7 +50,7 @@ export default function TeamFoldersView() {
   return (
     <div className="page">
       <PageHeader title={t('Team Folders')} subtitle={t('Shared spaces where teams store, organize and collaborate on files.')}
-        actions={<button className="btn btn-primary" onClick={() => ui.openDialog('teamCreate')} aria-label={t('Create team folder')} data-tip={t('Create team folder')}><Plus size={16} /> <span className="btn-text">{t('Create team folder')}</span></button>}>
+        actions={canCreate && <button className="btn btn-primary" onClick={() => ui.openDialog('teamCreate')} aria-label={t('Create team folder')} data-tip={t('Create team folder')}><Plus size={16} /> <span className="btn-text">{t('Create team folder')}</span></button>}>
         <div className="file-toolbar plain">
           <div className="seg" role="radiogroup" aria-label={t('Scope')}>
             <button role="radio" aria-checked={scope === 'mine'} className={scope === 'mine' ? 'active' : ''} onClick={() => setScope('mine')}>{t('My team folders')}</button>
@@ -62,7 +65,7 @@ export default function TeamFoldersView() {
         </div>
       </PageHeader>
       <div className="page-scroll">
-        {teams.length === 0 && <EmptyState icon={Users} title={t('No team folders')} text={t('Create a team folder to collaborate with your teammates.')} action={<button className="btn btn-primary" onClick={() => ui.openDialog('teamCreate')}>{t('Create team folder')}</button>} />}
+        {teams.length === 0 && <EmptyState icon={Users} title={t('No team folders')} text={t('Create a team folder to collaborate with your teammates.')} action={canCreate ? <button className="btn btn-primary" onClick={() => ui.openDialog('teamCreate')}>{t('Create team folder')}</button> : null} />}
         {view === 'grid' ? (
           <div className="team-grid">
             {teams.map((tm) => {
