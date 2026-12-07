@@ -46,7 +46,8 @@ export function SharedWithMeView() {
 export function SharedByMeView() {
   const { state } = useDrive();
   const t = useT();
-  const items = useMemo(() => alive(state).filter((i) => i.ownerId === state.meId && i.space === 'my' && (i.sharedWith.length > 0 || i.link?.enabled)), [state]);
+  // Team folders too: links and shares you made there are yours to review (and turn off).
+  const items = useMemo(() => alive(state).filter((i) => i.ownerId === state.meId && i.space !== 'user' && ((i.sharedWith || []).length > 0 || i.link?.enabled)), [state]);
   return (
     <div className="page page-browser">
       <PageHeader title={t('Shared by Me')} subtitle={t('Manage who can access the files and folders you have shared.')} />

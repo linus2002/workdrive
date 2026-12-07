@@ -514,8 +514,14 @@ function AuditTab() {
   const [q, setQ] = useState('');
   const [actor, setActor] = useState('all');
   const [action, setAction] = useState('all');
+  const [from, setFrom] = useState(''); // yyyy-mm-dd, local days
+  const [to, setTo] = useState('');
+  const [shown, setShown] = useState(200);
   const actions = useMemo(() => [...new Set(state.audit.map((a) => a.action))].sort(), [state.audit]);
+  const fromAt = from ? new Date(`${from}T00:00:00`).getTime() : -Infinity;
+  const toAt = to ? new Date(`${to}T23:59:59.999`).getTime() : Infinity;
   const list = state.audit.filter((a) => (actor === 'all' || a.actorId === actor) && (action === 'all' || a.action === action)
+    && a.at >= fromAt && a.at <= toAt
     && (!q || `${a.target} ${a.details}`.toLowerCase().includes(q.toLowerCase())));
   const exportCsv = () => {
     const rows = [['Time', 'User', 'Action', 'Target', 'Details', 'IP'], ...list.map((a) => [new Date(a.at).toISOString(), state.users.find((u) => u.id === a.actorId)?.name || '', a.action, a.target, a.details || '', a.ip])];
@@ -529,12 +535,15 @@ function AuditTab() {
         <div className="input-icon"><Search size={15} /><input className="input" aria-label={t('Search the audit log')} placeholder={t('Search target or details')} value={q} onChange={(e) => setQ(e.target.value)} /></div>
         <select className="select" value={actor} onChange={(e) => setActor(e.target.value)} aria-label={t('Filter by user')}><option value="all">{t('All users')}</option>{state.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
         <select className="select" value={action} onChange={(e) => setAction(e.target.value)} aria-label={t('Filter by action')}><option value="all">{t('All actions')}</option>{actions.map((a) => <option key={a}>{a}</option>)}</select>
+        <input className="input" type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} aria-label={t('From date')} />
+        <input className="input" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label={t('To date')} />
       </div>
+      <p className="muted small" aria-live="polite">{t('{n, plural, one {# event} other {# events}}', { n: list.length })}{list.length > shown ? ` · ${t('showing the newest {n}', { n: shown })}` : ''}</p>
       <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Table')}>
         <table className="table">
           <thead><tr><th>{t('Time')}</th><th>{t('User')}</th><th>{t('Action')}</th><th>{t('Target')}</th><th className="hide-sm">{t('Details')}</th><th className="hide-sm">{t('IP address')}</th></tr></thead>
           <tbody>
-            {list.slice(0, 200).map((a) => {
+            {list.slice(0, shown).map((a) => {
               const u = state.users.find((x) => x.id === a.actorId);
               return (
                 <tr key={a.id}>
@@ -551,6 +560,7 @@ function AuditTab() {
         </table>
         {!list.length && <EmptyState compact icon={ScrollText} title={t('No matching events')} />}
       </div>
+      {list.length > shown && <div style={{ textAlign: 'center', marginTop: 8 }}><button className="btn btn-secondary btn-sm" onClick={() => setShown((n) => n + 500)}>{t('Show more')}</button></div>}
     </Section>
   );
 }

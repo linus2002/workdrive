@@ -4,6 +4,7 @@ import { useUI } from '../../store/UIContext';
 import { useUploads } from '../../store/UploadContext';
 import { spaceLabel, accessOf, canEdit } from '../../store/selectors';
 import { readDrop } from '../../utils/dropFiles';
+import { t } from '../../i18n';
 
 export const DRAG_TYPE = 'application/x-workvault-items';
 
@@ -63,22 +64,22 @@ export function useDropTarget(folderId, space, enabled = true) {
           // Only items you can edit may be moved (same rule as the Move dialog / context menu).
           const ids = all.filter((id) => canEdit(accessOf(state, state.items[id])));
           const denied = all.length - ids.length;
-          if (!ids.length) { toast(`You don't have permission to move ${denied > 1 ? 'these items' : 'this item'}`, { type: 'warning' }); return; }
+          if (!ids.length) { toast(denied > 1 ? t('You don’t have permission to move these items') : t('You don’t have permission to move this item'), { type: 'warning' }); return; }
           const origin = ids.map((id) => ({ id, parentId: state.items[id]?.parentId || null, space: state.items[id]?.space }));
           const res = api.moveItems(ids, folderId, space);
-          if (res.quota) { toast(`Nothing was moved: ${res.quota}`, { type: 'error' }); return; }
+          if (res.quota) { toast(t('Nothing was moved: {reason}', { reason: res.quota }), { type: 'error' }); return; }
           const target = folderId ? state.items[folderId]?.name : spaceLabel(state, space);
-          const skipped = [denied + (res.denied || 0) && `${denied + (res.denied || 0)} view-only`, res.locked && `${res.locked} locked`, res.held && `${res.held} on legal hold`, res.lostAccess && `${res.lostAccess} you'd lose access to (it isn't yours)`].filter(Boolean).join(', ');
-          const undo = { label: 'Undo', onClick: () => {
+          const skipped = [denied + (res.denied || 0) && t('{n} view-only', { n: denied + (res.denied || 0) }), res.locked && t('{n} locked', { n: res.locked }), res.held && t('{n} on legal hold', { n: res.held }), res.lostAccess && t("{n} you'd lose access to (it isn't yours)", { n: res.lostAccess })].filter(Boolean).join(', ');
+          const undo = { label: t('Undo'), onClick: () => {
             const groups = new Map();
             origin.forEach((o) => { const k = `${o.space}|${o.parentId || ''}`; if (!groups.has(k)) groups.set(k, { ...o, ids: [] }); groups.get(k).ids.push(o.id); });
             groups.forEach((g) => api.moveItems(g.ids, g.parentId, g.space));
           } };
-          if (res.moved) toast(`Moved ${res.moved} item${res.moved > 1 ? 's' : ''} to "${target}"${skipped ? ` · skipped ${skipped}` : ''}`, { type: 'success', action: undo });
-          else if (skipped) toast(`Nothing was moved: ${skipped}`, { type: 'warning' });
-          else if (res.skipped) toast('Items are already in that folder', { type: 'info' });
+          if (res.moved) { const what = res.moved === 1 ? `"${state.items[ids[0]]?.name || ''}"` : t('{n} items', { n: res.moved }); toast(skipped ? t('Moved {what} to "{dest}" · skipped {why}', { what, dest: target, why: skipped }) : t('Moved {what} to "{dest}"', { what, dest: target }), { type: 'success', action: undo }); }
+          else if (skipped) toast(t('Nothing was moved: {reason}', { reason: skipped }), { type: 'warning' });
+          else if (res.skipped) toast(t('Items are already in that folder'), { type: 'info' });
         } else if (e.dataTransfer.files?.length) {
-          readDrop(e.dataTransfer).then((files) => uploads.upload(files, folderId, space)).catch(() => toast('Could not read the dropped items', { type: 'error' }));
+          readDrop(e.dataTransfer).then((files) => uploads.upload(files, folderId, space)).catch(() => toast(t('Could not read the dropped items'), { type: 'error' }));
         }
       },
     },

@@ -129,7 +129,7 @@ export default function FileToolbar({
         <div className="filters">
           <Filter size={14} className="muted hide-xs" />
           <FilterDropdown icon={LayoutGrid} label={t('Type')} value={filters.type} options={CATEGORY_FILTERS} onChange={(v) => setFilters({ ...filters, type: v })} defaultId="all" />
-          <FilterDropdown icon={CalendarDays} label={t('Modified')} value={filters.modified} options={MODIFIED_FILTERS} onChange={(v) => setFilters({ ...filters, modified: v })} />
+          <FilterDropdown icon={CalendarDays} label={context === 'trash' ? t('Deleted') : t('Modified')} value={filters.modified} options={MODIFIED_FILTERS} onChange={(v) => setFilters({ ...filters, modified: v })} />
           {context !== 'trash' && <FilterDropdown icon={User} label={t('Owner')} value={filters.owner} options={OWNER_FILTERS} onChange={(v) => setFilters({ ...filters, owner: v })} />}
           {(filters.type !== 'all' || filters.modified !== 'any' || filters.owner !== 'any') && (
             <button className="link-btn" onClick={() => setFilters({ type: 'all', modified: 'any', owner: 'any' })}>{t('Reset')}</button>
