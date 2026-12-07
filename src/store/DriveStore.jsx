@@ -898,7 +898,10 @@ export function DriveStoreProvider({ children }) {
   const takeChanges = useCallback((changes, sent = null) => {
     const oldBase = baseRef.current;
     if (!oldBase || !changes.length) return;
-    const newBase = applyChanges(oldBase, changes);
+    let newBase = applyChanges(oldBase, changes);
+    // Contents loaded here stay while the server's marker says they're current (see keepLoaded).
+    const touched = changes.filter((ch) => ch.c === 'items').map((ch) => ch.id);
+    if (touched.length) newBase = { ...newBase, items: keepLoadedAll(oldBase.items, newBase.items, touched) };
     baseRef.current = newBase;
     setState((cur) => {
       if (cur.signedOut) return cur;
@@ -934,8 +937,9 @@ export function DriveStoreProvider({ children }) {
 
   /** A full workspace from the server (sign-in, or the live connection (re)opening). */
   const takeSnapshot = useCallback((snap, me) => {
-    const next = fromServer(snap, me);
     const oldBase = baseRef.current;
+    let next = fromServer(snap, me);
+    if (oldBase?.items) next = { ...next, items: keepLoadedAll(oldBase.items, next.items) };
     baseRef.current = next;
     setState((cur) => (!oldBase || cur.signedOut || cur === oldBase ? next : { ...rebase(oldBase, cur, next, me.id), signedOut: false }));
     if (lastLink.current) mergeLink(lastLink.current); // eslint-disable-line no-use-before-define
@@ -1215,6 +1219,38 @@ export function DriveStoreProvider({ children }) {
     const pendingFolders = new Set(); // ids from ensureFolderPath not yet in the rendered state
     const o = {
       get,
+      /**
+       * Make sure a file's contents are here (a large file comes without them: see needsContent). Resolves to the
+       * file with its contents. They're added to the confirmed and the local state alike, so nothing is sent back.
+       */
+      ensureContent(id) {
+        const it0 = get().items[id];
+        if (!needsContent(it0)) return Promise.resolve(it0);
+        if (contentLoads.has(id)) return contentLoads.get(id);
+        const p = (async () => {
+          for (let tries = 0; tries < 3; tries++) {
+            const d = await serverApi.itemContent(id); // eslint-disable-line no-await-in-loop
+            const fields = {};
+            for (const f of CONTENT_FIELDS) if (d[f] !== undefined) fields[f] = d[f];
+            const adopt = (items) => {
+              const x = items?.[id];
+              if (!x || x._lazy?.sig !== d.sig) return items;
+              const add = {};
+              for (const [f, v] of Object.entries(fields)) if (x[f] === undefined) add[f] = v; // local edits stay
+              return { ...items, [id]: { ...x, ...add, _loaded: d.sig } };
+            };
+            const base = baseRef.current;
+            if (base?.items?.[id]?._lazy?.sig !== d.sig) { if (!base?.items?.[id]) return get().items[id]; continue; } // changed meanwhile: again
+            baseRef.current = { ...base, items: adopt(base.items) };
+            let out = null;
+            setState((cur) => { const items = adopt(cur.items); out = items[id]; return items === cur.items ? cur : { ...cur, items }; });
+            return out || { ...get().items[id], ...fields, _loaded: d.sig };
+          }
+          return get().items[id];
+        })().finally(() => contentLoads.delete(id));
+        contentLoads.set(id, p);
+        return p;
+      },
       /** Back to the sample workspace. Refused (returns false) while a legal hold is active: it would wipe held files. */
       reset() {
         if (isServerMode() || activeHolds(get()).length) return false; // no sample workspace on the server
@@ -1428,6 +1464,13 @@ export function DriveStoreProvider({ children }) {
       copyItems(ids, targetParentId, targetSpace) {
         const snap = get();
         o.copyItems.lastError = null;
+        // Copies take the files' contents along: large files' contents are loaded first, then the copy is made.
+        const all = ids.flatMap((id) => (snap.items[id] ? [id, ...descendantIds(snap.items, id)] : []));
+        const missing = all.filter((id) => needsContent(snap.items[id]));
+        if (missing.length) {
+          Promise.all(missing.map((id) => o.ensureContent(id))).then(() => o.copyItems(ids, targetParentId, targetSpace)).catch(() => {});
+          return ids.filter((id) => snap.items[id]).length;
+        }
         const valid = (id) => snap.items[id] && !(snap.items[id].type === 'folder' && targetParentId && (id === targetParentId || descendantIds(snap.items, id).includes(targetParentId)));
         if (!canWriteTo(snap, targetParentId, targetSpace)) { o.copyItems.lastError = 'You can’t add files to that folder'; return 0; }
         const roots = ids.filter(valid).filter((id) => canDownload(snap, snap.items[id]));
@@ -1855,6 +1898,8 @@ export function DriveStoreProvider({ children }) {
         const it = get().items[id];
         const v0 = it?.versions?.find((x) => x.id === versionId);
         if (!it || !v0 || lockedByOther(get(), it)) return false;
+        // The current contents become a version: a large file's are loaded first.
+        if (needsContent(it)) { o.ensureContent(id).then(() => o.restoreVersion(id, versionId, loaded)).catch(() => {}); return true; }
         // On a server, a version's contents are fetched when needed (they aren't sent with the file): restore then.
         if (v0.stored && !loaded) {
           withVersionContent(id, v0).then((full) => o.restoreVersion(id, versionId, full)).catch(() => {});
@@ -2712,6 +2757,7 @@ export function DriveStoreProvider({ children }) {
         return ancestors(get().items, id);
       },
     };
+    contentLoader.load = (id) => o.ensureContent(id); // for withContent() outside components
     return o;
   }, [update, endLocal]); // eslint-disable-line react-hooks/exhaustive-deps -- log/notify only use constants of this provider
 
@@ -2756,4 +2802,49 @@ export async function withVersionContent(itemId, v) {
   if (!v?.stored || !isServerMode()) return v;
   const c = await serverApi.versionContent(itemId, v.id);
   return { ...v, ...(c || {}) };
+}
+
+/* ---- Large files' contents, loaded when needed (the server sends them on request: see lazyOf on the server) ---- */
+export const CONTENT_FIELDS = ['html', 'book', 'deck', 'dataUrl', 'content', 'sheet', 'slides'];
+const contentLoads = new Map(); // id -> promise
+/** True when this file came without its contents and they haven't been loaded yet. */
+// (A version shown as a file — id "<file>@v<n>" — carries its own contents, whatever its file's marker says.)
+export const needsContent = (it) => !!(it && it._lazy && it._loaded !== it._lazy.sig && !String(it.id).includes('@'));
+/**
+ * The file as the server now describes it (next), keeping contents loaded earlier (prev) while the marker still
+ * matches; dropping them when the contents changed (they'd be out of date).
+ */
+function keepLoaded(prev, next) {
+  if (!next || !next._lazy) return next;
+  if (next._loaded === next._lazy.sig) return next;
+  const left = next._lazy.fields || CONTENT_FIELDS; // what the server left out of this file
+  if (prev && prev._loaded && prev._loaded === next._lazy.sig) {
+    const o = { ...next };
+    for (const f of left) if (prev[f] !== undefined) o[f] = prev[f];
+    o._loaded = prev._loaded;
+    return o;
+  }
+  if (next._loaded || left.some((f) => next[f] !== undefined)) {
+    const o = { ...next };
+    for (const f of left) delete o[f];
+    delete o._loaded;
+    return o;
+  }
+  return next;
+}
+function keepLoadedAll(prevItems = {}, nextItems = {}, ids = null) {
+  let out = nextItems;
+  for (const id of ids || Object.keys(nextItems)) {
+    const n = nextItems[id];
+    const k = keepLoaded(prevItems[id], n);
+    if (k !== n) { if (out === nextItems) out = { ...nextItems }; out[id] = k; }
+  }
+  return out;
+}
+/** Set by the store: load a file's contents (for code outside React components). */
+export const contentLoader = { load: null };
+/** The file with its contents (loads them first when it came without). */
+export async function withContent(item) {
+  if (!needsContent(item) || !contentLoader.load) return item;
+  return contentLoader.load(item.id);
 }

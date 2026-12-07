@@ -88,19 +88,21 @@ function prefsOf(state) {
 
 // ---- Field-level diff and merge ----
 
+/** Fields the server sets and browsers never send: a large file's content marker, and which contents were loaded. */
+const LOCAL_ONLY = new Set(['_lazy', '_loaded']);
 /** Fields of b that differ from a: { set, unset, base } (base: hash of a's value for each changed field). */
 export function diffFields(a, b) {
   const set = {}; const unset = []; const base = {};
   let n = 0;
   for (const k of Object.keys(b)) {
-    if (a[k] === b[k]) continue;
+    if (a[k] === b[k] || LOCAL_ONLY.has(k)) continue;
     if (b[k] === undefined) { if (a[k] !== undefined) { unset.push(k); base[k] = hashValue(a[k]); n++; } continue; }
     // Same contents rebuilt as a new object (e.g. `{ ...settings }`): not a change.
     if (isObj(b[k]) || Array.isArray(b[k])) { if (JSON.stringify(a[k]) === JSON.stringify(b[k])) continue; }
     set[k] = b[k]; base[k] = hashValue(a[k]); n++;
   }
   for (const k of Object.keys(a)) {
-    if (k in b || a[k] === undefined) continue;
+    if (k in b || a[k] === undefined || LOCAL_ONLY.has(k)) continue;
     unset.push(k); base[k] = hashValue(a[k]); n++;
   }
   return n ? { set, unset, base } : null;

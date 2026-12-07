@@ -7,7 +7,7 @@
 import { makeZip } from '../utils/exporters';
 import { readZip, ZipError } from '../utils/zip';
 import { fileStore, isServerMode } from '../data/storage';
-import { blobRegistry, blobsReady, portableState, SEED_VERSION } from '../store/DriveStore';
+import { blobRegistry, blobsReady, portableState, SEED_VERSION, needsContent, withContent } from '../store/DriveStore';
 import { formatSize } from '../utils/format';
 
 export const BACKUP_APP = 'workvault-drive';
@@ -88,7 +88,18 @@ async function collectBlobs(state, onProgress) {
  * ('download': server mode, files coming from the server). Returns { blob, filename, manifest }.
  * Throws BackupError (a message for people) when it can't be made.
  */
-export async function buildBackup(state, onProgress = () => {}) {
+export async function buildBackup(state0, onProgress = () => {}) {
+  // Large files come without their contents (they're fetched when opened): fetch them now, or the backup would miss them.
+  let state = state0;
+  const lazy = Object.values(state0.items || {}).filter(needsContent);
+  if (lazy.length) {
+    const items = { ...state0.items };
+    for (let i = 0; i < lazy.length; i++) {
+      onProgress({ phase: 'contents', done: i, total: lazy.length });
+      items[lazy[i].id] = await withContent(lazy[i]); // eslint-disable-line no-await-in-loop
+    }
+    state = { ...state0, items };
+  }
   const blobs = await collectBlobs(state, onProgress);
   const entries = [];
   const files = {};

@@ -8,7 +8,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { openDb } from './lib/db.js';
-import { Workspace, Reject } from './lib/workspace.js';
+import { Workspace, Reject, lazyOf, CONTENT_FIELDS } from './lib/workspace.js';
 import { createFileStore, KEY_RE, itemIdOf } from './lib/files.js';
 import {
   COOKIE, parseCookies, cookieHeader, createSessions, createRateLimiter, verifyPassword, burnTime, hashPassword,
@@ -1012,6 +1012,16 @@ export function createApp(config = {}) {
     if (req.method === 'HEAD' || !b.size) { res.end(); return; }
     fs.createReadStream(files.pathOf(key), { start, end }).on('error', () => res.destroy()).pipe(res);
   }
+
+  // A file's contents, for a file sent without them (large ones, see lazyOf in lib/workspace.js): read when opened.
+  route('GET', '/api/items/:id/content', (req, res, p) => {
+    const { user } = requireUser(req);
+    const it = ws.items[p.id];
+    if (!it || accessOf(ws.stateFor(user.id), it) === 'none') throw new HttpError(404, 'Not found');
+    const out = { sig: lazyOf(it)?.sig || null };
+    for (const f of CONTENT_FIELDS) if (it[f] !== undefined) out[f] = it[f];
+    sendJson(res, 200, JSON.stringify(out));
+  });
 
   // A version's contents (document, workbook, deck, text): read when someone previews, compares or restores it.
   route('GET', '/api/items/:id/versions/:vid', (req, res, p) => {

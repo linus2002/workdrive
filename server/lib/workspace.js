@@ -83,6 +83,44 @@ export const defaultOrg = (name = '') => JSON.parse(JSON.stringify({
 // (stored items are replaced, never changed in place). A sign-in then mostly glues cached text together.
 const jsonCache = new WeakMap();
 const PER_VIEW = new Set(['favoriteBy', 'openedBy', 'favorite', 'lastOpened', 'space', 'parentId', '_bytes']);
+/**
+ * A file's contents (document HTML, workbook, deck, text, preview values, embedded data). A file whose contents are
+ * large is sent without them, with LAZY_FIELD = { sig, size } instead: browsers fetch them (GET
+ * /api/items/:id/content) when the file is opened, so signing in and live updates don't carry every document.
+ */
+export const CONTENT_FIELDS = ['html', 'book', 'deck', 'dataUrl', 'content', 'sheet', 'slides'];
+export const LAZY_FIELD = '_lazy';
+const LAZY_FROM = 48 * 1024; // bytes of contents above which a file's contents are fetched on demand
+const TEXT_INLINE = 100 * 1024; // a large file's plain text up to this size is still sent with it (for search)
+const lazyCache = new WeakMap(); // stored item -> { sig, size } | null
+/** { sig, size } when this item's contents are sent on demand (null: sent with the item). */
+export function lazyOf(it) {
+  if (!it || it.type !== 'file') return null;
+  let v = lazyCache.get(it);
+  if (v !== undefined) return v;
+  let size = 0;
+  for (const f of CONTENT_FIELDS) {
+    const x = it[f];
+    if (x == null) continue;
+    size += typeof x === 'string' ? x.length : JSON.stringify(x).length;
+  }
+  // The signature changes whenever the contents may have: a browser keeps contents it loaded only while it matches.
+  // The plain text (content) still comes along when it's modest: search and snippets use it.
+  const keepText = typeof it.content === 'string' && it.content.length <= TEXT_INLINE;
+  const fields = CONTENT_FIELDS.filter((f) => it[f] != null && !(f === 'content' && keepText));
+  v = size > LAZY_FROM && fields.length ? { sig: `${it.version || 1}.${it.modifiedAt || 0}.${size}`, size, fields } : null;
+  lazyCache.set(it, v);
+  return v;
+}
+/** The item as browsers get it: without its contents when they're large (see lazyOf). */
+function lightItem(it) {
+  const lz = lazyOf(it);
+  if (!lz) return it;
+  const o = { ...it };
+  for (const f of lz.fields) delete o[f];
+  o[LAZY_FIELD] = lz;
+  return o;
+}
 const isTeamSpace = (space) => typeof space === 'string' && space.startsWith('t');
 /** Item fields that decide who can see an item (and everything inside it). */
 const ACCESS_FIELDS = ['space', 'ownerId', 'parentId', 'sharedWith'];
@@ -109,6 +147,27 @@ const itemText = (it) => {
 const newJournal = () => ({ items: new Map(), bytes: new Set(), lists: new Map(), teamsBefore: null, users: false, org: false, prefs: new Set(), sessions: false, resync: new Set(), resyncAll: false });
 /** Item fields whose shown value depends on who is looking (or that are masked): a change to them sends the whole item. */
 const VIEW_FIELDS = new Set([...PER_VIEW, 'link', 'ownerId']);
+/**
+ * A live-update patch as browsers get it: a large file's contents never travel in it (only the new marker), and
+ * a file whose contents became large or small gets them dropped or added accordingly.
+ */
+function lazyPatch(prev, it, ch) {
+  const was = lazyOf(prev); const now = lazyOf(it);
+  if (!was && !now) return ch;
+  const set = { ...ch.set }; let unset = [...ch.unset];
+  if (now) {
+    for (const f of now.fields) delete set[f];
+    unset = unset.filter((f) => !now.fields.includes(f));
+    // Fields no longer left out (e.g. the text got shorter) go along in full.
+    for (const f of was?.fields || []) if (!now.fields.includes(f) && it[f] !== undefined) set[f] = it[f];
+    if (!was || was.sig !== now.sig) set[LAZY_FIELD] = now;
+  } else {
+    // Small again: send the contents, drop the marker.
+    for (const f of was.fields || CONTENT_FIELDS) if (it[f] !== undefined) set[f] = it[f];
+    unset.push(LAZY_FIELD);
+  }
+  return { set, unset };
+}
 /** The fields that differ between two stored versions of an item, as { set, unset } (null: nothing comparable). */
 function fieldChanges(prev, cur) {
   const set = {}; const unset = [];
@@ -309,7 +368,7 @@ export class Workspace {
 
   /** How userId sees a stored item (see the notes at the top of the file). */
   viewItem(it, S, userId, visible) {
-    const v = { ...it };
+    const v = { ...lightItem(it) };
     delete v.favoriteBy; delete v.openedBy;
     v.favorite = !!it.favoriteBy?.[userId];
     v.lastOpened = it.openedBy?.[userId] ?? null;
@@ -325,7 +384,8 @@ export class Workspace {
     let base = jsonCache.get(it);
     if (base === undefined) {
       const o = {};
-      for (const k in it) if (!PER_VIEW.has(k)) o[k] = it[k];
+      const light = lightItem(it);
+      for (const k in light) if (!PER_VIEW.has(k)) o[k] = light[k];
       if (it.link?.secretHash) o.link = { ...it.link, secretHash: HIDDEN_SECRET };
       base = JSON.stringify(o).slice(1, -1);
       jsonCache.set(it, base);
@@ -545,7 +605,7 @@ export class Workspace {
       let patch = null;
       if (it && p.items.has(id) && p.items.get(id) && !p.bytes.has(id) && !accessSet.has(id)) {
         const ch = fieldChanges(p.items.get(id), it);
-        if (![...Object.keys(ch.set), ...ch.unset].some((f) => VIEW_FIELDS.has(f))) patch = ch;
+        if (![...Object.keys(ch.set), ...ch.unset].some((f) => VIEW_FIELDS.has(f))) patch = lazyPatch(p.items.get(id), it, ch);
       }
       for (const u of na) {
         if (!connected.has(u)) continue;
@@ -843,7 +903,7 @@ export class Workspace {
       // A new item starts with the creator's own comments and markup only, and no visit log (the server keeps that).
       if (arr(v.comments).some((c) => c.userId !== userId) || arr(v.annotations).some((a) => a.by != null && a.by !== userId)) throw new Reject('A new item can’t carry other people’s comments', 400);
       const it = { ...v, parentId, space, ownerId: userId, linkLog: [], favoriteBy: v.favorite ? { [userId]: true } : {}, openedBy: v.lastOpened ? { [userId]: v.lastOpened } : {} };
-      delete it.favorite; delete it.lastOpened; delete it[BYTES_FIELD];
+      delete it.favorite; delete it.lastOpened; delete it[BYTES_FIELD]; delete it[LAZY_FIELD]; delete it._loaded; // markers browsers keep, never stored
       for (const f of SERVER_FIELDS) if (!(f in it)) it[f] = {};
       if (it.link) it.link = this.sanitizeLink(it.link, null, it.id);
       this.checkSharePolicy([], it.sharedWith);
@@ -875,8 +935,12 @@ export class Workspace {
     const set = isObj(op.set) ? { ...op.set } : {};
     delete set[BYTES_FIELD];
     for (const [f, x] of Object.entries(set)) { const why = itemFieldProblem(f, x); if (why) throw new Reject(why, 400); }
-    const unset = Array.isArray(op.unset) ? op.unset.filter((f) => typeof f === 'string' && f !== BYTES_FIELD) : [];
-    const view = this.viewItem(cur, S, userId);
+    delete set[LAZY_FIELD]; delete set._loaded;
+    const unset = Array.isArray(op.unset) ? op.unset.filter((f) => typeof f === 'string' && f !== BYTES_FIELD && f !== LAZY_FIELD && f !== '_loaded') : [];
+    // Contents are compared in full: a browser that never loaded a file's contents can't write over them.
+    const view = { ...this.viewItem(cur, S, userId) };
+    delete view[LAZY_FIELD];
+    for (const f of CONTENT_FIELDS) if (cur[f] !== undefined) view[f] = cur[f];
     this.checkBase({ ...op, set, unset }, view);
     const locked = cur.lock && cur.lock.by !== userId;
     const manager = canManage(access) || cur.ownerId === userId;

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { GitCompare, ChevronsUpDown } from 'lucide-react';
-import { useDrive, blobRegistry, versionKey, loadBlob, withVersionContent } from '../store/DriveStore';
+import { useDrive, blobRegistry, versionKey, loadBlob, withVersionContent, withContent } from '../store/DriveStore';
 import { versionNo } from '../store/selectors';
 import { getFileType, genThumb } from '../utils/fileTypes';
 import { formatDateTime } from '../utils/format';
@@ -204,7 +204,7 @@ export default function CompareDialog({ itemId, left, right, onClose }) {
     setData(null);
     if (!sideItem(item, a) || !sideItem(item, b)) { setData({ error: tr('That version no longer exists.') }); return undefined; }
     // Versions kept on the server bring their contents first (see withVersionContent).
-    const side = async (ref) => (ref === 'current' ? sideItem(item, ref) : sideItem(item, ref, await withVersionContent(item.id, (item.versions || []).find((x) => x.id === ref))));
+    const side = async (ref) => (ref === 'current' ? sideItem(await withContent(item), ref) : sideItem(item, ref, await withVersionContent(item.id, (item.versions || []).find((x) => x.id === ref))));
     Promise.all([side(a), side(b)])
       .then(([sa, sb]) => Promise.all([loadComparable(sa.item), loadComparable(sb.item)]).then(([x, y]) => ({ x, y, sa, sb })))
       .then((d) => alive && setData(d))

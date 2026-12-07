@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Download, Share2, MoreVertical, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Info, Star, PenLine, Save, Check, Maximize2, MessageSquare, Lock, Highlighter, Eye, EyeOff, FileDown, GalleryHorizontalEnd, PenTool, Keyboard, AlertTriangle, RotateCcw, Search, ChevronUp, ChevronDown } from 'lucide-react';
 import { t as tr, useT } from '../../i18n';
-import { useDrive } from '../../store/DriveStore';
+import { useDrive, needsContent } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { useItemActions, fileBlob } from '../../store/useItemActions';
 import { accessOf, canEdit, canCommentAccess, locationOf, isTrashedDeep, lockedByOther, openCommentCount, versionNo } from '../../store/selectors';
@@ -197,13 +197,45 @@ function ownsArrowKeys(el, overlay) {
   return el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== 'hidden';
 }
 
+/**
+ * A large file comes without its contents (the server sends them when it's opened): load them first, so nothing in
+ * the preview or the editors ever starts from an empty file (a live editing session would save that over it).
+ */
 export default function FilePreview() {
+  const { state, api } = useDrive();
+  const ui = useUI();
+  const t = useT();
+  const item = ui.preview ? state.items[ui.preview.id] : null;
+  // Only the first opening waits. Once a file is showing it stays: while someone edits it live the contents change
+  // every few seconds (the editors follow the live session; anything else loads the latest contents when it needs them).
+  const shownRef = useRef(null);
+  const waiting = needsContent(item) && shownRef.current !== item?.id;
+  if (item && !waiting) shownRef.current = item.id;
+  if (!item) shownRef.current = null; // closed: the next opening loads fresh contents
+  const [failed, setFailed] = useState(null);
+  useEffect(() => {
+    if (!waiting) return;
+    setFailed(null);
+    api.ensureContent(item.id).catch((e) => setFailed(e?.message || 'error'));
+  }, [waiting, item?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!waiting) return <FilePreviewInner />;
+  return (
+    <div className="preview-overlay fade-in" role="dialog" aria-modal="true" aria-label={t('Preview of {name}', { name: item.name })}>
+      <div className="preview-loading" style={{ margin: 'auto', color: '#fff', textAlign: 'center' }} aria-live="polite">
+        {failed ? <>{t('Couldn’t open {name}: {error}', { name: item.name, error: failed })}<br /><button className="btn btn-secondary" style={{ marginTop: 12 }} onClick={() => ui.closePreview()}>{t('Close')}</button></> : t('Opening {name}…', { name: item.name })}
+      </div>
+    </div>
+  );
+}
+
+function FilePreviewInner() {
   const { state, api } = useDrive();
   const ui = useUI();
   const actions = useItemActions();
   const t = useT();
   const { preview, closePreview, setPreview } = ui;
   const item = preview ? state.items[preview.id] : null;
+  const itemOuter = item; // (startEdit works on the file with its contents loaded)
   const [zoom, setZoom] = useState(1);
   const [info, setInfo] = useState(() => window.innerWidth > 1100);
   const [editing, setEditing] = useState(false);
@@ -289,15 +321,22 @@ export default function FilePreview() {
   const [livePending, setLivePending] = useState(false);
   // A workbook too large to edit here (only part of it could be read): opened read-only, never saved over the file.
   const [tooBig, setTooBig] = useState(null);
-  const isLegacyBinary = item && !!realUrl(item) && item.content == null && !item.sheet && !item.book && !item.slides && !item.deck;
+  // An uploaded file kept only as its bytes (never a file whose contents the server holds: see needsContent).
+  const isLegacyBinary = item && !item._lazy && !!realUrl(item) && item.content == null && !item.sheet && !item.book && !item.slides && !item.deck;
   // Uploaded Word files open in the editor with their formatting; other uploaded Office files stay read-only.
   const supportsEdit = item && (cat === 'text' || (['document', 'spreadsheet', 'presentation'].includes(cat) && (!isLegacyBinary || (cat === 'document' && item.ext === 'docx') || (cat === 'spreadsheet' && ['xlsx', 'csv'].includes(item.ext)) || (cat === 'presentation' && item.ext === 'pptx'))));
   // Server mode, Google-style: spreadsheets are always live — no Edit or Save, everyone with the file open edits
   // the same workbook and sees each other's changes and selections (see ./coedit.js).
   const liveKind = isServerMode() && item && !item.trashed && supportsEdit ? ({ spreadsheet: 'book', presentation: 'deck', document: 'doc' }[cat] || null) : null;
+  const itemIdRef = useRef(item?.id);
+  itemIdRef.current = item?.id;
   const co = useCoEdit({
     itemId: item?.id, kind: liveKind || 'book', enabled: !!liveKind, loadModel: liveKind === 'deck' ? loadDeckModel : liveKind === 'doc' ? loadDocModel : loadBookModel,
     seed: async () => {
+      // A new live session starts from the file's latest contents (never from contents dropped as out of date:
+      // that would start, and save, an empty document).
+      const item = await api.ensureContent(itemIdRef.current);
+      if (!item || needsContent(item)) throw new Error(t('Couldn’t load this file’s contents. Close it and open it again.'));
       if (liveKind === 'doc') {
         const rich = await loadRich();
         let html = item.html;
@@ -510,6 +549,12 @@ export default function FilePreview() {
   if (!preview || !item || gone) return null;
 
   const startEdit = async () => {
+    // Editing starts from the file's latest contents (a large file's are loaded first).
+    let item = itemOuter;
+    if (needsContent(item)) {
+      try { item = await api.ensureContent(item.id); } catch { item = null; }
+      if (!item || needsContent(item)) { ui.toast(t('Couldn’t load this file’s contents. Try again.'), { type: 'error' }); return; }
+    }
     // Unsaved changes from a tab that closed or crashed: offer to bring them back.
     const d = await loadDraft(item.id);
     if (d && d.cat === cat && d.version === versionNo(item) && d.value != null) {

@@ -6,7 +6,7 @@ import {
   Tag, Palette, ListPlus, Pin, PinOff, Inbox, CornerUpRight, FileArchive, CheckSquare, BadgeCheck, ShieldAlert, GitCompare, PenTool,
 } from 'lucide-react';
 import { signWaitingForMe } from '../signatures/signing';
-import { useDrive, blobRegistry, registerBlob, blobsReady, loadBlob, downloadUrl, canShareItem, canDeleteTree } from './DriveStore';
+import { useDrive, blobRegistry, registerBlob, blobsReady, loadBlob, downloadUrl, canShareItem, canDeleteTree, withContent } from './DriveStore';
 import { isServerMode } from '../data/storage';
 import { formatSize } from '../utils/format';
 import { linkPath } from '../utils/sharing';
@@ -39,7 +39,9 @@ const FOLDER_OPEN_GUARD_MS = 500;
 let lastFolderOpen = 0;
 
 /** Produce a Blob for a file item: original bytes when available, otherwise a generated sample. */
-export async function fileBlob(item) {
+export async function fileBlob(item0) {
+  // A large file's contents come on request: load them first (a download made without them would be empty).
+  const item = await withContent(item0);
   let reg = blobRegistry.get(item.id);
   if (!reg && !item.dataUrl) {
     // Right after a page load the saved bytes may still be coming out of IndexedDB.
