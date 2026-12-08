@@ -8,6 +8,7 @@ import {
 import { signWaitingForMe } from '../signatures/signing';
 import { useDrive, blobRegistry, registerBlob, blobsReady, loadBlob, downloadUrl, canShareItem, canDeleteTree, withContent } from './DriveStore';
 import { isServerMode } from '../data/storage';
+import { prepareServerZip } from './serverZip';
 import { formatSize } from '../utils/format';
 import { linkPath } from '../utils/sharing';
 import { useUI } from './UIContext';
@@ -20,7 +21,7 @@ import { readUploadExtras } from './UploadContext';
 import { useT } from '../i18n';
 import { featureAvailable } from '../components/common/availability';
 
-/** A folder (or selection) download is put together as a .zip in memory: refused above this size. */
+/** Browser-only mode: a folder (or selection) .zip is put together in memory, refused above this size. */
 export const ZIP_MAX_BYTES = 500 * 1024 * 1024;
 
 /** Start a browser download of a server address (streamed to disk by the browser, not held in memory). */
@@ -181,9 +182,26 @@ export function useItemActions() {
         else { saveBlob(placeholderBlob(it), `${it.name}.txt`); toast(t('"{name}" is a sample file, so a text placeholder was downloaded', { name: it.name }), { type: 'info' }); }
         return;
       }
-      // Folders or multiple items -> ZIP (built in memory, so there's a size limit)
+      // Folders or multiple items -> ZIP
       const s = api.get();
       const { files, empty } = zipPlan(s.items, list);
+      const name = list.length === 1 ? `${list[0].name}.zip` : `WorkDrive-${list.length}-items.zip`;
+      if (isServerMode()) {
+        // The server streams it (any size); only files it doesn't store current bytes for are made and sent from here.
+        const tid = toast(t('Preparing ZIP archive…'), { duration: 60000 });
+        try {
+          const url = await prepareServerZip({
+            name, files, empty,
+            blobOf: async (it) => (await fileBlob(it)) || placeholderBlob(it),
+            onProgress: (done, total) => updateToast?.(tid, t('Preparing ZIP archive… {done} of {total} files', { done, total })),
+          });
+          downloadFromUrl(url);
+        } finally { ui.dismissToast(tid); }
+        api.logEvent('File downloaded', name, `${files.length + empty.length} file(s)`);
+        toast(t('Downloading {name}', { name }), { type: 'success' });
+        return;
+      }
+      // Browser-only mode: built in this tab's memory, so there's a size limit.
       const total = files.reduce((n, f) => n + (f.it.size || 0), 0);
       if (total > ZIP_MAX_BYTES) {
         toast(t('This selection is {size}, too much to put in one .zip here (the limit is {max}). Download fewer files, or download big files on their own.', { size: formatSize(total), max: formatSize(ZIP_MAX_BYTES) }), { type: 'error', duration: 9000 });
@@ -199,13 +217,13 @@ export function useItemActions() {
         if (files.length > 1) updateToast?.(tid, t('Preparing ZIP archive… {done} of {total} files', { done, total: files.length }));
       }
       for (const path of empty) entries.push({ path, data: new Uint8Array() });
-      const name = list.length === 1 ? `${list[0].name}.zip` : `WorkDrive-${list.length}-items.zip`;
       saveBlob(makeZip(entries), name);
       ui.dismissToast(tid);
       api.logEvent('File downloaded', name, `${entries.length} file(s)`);
       toast(t('Downloaded {name}', { name }), { type: 'success' });
     } catch (e) {
-      toast(e?.message?.includes('aren’t available') ? t(e.message) : t('Download failed. Please try again.'), { type: 'error' });
+      // The server's own reasons (a file no longer shared, too large, out of space) say more than a generic failure.
+      toast(e?.message?.includes('aren’t available') ? t(e.message) : e?.status ? e.message : t('Download failed. Please try again.'), { type: 'error' });
     }
   }, [api, toast, updateToast, ui, state, t]);
 

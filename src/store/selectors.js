@@ -203,7 +203,12 @@ export function accessOf(state, item) {
   if (!item) return 'none';
   const me = state.meId;
   if (item.space && item.space.startsWith('t')) {
-    return teamRoleOf(state, item.space, me) || 'none';
+    // Team members get their team role. Someone outside the team gets what a file or folder was shared with them as
+    // (viewer, commenter or editor: never a team role, so they can't manage it or share it on).
+    const role = teamRoleOf(state, item.space, me);
+    if (role) return role;
+    const share = effectiveShares(state.items, item.id).find((s) => s.userId === me);
+    return share && share.role !== 'none' ? share.role : 'none';
   }
   if (item.ownerId === me && item.space === 'my') return 'owner';
   // Something a collaborator added inside one of your folders is still in your folders: you own it too.
@@ -222,9 +227,9 @@ export function audienceOf(state, item, now = Date.now()) {
   if (item.space && item.space.startsWith('t')) {
     const members = state.teams.find((t) => t.id === item.space)?.members;
     for (const m of Array.isArray(members) ? members : []) if (m && typeof m.role === 'string' && shareActive(m, now)) out.add(m.userId);
-    return out;
+  } else {
+    if (item.ownerId) out.add(item.ownerId);
   }
-  if (item.ownerId) out.add(item.ownerId);
   const chain = ancestors(state.items, item.id);
   if (item.space === 'my' && item.parentId && chain[0]?.ownerId) out.add(chain[0].ownerId);
   // Same walk as effectiveShares: a share further down the chain replaces one above it.

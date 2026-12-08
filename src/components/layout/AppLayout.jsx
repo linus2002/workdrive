@@ -3,6 +3,7 @@ import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { UploadCloud } from 'lucide-react';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
+import ConflictCards from './ConflictCards';
 import DialogHost from '../dialogs/DialogHost';
 import { UploadPanel } from '../dialogs/UploadDialog';
 import { lazyNamed } from '../../utils/lazy';
@@ -267,6 +268,7 @@ export default function AppLayout() {
       <DialogHost />
       <ContextMenuHost />
       <UploadPanel />
+      <ConflictCards />
       <Toasts />
       <GlobalDropOverlay />
     </div>

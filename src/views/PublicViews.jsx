@@ -17,6 +17,7 @@ import { linkStatus, requestStatus, deviceLabel, sessionIp } from '../utils/shar
 import { verifySecret, hasSecret, storedSecret } from '../data/storage/secrets';
 import { checkShare, scanPending } from '../dlp/dlp';
 import { isServerMode } from '../data/storage/mode';
+import { prepareServerZip } from '../store/serverZip';
 import { isGuest } from '../sharing/guests';
 import { useSearchIndex, indexStatus } from '../search/searchIndex';
 import { FileIcon, Toasts, ProgressBar } from '../components/common';
@@ -278,13 +279,31 @@ export function PublicLinkView() {
     const { files, empty } = zipPlan(fresh.items, [folder]);
     if (!files.length) { ui.toast(t('This folder is empty.'), { type: 'info' }); return; }
     const total = files.reduce((n, f) => n + (f.it.size || 0), 0);
-    if (total > 500 * 1024 * 1024) { ui.toast(t('This folder is {size}, too much for one .zip here. Download the files one by one.', { size: formatSize(total) }), { type: 'error', duration: 8000 }); return; }
+    // Browser-only mode builds the .zip in memory; the server streams it at any size.
+    if (!server && total > 500 * 1024 * 1024) { ui.toast(t('This folder is {size}, too much for one .zip here. Download the files one by one.', { size: formatSize(total) }), { type: 'error', duration: 8000 }); return; }
     if (st.link.access === 'anyone' && !hasAccess) {
       if (!indexStatus().loaded || scanPending(fresh, folder)) { ui.toast(t('Still checking these files. Try again in a moment.'), { type: 'info' }); return; }
       if (checkShare(fresh, folder, 'public').decision === 'block') { ui.toast(t('This folder can’t be downloaded: it contains sensitive information.'), { type: 'error' }); return; }
     }
     if (st.remaining != null && st.remaining < files.length) { ui.toast(t('This link allows {n} more downloads, and the folder has {total} files. Download the files you need one by one.', { n: st.remaining, total: files.length }), { type: 'warning', duration: 9000 }); return; }
     setZipping({ done: 0, total: files.length });
+    if (server) {
+      // The server checks the link, counts every file against its download limit and logs the visit.
+      try {
+        const url = await prepareServerZip({
+          name: `${folder.name}.zip`, files, empty, link: param,
+          blobOf: async (it) => (await fileBlob(it)) || new Blob([''], { type: 'text/plain' }),
+          onProgress: (done, n) => setZipping({ done, total: n }),
+        });
+        const a = document.createElement('a');
+        a.href = url; a.download = ''; a.rel = 'noopener';
+        document.body.appendChild(a); a.click(); a.remove();
+        ui.toast(t('Downloading "{name}"', { name: `${folder.name}.zip` }), { type: 'success' });
+      } catch (e) {
+        ui.toast(e?.status ? e.message : t('Download failed. Please try again.'), { type: 'error' });
+      } finally { setZipping(null); }
+      return;
+    }
     const entries = [];
     try {
       for (const f of files) {

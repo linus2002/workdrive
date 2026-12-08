@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { SearchX, Search, Filter, LayoutGrid, User, CalendarDays, HardDrive, Tag, ListPlus, ScanText, ShieldAlert } from 'lucide-react';
+import { SearchX, Search, Filter } from 'lucide-react';
 import { useDrive } from '../store/DriveStore';
 import { isTrashedDeep, canSee, organizeText } from '../store/selectors';
 import { contentMatches, getEntry, useSearchIndex } from '../search/searchIndex';
@@ -134,25 +134,25 @@ export default function SearchView() {
         toolbarFilters={(
           <>
             <Filter size={14} className="muted hide-xs" aria-hidden="true" />
-            <FilterDropdown icon={LayoutGrid} label="Type" value={f.type} defaultId="all" onChange={(v) => setParam('type', v)}
+            <FilterDropdown label="Type" value={f.type} defaultId="all" onChange={(v) => setParam('type', v)}
               options={CATEGORY_FILTERS.map((c) => (c.id === 'all' ? { ...c, label: 'Any type' } : c))} />
-            <FilterDropdown icon={User} label="Owner" value={f.owner} onChange={(v) => setParam('owner', v)}
+            <FilterDropdown label="Owner" value={f.owner} onChange={(v) => setParam('owner', v)}
               options={[{ id: 'any', label: 'Anyone' }, { id: 'me', label: 'Owned by me' }, { id: 'others', label: 'Not owned by me' },
                 ...(owners.length ? [{ header: 'People' }, ...owners.map((u) => ({ id: u.id, label: u.name }))] : [])]} />
-            <FilterDropdown icon={CalendarDays} label="Modified" value={f.modified} onChange={(v) => setParam('modified', v)} options={MODIFIED} />
-            <FilterDropdown icon={HardDrive} label="Size" value={f.size} onChange={(v) => setParam('size', v)} options={SIZES} />
-            <FilterDropdown icon={Tag} label="Label" value={f.label} onChange={(v) => setParam('label', v)}
+            <FilterDropdown label="Modified" value={f.modified} onChange={(v) => setParam('modified', v)} options={MODIFIED} />
+            <FilterDropdown label="Size" value={f.size} onChange={(v) => setParam('size', v)} options={SIZES} />
+            <FilterDropdown label="Label" value={f.label} onChange={(v) => setParam('label', v)}
               options={[{ id: 'any', label: 'Any label' }, { id: 'none', label: 'No label' }, ...(labels.length ? [{ header: 'Labels' }] : []),
                 ...labels.map((l) => ({ id: l.id, label: l.name, icon: dotIcon(l.color) }))]} />
             {templates.length > 0 && (
-              <FilterDropdown icon={ListPlus} label="Custom fields" value={f.tpl} onChange={(v) => setParam('tpl', v)}
+              <FilterDropdown label="Custom fields" value={f.tpl} onChange={(v) => setParam('tpl', v)}
                 options={[{ id: 'any', label: 'Any' }, { id: 'with', label: 'Has custom fields' }, { header: 'Data template' }, ...templates.map((x) => ({ id: x.id, label: x.name }))]} />
             )}
             {state.org.policies.dlp?.enabled && (
-              <FilterDropdown icon={ShieldAlert} label="Sensitive data" value={f.dlp} onChange={(v) => setParam('dlp', v)}
+              <FilterDropdown label="Sensitive data" value={f.dlp} onChange={(v) => setParam('dlp', v)}
                 options={[{ id: 'any', label: 'Any file' }, { id: 'with', label: 'Contains sensitive data' }, { id: 'high', label: 'High severity' }, { id: 'exposed', label: 'Sensitive and shared outside' }]} />
             )}
-            {q.trim() && <FilterDropdown icon={ScanText} label="Match in" value={f.match} onChange={(v) => setParam('match', v)} options={MATCH} />}
+            {q.trim() && <FilterDropdown label="Match in" value={f.match} onChange={(v) => setParam('match', v)} options={MATCH} />}
             {active.filter((k) => k !== 'in').length > 1 && <button className="link-btn" onClick={clearFilters}>{t('Clear all')}</button>}
           </>
         )}

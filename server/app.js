@@ -19,6 +19,7 @@ import { PAGE_HEADERS, EMBED_HEADERS, HSTS } from './lib/securityHeaders.js';
 import { createUser, InputError } from './lib/users.js';
 import { createRooms, RoomError } from './lib/rooms.js';
 import { createBackups } from './lib/backup.js';
+import { writeZip, safeZipPath } from './lib/zipStream.js';
 import { accessOf, isTrashedDeep, descendantIds, canEdit, canManage, canDownload, blocksPermanentDelete, teamRoleOf } from '../src/store/selectors.js';
 import { linkStatus } from '../src/utils/sharing.js';
 import { hashValue } from '../src/data/sync/core.js';
@@ -408,12 +409,13 @@ export function createApp(config = {}) {
     if (!quiet) broadcast();
   }
   const linkLogTick = () => { linkLogTimer = null; if (linkLogQueue.size) { flushLinkLog(); linkLogTimer = setTimeout(linkLogTick, LINK_LOG_EVERY); } };
+  /** download: true (or a number of files) when this visit downloaded something, counted against the link's limit. */
   function queueLinkLog(itemId, entry, download = false) {
     let q = linkLogQueue.get(itemId);
     if (!q) linkLogQueue.set(itemId, q = { entries: [], downloads: 0 });
     q.entries.unshift(entry);
     if (q.entries.length > 300) q.entries.length = 300;
-    if (download) q.downloads++;
+    if (download) q.downloads += download === true ? 1 : Number(download) || 0;
     // The first entry is written at once; more arriving soon after wait for the next write.
     if (!linkLogTimer) { flushLinkLog(); linkLogTimer = setTimeout(linkLogTick, LINK_LOG_EVERY); }
   }
@@ -1229,6 +1231,132 @@ export function createApp(config = {}) {
     streamBlob(req, res, p.key, { name: it?.name, download: dl });
   });
 
+  // ---- folder and selection downloads: a .zip streamed by the server (any size) ----
+  // 1. POST /api/zips lists the files (ids and their paths in the archive). Files whose bytes are stored here are
+  //    read from disk; `need` names the ones the browser must send (documents edited in the app, which are kept as
+  //    their editor's data, not as bytes).
+  // 2. PUT /api/zips/:id/parts/:n sends each of those, one at a time.
+  // 3. GET /api/zips/:id streams the archive as a download (once; then the job and its parts are gone).
+  // Through a share link (body.link) the same rules apply as for the link's single-file downloads.
+  const zipJobs = new Map();
+  const ZIP_MAX_ENTRIES = 50000;
+  const ZIP_JOB_TTL = 30 * 60000;
+  const zipPartsMax = (link) => (link ? 1024 * MB : 4096 * MB);
+  /** Who is asking, and which items they may put in a .zip. */
+  function zipViewer(req, link) {
+    if (link) {
+      const la = linkAccess(req, String(link));
+      if (!la || !la.allowed) throw new HttpError(404, 'This link is no longer available');
+      const inLink = new Set(linkItems(la.it));
+      const S = la.hasAccess ? ws.stateFor(la.who.user.id) : null;
+      return { la, owner: `link:${link}|${la.who?.user.id || ipOf(req)}`, may: (it) => inLink.has(it.id) && (!S || canDownload(S, it)) };
+    }
+    const { user } = requireUser(req);
+    const S = ws.stateFor(user.id);
+    return { la: null, owner: `user:${user.id}`, may: (it) => accessOf(S, it) !== 'none' && canDownload(S, it) };
+  }
+  const dropZipJob = (id) => {
+    const job = zipJobs.get(id);
+    if (!job) return;
+    zipJobs.delete(id);
+    for (const part of job.parts.values()) files.dropPart(part).catch(() => {});
+  };
+  const zipSweeper = setInterval(() => { for (const [id, j] of zipJobs) if (!j.streaming && Date.now() - j.at > ZIP_JOB_TTL) dropZipJob(id); }, 5 * 60000);
+  zipSweeper.unref?.();
+  /** The files of a job as the viewer may still have them (sharing can change between steps). */
+  function zipFilesOf(job, v) {
+    for (const e of job.entries) {
+      const it = ws.items[e.id];
+      if (!it || it.type !== 'file' || !v.may(it)) throw new HttpError(404, 'A file in this download is no longer available to you', { code: 'zip_gone' });
+    }
+  }
+  const zipJobOf = (req, id) => {
+    const job = zipJobs.get(id);
+    if (!job) throw new HttpError(404, 'This download has expired. Start it again.');
+    const v = zipViewer(req, job.link);
+    if (v.owner !== job.owner) throw new HttpError(404, 'This download has expired. Start it again.');
+    return { job, v };
+  };
+
+  route('POST', '/api/zips', async (req, res) => {
+    const body = await readJson(req, 16 * MB);
+    const v = zipViewer(req, body.link || null);
+    if ([...zipJobs.values()].filter((j) => j.owner === v.owner).length >= (v.la ? 5 : 20)) throw new HttpError(429, 'Too many downloads are being prepared. Wait for some to finish.');
+    const list = Array.isArray(body.entries) ? body.entries : [];
+    const empty = Array.isArray(body.empty) ? body.empty : [];
+    if (list.length + empty.length > ZIP_MAX_ENTRIES) throw new HttpError(413, `A .zip can hold at most ${ZIP_MAX_ENTRIES} files`);
+    if (!list.length && !empty.length) throw new HttpError(400, 'Nothing to download');
+    const entries = []; const need = [];
+    for (const e of list) {
+      const p = safeZipPath(e?.path);
+      const it = typeof e?.id === 'string' ? ws.items[e.id] : null;
+      if (!p || !it || it.type !== 'file' || !v.may(it)) throw new HttpError(404, 'A file in this download is no longer available to you', { code: 'zip_gone' });
+      const stored = !e.local && db.blob(it.id) && files.exists(it.id);
+      if (!stored) need.push(entries.length);
+      entries.push({ path: p, id: it.id, stored: !!stored });
+    }
+    if (v.la && !v.la.hasAccess) {
+      checkLinkDownload(v.la);
+      const st = statusOf(ws.items[v.la.it.id]);
+      if (st.remaining != null && st.remaining < entries.length) throw new HttpError(403, 'This link doesn’t allow that many more downloads', { code: 'link_download_limit' });
+    }
+    const id = randomToken(18);
+    const name = String(body.name || 'WorkDrive.zip').replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 200); // eslint-disable-line no-control-regex
+    zipJobs.set(id, {
+      owner: v.owner, link: body.link || null, name: /\.zip$/i.test(name) ? name : `${name}.zip`, entries, need: new Set(need),
+      empty: empty.map((x) => safeZipPath(x, true)).filter(Boolean), parts: new Map(), partBytes: 0, at: Date.now(), streaming: false,
+    });
+    send(res, 200, { id, need });
+  });
+
+  route('PUT', '/api/zips/:id/parts/:n', async (req, res, p) => {
+    let job;
+    try { ({ job } = zipJobOf(req, p.id)); } catch (e) { req.resume(); throw e; }
+    const n = Number(p.n);
+    if (!job.need.has(n) || job.parts.has(n) || job.streaming) { req.resume(); throw new HttpError(409, 'This part isn’t expected'); }
+    const len = Number(req.headers['content-length'] || 0);
+    const room = Math.min(maxUpload, zipPartsMax(job.link) - job.partBytes);
+    if (len > room) { req.resume(); throw new HttpError(413, 'This download is too large to prepare. Download fewer files at once.'); }
+    refuseIfDiskFull(len, req);
+    const part = files.newPart();
+    try { await files.appendPart(part, req, room); } catch (e) {
+      await files.dropPart(part);
+      if (e.code === 'TOO_LARGE') throw new HttpError(413, 'This download is too large to prepare. Download fewer files at once.');
+      throw new HttpError(400, 'The file didn’t arrive completely');
+    }
+    if (!zipJobs.has(p.id) || job.parts.has(n)) { await files.dropPart(part); throw new HttpError(409, 'This part isn’t expected'); }
+    job.parts.set(n, part);
+    job.partBytes += part.size;
+    job.at = Date.now();
+    send(res, 200, { ok: true });
+  });
+
+  route('GET', '/api/zips/:id', (req, res, p) => {
+    const { job, v } = zipJobOf(req, p.id);
+    if (job.streaming) throw new HttpError(409, 'This download has already started');
+    if ([...job.need].some((n) => !job.parts.has(n))) throw new HttpError(409, 'This download isn’t ready yet');
+    zipFilesOf(job, v);
+    for (const e of job.entries) if (e.stored && !files.exists(e.id)) throw new HttpError(404, 'A file in this download is no longer available to you', { code: 'zip_gone' });
+    if (v.la && !v.la.hasAccess) {
+      checkLinkDownload(v.la);
+      queueLinkLog(v.la.it.id, logEntry(req, v.la, 'downloaded', { file: `${job.name} (${job.entries.length} files)` }), job.entries.length);
+    }
+    job.streaming = true;
+    const list = [
+      ...job.entries.map((e, i) => ({ path: e.path, file: job.parts.has(i) ? job.parts.get(i).file : files.pathOf(e.id), mtime: ws.items[e.id]?.modifiedAt })),
+      ...job.empty.map((path) => ({ path, dir: true })),
+    ];
+    res.writeHead(200, {
+      'Content-Type': 'application/zip', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(job.name)}`,
+    });
+    if (req.method === 'HEAD') { res.end(); dropZipJob(p.id); return; }
+    writeZip(res, list)
+      .then(() => res.end())
+      .catch((e) => { console.error(`A .zip download stopped: ${e?.message || e}`); res.destroy(); })
+      .finally(() => dropZipJob(p.id));
+  });
+
   /** Why the server can't work properly right now (null when fine): the database or the disk. */
   const minFreeBytes = (config.minFreeMb ?? Number(process.env.MIN_FREE_MB || 500)) * MB;
   /** Free bytes in the data folder (Infinity when the system can't say). */
@@ -1341,7 +1469,7 @@ export function createApp(config = {}) {
       rooms.flushAll();
       clearTimeout(linkLogTimer); flushLinkLog(true);
       const backupDone = backups.stop(); // a backup still running finishes before the database closes
-      clearInterval(heartbeat); clearInterval(sweeper); clearTimeout(firstSweep); clearInterval(sessionTicker); clearInterval(uploadSweeper);
+      clearInterval(heartbeat); clearInterval(sweeper); clearTimeout(firstSweep); clearInterval(sessionTicker); clearInterval(uploadSweeper); clearInterval(zipSweeper);
       for (const c of conns) { try { c.res.end(); } catch { /* closed */ } }
       conns.clear();
       return new Promise((resolve) => { server.close(() => { backupDone.finally(() => { db.close(); resolve(); }); }); server.closeAllConnections?.(); });

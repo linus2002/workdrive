@@ -16,8 +16,14 @@ import { scanText, SEVERITY } from '../../src/dlp/detect.js';
 import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem, labelsProblem, templatesProblem } from './validate.js';
 
 export class Reject extends Error {
-  constructor(reason, status = 409) { super(reason); this.status = status; }
+  /** extra.code / extra.fields go back to the browser with the refusal (e.g. code 'conflict'). */
+  constructor(reason, status = 409, extra = null) { super(reason); this.status = status; this.extra = extra; }
 }
+/**
+ * Bookkeeping fields every edit sets: the last edit's values win, so two people changing different things about a
+ * file (one renames it, another edits its description) don't refuse each other.
+ */
+const STAMP_FIELDS = new Set(['modifiedAt', 'modifiedBy']);
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 /** A stored list, or an empty one if the value isn't a list (old or malformed data must never break a request). */
@@ -423,6 +429,7 @@ export class Workspace {
     v.favorite = !!it.favoriteBy?.[userId];
     v.lastOpened = it.openedBy?.[userId] ?? null;
     if (it.space === 'my' && this.driveOwner(it) !== userId) v.space = 'user';
+    else if (isTeamSpace(it.space) && !teamRoleOf(S, it.space, userId)) v.space = 'user'; // shared with someone outside the team
     if (it.parentId && !(visible ? visible.has(it.parentId) : this.items[it.parentId] && accessOf(S, this.items[it.parentId]) !== 'none')) v.parentId = null;
     if (it.link?.secretHash) v.link = { ...it.link, secretHash: HIDDEN_SECRET };
     v[BYTES_FIELD] = this.bytesOf(it.id);
@@ -442,7 +449,7 @@ export class Workspace {
     }
     const parts = base ? [base] : [];
     parts.push(`"favorite":${!!it.favoriteBy?.[userId]}`, `"lastOpened":${JSON.stringify(it.openedBy?.[userId] ?? null)}`);
-    const space = it.space === 'my' && this.driveOwner(it) !== userId ? 'user' : it.space;
+    const space = (it.space === 'my' && this.driveOwner(it) !== userId) || (isTeamSpace(it.space) && !teamRoleOf(S, it.space, userId)) ? 'user' : it.space;
     if (space !== undefined) parts.push(`"space":${JSON.stringify(space)}`);
     let parentId = it.parentId;
     if (parentId && !(visible ? visible.has(parentId) : this.items[parentId] && accessOf(S, this.items[parentId]) !== 'none')) parentId = null;
@@ -485,7 +492,8 @@ export class Workspace {
     for (const id of this.sharedTo.get(userId) || EMPTY) {
       const it = items[id];
       if (!it || !arr(it.sharedWith).some((s) => s.userId === userId && shareActive(s, now) && s.role !== 'none')) continue;
-      walk(id, (x) => !isTeamSpace(x.space));
+      // A share in someone's folders reaches what's in those folders; one in a team folder, what's in that team folder.
+      walk(id, (x) => (isTeamSpace(it.space) ? x.space === it.space : !isTeamSpace(x.space)));
     }
     return out;
   }
@@ -787,7 +795,7 @@ export class Workspace {
           console.error('Refused an operation that failed', op.c, id, e);
           this.undoOp(listsBefore, orgBefore);
           rejected.push({ c: op.c, id, reason: 'This change couldn’t be applied' });
-        } else rejected.push({ c: op.c, id, reason: e.message });
+        } else rejected.push({ c: op.c, id, reason: e.message, ...(e.extra || {}) });
       } finally { this.opPrev = null; }
     }
     try {
@@ -857,15 +865,21 @@ export class Workspace {
     }
   }
 
-  /** Refuse a patch when a field it changes was changed by someone else since the client saw it. */
-  checkBase(op, view) {
+  /**
+   * Refuse a patch when a field it changes was changed by someone else since the client saw it. The refusal names
+   * every such field (code 'conflict'), so the browser can show both versions. skip: fields not checked.
+   */
+  checkBase(op, view, skip = null) {
+    const clash = [];
     for (const f of [...Object.keys(op.set || {}), ...(op.unset || [])]) {
+      if (skip?.has(f)) continue;
       const h = hashValue(view?.[f]);
       if (op.base && h === op.base[f]) continue;
       if (op.set && f in op.set && h === hashValue(op.set[f])) continue; // already applied (a retry)
       if ((op.unset || []).includes(f) && view?.[f] === undefined) continue;
-      throw new Reject(`Someone else changed this at the same time (${f})`);
+      clash.push(f);
     }
+    if (clash.length) throw new Reject(`Someone else changed this at the same time (${clash.join(', ')})`, 409, { code: 'conflict', fields: clash });
   }
 
   /** Organization policy: with external sharing off, new shares only go to people at the allowed domains. */
@@ -996,7 +1010,7 @@ export class Workspace {
     const view = { ...this.viewItem(cur, S, userId) };
     delete view[LAZY_FIELD];
     for (const f of CONTENT_FIELDS) if (cur[f] !== undefined) view[f] = cur[f];
-    this.checkBase({ ...op, set, unset }, view);
+    this.checkBase({ ...op, set, unset }, view, STAMP_FIELDS);
     const locked = cur.lock && cur.lock.by !== userId;
     const manager = canManage(access) || cur.ownerId === userId;
     const held = blocksPermanentDelete(S, cur.id);

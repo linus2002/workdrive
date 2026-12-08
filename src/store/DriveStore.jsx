@@ -39,7 +39,8 @@ import { stateStore, fileStore, requestPersistence, hashSecret, isServerMode, bo
 import { clearBootState } from '../data/storage/mode';
 import { roomBus } from '../data/sync/room';
 import { t as tr } from '../i18n/core.js';
-import { diffState, applyChanges, getEntity, mergeEntity, rebase } from '../data/sync/core';
+import { diffState, diffFields, applyChanges, applyFields, fieldClashes, hashValue, getEntity, mergeEntity, rebase } from '../data/sync/core';
+import { savePending, claimPending, TOUCH_MS as PENDING_TOUCH_MS } from '../data/storage/pendingStore';
 import { trimVersions } from '../data/versionTrim.js';
 
 const SESSION_KEY = 'workvault-drive:session';
@@ -700,6 +701,37 @@ function replaceRegistered(id, blob) {
 }
 
 const ORPHAN_GRACE_MS = 15000;
+/** Fields of a refused edit not worth asking about (bookkeeping, and values derived from another field). */
+const CONFLICT_QUIET = new Set(['modifiedAt', 'modifiedBy', 'ext']);
+/**
+ * Items where this tab's unsent edit and someone else's change (base -> theirs) touch the same field: [{ id, fields,
+ * mine }]. Merging would quietly keep this tab's value and then overwrite theirs; instead theirs is shown and the
+ * person is asked (ConflictCards).
+ */
+function findClashes(base, ours, theirs, ids, inFlight = null) {
+  const out = [];
+  for (const id of ids) {
+    const b = base?.items?.[id]; const o = ours?.items?.[id]; const t = theirs?.items?.[id];
+    // A value this tab has just sent coming back (our own change, echoed) is no clash.
+    const mineSent = inFlight?.items?.[id];
+    const fields = fieldClashes(b, o, t, CONFLICT_QUIET).filter((f) => !mineSent || hashValue(mineSent[f]) !== hashValue(t?.[f]));
+    if (!fields.length) continue;
+    const set = {}; const unset = [];
+    for (const f of fields) { if (o[f] === undefined) unset.push(f); else set[f] = o[f]; }
+    out.push({ id, fields, mine: { set, unset }, at: Date.now() });
+  }
+  return out;
+}
+/**
+ * The item with the clashing fields put back to the other person's values, and their "modified by" (this tab's edit
+ * isn't in it any more: it waits in the conflict card).
+ */
+function takeTheirs(item, theirs, fields) {
+  if (!item || !theirs) return item;
+  const next = { ...item };
+  for (const f of [...fields, 'modifiedAt', 'modifiedBy']) { if (theirs[f] === undefined) delete next[f]; else next[f] = theirs[f]; }
+  return next;
+}
 
 // ---- Who may do what (the same rules the server applies, server/lib/workspace.js) ----
 
@@ -845,13 +877,16 @@ export function DriveStoreProvider({ children }) {
   useEffect(() => {
     const flush = (e) => {
       if (!server) { persistNow.current?.(); return; }
-      // Changes that can't all be sent while the page closes (too many, offline, server unreachable): ask first.
-      if (!flushOnExit() && e.type === 'beforeunload') { e.preventDefault(); e.returnValue = ''; }
+      // Changes that can't all be sent while the page closes (too many, offline, server unreachable) are kept in
+      // this browser and sent from the next tab. Ask first only when they aren't stored yet either.
+      const sent = flushOnExit();
+      if (!sent) savePendingNow();
+      if (!sent && pendingSaved.current !== stateRef.current && e.type === 'beforeunload') { e.preventDefault(); e.returnValue = ''; }
     };
     window.addEventListener('pagehide', flush);
     window.addEventListener('beforeunload', flush);
     return () => { window.removeEventListener('pagehide', flush); window.removeEventListener('beforeunload', flush); };
-  }, [server]);
+  }, [server]); // eslint-disable-line react-hooks/exhaustive-deps -- savePendingNow (declared below) only changes with server
   useEffect(() => {
     if (server) return undefined; // the server mode sync below saves changes
     // State that just arrived from another tab is already saved; writing it back would echo between tabs.
@@ -892,6 +927,26 @@ export function DriveStoreProvider({ children }) {
   // ---- Server mode: send local changes as operations, take in everyone else's (src/data/sync/core.js) ----
   const [syncError, setSyncError] = useState(null);
   const sync = useRef({ inFlight: false, retry: 0 });
+  /**
+   * Edits the server refused because someone else changed the same field first: { id, fields, mine: { set, unset },
+   * at }. The item shows the other person's version; the person decides whether to put theirs back (resolveConflict).
+   */
+  const [conflicts, setConflicts] = useState([]);
+  const conflictsRef = useRef(conflicts);
+  conflictsRef.current = conflicts;
+  /** Note refused edits (rejected entries with code 'conflict') of the operations `ops`. Returns the rest. */
+  const noteConflicts = useCallback((ops, rejected) => {
+    const rest = [];
+    const found = [];
+    for (const x of rejected || []) {
+      const op = x.code === 'conflict' && x.c === 'items' ? ops.find((o) => o.c === 'items' && String(o.id) === String(x.id) && o.op === 'patch') : null;
+      const fields = (x.fields || []).filter((f) => !CONFLICT_QUIET.has(f));
+      if (!op || !fields.length) { rest.push(x); continue; }
+      found.push({ id: String(x.id), fields, mine: { set: op.set || {}, unset: op.unset || [] }, at: Date.now() });
+    }
+    if (found.length) setConflicts((list) => [...list.filter((c) => !found.some((f) => f.id === c.id)), ...found]);
+    return rest;
+  }, []);
 
   /**
    * Put server changes into the local state. Entities nobody touched here take the server's value; ones with
@@ -906,17 +961,24 @@ export function DriveStoreProvider({ children }) {
     const touched = changes.filter((ch) => ch.c === 'items').map((ch) => ch.id);
     if (touched.length) newBase = { ...newBase, items: keepLoadedAll(oldBase.items, newBase.items, touched) };
     baseRef.current = newBase;
+    // Someone else changed a field this tab has an unsent edit to: ask instead of overwriting them (see findClashes).
+    const cur0 = stateRef.current;
+    // The answer to this tab's own request was checked by the server (refusals come back as conflicts).
+    const clashes = cur0.signedOut || sent ? [] : findClashes(oldBase, cur0, newBase, touched, sync.current.sent);
+    const clashOf = new Map(clashes.map((c) => [c.id, c.fields]));
     setState((cur) => {
       if (cur.signedOut) return cur;
       const fix = [];
       for (const ch of changes) {
         const o = getEntity(cur, ch.c, ch.id);
         const t = getEntity(newBase, ch.c, ch.id);
-        const v = sent && o === getEntity(sent, ch.c, ch.id) ? t : mergeEntity(getEntity(oldBase, ch.c, ch.id), o, t);
+        let v = sent && o === getEntity(sent, ch.c, ch.id) ? t : mergeEntity(getEntity(oldBase, ch.c, ch.id), o, t);
+        if (ch.c === 'items' && clashOf.has(ch.id) && v && v !== t) v = takeTheirs(v, t, clashOf.get(ch.id));
         if (v !== o) fix.push({ c: ch.c, id: ch.id, v: v ?? null, pos: ch.pos });
       }
       return fix.length ? applyChanges(cur, fix) : cur;
     });
+    if (clashes.length) setConflicts((list) => [...list.filter((c) => !clashOf.has(c.id)), ...clashes]);
   }, []);
 
   /** Signed out here (sign-out, session ended elsewhere, account deactivated): forget the workspace. */
@@ -930,6 +992,7 @@ export function DriveStoreProvider({ children }) {
     blobRegistry.failed.clear();
     blobRegistry.hidden.clear();
     afterSave.clear();
+    setConflicts([]);
     // Text read out of files for search, preview images and copied slides must not stay on a shared computer.
     try { localStorage.removeItem('workdrive-slide-clipboard'); } catch { /* storage unavailable */ }
     clearIndex();
@@ -945,7 +1008,18 @@ export function DriveStoreProvider({ children }) {
     let next = fromServer(snap, me);
     if (oldBase?.items) next = { ...next, items: keepLoadedAll(oldBase.items, next.items) };
     baseRef.current = next;
-    setState((cur) => (!oldBase || cur.signedOut || cur === oldBase ? next : { ...rebase(oldBase, cur, next, me.id), signedOut: false }));
+    // Edits made here while the connection was down that clash with what others did meanwhile: theirs stays, ask.
+    const cur0 = stateRef.current;
+    const clashes = !oldBase || cur0.signedOut || cur0 === oldBase ? [] : findClashes(oldBase, cur0, next, Object.keys(cur0.items || {}).filter((id) => cur0.items[id] !== oldBase.items?.[id]), sync.current.sent);
+    setState((cur) => {
+      if (!oldBase || cur.signedOut || cur === oldBase) return next;
+      const merged = { ...rebase(oldBase, cur, next, me.id), signedOut: false };
+      if (!clashes.length) return merged;
+      const items = { ...merged.items };
+      for (const c of clashes) if (items[c.id]) items[c.id] = takeTheirs(items[c.id], next.items[c.id], c.fields);
+      return { ...merged, items };
+    });
+    if (clashes.length) setConflicts((list) => [...list.filter((c) => !clashes.some((x) => x.id === c.id)), ...clashes]);
     if (lastLink.current) mergeLink(lastLink.current); // eslint-disable-line no-use-before-define
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -955,6 +1029,84 @@ export function DriveStoreProvider({ children }) {
     if (!base) return;
     setState((cur) => (cur.signedOut ? cur : applyChanges(cur, [{ c: op.c, id: op.id, v: getEntity(base, op.c, op.id) ?? null }])));
   }, []);
+
+  // ---- Unsent changes kept in this browser (src/data/storage/pendingStore.js) ----
+  const pendingTimer = useRef(null);
+  /** The state whose unsent changes are stored (null: nothing stored yet). */
+  const pendingSaved = useRef(null);
+  const savePendingNow = useCallback(() => {
+    clearTimeout(pendingTimer.current);
+    pendingTimer.current = null;
+    const base = baseRef.current; const cur = stateRef.current;
+    if (!server || !base || cur.signedOut) return;
+    const ops = diffState(base, cur, cur.meId);
+    savePending(cur.meId, ops).then((ok) => { if (ok) pendingSaved.current = ops.length ? cur : null; });
+  }, [server]);
+  const schedulePending = useCallback(() => {
+    if (!server || pendingTimer.current) return;
+    pendingTimer.current = setTimeout(savePendingNow, 400);
+  }, [server, savePendingNow]);
+  useEffect(() => { schedulePending(); }, [state, schedulePending]);
+  // Rewrite the record now and then while it has changes in it (without Web Locks, that is how other tabs know it's alive).
+  useEffect(() => {
+    if (!server) return undefined;
+    const i = setInterval(() => { if (pendingSaved.current) savePendingNow(); }, PENDING_TOUCH_MS);
+    return () => clearInterval(i);
+  }, [server, savePendingNow]);
+
+  /**
+   * Send changes a closed tab (or this tab before a reload) kept in this browser. They carry the hashes they were
+   * made from, so the server refuses (and the person is asked about) any that clash with what others did since.
+   * Resolves true when the record is done with.
+   */
+  const sendStored = useCallback(async (stored) => {
+    let left = stored; let failed = null; let saved = 0;
+    while (left.length && baseRef.current) {
+      const batch = nextBatch(left);
+      const done = new Set(batch);
+      left = left.filter((op) => !done.has(op));
+      let r;
+      try { r = await serverApi.ops(batch); } catch (e) { // eslint-disable-line no-await-in-loop
+        if (!e.status || e.status >= 500 || e.status === 429 || e.status === 408) return false; // offline or busy: later
+        if (e.status === 401) return false; // signed out: send it after the next sign-in
+        failed = e.message; continue; // refused as a whole: it will never go through
+      }
+      takeChanges(normalizeChanges(r.changes));
+      saved += batch.length - (r.rejected?.length || 0);
+      // An item this person created that the server already has (a request sent while the page closed got there
+      // too): their later version replaces it.
+      const again = [];
+      const rest = [];
+      for (const x of r.rejected || []) {
+        const op = batch.find((o) => o.c === x.c && String(o.id) === String(x.id));
+        const view = (r.changes || []).find((ch) => ch.c === x.c && String(ch.id) === String(x.id))?.v;
+        if (op?.op === 'put' && view && /already exists/.test(String(x.reason))) {
+          const d = diffFields(view, op.v);
+          if (d) again.push({ c: op.c, id: op.id, op: 'patch', ...d });
+        } else rest.push(x);
+      }
+      if (again.length) left = [...again, ...left];
+      const other = noteConflicts(batch, rest);
+      if (other.length) failed = String(other[0].reason);
+    }
+    if (failed) setSyncError(tr('Some changes made earlier in this browser couldn’t be saved: {reason}', { reason: tr(failed) }));
+    else if (saved) setSyncError(null);
+    return true;
+  }, [takeChanges, noteConflicts]);
+  useEffect(() => {
+    if (!server || state.signedOut) return undefined;
+    const me = state.meId;
+    let busy = false;
+    const claim = () => {
+      if (busy || !baseRef.current) return;
+      busy = true;
+      claimPending(me, sendStored).finally(() => { busy = false; });
+    };
+    const first = setTimeout(claim, 1500);
+    const every = setInterval(claim, 120000);
+    window.addEventListener('online', claim);
+    return () => { clearTimeout(first); clearInterval(every); window.removeEventListener('online', claim); };
+  }, [server, state.signedOut, state.meId, sendStored]);
 
   const flushRef = useRef(null);
   flushRef.current = async () => {
@@ -968,12 +1120,14 @@ export function DriveStoreProvider({ children }) {
     const ops = nextBatch(all, { maxOps: sy.maxOps || MAX_BATCH_OPS });
     sy.pending = true;
     sy.inFlight = true;
+    sy.sent = sent;
     let again = 0;
     try {
       const r = await serverApi.ops(ops);
       takeChanges(normalizeChanges(r.changes), sent);
       settleSaved(ops, r.rejected, sent);
-      setSyncError(r.rejected?.length ? tr('Some changes couldn’t be saved: {reason}', { reason: tr(String(r.rejected[0].reason)) }) : null);
+      const other = noteConflicts(ops, r.rejected);
+      setSyncError(other.length ? tr('Some changes couldn’t be saved: {reason}', { reason: tr(String(other[0].reason)) }) : null);
       sy.retry = 0;
       if (sy.maxOps && sy.maxOps < MAX_BATCH_OPS) sy.maxOps = Math.min(MAX_BATCH_OPS, sy.maxOps * 2);
     } catch (e) {
@@ -1003,6 +1157,8 @@ export function DriveStoreProvider({ children }) {
       }
     } finally {
       sy.inFlight = false;
+      sy.sent = null;
+      schedulePending();
     }
     if (again) setTimeout(() => flushRef.current(), again);
     else if (baseRef.current && (stateRef.current !== sent || ops.length < all.length || sy.maxOps)) setTimeout(() => flushRef.current(), 0);
@@ -1749,6 +1905,21 @@ export function DriveStoreProvider({ children }) {
 
       // ---- Guest (external collaborator) access ----
       /** Set or clear (null) when someone's access to a shared item ends. */
+      /**
+       * An edit refused because someone else changed the same thing first (see conflicts): keep: 'mine' puts this
+       * person's edit back on top of the other version (it is sent again), 'theirs' leaves the other version.
+       */
+      resolveConflict(id, keep) {
+        const c = conflictsRef.current.find((x) => x.id === id);
+        setConflicts((list) => list.filter((x) => x.id !== id));
+        if (!c || keep !== 'mine') return;
+        update((s) => {
+          const it = s.items[id];
+          if (!it) return s;
+          const next = applyFields(it, { ...c.mine.set, modifiedAt: Date.now(), modifiedBy: s.meId }, c.mine.unset);
+          return log({ ...s, items: { ...s.items, [id]: next } }, 'Kept own change after a conflict', next.name, c.fields.join(', '), { itemId: id });
+        });
+      },
       setShareExpiry(itemId, userId, expires) {
         update((s) => {
           const it = s.items[itemId];
@@ -1827,13 +1998,12 @@ export function DriveStoreProvider({ children }) {
         const now = Date.now();
         const mine = (id) => !userIds || userIds.includes(id);
         const dead = (x) => mine(x.userId) && x.expires && x.expires <= now;
-        const personal = (it) => !(it.space && it.space.startsWith('t')); // shares on team-folder items grant nothing
         const s0 = get();
-        const n = Object.values(s0.items).filter(personal).reduce((c, it) => c + (it.sharedWith || []).filter(dead).length, 0) + s0.teams.reduce((c, t) => c + t.members.filter(dead).length, 0);
+        const n = Object.values(s0.items).reduce((c, it) => c + (it.sharedWith || []).filter(dead).length, 0) + s0.teams.reduce((c, t) => c + t.members.filter(dead).length, 0);
         if (!n) return 0;
         update((s) => {
           const items = { ...s.items };
-          for (const it of Object.values(s.items)) if (personal(it) && (it.sharedWith || []).some(dead)) items[it.id] = { ...it, sharedWith: it.sharedWith.filter((x) => !dead(x)) };
+          for (const it of Object.values(s.items)) if ((it.sharedWith || []).some(dead)) items[it.id] = { ...it, sharedWith: it.sharedWith.filter((x) => !dead(x)) };
           const teams = s.teams.map((t) => (t.members.some(dead) ? { ...t, members: t.members.filter((m) => !dead(m)) } : t));
           return log({ ...s, items, teams }, 'Expired access removed', 'Guests', `${n} expired grant(s) cleaned up`);
         });
@@ -2747,7 +2917,8 @@ export function DriveStoreProvider({ children }) {
               left = left.filter((op) => !done.has(op)); // eslint-disable-line no-param-reassign
             }
           };
-          sendAll(ops).catch(() => {}).then(() => serverApi.logout()).catch(() => {});
+          // Sent: nothing to keep. Not sent (offline): the record stays and goes out after their next sign-in here.
+          sendAll(ops).then(() => savePending(cur.meId, []), () => {}).then(() => serverApi.logout()).catch(() => {});
           endLocal(reason);
           return;
         }
@@ -2786,7 +2957,7 @@ export function DriveStoreProvider({ children }) {
   }, [state.signedOut, mySession, api]);
 
   const shownError = persistError || blobError || syncError;
-  const value = useMemo(() => ({ state, api, persistError: shownError, blobsVersion }), [state, api, shownError, blobsVersion]);
+  const value = useMemo(() => ({ state, api, persistError: shownError, blobsVersion, conflicts }), [state, api, shownError, blobsVersion, conflicts]);
   return <StoreCtx.Provider value={value}>{children}</StoreCtx.Provider>;
 }
 

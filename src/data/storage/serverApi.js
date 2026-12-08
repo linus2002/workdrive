@@ -55,7 +55,25 @@ export const serverApi = {
   openLink: (token) => call('GET', `/api/links/${encodeURIComponent(token)}`),
   unlockLink: (token, password) => call('POST', `/api/links/${encodeURIComponent(token)}/unlock`, { password }),
   logLink: (token, body) => call('POST', `/api/links/${encodeURIComponent(token)}/log`, body),
+  /** A .zip the server streams: { name, entries: [{ path, id, local? }], empty, link? } -> { id, need: [entry index] }. */
+  zipStart: (body) => call('POST', '/api/zips', body),
+  /** The bytes of one entry the server asked for (need). */
+  async zipPart(jobId, n, blob) {
+    let r;
+    try {
+      r = await fetch(`/api/zips/${encodeURIComponent(jobId)}/parts/${n}`, { method: 'PUT', credentials: 'same-origin', headers: { ...HEADERS, 'content-type': 'application/octet-stream' }, body: blob });
+    } catch {
+      const e = new Error(t('Can’t reach the WorkDrive server. Check your connection.')); e.status = 0; throw e;
+    }
+    if (!r.ok) {
+      const data = await r.json().catch(() => ({}));
+      const e = new Error(data.error ? translateServerError(String(data.error)) : t('Request failed ({status})', { status: r.status }));
+      e.status = r.status; e.data = data; throw e;
+    }
+  },
 };
+/** Where the browser downloads a prepared .zip from (see serverApi.zipStart). */
+export const zipUrl = (jobId) => `/api/zips/${encodeURIComponent(jobId)}`;
 
 /** URL of stored bytes: the user's own route, or through a share link for visitors. */
 export const fileUrl = (key, linkToken = null) => (linkToken

@@ -55,9 +55,10 @@ export default function ShareDialog({ id, onClose }) {
   /** Why sharing with this address isn't allowed by the admin's sharing policy (null when it is). */
   const policyBlock = (email) => sharingPolicyBlock(state, email);
 
+  const inTeam = (uid) => !!team && team.members.some((m) => m.userId === uid);
   const suggestions = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return state.users.filter((u) => u.id !== state.meId && u.id !== item?.ownerId && !shares.some((s) => s.userId === u.id) && !pending.some((p) => p.userId === u.id)
+    return state.users.filter((u) => u.id !== state.meId && (team ? !inTeam(u.id) : u.id !== item?.ownerId) && !shares.some((s) => s.userId === u.id) && !pending.some((p) => p.userId === u.id)
       && (!q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q)))
       .map((u) => ({ user: u, blocked: policyBlock(u.email) }))
       // M33: people the sharing policy allows come first; blocked ones stay visible (greyed, with the reason) at the end.
@@ -69,7 +70,8 @@ export default function ShareDialog({ id, onClose }) {
   /** Refuse yourself, the owner, someone who already has access or is already listed, and addresses the policy blocks. */
   const addPending = (u) => {
     if (u.id === state.meId) { toast(t('You already have access to this item'), { type: 'info' }); return; }
-    if (u.id === item.ownerId) { toast(item.type === 'folder' ? t('{name} owns this folder', { name: u.name }) : t('{name} owns this file', { name: u.name }), { type: 'info' }); return; }
+    if (inTeam(u.id)) { toast(t('{name} is a member of the {team} team and already has access through it.', { name: u.name, team: team.name }), { type: 'info' }); return; }
+    if (!team && u.id === item.ownerId) { toast(item.type === 'folder' ? t('{name} owns this folder', { name: u.name }) : t('{name} owns this file', { name: u.name }), { type: 'info' }); return; }
     if (pending.some((p) => p.userId === u.id)) { toast(t('{name} is already in the list', { name: u.name }), { type: 'info' }); return; }
     if (shares.some((s) => s.userId === u.id)) { toast(t('{name} already has access. Change their permission below.', { name: u.name }), { type: 'info' }); return; }
     const blocked = policyBlock(u.email);
@@ -275,11 +277,13 @@ export default function ShareDialog({ id, onClose }) {
       {team && (
         <div className="banner info share-team-note">
           <Users size={16} />
-          <span className="grow">{t('People get access to team folder files through team membership.')}</span>
+          <span className="grow">{manage
+            ? (item.type === 'folder' ? t('Team members get access through the team. To let someone outside the team into just this folder, add them below.') : t('Team members get access through the team. To let someone outside the team open just this file, add them below.'))
+            : t('People get access to team folder files through team membership.')}</span>
           <button className="btn btn-secondary btn-sm" onClick={() => ui.openDialog('teamMembers', { teamId: team.id })}>{teamManage ? t('Manage members') : t('View members')}</button>
         </div>
       )}
-      {manage && !team && (
+      {manage && (
         <div className="share-add">
           <div className={`people-input ${focus ? 'focus' : ''}`}>
             {pending.map((p, i) => {
@@ -358,7 +362,8 @@ export default function ShareDialog({ id, onClose }) {
             <span className="muted small">{t('Owner')}</span>
           </div>
         )}
-        {!team && shares.map((s) => {
+        {team && shares.length > 0 && <div className="muted small share-outside-title">{t('Outside the team')}</div>}
+        {shares.map((s) => {
           const u = state.users.find((x) => x.id === s.userId);
           if (!u) return null;
           const direct = !s.inheritedFrom;

@@ -135,6 +135,21 @@ export function mergeEntity(base, ours, theirs) {
   return out;
 }
 
+/**
+ * Fields both sides changed, to different values, since `base` (what mergeEntity would settle for "ours" without
+ * anyone noticing). quiet: fields not counted (bookkeeping like modifiedAt).
+ */
+export function fieldClashes(base, ours, theirs, quiet = null) {
+  if (!isObj(base) || !isObj(ours) || !isObj(theirs) || ours === base || theirs === base) return [];
+  const out = [];
+  for (const k of new Set([...Object.keys(base), ...Object.keys(ours)])) {
+    if (ours[k] === base[k] || LOCAL_ONLY.has(k) || quiet?.has(k)) continue;
+    const hb = hashValue(base[k]); const ho = hashValue(ours[k]); const ht = hashValue(theirs[k]);
+    if (ho !== hb && ht !== hb && ht !== ho) out.push(k);
+  }
+  return out;
+}
+
 // ---- Diffing two states into operations ----
 
 function diffMap(c, a = {}, b = {}, ops) {
