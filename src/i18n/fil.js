@@ -3193,4 +3193,12 @@ export default {
   "This download isn’t ready yet": "Hindi pa handa ang download na ito",
   "This download has already started": "Nagsimula na ang download na ito",
   "Kept own change after a conflict": "Pinanatili ang sariling pagbabago matapos ang conflict",
+  // slides
+  "No notes for this slide.": "Walang notes para sa slide na ito.",
+  "From this presentation": "Mula sa presentation na ito",
+  "Built-in": "Built-in",
+  "Start Automatically": "Awtomatikong simulan",
+  "Start Automatically: the video or audio plays as soon as its slide is shown": "Awtomatikong simulan: magpe-play ang video o audio sa sandaling ipakita ang slide nito",
+  "Selected: {what}, {n} of {total}": "Napili: {what}, {n} sa {total}",
+  "{n} objects selected": "{n} object ang napili",
 };

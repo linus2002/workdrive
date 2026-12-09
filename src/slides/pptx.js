@@ -18,9 +18,9 @@ import {
 } from './pptxParts';
 import { SIZES, EMU, GEOMS, LAYOUTS, uid, normalizeDeck, themeOf, themeDecor, textDefaults, deckToSlides } from './deck';
 import { validFill, validCrop } from './format';
-import { tableFrameXml } from './table';
+import { tableFrameXml, tableStyleOf, TABLE_FLAGS } from './table';
 import { transitionXml, readSlideTransition, soundKeyOf } from './transitions';
-import { timingXml, readTiming } from './anim';
+import { timingXml, readTiming, autoplaySpids } from './anim';
 import { validBg, hfShapes, ooxmlAngle, sectionRanges, validUrl, validShow } from './extras';
 import { sanitizeHtml, htmlToText } from '../editor/richText';
 import { makeZip } from '../utils/exporters';
@@ -148,7 +148,11 @@ function txBodyXml(shape, theme, link = () => '') {
   const anchor = { top: 't', middle: 'ctr', bottom: 'b' }[d.valign] || 't';
   const lnSpc = shape.text?.lh ? `<a:lnSpc><a:spcPct val="${Math.round(Number(shape.text.lh) * 100000)}"/></a:lnSpc>` : '';
   const wrapAttr = shape.text?.wrap === false ? 'none' : 'square';
-  const head = `<p:txBody><a:bodyPr wrap="${wrapAttr}" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>`;
+  // inner margins (px each side) and Shrink text on overflow / Resize shape to fit text
+  const insX = Number(shape.text?.padX) >= 0 && shape.text?.padX != null ? Math.round(Number(shape.text.padX) * EMU) : 91440;
+  const insY = Number(shape.text?.padY) >= 0 && shape.text?.padY != null ? Math.round(Number(shape.text.padY) * EMU) : 45720;
+  const fit = shape.text?.fit === 'shrink' ? '<a:normAutofit/>' : shape.text?.fit === 'grow' ? '<a:spAutoFit/>' : '<a:noAutofit/>';
+  const head = `<p:txBody><a:bodyPr wrap="${wrapAttr}" lIns="${insX}" tIns="${insY}" rIns="${insX}" bIns="${insY}" rtlCol="0" anchor="${anchor}">${fit}</a:bodyPr><a:lstStyle/>`;
   const runProps = (f) => {
     const size = Math.round((f.size || d.size) * 100);
     let x = `<a:rPr lang="en-US" sz="${size}"${f.b ? ' b="1"' : ''}${f.i ? ' i="1"' : ''}${f.u ? ' u="sng"' : ''}${f.s ? ' strike="sngStrike"' : ''} dirty="0">`;
@@ -159,30 +163,46 @@ function txBodyXml(shape, theme, link = () => '') {
   };
   const endPara = `<a:endParaRPr lang="en-US" sz="${Math.round(d.size * 100)}" dirty="0"/>`;
   const base = { size: d.size, color: d.color, font: d.font, b: d.b, i: d.i, u: d.u };
-  const paraXml = (inner, { bullet, lvl = 0, align } = {}) => {
+  const spc = (tag, v) => { const n = ptOf(v || ''); return n > 0 ? `<a:${tag}><a:spcPts val="${Math.round(n * 100)}"/></a:${tag}>` : ''; };
+  const paraXml = (inner, { bullet, lvl = 0, align, before, after } = {}) => {
     const al = { left: 'l', center: 'ctr', right: 'r', justify: 'just' }[align || d.align] || 'l';
     const indent = bullet ? ` marL="${342900 + lvl * 457200}" indent="-342900"` : '';
     const bu = bullet === 'ul' ? `<a:buFont typeface="Arial"/><a:buChar char="${lvl % 2 ? '–' : '•'}"/>` : bullet === 'ol' ? '<a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod"/>' : '<a:buNone/>';
-    return `<a:p><a:pPr${indent}${lvl ? ` lvl="${Math.min(8, lvl)}"` : ''} algn="${al}">${lnSpc}${bu}</a:pPr>${inner}${endPara}</a:p>`;
+    return `<a:p><a:pPr${indent}${lvl ? ` lvl="${Math.min(8, lvl)}"` : ''} algn="${al}">${lnSpc}${spc('spcBef', before)}${spc('spcAft', after)}${bu}</a:pPr>${inner}${endPara}</a:p>`;
   };
+  // slide number and date fields stay fields (PowerPoint keeps them up to date)
+  const FLD = { sn: ['slidenum', '{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}'], dt: ['datetime1', '{8AF2B7C4-1B1D-4C5B-9E36-3C1E4F6B2A10}'] };
+  const fieldXml = (kind, f, text) => `<a:fld id="${FLD[kind][1]}" type="${FLD[kind][0]}">${runProps(f).replace(/<a:rPr\b/, '<a:rPr').replace(/ dirty="0"/, '')}<a:t>${xmlEsc(cleanText(text))}</a:t></a:fld>`;
   const paras = [];
   if (typeof DOMParser === 'undefined') {
-    // No DOM (Node): paragraphs and list items as plain runs.
-    let list = null;
+    // No DOM (Node): paragraphs and list items (with their nesting level) as plain runs; fields stay fields.
+    const lists = [];
+    let block = {};
+    const unesc = (x) => x.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+    const styleOf = (tag, name) => new RegExp(`${name}\\s*:\\s*([^;"]+)`, 'i').exec(tag)?.[1]?.trim();
     for (const tok of String(shape.html || '').split(/(<\/?(?:p|li|ul|ol|div|h\d|br)\b[^>]*>)/i)) {
-      const t = /^<(\/?)(\w+)/.exec(tok);
-      if (t) { const tag = t[2].toLowerCase(); if (tag === 'ul' || tag === 'ol') list = t[1] ? null : tag; else if (tag === 'br') paras.push({ text: '', bullet: null }); continue; }
-      const text = tok.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
-      if (text.trim()) paras.push({ text, bullet: list });
+      const t = /^<(\/?)(p|li|ul|ol|div|h\d|br)\b/i.exec(tok);
+      if (t) {
+        const tag = t[2].toLowerCase();
+        if (tag === 'ul' || tag === 'ol') { if (t[1]) lists.pop(); else lists.push(tag); } else if (tag === 'br') paras.push({ parts: [], bullet: null });
+        else if (!t[1]) block = { before: styleOf(tok, 'margin-top'), after: styleOf(tok, 'margin-bottom') };
+        continue;
+      }
+      const parts = tok.split(/(<span class="pp-fld-(?:sn|dt)"[^>]*>[\s\S]*?<\/span>)/).map((x) => {
+        const fm = /^<span class="pp-fld-(sn|dt)"/.exec(x);
+        return fm ? { fld: fm[1], text: unesc(x) } : { text: cleanText(unesc(x)) };
+      }).filter((x) => x.text);
+      if (parts.some((x) => x.fld || x.text.trim())) paras.push({ parts, bullet: lists[lists.length - 1] || null, lvl: Math.max(0, lists.length - 1), ...block });
     }
-    for (const p of paras.splice(0)) paras.push(paraXml(p.text ? `<a:r>${runProps(base)}<a:t>${xmlEsc(p.text)}</a:t></a:r>` : '', { bullet: p.bullet }));
+    for (const p of paras.splice(0)) paras.push(paraXml(p.parts.map((x) => (x.fld ? fieldXml(x.fld, base, x.text) : `<a:r>${runProps(base)}<a:t>${xmlEsc(x.text)}</a:t></a:r>`)).join(''), { bullet: p.bullet, lvl: p.lvl, before: p.before, after: p.after }));
   } else {
     const doc = new DOMParser().parseFromString(`<body>${shape.html || ''}</body>`, 'text/html');
     const runs = (node, f) => {
       let out = '';
       for (const n of node.childNodes) {
-        if (n.nodeType === 3) { if (n.nodeValue) out += `<a:r>${runProps(f)}<a:t>${xmlEsc(n.nodeValue.replace(/200B/g, ''))}</a:t></a:r>`; continue; }
+        if (n.nodeType === 3) { const v = cleanText(n.nodeValue || ''); if (v) out += `<a:r>${runProps(f)}<a:t>${xmlEsc(v)}</a:t></a:r>`; continue; }
         if (n.nodeType !== 1) continue;
+        if (n.tagName === 'SPAN' && /\bpp-fld-(sn|dt)\b/.test(n.className || '')) { out += fieldXml(/pp-fld-sn/.test(n.className) ? 'sn' : 'dt', f, n.textContent || ''); continue; }
         if (n.tagName === 'BR') { out += `<a:br>${runProps(f)}</a:br>`; continue; }
         if (['UL', 'OL', 'P', 'DIV', 'LI'].includes(n.tagName)) continue; // blocks are handled by the caller
         const g = { ...f };
@@ -206,7 +226,7 @@ function txBodyXml(shape, theme, link = () => '') {
       }
       return out;
     };
-    const para = (el, opts = {}) => paras.push(paraXml(runs(el, base), { ...opts, align: el.style?.textAlign }));
+    const para = (el, opts = {}) => paras.push(paraXml(runs(el, base), { ...opts, align: el.style?.textAlign, before: el.style?.marginTop, after: el.style?.marginBottom }));
     const walk = (node, lvl = 0) => {
       let loose = null;
       const flush = () => { if (loose) { para(loose); loose = null; } };
@@ -437,7 +457,7 @@ async function shapeXml(s, ctx) {
     const linkRid = rels.add(audio ? RT.audio : RT.video, file.target);
     const embedRid = rels.add(RT.media, file.target);
     const poster = await ctx.media(s.poster || null, 'image', () => posterPng(audio ? 'audio' : 'video'), audio ? 'audio-poster' : 'video-poster');
-    ctx.mediaNodes.push({ spid: sid, kind: audio ? 'audio' : 'video', narration: !!s.narration });
+    ctx.mediaNodes.push({ spid: sid, kind: audio ? 'audio' : 'video', narration: !!s.narration, autoplay: !!s.autoplay && !s.narration });
     return `<p:pic><p:nvPicPr><p:cNvPr id="${sid}" name="${xmlEsc(s.name || s.title || (audio ? 'Audio' : 'Video'))}" descr="${descr}"${s.hidden ? ' hidden="1"' : ''}><a:hlinkClick r:id="" action="ppaction://media"/></p:cNvPr><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr><a:${audio ? 'audioFile' : 'videoFile'} r:link="${linkRid}"/><p:extLst><p:ext uri="{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}"><p14:media xmlns:p14="${NS_P14}" r:embed="${embedRid}"/></p:ext></p:extLst></p:nvPr></p:nvPicPr><p:blipFill><a:blip r:embed="${poster.rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrmXml(s)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
   }
   if (s.kind === 'ink') {
@@ -503,8 +523,37 @@ function phIndexer(slide) {
   return (s) => Math.max(1, others.indexOf(s) + 1);
 }
 
-/** Speaker notes slide. */
-function notesXml(text) {
+/**
+ * Date, footer and slide number as PowerPoint's own placeholders (with live fields). On a layout of the opened file
+ * that has the placeholder, it is used as it is (position and style from the layout); else it is placed here.
+ */
+function hfXml(s, ctx, onOwnLayout) {
+  const sid = ctx.nextId();
+  const name = { dt: 'Date Placeholder', ftr: 'Footer Placeholder', sldNum: 'Slide Number Placeholder' }[s.hfType];
+  const idx = s.hfIdx || { dt: '10', ftr: '11', sldNum: '12' }[s.hfType];
+  const xf = onOwnLayout && s.hfIdx ? '' : xfrmXml(s);
+  return `<p:sp><p:nvSpPr><p:cNvPr id="${sid}" name="${name} ${sid}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="${s.hfType}" sz="quarter" idx="${idx}"/></p:nvPr></p:nvSpPr><p:spPr>${xf}</p:spPr>${txBodyXml(s, ctx.theme)}</p:sp>`;
+}
+
+/**
+ * Move and scale a part's drawing (file px → deck px: x · k + ox): positions, sizes, text sizes and line widths.
+ * Group child coordinates move the same way, so groups keep their contents in place.
+ */
+export function placePartXml(xml, { k, ox = 0, oy = 0 }) {
+  const X = (v) => Math.round(Number(v) * k + ox * EMU); const Y = (v) => Math.round(Number(v) * k + oy * EMU); const S = (v) => Math.round(Number(v) * k);
+  return xml.replace(/(<a:(?:off|chOff)\s+x=")(-?\d+)("\s+y=")(-?\d+)(")/g, (m, a, x, b, y, c) => `${a}${X(x)}${b}${Y(y)}${c}`)
+    .replace(/(<a:(?:ext|chExt)\s+cx=")(\d+)("\s+cy=")(\d+)(")/g, (m, a, cx, b, cy, c) => `${a}${S(cx)}${b}${S(cy)}${c}`)
+    .replace(/(<a:(?:defRPr|rPr|endParaRPr)\b[^>]*?\ssz=")(\d+)(")/g, (m, a, v, c) => `${a}${Math.max(100, Math.round((Number(v) * k) / 50) * 50)}${c}`)
+    .replace(/(<a:ln\b[^>]*?\sw=")(\d+)(")/g, (m, a, v, c) => `${a}${S(v)}${c}`);
+}
+
+/** Speaker notes slide: the formatted notes from the file while they are unchanged, else the plain text. */
+const flat = (x) => String(x || '').replace(/\s+/g, ' ').trim();
+function notesXml(text, html, theme) {
+  if (html && theme && flat(htmlToText(html)) === flat(text)) {
+    const body = txBodyXml({ kind: 'text', html, text: { size: 12, color: '#000000' } }, theme).replace(/<a:bodyPr\b[^>]*>[\s\S]*?<\/a:bodyPr>/, '<a:bodyPr/>');
+    return notesXml('', null).replace(/<p:txBody><a:bodyPr\/><a:lstStyle\/>[\s\S]*?<\/p:txBody>/, () => body);
+  }
   const paras = String(text).split(/\r?\n/).map((l) => (l ? `<a:p><a:r><a:rPr lang="en-US" dirty="0"/><a:t>${xmlEsc(l)}</a:t></a:r></a:p>` : '<a:p><a:endParaRPr lang="en-US" dirty="0"/></a:p>')).join('');
   return `${XML_HEAD}<p:notes ${NS}><p:cSld>${spTreeOpen}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${paras || '<a:p><a:endParaRPr lang="en-US"/></a:p>'}</p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`;
 }
@@ -626,6 +675,19 @@ export async function deckToPptx(deckIn, opts = {}) {
       }
     }
   }
+  // The opened file's masters and layouts are in the file's own coordinates; the slides are written at this deck's
+  // size. Where the two differ (a 10 × 5.625 in deck, or after Slide Size), masters and layouts are moved and scaled
+  // the same way the slides were, so their logos, placeholders and text sizes still line up.
+  if (orig) {
+    let place = deck.pkg.place;
+    if (!place) { const sz = desc(origPres, NS_P, 'sldSz'); const cx = Number(sz?.getAttribute('cx')) || 0; place = cx ? { k: w / (cx / EMU), ox: 0, oy: 0 } : null; }
+    if (place && (Math.abs(place.k - 1) > 1e-6 || place.ox || place.oy)) {
+      for (const [path, part] of [...pkg.parts]) {
+        if (!/^ppt\/(slideMasters|slideLayouts)\/[^/]+\.xml$/.test(path)) continue;
+        pkg.add(path, placePartXml(new TextDecoder().decode(part.data), place), part.type);
+      }
+    }
+  }
   const masterShapes = (deck.master?.shapes || []).filter((x) => !x.hidden && !x.fromPkg);
   if (!masters.length) {
     // Generated master: theme decoration, the Slide Master's own objects, placeholders and the text styles.
@@ -732,12 +794,12 @@ export async function deckToPptx(deckIn, opts = {}) {
     // that has them; otherwise an empty box would be all that's left, so they're left out.
     const body = sl.shapes.filter((s) => !(s.ph && !htmlToText(s.html || '').trim() && s.kind !== 'ext' && (ctx.noPh || !PH_TYPE[s.ph])));
     let shapes = await shapesXml(body, ctx);
-    shapes += await shapesXml(hfShapes(deck, sl, i, { w, h }, date).map((s) => ({ ...s, id: `${s.id}-${i}` })), ctx);
+    shapes += hfShapes(deck, sl, i, { w, h }, date).map((s) => hfXml(s, ctx, !!own)).join('');
     // Narration: an audio object marked as narration (PowerPoint's recorded narration), at the bottom right.
     if (sl.narration) shapes += await shapeXml({ id: `narr-${sl.id}`, kind: 'media', media: 'audio', src: sl.narration, narration: true, name: 'Narration', title: 'Narration', x: w - 52, y: h - 52, w: 40, h: 40, rot: 0 }, ctx);
     // Background: the slide's own; else (for an opened file) the original's, else the Slide Master's / theme's.
     let bg = '';
-    const sb = validBg(sl.bg) || (orig ? validBg(deck.master?.bg) || (deck.theme !== 'office' || deck.custom || deck.variant ? theme.bg : null) : null);
+    const sb = validBg(sl.bg) || (orig ? validBg(deck.master?.bg) || (deck.theme !== 'office' || deck.custom?.bg || deck.variant ? theme.bg : null) : null);
     if (sb) bg = `<p:bg><p:bgPr>${await bgFillXml(sb, theme, ctx.media)}<a:effectLst/></p:bgPr></p:bg>`;
     // Transition (2010+ effects in mc:AlternateContent, exact duration, sound)
     const t = sl.transition || {};
@@ -751,7 +813,7 @@ export async function deckToPptx(deckIn, opts = {}) {
     if (String(sl.notes || '').trim()) {
       const np = `ppt/notesSlides/notesSlide${i + 1}.xml`;
       const nm = await ensureNotesMaster();
-      pkg.add(np, notesXml(sl.notes), CT.notesSlide);
+      pkg.add(np, notesXml(sl.notes, sl.notesHtml, theme), CT.notesSlide);
       const nr = pkg.relsOf(np);
       nr.add(RT.notesMaster, relTarget(np, nm));
       nr.add(RT.slide, relTarget(np, part));
@@ -817,6 +879,116 @@ const relAttrs = (node) => {
   return { ids: [...ids], prefixes: [...prefixes] };
 };
 
+/** One list level's text style (<a:lvlNpPr>): alignment, bullet, size (pt), colour, font, bold, italic. */
+function lvlStyle(el, colorOf, fontOf) {
+  if (!el) return {};
+  const o = {};
+  if (el.getAttribute('algn')) o.algn = el.getAttribute('algn');
+  if (kid(el, 'buNone')) o.bullet = 'none'; else if (kid(el, 'buAutoNum')) o.bullet = 'ol'; else if (kid(el, 'buChar') || kid(el, 'buBlip')) o.bullet = 'ul';
+  const d = kid(el, 'defRPr');
+  if (d) {
+    if (d.getAttribute('sz')) o.size = Number(d.getAttribute('sz')) / 100;
+    const c = colorOf(kid(d, 'solidFill'));
+    if (c) o.color = c;
+    const f = kid(d, 'latin')?.getAttribute('typeface');
+    if (f) o.font = fontOf(f);
+    if (d.getAttribute('b')) o.b = d.getAttribute('b') === '1';
+    if (d.getAttribute('i')) o.i = d.getAttribute('i') === '1';
+  }
+  return o;
+}
+/** Text box settings from <a:bodyPr> (the shape's own, else its layout placeholder's): no wrap, insets, autofit. */
+function bodyText(own, inh, k) {
+  const o = {};
+  const get = (a) => own?.getAttribute(a) ?? inh?.getAttribute(a) ?? null;
+  if (get('wrap') === 'none') o.wrap = false;
+  const DEF = { lIns: 91440, rIns: 91440, tIns: 45720, bIns: 45720 };
+  const ins = (a) => { const v = get(a); return v != null ? Number(v) || 0 : k !== 1 ? DEF[a] : null; };
+  const L = ins('lIns'); const R = ins('rIns'); const T = ins('tIns'); const B = ins('bIns');
+  if (L != null || R != null) o.padX = pt2((((L ?? DEF.lIns) + (R ?? DEF.rIns)) / 2 / EMU) * k);
+  if (T != null || B != null) o.padY = pt2((((T ?? DEF.tIns) + (B ?? DEF.bIns)) / 2 / EMU) * k);
+  const fitOf = (el) => (kid(el, 'normAutofit') ? 'shrink' : kid(el, 'spAutoFit') ? 'grow' : kid(el, 'noAutofit') ? 'none' : null);
+  const fit = fitOf(own) || fitOf(inh);
+  if (fit === 'shrink' || fit === 'grow') o.fit = fit;
+  return o;
+}
+/**
+ * A group member's box in the group's parent (group scaling, then the group's flips and rotation about its centre);
+ * the member keeps the turn and flips as its own.
+ */
+export function groupChild(x, gx, sx, sy, ox, oy) {
+  let n = { ...x, x: gx.x + (x.x - ox) * sx, y: gx.y + (x.y - oy) * sy, cx: x.cx * sx, cy: x.cy * sy };
+  if (!gx.rot && !gx.flipH && !gx.flipV) return n;
+  const c = { x: gx.x + gx.cx / 2, y: gx.y + gx.cy / 2 };
+  let p = { x: n.x + n.cx / 2, y: n.y + n.cy / 2 };
+  if (gx.flipH) p.x = 2 * c.x - p.x;
+  if (gx.flipV) p.y = 2 * c.y - p.y;
+  const a = ((gx.rot || 0) * Math.PI) / 180; const dx = p.x - c.x; const dy = p.y - c.y;
+  p = { x: c.x + dx * Math.cos(a) - dy * Math.sin(a), y: c.y + dx * Math.sin(a) + dy * Math.cos(a) };
+  const own = !!gx.flipH !== !!gx.flipV ? -(x.rot || 0) : x.rot || 0;
+  n = { ...n, x: p.x - n.cx / 2, y: p.y - n.cy / 2, rot: Math.round((((own + (gx.rot || 0)) % 360) + 360) % 360 * 100) / 100, flipH: !!x.flipH !== !!gx.flipH, flipV: !!x.flipV !== !!gx.flipV };
+  return n;
+}
+/** Text as written to and read from a file: zero-width spaces and byte order marks (editing leftovers) removed. */
+export const cleanText = (s) => String(s).replace(/[\u200B\uFEFF]/g, '');
+const mergeLevels = (...lists) => Array.from({ length: 9 }, (_, i) => Object.assign({}, ...lists.filter(Boolean).map((l) => l[i] || {})));
+const pt2 = (v) => Math.round(v * 100) / 100;
+
+/**
+ * Paragraphs as HTML: list items at their levels become nested lists (<ul><li>a<ul><li>b</li></ul></li></ul>);
+ * other paragraphs are <p>. items = [{ tag: 'ul' | 'ol' | null, lvl, html, style }].
+ */
+export function listHtml(items) {
+  const out = [];
+  const stack = []; // open lists: { tag, lvl, li }
+  const closeTop = () => { const t = stack.pop(); if (t.li) out.push('</li>'); out.push(`</${t.tag}>`); };
+  for (const it of items) {
+    if (!it.tag) { while (stack.length) closeTop(); out.push(`<p${it.style || ''}>${it.html || '<br>'}</p>`); continue; }
+    const lvl = Math.max(0, Math.min(8, it.lvl || 0));
+    while (stack.length && stack[stack.length - 1].lvl > lvl) closeTop();
+    let top = stack[stack.length - 1];
+    if (top && top.lvl === lvl && top.tag !== it.tag) { closeTop(); top = stack[stack.length - 1]; }
+    if (!top || top.lvl < lvl) {
+      // a level with no item above it (a list that starts indented): an unmarked item holds it
+      for (let l = top ? top.lvl + 1 : 0; l < lvl; l += 1) { out.push(`<${it.tag}><li style="list-style-type: none">`); stack.push({ tag: it.tag, lvl: l, li: true }); }
+      out.push(`<${it.tag}>`); top = { tag: it.tag, lvl, li: false }; stack.push(top);
+    } else if (top.li) out.push('</li>');
+    out.push(`<li${it.style || ''}>${it.html}`);
+    top.li = true;
+  }
+  while (stack.length) closeTop();
+  return out.join('');
+}
+
+/**
+ * Increase / Decrease List Level on a whole text box: every list item moves one level in (`delta` 1) or out (-1),
+ * as PowerPoint does; paragraphs outside lists stay. Gives null when the text has no list.
+ */
+export function shiftListLevels(html, delta) {
+  const h = String(html || '');
+  if (!/<li\b/i.test(h)) return null;
+  const items = [];
+  const stack = [];
+  let item = null;
+  const close = () => { if (item && !(item.tag && !item.html.trim() && /list-style-type: ?none/.test(item.style))) items.push(item); item = null; };
+  for (const tok of h.split(/(<\/?(?:ul|ol|li|p)\b[^>]*>)/i)) {
+    const t = /^<(\/?)(ul|ol|li|p)\b([^>]*)>$/i.exec(tok);
+    if (t) {
+      const tag = t[2].toLowerCase();
+      if (tag === 'ul' || tag === 'ol') { close(); if (t[1]) stack.pop(); else stack.push(tag); } else if (!t[1]) {
+        close();
+        item = tag === 'li' && stack.length ? { tag: stack[stack.length - 1], lvl: stack.length - 1, html: '', style: t[3] } : { tag: null, html: '', style: t[3] };
+      } else close();
+      continue;
+    }
+    if (!tok) continue;
+    if (!item) { if (!tok.trim()) continue; item = stack.length ? { tag: stack[stack.length - 1], lvl: stack.length - 1, html: '', style: '' } : { tag: null, html: '', style: '' }; }
+    item.html += tok;
+  }
+  close();
+  return listHtml(items.map((it) => (it.tag ? { ...it, lvl: Math.max(0, Math.min(8, it.lvl + Math.sign(delta))) } : it)));
+}
+
 /** A chart part's type, title and cached values as the editor's chart model (for showing a preserved chart). */
 async function readChartModel(src, path) {
   const doc = await src.xml(path);
@@ -859,6 +1031,8 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
   const presRels = await src.rels('ppt/presentation.xml');
   const relById = (list, id) => list.find((r) => r.id === id);
   const notes = { placeholders: 0, unsupported: 0, big: 0 };
+  const defText = desc(pres, NS_P, 'defaultTextStyle');
+  const hfs = []; // each slide's Header & Footer settings (from its placeholders)
 
   // Theme colours / fonts per theme part.
   const themes = new Map();
@@ -878,6 +1052,8 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
   const linkFixups = []; // shapes / html whose slide links are resolved after all slides are read
   const slideByPath = new Map();
   const layers = {};
+  const seenMasters = new Set(); // masters whose layouts are listed (New Slide / Layout menus)
+  let fileTheme = null; // the first master's theme colours and fonts (Design → Colors / Fonts start from them)
   const sldIds = [...(desc(pres, NS_P, 'sldIdLst')?.children || [])];
   const fileSlideId = new Map(); // presentation slide id → our slide id
   // our ids for every slide part up front, so links to later slides can name them
@@ -920,6 +1096,12 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
       return colorOf(kid(spPr, 'solidFill'));
     };
     const fontOf = (t) => (t === '+mj-lt' ? fonts.major : t === '+mn-lt' ? fonts.minor : t);
+    const lineOf = (lnEl) => {
+      if (!lnEl) return undefined;
+      if (kid(lnEl, 'noFill')) return 'none';
+      const dash = kid(lnEl, 'prstDash')?.getAttribute('val');
+      return { color: colorOf(kid(lnEl, 'solidFill')) || '#000000', w: Math.max(0.5, pt2((Number(lnEl.getAttribute('w') || 12700) / 12700) * k)), ...(dash && dash !== 'solid' ? { dash: /^(sysDot|dot)$/.test(dash) ? 'dot' : 'dash' } : {}) };
+    };
     const phKey = (sp) => { const ph = desc(sp, NS_P, 'ph'); return ph ? { type: ph.getAttribute('type') || 'body', idx: ph.getAttribute('idx') } : null; };
     const phIndex = (d) => { const out = []; for (const sp of d ? d.getElementsByTagNameNS(NS_P, 'sp') : []) { const key = phKey(sp); if (key) out.push({ key, sp }); } return out; };
     const findPh = (list, key) => list.find((x) => key.idx != null && x.key.idx === key.idx) || list.find((x) => x.key.type === key.type)
@@ -929,11 +1111,20 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
     const layoutPhs = phIndex(layoutDoc);
     const masterPhs = phIndex(masterDoc);
     const txStyles = desc(masterDoc, NS_P, 'txStyles');
-    const defSize = (type) => { const st = kid(txStyles, ['title', 'ctrTitle'].includes(type) ? 'titleStyle' : ['body', 'obj', 'subTitle'].includes(type) ? 'bodyStyle' : 'otherStyle'); const s = desc(desc(st, NS_A, 'lvl1pPr'), NS_A, 'defRPr')?.getAttribute('sz'); return s ? Number(s) / 100 : null; };
-    const lstSize = (sp) => { const s = desc(desc(desc(sp, NS_A, 'lstStyle'), NS_A, 'lvl1pPr'), NS_A, 'defRPr')?.getAttribute('sz'); return s ? Number(s) / 100 : null; };
     const bgOf = (d) => { const bg = desc(d, NS_P, 'bgPr'); return bg ? fillOf(bg) : null; };
     const tx1 = scheme[desc(masterDoc, NS_P, 'clrMap')?.getAttribute('tx1') || 'dk1'];
     const txColor = tx1 && /^[0-9A-F]{6}$/.test(tx1) ? `#${tx1}` : null;
+    // Text styles by list level (lvl1pPr…lvl9pPr): the master's title / body / other styles, the master's and the
+    // layout's placeholder, then the shape's own list style; later ones win, field by field.
+    const levelsOf = (lst) => Array.from({ length: 9 }, (_, i) => lvlStyle(lst ? kid(lst, `lvl${i + 1}pPr`) : null, colorOf, fontOf));
+    const lstOf = (sp) => desc(desc(sp, NS_P, 'txBody') || sp, NS_A, 'lstStyle');
+    const styleKind = (type) => (['title', 'ctrTitle'].includes(type) ? 'titleStyle' : ['body', 'obj', 'subTitle', ''].includes(type ?? 'x') ? 'bodyStyle' : 'otherStyle');
+    const levelsFor = (node, key) => {
+      const own = levelsOf(lstOf(node));
+      if (!key) return mergeLevels(levelsOf(defText), own);
+      const fromMaster = findPh(masterPhs, key)?.sp; const fromLayout = findPh(layoutPhs, key)?.sp;
+      return mergeLevels(levelsOf(kid(txStyles, styleKind(key.type))), fromMaster ? levelsOf(lstOf(fromMaster)) : null, fromLayout && fromLayout !== fromMaster ? levelsOf(lstOf(fromLayout)) : null, own);
+    };
 
     const readXfrm = (el) => {
       const x = desc(el, NS_A, 'xfrm');
@@ -953,37 +1144,59 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
       if (r?.external) { const u = validUrl(r.target); return u ? { url: u } : null; }
       return null;
     };
-    const textHtml = (txBody, phType, scale = 1) => {
-      if (!txBody) return { html: '', size: null };
-      let firstSize = null;
-      let list = null;
-      const out = [];
+    /**
+     * A text body as HTML: paragraphs at their list levels (nested lists), runs with their own formatting, slide
+     * numbers and dates as live fields. `levels`: the inherited text style per level (sizes, bullets, colours, fonts);
+     * level 1's style is the shape's own text setting, so only what differs from it is written on the runs. `k`
+     * scales sizes (a file whose slides are smaller or larger than the editor's slide). Returns { html, size, lh }.
+     */
+    const textHtml = (txBody, phType, { levels = null, k: kk = 1 } = {}) => {
+      if (!txBody) return { html: '', size: null, lh: null };
+      let firstSize = null; let lh = null;
+      const items = [];
+      const base = levels?.[0] || {};
       const bodyBullets = ['body', 'obj'].includes(phType);
       for (const p of kids(txBody, 'p')) {
         const pPr = kid(p, 'pPr');
-        const algn = { ctr: 'center', r: 'right', just: 'justify' }[pPr?.getAttribute('algn')];
-        let bullet = bodyBullets ? 'ul' : null;
+        const lvl = Math.max(0, Math.min(8, Number(pPr?.getAttribute('lvl')) || 0));
+        const L = levels?.[lvl] || {};
+        const algn = { ctr: 'center', r: 'right', just: 'justify' }[pPr?.getAttribute('algn') || (lvl ? L.algn : null)];
+        let bullet = L.bullet === 'ul' || L.bullet === 'ol' ? L.bullet : L.bullet === 'none' ? null : bodyBullets ? 'ul' : null;
         if (pPr && kid(pPr, 'buNone')) bullet = null;
-        if (pPr && kid(pPr, 'buChar')) bullet = 'ul';
+        if (pPr && (kid(pPr, 'buChar') || kid(pPr, 'buBlip'))) bullet = 'ul';
         if (pPr && kid(pPr, 'buAutoNum')) bullet = 'ol';
+        const pct = kid(kid(pPr, 'lnSpc'), 'spcPct')?.getAttribute('val');
+        if (pct && lh == null) lh = Math.round(Number(pct) / 1000) / 100;
+        const spc = (tag) => { const v = kid(kid(pPr, tag), 'spcPts')?.getAttribute('val'); return v != null ? pt2((Number(v) / 100) * kk) : null; };
+        const before = spc('spcBef'); const after = spc('spcAft');
         let inner = '';
         for (const r of p.childNodes) {
           if (r.nodeType !== 1) continue;
           if (r.localName === 'br') { inner += '<br>'; continue; }
           if (r.localName !== 'r' && r.localName !== 'fld') continue;
           const rPr = kid(r, 'rPr');
-          const t = esc(kid(r, 't')?.textContent || '');
+          const t = esc(cleanText(kid(r, 't')?.textContent || ''));
           if (!t) continue;
           const st = [];
           const s = rPr?.getAttribute('sz');
-          if (s) { const pt = Math.round((Number(s) / 100) * scale * 2) / 2; st.push(`font-size: ${pt}pt`); if (firstSize == null) firstSize = pt; }
-          const color = colorOf(kid(rPr, 'solidFill'));
+          if (s) { const pt = pt2((Number(s) / 100) * kk); st.push(`font-size: ${pt}pt`); if (firstSize == null) firstSize = pt; } else if (L.size && L.size !== base.size) st.push(`font-size: ${pt2(L.size * kk)}pt`);
+          const color = colorOf(kid(rPr, 'solidFill')) || (L.color && L.color !== base.color ? L.color : null);
           if (color) st.push(`color: ${color}`);
-          const latin = kid(rPr, 'latin')?.getAttribute('typeface');
+          const hl = colorOf(kid(rPr, 'highlight'));
+          if (hl) st.push(`background-color: ${hl}`);
+          const latin = kid(rPr, 'latin')?.getAttribute('typeface') || (L.font && L.font !== base.font ? L.font : null);
           if (latin) st.push(`font-family: '${fontOf(latin).replace(/'/g, '')}'`);
+          const bold = rPr?.getAttribute('b') ? rPr.getAttribute('b') === '1' : !!L.b;
+          const italic = rPr?.getAttribute('i') ? rPr.getAttribute('i') === '1' : !!L.i;
+          if (!bold && base.b) st.push('font-weight: normal');
+          if (!italic && base.i) st.push('font-style: normal');
           let hh = t;
-          if (rPr?.getAttribute('b') === '1') hh = `<b>${hh}</b>`;
-          if (rPr?.getAttribute('i') === '1') hh = `<i>${hh}</i>`;
+          // slide numbers and dates stay live (the number follows the slide's place; the date is today's)
+          const fld = r.localName === 'fld' ? r.getAttribute('type') || '' : '';
+          if (fld === 'slidenum') hh = `<span class="pp-fld-sn">${hh}</span>`;
+          else if (/^datetime/.test(fld)) hh = `<span class="pp-fld-dt">${hh}</span>`;
+          if (bold && !base.b) hh = `<b>${hh}</b>`;
+          if (italic && !base.i) hh = `<i>${hh}</i>`;
           if (rPr?.getAttribute('u') && rPr.getAttribute('u') !== 'none') hh = `<u>${hh}</u>`;
           if (rPr?.getAttribute('strike') && rPr.getAttribute('strike') !== 'noStrike') hh = `<s>${hh}</s>`;
           const lk = rPr && linkOf(rPr, rels);
@@ -991,18 +1204,11 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
           else if (lk?.slidePath && idOfPath.has(lk.slidePath)) hh = `<a href="#slide-${idOfPath.get(lk.slidePath)}">${hh}</a>`;
           inner += st.length ? `<span style="${st.join('; ')}">${hh}</span>` : hh;
         }
-        const style = algn ? ` style="text-align: ${algn}"` : '';
-        if (bullet && inner) {
-          if (!list || list.tag !== bullet) { if (list) out.push(`</${list.tag}>`); list = { tag: bullet }; out.push(`<${bullet}>`); }
-          out.push(`<li${style}>${inner}</li>`);
-        } else {
-          if (list) { out.push(`</${list.tag}>`); list = null; }
-          out.push(`<p${style}>${inner || '<br>'}</p>`);
-        }
+        const css = [algn && `text-align: ${algn}`, before != null && `margin-top: ${before}pt`, after != null && `margin-bottom: ${after}pt`].filter(Boolean).join('; ');
+        items.push({ tag: bullet && inner ? bullet : null, lvl, html: inner, style: css ? ` style="${css}"` : '' });
       }
-      if (list) out.push(`</${list.tag}>`);
-      const html = out.join('');
-      return { html: htmlToText(html).trim() ? sanitizeHtml(html) : '', size: firstSize };
+      const html = listHtml(items);
+      return { html: htmlToText(html).trim() ? sanitizeHtml(html) : '', size: firstSize, lh };
     };
     const geomOf = (spPr) => desc(spPr, NS_A, 'prstGeom')?.getAttribute('prst') || null;
     const picOf = async (node, relList, xf) => {
@@ -1018,20 +1224,22 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
     };
 
     // ext: an object kept as it is in the file (the editor shows a placeholder or a preview).
-    const extShape = async (node, xf, label, { preview, chart } = {}, relList = rels) => {
+    const extShape = async (node, xf, label, { preview, chart, at = xf, group: inGroup = null } = {}, relList = rels) => {
       const { ids, prefixes } = relAttrs(node);
       const used = {};
       for (const id of ids) { const r = relById(relList, id); if (r) used[id] = { type: r.type, target: r.target, external: r.external }; }
       notes.placeholders += 1;
       return {
         id: fileId(node), kind: 'ext', label, x: px(xf.x), y: py(xf.y), w: px(xf.cx), h: py(xf.cy), rot: 0, xml: outerXml(node), rels: used, relPrefixes: prefixes.length ? prefixes : ['r'],
-        ns: Object.fromEntries(Object.entries(node.ns).filter(([p]) => p && p !== 'xml')), pkg: pkgRef, orig: { x: xf.x, y: xf.y, cx: xf.cx, cy: xf.cy },
+        ns: Object.fromEntries(Object.entries(node.ns).filter(([p]) => p && p !== 'xml')), pkg: pkgRef, orig: { x: at.x, y: at.y, cx: at.cx, cy: at.cy }, ...(inGroup ? { group: inGroup } : {}),
         alt: desc(node, NS_P, 'cNvPr')?.getAttribute('descr') || '', name: desc(node, NS_P, 'cNvPr')?.getAttribute('name') || label,
         ...(preview ? { preview } : {}), ...(chart ? { chart: chart.chart, data: chart.data } : {}),
       };
     };
     const spids = new Map();
-    const fileId = (node) => { const id = uid('sh'); const f = desc(node, NS_P, 'cNvPr')?.getAttribute('id'); if (f && !spids.has(f)) spids.set(f, id); return id; };
+    const groupSpids = new Map(); // a group's id in the file → its members' ids
+    const hfFound = {}; // the slide's date, footer and slide number placeholders
+    const fileId =(node) => { const id = uid('sh'); const f = desc(node, NS_P, 'cNvPr')?.getAttribute('id'); if (f && !spids.has(f)) spids.set(f, id); return id; };
     let narration = null;
 
     /** Walk a shape tree; `tf` maps child coordinates (groups); `group` is the top-level group id. */
@@ -1044,17 +1252,30 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
           const gx = readXfrm(kid(node, 'grpSpPr'));
           const chOff = desc(kid(node, 'grpSpPr'), NS_A, 'chOff'); const chExt = desc(kid(node, 'grpSpPr'), NS_A, 'chExt');
           const g = group || uid('grp');
+          const before = out.length;
           if (gx && chOff && chExt) {
             const sx = gx.cx / (Number(chExt.getAttribute('cx')) || gx.cx || 1); const sy = gx.cy / (Number(chExt.getAttribute('cy')) || gx.cy || 1);
             const ox = Number(chOff.getAttribute('x')); const oy = Number(chOff.getAttribute('y'));
-            await walk(node, (x) => tf({ ...x, x: gx.x + (x.x - ox) * sx, y: gx.y + (x.y - oy) * sy, cx: x.cx * sx, cy: x.cy * sy }), g, out, relList, decor);
+            await walk(node, (x) => tf(groupChild(x, gx, sx, sy, ox, oy)), g, out, relList, decor);
           } else await walk(node, tf, g, out, relList, decor);
+          // An animation on the group plays on its members.
+          const gid = desc(node, NS_P, 'cNvPr')?.getAttribute('id');
+          if (gid && !decor && out.length > before) groupSpids.set(gid, out.slice(before).map((s) => s.id));
           continue;
         }
         if (name === 'sp' || name === 'cxnSp') {
           const spPr = kid(node, 'spPr');
           const key = phKey(node);
           if (decor && key) continue;
+          // Date, footer and slide number placeholders become the slide's Header & Footer settings.
+          if (key && ['dt', 'ftr', 'sldNum'].includes(key.type) && !group) {
+            const body = kid(node, 'txBody');
+            const words = [...(body?.getElementsByTagNameNS(NS_A, 't') || [])].map((x) => x.textContent).join('').trim();
+            if (key.type === 'ftr' && words) hfFound.footer = words;
+            if (key.type === 'sldNum') hfFound.number = true;
+            if (key.type === 'dt') { hfFound.date = true; const live = [...(body?.getElementsByTagNameNS(NS_A, 'fld') || [])].some((f) => /^datetime/.test(f.getAttribute('type') || '')); hfFound.dateText = live ? '' : words; }
+            continue;
+          }
           let xf = readXfrm(spPr);
           let inherited = null;
           if (key) inherited = findPh(layoutPhs, key)?.sp || findPh(masterPhs, key)?.sp;
@@ -1067,7 +1288,7 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
           const base = { ...key2, id: fileId(node), x: px(xf.x), y: py(xf.y), w: px(xf.cx), h: py(xf.cy), rot: xf.rot || 0, ...(xf.flipH ? { flipH: true } : {}), ...(xf.flipV ? { flipV: true } : {}), ...grp,
             ...(cNvPr?.getAttribute('hidden') === '1' ? { hidden: true } : {}), ...(cNvPr?.getAttribute('descr') ? { alt: cNvPr.getAttribute('descr') } : {}), ...(lk ? { link: lk } : {}) };
           const lnEl = kid(spPr, 'ln');
-          const line = lnEl ? (kid(lnEl, 'noFill') ? 'none' : { color: colorOf(kid(lnEl, 'solidFill')) || '#000000', w: Math.max(0.5, Number(lnEl.getAttribute('w') || 12700) / 12700) }) : undefined;
+          const line = lineOf(lnEl);
           if (name === 'cxnSp' || geomOf(spPr) === 'line' || geomOf(spPr) === 'straightConnector1') {
             const head = kid(lnEl, 'headEnd')?.getAttribute('type'); const tail = kid(lnEl, 'tailEnd')?.getAttribute('type');
             const arrow = tail && tail !== 'none' ? (head && head !== 'none' ? 'both' : 'end') : head && head !== 'none' ? 'start' : null;
@@ -1077,22 +1298,29 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
           }
           const type = key?.type;
           const isTitle = ['title', 'ctrTitle'].includes(type);
-          const scale = Number(desc(desc(node, NS_P, 'txBody'), NS_A, 'normAutofit')?.getAttribute('fontScale') || 100000) / 100000;
-          const { html, size: tsize } = textHtml(kid(node, 'txBody'), type, scale);
+          const levels = levelsFor(node, key);
+          // the shape style's text colour (<p:style><a:fontRef>): dark text on a light shape stays dark
+          const styleColor = colorOf(desc(desc(node, NS_P, 'style'), NS_A, 'fontRef'));
+          if (styleColor && !levels[0].color) levels.forEach((l) => { if (!l.color) l.color = styleColor; });
+          const { html, size: tsize, lh } = textHtml(kid(node, 'txBody'), type, { levels, k });
           const fill = fillOf(spPr);
           const noFill = !!kid(spPr, 'noFill');
           const prst = geomOf(spPr);
           const custom = kid(spPr, 'custGeom');
           const geom = PRST[prst] ? prst : 'rect';
           const isTextBox = !!desc(node, NS_P, 'cNvSpPr')?.getAttribute('txBox') || (key && !fill) || (!fill && !lnEl && !desc(node, NS_P, 'style') && !custom);
-          const anchor = desc(kid(node, 'txBody'), NS_A, 'bodyPr')?.getAttribute('anchor') || desc(desc(inherited, NS_P, 'txBody'), NS_A, 'bodyPr')?.getAttribute('anchor');
+          const bodyPr = desc(kid(node, 'txBody'), NS_A, 'bodyPr');
+          const inhBodyPr = desc(desc(inherited, NS_P, 'txBody'), NS_A, 'bodyPr');
+          const anchor = bodyPr?.getAttribute('anchor') || inhBodyPr?.getAttribute('anchor');
           const valign = anchor === 'ctr' ? 'middle' : anchor === 'b' ? 'bottom' : 'top';
-          const defaultSize = (inherited && lstSize(inherited)) || defSize(type || 'other') || (isTitle ? 44 : key ? 28 : 18);
-          const algnOf = (el) => desc(desc(desc(el, NS_P, 'txBody'), NS_A, 'lstStyle'), NS_A, 'lvl1pPr')?.getAttribute('algn');
-          const styleAlgn = key ? desc(kid(txStyles, isTitle ? 'titleStyle' : ['body', 'obj', 'subTitle'].includes(type) ? 'bodyStyle' : 'otherStyle'), NS_A, 'lvl1pPr')?.getAttribute('algn') : null;
-          const inhAlgn = key ? algnOf(inherited) || algnOf(findPh(masterPhs, key)?.sp) || styleAlgn : null;
-          const align = { ctr: 'center', r: 'right', just: 'justify' }[inhAlgn];
-          const text = { size: Math.round((tsize || defaultSize * scale) * 2) / 2, valign, ...(align ? { align } : {}), ...(isTitle ? { font: fonts.major } : { font: fonts.minor }), ...(txColor && txColor !== '#000000' ? { color: txColor } : {}) };
+          const defaultSize = levels[0].size || (isTitle ? 44 : key ? 28 : 18);
+          const align = { ctr: 'center', r: 'right', just: 'justify' }[levels[0].algn];
+          const color = levels[0].color || (key || !isTextBox ? txColor : null);
+          const text = {
+            size: levels[0].size ? pt2(levels[0].size * k) : tsize || pt2(defaultSize * k), valign, ...(align ? { align } : {}), font: levels[0].font || (isTitle ? fonts.major : fonts.minor),
+            ...(color && (color !== '#000000' || !isTextBox) ? { color } : {}), ...(levels[0].b ? { b: true } : {}), ...(levels[0].i ? { i: true } : {}),
+            ...bodyText(bodyPr, inhBodyPr, k), ...(lh ? { lh } : {}),
+          };
           if (!html && !key && isTextBox) continue; // empty text box
           // An empty title / text placeholder of a slide is kept (it shows its "Click to add…" prompt here and in
           // PowerPoint); empty date, footer, number and picture placeholders, and those of masters, are not.
@@ -1106,9 +1334,11 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
           continue;
         }
         if (name === 'pic') {
-          let xf = readXfrm(kid(node, 'spPr'));
-          if (!xf) continue;
-          xf = tf(xf);
+          const xf0 = readXfrm(kid(node, 'spPr'));
+          if (!xf0) continue;
+          const xf = tf(xf0);
+          // objects kept as they are: their markup is in the group's own coordinates (`at`)
+          const keep = { at: xf0, group };
           const cNvPr = desc(node, NS_P, 'cNvPr');
           const nvPr = desc(node, NS_P, 'nvPr');
           const av = kid(nvPr, 'videoFile') || kid(nvPr, 'audioFile');
@@ -1126,13 +1356,14 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
               out.push({ id: fileId(node), kind: 'media', media: audio ? 'audio' : 'video', src: ref, title: cNvPr?.getAttribute('name') || (audio ? 'Audio' : 'Video'), alt: cNvPr?.getAttribute('descr') || '', x: px(xf.x), y: py(xf.y), w: px(xf.cx), h: py(xf.cy), rot: 0, ...grp });
               continue;
             }
-            if (!group) { out.push(await extShape(node, xf, audio ? 'Linked audio' : 'Linked video', {}, relList)); continue; }
+            out.push(await extShape(node, xf, audio ? 'Linked audio' : 'Linked video', keep, relList));
+            continue;
           }
           const p = await picOf(node, relList, xf);
           if (!p || p.unsupported || p.big) {
             if (p?.big) notes.big += 1;
             if (p?.unsupported) notes.unsupported += 1;
-            if (!group && !decor) out.push(await extShape(node, xf, p?.unsupported ? `Picture (${p.unsupported})` : p?.big ? 'Picture (over 50 MB)' : 'Picture', {}, relList));
+            if (!decor) out.push(await extShape(node, xf, p?.unsupported ? `Picture (${p.unsupported})` : p?.big ? 'Picture (over 50 MB)' : 'Picture', keep, relList));
             continue;
           }
           const sr = desc(node, NS_A, 'srcRect');
@@ -1175,7 +1406,7 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
                 col += tc.getAttribute('hMerge') === '1' ? 1 : spanN;
                 if (tc.getAttribute('hMerge') === '1' || tc.getAttribute('vMerge') === '1') return '';
                 // The cell's text with its own formatting (bold, italic, underline, colour, size, font), as text boxes keep it.
-                const cell = textHtml(kid(tc, 'txBody'), null);
+                const cell = textHtml(kid(tc, 'txBody'), null, { k });
                 if (cell.size) sizes.push(cell.size);
                 const tcPr = kid(tc, 'tcPr');
                 const f = colorOf(kid(tcPr, 'solidFill'));
@@ -1188,32 +1419,37 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
               }).join('')}</tr>`;
             }).join('');
             // The table's base size: the most common one in its cells (PowerPoint's default for tables is 18 pt).
-            const common = sizes.length ? [...sizes.reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map())].sort((a, b) => b[1] - a[1])[0][0] : 18;
-            out.push({ id: fileId(node), kind: 'text', x: px(xf.x), y: py(xf.y), w: px(xf.cx), h: py(xf.cy), rot: 0, ...grp, html: sanitizeHtml(`<table class="pp-tbl ts-plain${firstRow ? ' tb-hdr' : ''}"><tbody>${rows}</tbody></table>`), text: { size: common, valign: 'top' } });
+            const common = sizes.length ? [...sizes.reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map())].sort((a, b) => b[1] - a[1])[0][0] : pt2(18 * k);
+            // The table style (PowerPoint's built-in styles as the nearest one here) and its options (banded rows…).
+            const styleId = kid(tblPr, 'tableStyleId')?.textContent?.trim() || '';
+            const cls = ['pp-tbl', `ts-${tableStyleOf(styleId)}`, ...Object.entries(TABLE_FLAGS).filter(([a]) => tblPr?.getAttribute(a) === '1').map(([, c]) => c)].join(' ');
+            out.push({ id: fileId(node), kind: 'text', x: px(xf.x), y: py(xf.y), w: px(xf.cx), h: py(xf.cy), rot: 0, ...grp, html: sanitizeHtml(`<table class="${cls}"><tbody>${rows}</tbody></table>`), text: { size: common, valign: 'top' }, ...(/^\{[0-9A-F-]{36}\}$/i.test(styleId) ? { tblStyle: styleId.toUpperCase() } : {}) });
             continue;
           }
-          if (group || decor) continue; // objects inside groups / on layouts stay in the file (groups are rebuilt from members)
+          if (decor) continue; // objects on layouts and masters stay in the file as they are
           const uri = desc(node, NS_A, 'graphicData')?.getAttribute('uri') || '';
           const chartRel = /chart/.test(uri) && relById(relList, desc(node, NS_C, 'chart')?.getAttributeNS(NS_R, 'id'));
           let chart = null;
           if (chartRel && !chartRel.external) chart = await readChartModel(src, chartRel.target).catch(() => null);
           // Our own charts come back editable.
-          if (chart && /\/wdchart\d+\.xml$/.test(chartRel.target)) { out.push({ id: fileId(node), kind: 'chart', ...chart, x: px(xf.x), y: py(xf.y), w: px(xf.cx), h: py(xf.cy), rot: 0, alt: desc(node, NS_P, 'cNvPr')?.getAttribute('descr') || chart.chart.title || 'Chart' }); continue; }
+          if (chart && /\/wdchart\d+\.xml$/.test(chartRel.target)) { out.push({ id: fileId(node), kind: 'chart', ...chart, ...grp, x: px(xf.x), y: py(xf.y), w: px(xf.cx), h: py(xf.cy), rot: 0, alt: desc(node, NS_P, 'cNvPr')?.getAttribute('descr') || chart.chart.title || 'Chart' }); continue; }
           const label = /chart/.test(uri) ? `Chart${chart?.chart.title ? `: ${chart.chart.title}` : ''}` : /diagram/.test(uri) ? 'SmartArt graphic' : /ole/i.test(uri) ? 'Embedded object' : 'Object';
-          out.push(await extShape(node, xf, label, { chart }, relList));
+          // (inside a group too: it stays a member of its group, written back with its parts)
+          out.push(await extShape(node, xf, label, { chart, at: xf0, group }, relList));
           continue;
         }
-        if ((name === 'AlternateContent' || name === 'contentPart') && !group && !decor) {
+        if ((name === 'AlternateContent' || name === 'contentPart') && !decor) {
           // 2010+ content (ink, Zoom, 3D models, newer objects): kept as is; the fallback picture is shown when there is one.
           const fb = kid(node, 'Fallback');
           const fpic = fb && desc(fb, NS_P, 'pic');
           const fx = fb ? (readXfrm(kid(fpic, 'spPr')) || graphicXfrm(desc(fb, NS_P, 'graphicFrame') || fb)) : null;
-          const xf = fx ? tf(fx) : name === 'contentPart' ? tf(readXfrm(node) || { x: 0, y: 0, cx: 0, cy: 0 }) : null;
-          if (!xf) continue;
+          const at = fx || (name === 'contentPart' ? readXfrm(node) || { x: 0, y: 0, cx: 0, cy: 0 } : null);
+          if (!at) continue;
+          const xf = tf(at);
           const p = fpic ? await picOf(fpic, relList, xf) : null;
           const inner = kid(kid(node, 'Choice'), '*') || kid(node, 'Choice')?.firstElementChild;
           const label = name === 'contentPart' ? 'Ink' : /zm|zoom/i.test(inner?.localName || outerXml(node).slice(0, 400)) ? 'Zoom' : /model3d/i.test(outerXml(node).slice(0, 600)) ? '3D model' : 'Object';
-          out.push(await extShape(node, xf, label, { preview: p?.src }, relList));
+          out.push(await extShape(node, xf, label, { preview: p?.src, at, group }, relList));
         }
       }
     };
@@ -1230,14 +1466,61 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
       lay.master.forEach((s) => { s.id = `L${s.id}`; }); lay.layout.forEach((s) => { s.id = `L${s.id}`; });
       layers[layoutPath] = { ...lay, bg: bgOf(layoutDoc) || bgOf(masterDoc) || null };
     }
+    // Every layout of the slide's master: its name, kind, placeholder boxes and text styles, and footer boxes, so new
+    // slides and Layout changes can use the template's own layouts.
+    const LTYPE = { title: 'title', obj: 'content', secHead: 'section', twoObj: 'two', twoTxTwoObj: 'comparison', titleOnly: 'titleOnly', blank: 'blank' };
+    const layoutInfo = (lDoc) => {
+      const phs = []; const hf = {};
+      for (const { key, sp } of phIndex(lDoc)) {
+        const mSp = findPh(masterPhs, key)?.sp;
+        const x = readXfrm(kid(sp, 'spPr')) || readXfrm(kid(mSp, 'spPr'));
+        if (!x) continue;
+        const box = { x: px(x.x), y: py(x.y), w: px(x.cx), h: py(x.cy) };
+        if (['dt', 'ftr', 'sldNum'].includes(key.type)) { hf[key.type] = { ...box, ...(key.idx ? { idx: key.idx } : {}) }; continue; }
+        const ph = ['title', 'ctrTitle'].includes(key.type) ? 'title' : key.type === 'subTitle' ? 'subtitle' : ['body', 'obj'].includes(key.type) ? 'body' : null;
+        if (!ph) continue;
+        const lv = mergeLevels(levelsOf(kid(txStyles, styleKind(key.type))), mSp ? levelsOf(lstOf(mSp)) : null, levelsOf(lstOf(sp)))[0];
+        const bp = desc(desc(sp, NS_P, 'txBody'), NS_A, 'bodyPr'); const mbp = desc(desc(mSp, NS_P, 'txBody'), NS_A, 'bodyPr');
+        const anchor = bp?.getAttribute('anchor') || mbp?.getAttribute('anchor');
+        const align = { ctr: 'center', r: 'right', just: 'justify' }[lv.algn];
+        const color = lv.color || txColor;
+        phs.push({ ph, ...(key.idx ? { phIdx: key.idx } : {}), ...box, text: {
+          size: pt2((lv.size || (ph === 'title' ? 44 : 28)) * k), valign: anchor === 'ctr' ? 'middle' : anchor === 'b' ? 'bottom' : 'top', ...(align ? { align } : {}),
+          font: lv.font || (ph === 'title' ? fonts.major : fonts.minor), ...(color ? { color } : {}), ...(lv.b ? { b: true } : {}), ...bodyText(bp, mbp, k) } });
+      }
+      const t = lDoc.documentElement.getAttribute('type');
+      return { name: desc(lDoc, NS_P, 'cSld')?.getAttribute('name') || 'Custom Layout', type: LTYPE[t] || (phs.length ? 'content' : 'blank'), phs, hf };
+    };
+    if (masterPath && keepPackage && !seenMasters.has(masterPath)) {
+      seenMasters.add(masterPath);
+      if (!fileTheme) fileTheme = { scheme, fonts };
+      for (const r of await src.rels(masterPath)) {
+        if (!/\/slideLayout$/.test(r.type)) continue;
+        const lDoc = r.target === layoutPath ? layoutDoc : await src.xml(r.target);
+        if (!lDoc?.documentElement) continue;
+        if (!layers[r.target]) {
+          const lay = { master: [], layout: [], hideMaster: lDoc.documentElement.getAttribute('showMasterSp') === '0' };
+          const mTree = desc(masterDoc, NS_P, 'spTree'); const lTree = desc(lDoc, NS_P, 'spTree');
+          if (mTree) await walk(mTree, (x) => x, null, lay.master, await src.rels(masterPath), true);
+          if (lTree) await walk(lTree, (x) => x, null, lay.layout, await src.rels(r.target), true);
+          lay.master.forEach((s) => { s.id = `L${s.id}`; }); lay.layout.forEach((s) => { s.id = `L${s.id}`; });
+          layers[r.target] = { ...lay, bg: bgOf(lDoc) || bgOf(masterDoc) || null };
+        }
+        Object.assign(layers[r.target], layoutInfo(lDoc));
+      }
+    }
 
     let noteText = '';
+    let notesHtml = '';
     const notesPath = rels.find((r) => /notesSlide$/.test(r.type))?.target;
     const nd = notesPath && await src.xml(notesPath);
     if (nd) {
       for (const sp of nd.getElementsByTagNameNS(NS_P, 'sp')) {
         const key = phKey(sp);
-        if (key?.type === 'body') noteText = [...sp.getElementsByTagNameNS(NS_A, 'p')].map((pp) => [...pp.getElementsByTagNameNS(NS_A, 't')].map((x) => x.textContent).join('')).join('\n').trim();
+        if (key?.type !== 'body') continue;
+        noteText = [...sp.getElementsByTagNameNS(NS_A, 'p')].map((pp) => [...pp.getElementsByTagNameNS(NS_A, 't')].map((x) => cleanText(x.textContent)).join('')).join('\n').trim();
+        // the formatting (bold, colours, bullets) is kept too, for as long as the notes aren't edited here
+        if (noteText) notesHtml = textHtml(kid(sp, 'txBody'), null, { levels: levelsOf(null), k: 1 }).html;
       }
     }
     const comments = await readComments(src, slidePath, rels, presRels, spids, (x, y) => {
@@ -1249,14 +1532,26 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
     fileSlideId.set(sid.getAttribute('id'), id);
     slideByPath.set(slidePath, id);
     slides.push({
-      id, layout: 'blank', bg: bgOf(doc) || null, hidden: doc.documentElement.getAttribute('show') === '0', notes: noteText,
+      id, layout: 'blank', bg: bgOf(doc) || null, hidden: doc.documentElement.getAttribute('show') === '0', notes: noteText, ...(notesHtml ? { notesHtml } : {}),
       ...(doc.documentElement.getAttribute('showMasterSp') === '0' ? { hideGraphics: true } : {}),
       transition: trn || { type: 'none', dur: 0.6 }, shapes, comments,
       ...(narration ? { narration } : {}),
-      anims: readTiming(desc(doc, NS_P, 'timing'), (f) => spids.get(String(f)) || null, target),
+      anims: readTiming(desc(doc, NS_P, 'timing'), (f) => spids.get(String(f)) || groupSpids.get(String(f)) || null, target),
       src: slidePath, ...(keepPackage ? { srcLayout: layoutPath, srcPkg: pkgRef } : {}),
     });
+    for (const f of autoplaySpids(desc(doc, NS_P, 'timing'))) { const m = shapes.find((s) => s.id === spids.get(f) && s.kind === 'media'); if (m) m.autoplay = true; }
+    hfs.push({ date: !!hfFound.date, dateText: hfFound.dateText || '', number: !!hfFound.number, footer: hfFound.footer || '', skipTitle: false });
   }
+  // Header & Footer: the same on every slide → the deck's setting; otherwise each slide keeps its own.
+  let hf;
+  const hfKey = (x) => JSON.stringify(x);
+  if (hfs.some((x) => x.date || x.number || x.footer)) {
+    if (hfs.every((x) => hfKey(x) === hfKey(hfs[0]))) hf = hfs[0];
+    else slides.forEach((sl, i) => { sl.hf = hfs[i]; });
+  }
+  // The file's theme colours and fonts, for new slides, tables and charts made here.
+  const hexOf = (v) => (v && /^[0-9A-F]{6}$/.test(v) ? `#${v}` : undefined);
+  const custom = fileTheme ? { title: hexOf(fileTheme.scheme.dk1), text: hexOf(fileTheme.scheme.dk1), accent: hexOf(fileTheme.scheme.accent1), accent2: hexOf(fileTheme.scheme.accent2), heading: fileTheme.fonts.major, body: fileTheme.fonts.minor } : null;
   // Links to other slides: file paths → slide ids
   const slideIdOfPath = (p) => slideByPath.get(p) || null;
   for (const f of linkFixups) { const sid2 = slideIdOfPath(f.get()); if (f.shape) { if (sid2) f.shape.link = { slide: sid2 }; else delete f.shape.link; } }
@@ -1283,7 +1578,7 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
   }
   // What the editor shows differently (a one-time notice when the file is opened for editing).
   const importNotes = [];
-  if (notes.placeholders) importNotes.push(`${notes.placeholders} object${notes.placeholders === 1 ? '' : 's'} (charts, SmartArt, embedded objects, ink or pictures in formats browsers can't show) ${notes.placeholders === 1 ? 'is' : 'are'} shown as a placeholder here. ${notes.placeholders === 1 ? 'It is' : 'They are'} kept unchanged when you save or download, and can be moved, resized or deleted.`);
+  if (notes.placeholders) importNotes.push(`${notes.placeholders} object${notes.placeholders === 1 ? '' : 's'} (charts, SmartArt, embedded objects, ink or pictures in formats browsers can't show) ${notes.placeholders === 1 ? 'is' : 'are'} shown here as a preview or a placeholder. ${notes.placeholders === 1 ? 'It is' : 'They are'} kept unchanged when you save or download, and can be moved, resized or deleted.`);
   if (notes.big) importNotes.push(`${notes.big} picture${notes.big === 1 ? ' is' : 's are'} larger than 50 MB and ${notes.big === 1 ? 'is' : 'are'} kept in the file without being opened here.`);
   if (!keepPackage) importNotes.push('Slide masters, layouts and objects the editor can’t edit are not kept.');
   if (src.damaged.length) {
@@ -1291,7 +1586,8 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
     importNotes.unshift(`Some parts of this file are damaged and were left out: ${kinds.join(', ')}. The slides themselves opened; check them before saving over the file.`);
   }
   importNotes.push('Text keeps its words, sizes, colours and bullets; some advanced effects (text gradients, 3-D, custom tab stops) are shown and saved in a simpler form.');
-  const deck = normalizeDeck({ size, theme: 'office', slides, sections, customShows, ...(show ? { show } : {}), ...(keepPackage ? { pkg: { ref: pkgRef, size: blob.size || 0 }, layers } : {}) });
+  const deck = normalizeDeck({ size, theme: 'office', slides, sections, customShows, ...(show ? { show } : {}), ...(hf ? { hf } : {}), ...(custom ? { custom } : {}),
+    ...(keepPackage ? { pkg: { ref: pkgRef, size: blob.size || 0, place: { k, ox: 0, oy: 0 } }, layers } : {}) });
   deck.importNotes = importNotes;
   return deck;
 }

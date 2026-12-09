@@ -3193,4 +3193,12 @@ export default {
   "This download isn’t ready yet": "Esta descarga aún no está lista",
   "This download has already started": "Esta descarga ya comenzó",
   "Kept own change after a conflict": "Conservó su cambio tras un conflicto",
+  // slides
+  "No notes for this slide.": "No hay notas para esta diapositiva.",
+  "From this presentation": "De esta presentación",
+  "Built-in": "Integrados",
+  "Start Automatically": "Iniciar automáticamente",
+  "Start Automatically: the video or audio plays as soon as its slide is shown": "Iniciar automáticamente: el video o el audio se reproduce en cuanto se muestra su diapositiva",
+  "Selected: {what}, {n} of {total}": "Seleccionado: {what}, {n} de {total}",
+  "{n} objects selected": "{n} objetos seleccionados",
 };

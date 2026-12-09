@@ -88,8 +88,24 @@ export const PROMPT = { title: 'Click to add title', subtitle: 'Click to add sub
 
 const scaleX = (deck) => (SIZES[deck?.size] || SIZES['16:9']).w / 1280;
 
-/** Placeholder shapes for a layout (positions scaled to the deck's width). */
+/** A layout of the opened .pptx (a company template): 'file:<layout part path>' (see deck.layers). */
+export const FILE_LAYOUT = 'file:';
+export const fileLayoutOf = (deck, layout) => (String(layout || '').startsWith(FILE_LAYOUT) && deck?.pkg ? deck.layers?.[layout.slice(FILE_LAYOUT.length)] || null : null);
+/** The file's own layouts that new slides can use: [{ key, path, name, type, layer }]. */
+export function fileLayouts(deck) {
+  if (!deck?.pkg?.ref || !deck.layers) return [];
+  return Object.entries(deck.layers).filter(([, l]) => Array.isArray(l?.phs)).map(([path, l]) => ({ key: FILE_LAYOUT + path, path, name: l.name || 'Custom Layout', type: l.type || 'content', layer: l }));
+}
+
+/** Placeholder shapes for a layout (positions scaled to the deck's width; a file layout's own boxes and text styles). */
 export function layoutShapes(layout, deck, contents = []) {
+  const file = fileLayoutOf(deck, layout);
+  if (file) {
+    return file.phs.map((p, i) => ({
+      id: uid('sh'), kind: 'text', ph: p.ph, ...(p.phIdx ? { phIdx: p.phIdx } : {}), x: p.x, y: p.y, w: p.w, h: p.h, rot: 0,
+      html: contents[i] || '', text: { ...(p.text || {}) },
+    }));
+  }
   const k = scaleX(deck);
   return (LAYOUTS[layout] || LAYOUTS.blank).phs.map((p, i) => ({
     id: uid('sh'), kind: 'text', ph: p.ph, x: Math.round(p.x * k), y: p.y, w: Math.round(p.w * k), h: p.h, rot: 0,
@@ -97,23 +113,62 @@ export function layoutShapes(layout, deck, contents = []) {
     text: { size: p.size, align: p.align || 'left', valign: p.valign || 'top', ...(p.bold ? { b: true } : {}), ...(p.muted ? { muted: true } : {}) },
   }));
 }
+/** Where a new slide with this layout comes from: a file layout keeps the template's master and layout. */
+const layoutFields = (deck, layout) => {
+  const file = fileLayoutOf(deck, layout);
+  return file ? { layout: file.type || 'content', srcLayout: layout.slice(FILE_LAYOUT.length), srcPkg: deck.pkg.ref } : { layout };
+};
 export function newSlide(deck, layout = 'content', contents) {
-  return { id: uid('sl'), layout, bg: null, hidden: false, notes: '', transition: { type: 'none', dur: 0.6 }, shapes: layoutShapes(layout, deck, contents) };
+  return { id: uid('sl'), ...layoutFields(deck, layout), bg: null, hidden: false, notes: '', transition: { type: 'none', dur: 0.6 }, shapes: layoutShapes(layout, deck, contents) };
 }
 
-/** Apply a different layout: placeholders keep their text in order, other shapes stay. */
+/**
+ * Apply a different layout: placeholders keep their text in order, other shapes stay. A placeholder that finds a
+ * place keeps its id and its own settings (its animations, comments and links stay), taking the new box and text style.
+ */
 export function applyLayout(slide, layout, deck) {
   const old = slide.shapes.filter((s) => s.ph);
   const fresh = layoutShapes(layout, deck);
   const used = new Set();
   const placed = fresh.map((f) => {
     const match = old.find((o) => !used.has(o) && (o.ph === f.ph || (f.ph !== 'title' && o.ph !== 'title')));
-    if (match) used.add(match);
-    return match ? { ...f, html: match.html, text: { ...f.text, ...match.text, size: f.text.size, align: f.text.align, valign: f.text.valign } } : f;
+    if (!match) return f;
+    used.add(match);
+    const rest = { ...match };
+    delete rest.phIdx;
+    return { ...rest, ph: f.ph, ...(f.phIdx ? { phIdx: f.phIdx } : {}), x: f.x, y: f.y, w: f.w, h: f.h, text: { ...f.text, ...match.text, size: f.text.size, align: f.text.align, valign: f.text.valign } };
   });
   // Placeholder text with nowhere to go becomes an ordinary text box, so nothing is lost.
   const leftovers = old.filter((o) => !used.has(o) && htmlToText(o.html).trim()).map((o) => ({ ...o, ph: null }));
-  return { ...slide, layout, shapes: [...placed, ...leftovers, ...slide.shapes.filter((s) => !s.ph)] };
+  const out = { ...slide, ...layoutFields(deck, layout), shapes: [...placed, ...leftovers, ...slide.shapes.filter((s) => !s.ph)] };
+  if (!fileLayoutOf(deck, layout)) { delete out.srcLayout; delete out.srcPkg; }
+  return out;
+}
+
+/** Copies of shapes with new ids; shapes grouped together get a new group (the same one within the copy). */
+export function freshShapes(shapes) {
+  const ids = {}; const groups = {};
+  const copies = (shapes || []).map((s) => {
+    const c = cloneDeck(s);
+    ids[s.id] = uid('sh'); c.id = ids[s.id];
+    if (c.group) { groups[c.group] = groups[c.group] || uid('grp'); c.group = groups[c.group]; }
+    return c;
+  });
+  return { copies, ids };
+}
+/** A slide copied (Duplicate Slide, Paste Slide): new ids; animations and their triggers follow; no comments. */
+export function copySlide(slide, animId = () => uid('an')) {
+  const c = cloneDeck(slide);
+  const { copies, ids } = freshShapes(c.shapes);
+  c.id = uid('sl');
+  c.shapes = copies;
+  c.anims = (c.anims || []).filter((a) => ids[a.shapeId]).map((a) => {
+    const n = { ...a, id: animId(), shapeId: ids[a.shapeId] };
+    if (a.trigger) { if (ids[a.trigger]) n.trigger = ids[a.trigger]; else delete n.trigger; }
+    return n;
+  });
+  c.comments = [];
+  return c;
 }
 
 /* ---------------- Text helpers ---------------- */
@@ -168,18 +223,47 @@ export function validShape(sh, extra = {}) {
   if ('slideId' in o && !ID.test(String(o.slideId || ''))) delete o.slideId;
   return o;
 }
+const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+const boxOf = (b) => ({ x: num(b?.x), y: num(b?.y), w: num(b?.w), h: num(b?.h) });
+const TEXT_KEYS = { size: 'n', font: 's', color: 's', align: 's', valign: 's', b: 'b', i: 'b', lh: 'n', padX: 'n', padY: 'n', fit: 's' };
+const validText = (t) => {
+  const o = {};
+  Object.entries(TEXT_KEYS).forEach(([k, type]) => {
+    const v = t?.[k];
+    if (type === 'n' && Number.isFinite(Number(v)) && Number(v) > 0) o[k] = Number(v);
+    if (type === 's' && typeof v === 'string' && /^[#\w .-]{1,60}$/.test(v)) o[k] = v;
+    if (type === 'b' && v) o[k] = true;
+  });
+  if (t?.wrap === false) o.wrap = false;
+  return o;
+};
+const IDX = /^\d{1,9}$/;
 const validLayers = (layers) => {
   const out = {};
   Object.entries(layers).slice(0, 200).forEach(([k, v]) => {
     if (!PATH.test(k) || !v || typeof v !== 'object') return;
     out[k] = { ...(v.hideMaster ? { hideMaster: true } : {}), ...(v.bg ? { bg: validBg(v.bg) } : {}),
       master: (Array.isArray(v.master) ? v.master : []).map((sh) => validShape(sh)), layout: (Array.isArray(v.layout) ? v.layout : []).map((sh) => validShape(sh)) };
+    // The layout itself (New Slide and Layout menus): its name, kind, placeholder boxes and text styles, footer boxes.
+    if (typeof v.name === 'string') out[k].name = v.name.slice(0, 80);
+    if (LAYOUTS[v.type]) out[k].type = v.type;
+    if (Array.isArray(v.phs)) {
+      out[k].phs = v.phs.slice(0, 20).filter((p) => p && ['title', 'subtitle', 'body'].includes(p.ph))
+        .map((p) => ({ ph: p.ph, ...(IDX.test(String(p.phIdx || '')) ? { phIdx: String(p.phIdx) } : {}), ...boxOf(p), text: validText(p.text) }));
+    }
+    if (v.hf && typeof v.hf === 'object') {
+      const hf = {};
+      ['dt', 'ftr', 'sldNum'].forEach((t) => { if (v.hf[t]) hf[t] = { ...boxOf(v.hf[t]), ...(IDX.test(String(v.hf[t].idx || '')) ? { idx: String(v.hf[t].idx) } : {}), ...(validText(v.hf[t].text).size ? { text: validText(v.hf[t].text) } : {}) }; });
+      out[k].hf = hf;
+    }
   });
   return out;
 };
 export function normalizeDeck(d) {
   const deck = { size: SIZES[d?.size] ? d.size : '16:9', theme: THEMES[d?.theme] ? d.theme : 'office', slides: (d?.slides || []).map((s) => ({
     id: ID.test(s.id || '') ? s.id : uid('sl'), layout: s.layout || 'blank', bg: validBg(s.bg), hidden: !!s.hidden, notes: s.notes || '',
+    // the speaker notes with their formatting (bold, italic, underline, bullets): used while their words are unchanged
+    ...(typeof s.notesHtml === 'string' && s.notesHtml ? { notesHtml: sanitizeHtml(s.notesHtml) } : {}),
     ...(s.hideGraphics ? { hideGraphics: true } : {}), comments: s.comments, ...(s.hf ? { hf: validHf(s.hf) } : {}),
     ...(typeof s.narration === 'string' && (AUDIO_DATA.test(s.narration) || isMediaRef(s.narration)) ? { narration: s.narration } : {}),
     // where the slide came from in an opened .pptx (its layout is kept when saving)
@@ -200,7 +284,13 @@ export function normalizeDeck(d) {
   deck.sections = validSections(d?.sections, deck.slides);
   deck.customShows = validCustomShows(d?.customShows, deck.slides);
   // An opened .pptx: the original file (kept as media) and its master / layout objects shown behind the slides.
-  if (d?.pkg && isMediaRef(d.pkg.ref)) deck.pkg = { ref: d.pkg.ref, size: Number(d.pkg.size) || 0 };
+  if (d?.pkg && isMediaRef(d.pkg.ref)) {
+    deck.pkg = { ref: d.pkg.ref, size: Number(d.pkg.size) || 0 };
+    // How the file's slide area maps onto the deck's (file px × k + offset): saving writes the file's masters and
+    // layouts back at their own size, or moved and scaled with the slides after Design → Slide Size.
+    const pl = d.pkg.place;
+    if (pl && [pl.k, pl.ox, pl.oy].every((v) => Number.isFinite(Number(v))) && Number(pl.k) > 0) deck.pkg.place = { k: Number(pl.k), ox: Number(pl.ox), oy: Number(pl.oy) };
+  }
   if (deck.pkg && d?.layers && typeof d.layers === 'object') deck.layers = validLayers(d.layers);
   if (!deck.slides.length) deck.slides.push(newSlide(deck, 'title'));
   return deck;
