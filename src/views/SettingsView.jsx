@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useParams, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { User, SlidersHorizontal, Bell, Palette, Languages, Shield, HardDrive, Monitor, Moon, Sun, PanelLeft, Smartphone, Laptop, RotateCcw, DatabaseBackup } from 'lucide-react';
 import { useDrive, useMe, currentSessionId } from '../store/DriveStore';
@@ -455,16 +455,26 @@ function Storage() {
   );
 }
 
+/** Phones: the section tabs are one sideways strip; bring the open section's tab into view. */
+export function scrollActiveTab(nav) {
+  if (!nav || typeof window === 'undefined' || !window.matchMedia?.('(max-width: 720px)').matches) return;
+  const a = nav.querySelector('.settings-link.active');
+  if (!a) return;
+  nav.scrollLeft += a.getBoundingClientRect().left - nav.getBoundingClientRect().left - (nav.clientWidth - a.offsetWidth) / 2;
+}
+
 export default function SettingsView() {
   const { tab = 'profile' } = useParams();
   const t = useT();
+  const navRef = useRef(null);
+  useEffect(() => { scrollActiveTab(navRef.current); }, [tab]);
   if (!TABS.find((x) => x.id === tab)) return <Navigate to="/settings/profile" replace />;
   const Panel = { profile: Profile, preferences: Preferences, notifications: Notifications, appearance: Appearance, language: Language, security: Security, storage: Storage, backup: Backup }[tab];
   return (
     <div className="page">
       <PageHeader title={t('Settings')} subtitle={t('Manage your personal account and preferences.')} />
       <div className="settings-layout">
-        <nav className="settings-nav" aria-label={t('Settings sections')}>
+        <nav className="settings-nav" aria-label={t('Settings sections')} ref={navRef}>
           {TABS.map((x) => <NavLink key={x.id} to={`/settings/${x.id}`} className={({ isActive }) => `settings-link ${isActive ? 'active' : ''}`}><x.icon size={16} /> {t(x.label)}</NavLink>)}
         </nav>
         <div className="settings-content"><Panel /></div>

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useParams, Navigate, useNavigate } from 'react-router-dom';
 import { DatabaseBackup, Activity } from 'lucide-react';
 import { Users, FolderKanban, HardDrive, Building2, ShieldCheck, ScrollText, UserPlus, Search, MoreVertical, Download, Ban, CheckCircle2, Trash2, PenLine, Mail, Tag, ListPlus, Plus, Archive, MonitorSmartphone, ScanText, ShieldAlert, UserMinus, Palette, UserRoundSearch } from 'lucide-react';
@@ -20,7 +20,7 @@ import { teamUsage, itemList } from '../store/selectors';
 import { formatSize, formatDate, formatDateTime } from '../utils/format';
 import PageHeader from '../components/layout/PageHeader';
 import { Avatar, AvatarStack, Modal, Switch, ProgressBar, EmptyState, FolderGlyph } from '../components/common';
-import { Section, SettingRow } from './SettingsView';
+import { Section, SettingRow, scrollActiveTab } from './SettingsView';
 import { useT } from '../i18n';
 import { featureAvailable } from '../components/common/availability';
 
@@ -579,6 +579,8 @@ export default function AdminView() {
   const { tab = 'users' } = useParams();
   const me = useMe();
   const t = useT();
+  const navRef = useRef(null);
+  useEffect(() => { scrollActiveTab(navRef.current); }, [tab]);
   if (me?.role !== 'Admin') return <div className="page"><EmptyState heading="h1" icon={ShieldCheck} title={t('Admins only')} text={t('You need administrator access to manage the organization.')} /></div>;
   const tabs = TABS.filter((x) => !x.server || isServerMode());
   if (!tabs.find((x) => x.id === tab)) return <Navigate to="/admin/users" replace />;
@@ -587,7 +589,7 @@ export default function AdminView() {
     <div className="page admin-console">
       <PageHeader title={t('Admin Console')} subtitle={t('Manage users, teams, storage and security for your organization.')} />
       <div className="settings-layout">
-        <nav className="settings-nav" aria-label={t('Admin sections')}>
+        <nav className="settings-nav" aria-label={t('Admin sections')} ref={navRef}>
           {tabs.map((x) => <NavLink key={x.id} to={`/admin/${x.id}`} className={({ isActive }) => `settings-link ${isActive ? 'active' : ''}`}><x.icon size={16} /> {t(x.label)}</NavLink>)}
         </nav>
         <div className="settings-content wide"><Suspense fallback={null}><Panel /></Suspense></div>

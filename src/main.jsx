@@ -21,6 +21,7 @@ import './styles/sheet.css';
 import './styles/sheet-insert.css';
 import './styles/slides.css';
 import './styles/apps.css';
+import './styles/mobile-pages.css';
 import PwaChrome from './pwa/PwaChrome';
 import { registerServiceWorker } from './pwa/register';
 import { detectMode, serverUnreachable } from './data/storage/mode';
