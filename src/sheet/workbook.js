@@ -8,7 +8,7 @@
 //           notes: { "r,c": text }, links: { "r,c": url }, sparks: { "r,c": { kind, range } }, print: { header, footer } }
 // Fmt = { b, i, u, s, font, size, color, fill, ha, va, wrap, indent, rot, nf, dp, sep, bd: { t, r, b, l } }
 
-import { Engine, shiftFormula, colName, cellName, isErr, literal, dateToSerial, serialToDate, MAX_ROWS, MAX_COLS, setFilterHook, toFileFormula, fromFileFormula, parseDateText, maxOf, minOf } from './formula';
+import { Engine, shiftFormula, colName, cellName, isErr, literal, dateToSerial, serialToDate, MAX_ROWS, MAX_COLS, setFilterHook, toFileFormula, fromFileFormula, parseDateText, maxOf, minOf, compare } from './formula';
 import { display, toExcelFormat, fromExcelFormat, csvValue, DATE_FORMATS } from './format';
 import { parseDelimited } from './dataTools';
 import { makeZip } from '../utils/exporters';
@@ -413,56 +413,131 @@ const mixHex = (a, b, t) => {
   return `#${((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0')}`;
 };
 
+/** All the areas a conditional formatting / validation rule covers. */
+export const ruleAreas = (rule) => (rule?.range ? [rule.range, ...(rule.more || [])] : []);
+const inArea = (g, r, c) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2;
+const today = () => { const d = new Date(); return dateToSerial(d.getFullYear(), d.getMonth() + 1, d.getDate()); };
+/** Is the date serial x in the time period ('today', 'last7Days', 'thisMonth' …)? Weeks start on Sunday, as in Excel. */
+export function inPeriod(x, period, now = today()) {
+  if (typeof x !== 'number' || !Number.isFinite(x)) return false;
+  const d = Math.floor(x);
+  const ws = now - ((((now - 1) % 7) + 7) % 7); // Sunday of this week (serial 1 = Sunday 1 Jan 1900)
+  const month = (off) => { const t = serialToDate(now); const m = t.m - 1 + off; const y = t.y + Math.floor(m / 12); const v = serialToDate(d); return v.y === y && v.m === ((m % 12) + 12) % 12 + 1; };
+  switch (period) {
+    case 'today': return d === now;
+    case 'yesterday': return d === now - 1;
+    case 'tomorrow': return d === now + 1;
+    case 'last7Days': return d <= now && d >= now - 6;
+    case 'thisWeek': return d >= ws && d <= ws + 6;
+    case 'lastWeek': return d >= ws - 7 && d <= ws - 1;
+    case 'nextWeek': return d >= ws + 7 && d <= ws + 13;
+    case 'thisMonth': return month(0);
+    case 'lastMonth': return month(-1);
+    case 'nextMonth': return month(1);
+    default: return false;
+  }
+}
+const first = (v) => {
+  let x = v;
+  for (let k = 0; k < 4 && x && typeof x === 'object' && !isErr(x); k++) x = x.rows ? x.rows[0]?.[0] : typeof x.at === 'function' ? x.at(0) : x;
+  return x === undefined ? null : x;
+};
+/** A rule's value at (r, c): a formula ("=$B$1", relative parts follow the cell) is worked out, text that reads as a number is the number. */
+function operand(raw, engine, si, r, c, g) {
+  const t = raw == null ? '' : String(raw);
+  if (t.startsWith('=') && t.length > 1) return first(engine.formulaAt(t, si, r, c, { r: g.r1, c: g.c1 }));
+  const n = literal(t.trim());
+  return typeof n === 'number' ? n : t;
+}
+
 /**
- * Formatting that conditional rules add to (r, c): { fill, color, bar: { pct, color } } or null.
- * `memo` caches per-rule statistics for one render.
+ * Formatting that conditional rules add to (r, c): { fill, color, b, i, bar: { pct, color } } or null.
+ * Where rules overlap the later rule wins. `memo` caches per-rule statistics for one render.
  */
 export function cfFor(s, engine, si, r, c, memo) {
   if (!s.cf?.length) return null;
   let out = null;
   for (const rule of s.cf) {
     const g = rule.range;
-    if (r < g.r1 || r > g.r2 || c < g.c1 || c > g.c2) continue;
+    if (!g) continue;
+    const area = inArea(g, r, c) ? g : rule.more?.find((x) => inArea(x, r, c));
+    if (!area) continue;
     const v = engine.value(si, r, c);
     const stats = () => {
       let st = memo.get(rule.id);
       if (!st) {
-        const cg = clampRange(s, g);
         const vals = [];
         const counts = new Map();
-        for (let rr = cg.r1; rr <= cg.r2; rr++) for (let cc = cg.c1; cc <= cg.c2; cc++) {
-          const x = engine.value(si, rr, cc);
-          if (typeof x === 'number') vals.push(x);
-          if (x !== null && x !== '') { const k = typeof x === 'string' ? x.toLowerCase() : String(x); counts.set(k, (counts.get(k) || 0) + 1); }
+        for (const ar of ruleAreas(rule)) {
+          const cg = clampRange(s, ar);
+          for (let rr = cg.r1; rr <= cg.r2; rr++) for (let cc = cg.c1; cc <= cg.c2; cc++) {
+            const x = engine.value(si, rr, cc);
+            if (typeof x === 'number') vals.push(x);
+            if (x !== null && x !== '' && !isErr(x)) { const k = typeof x === 'string' ? x.toLowerCase() : String(x); counts.set(k, (counts.get(k) || 0) + 1); }
+          }
         }
         const sorted = [...vals].sort((a, b) => b - a);
-        st = { min: minOf(vals), max: maxOf(vals), counts, sorted };
+        st = { min: minOf(vals), max: maxOf(vals), counts, sorted, avg: vals.reduce((p, x) => p + x, 0) / (vals.length || 1) };
         memo.set(rule.id, st);
       }
       return st;
     };
     const num = typeof v === 'number';
-    const a = Number(rule.a); const b = Number(rule.b);
+    const empty = v === null || v === '';
+    const val = (x) => operand(x, engine, si, r, c, g);
+    const cmp = (op) => { if (empty || isErr(v)) return false; const a = val(rule.a); return !isErr(a) && compare(v, a, op); };
+    const txt = () => String(val(rule.a) ?? '').toLowerCase();
+    const sv = () => (empty || isErr(v) ? '' : String(v).toLowerCase());
+    const nth = () => { const st = stats(); const n = Math.max(1, Number(rule.a) || 10); return Math.max(1, Math.min(st.sorted.length, rule.pct ? Math.floor((st.sorted.length * n) / 100) || 1 : n)); };
     let hit = false;
     switch (rule.type) {
-      case 'gt': hit = num && v > a; break;
-      case 'lt': hit = num && v < a; break;
-      case 'between': hit = num && v >= Math.min(a, b) && v <= Math.max(a, b); break;
-      case 'eq': hit = v !== null && (num ? v === a : String(v).toLowerCase() === String(rule.a).toLowerCase()); break;
-      case 'text': hit = v !== null && !isErr(v) && String(v).toLowerCase().includes(String(rule.a).toLowerCase()) && rule.a !== ''; break;
-      case 'dup': hit = v !== null && v !== '' && (stats().counts.get(typeof v === 'string' ? v.toLowerCase() : String(v)) || 0) > 1; break;
-      case 'top': hit = num && v >= (stats().sorted[Math.max(0, Math.min(stats().sorted.length, a || 10) - 1)] ?? Infinity); break;
-      case 'bottom': { const st = stats(); const asc = [...st.sorted].reverse(); hit = num && v <= (asc[Math.max(0, Math.min(asc.length, a || 10) - 1)] ?? -Infinity); break; }
-      case 'above': { const st = stats(); const avg = st.sorted.reduce((p, x) => p + x, 0) / (st.sorted.length || 1); hit = num && v > avg; break; }
+      case 'gt': hit = cmp('>'); break;
+      case 'lt': hit = cmp('<'); break;
+      case 'ge': hit = cmp('>='); break;
+      case 'le': hit = cmp('<='); break;
+      case 'eq': hit = cmp('='); break;
+      case 'ne': hit = cmp('<>'); break;
+      case 'between': case 'notBetween': {
+        if (empty || isErr(v)) break;
+        let a = val(rule.a); let b = val(rule.b);
+        if (isErr(a) || isErr(b)) break;
+        if (compare(a, b, '>')) [a, b] = [b, a];
+        const inside = compare(v, a, '>=') && compare(v, b, '<=');
+        hit = rule.type === 'between' ? inside : !inside;
+        break;
+      }
+      case 'text': { const q = txt(); hit = !isErr(v) && q !== '' && sv().includes(q); break; }
+      case 'notText': { const q = txt(); hit = !isErr(v) && !sv().includes(q); break; }
+      case 'begins': { const q = txt(); hit = !isErr(v) && q !== '' && sv().startsWith(q); break; }
+      case 'ends': { const q = txt(); hit = !isErr(v) && q !== '' && sv().endsWith(q); break; }
+      case 'blank': hit = v === null || (typeof v === 'string' && v.trim() === ''); break;
+      case 'notBlank': hit = !(v === null || (typeof v === 'string' && v.trim() === '')); break;
+      case 'errors': hit = isErr(v); break;
+      case 'noErrors': hit = !isErr(v); break;
+      case 'period': hit = inPeriod(v, rule.a); break;
+      case 'formula': {
+        const x = val(String(rule.a || '').startsWith('=') ? rule.a : `=${rule.a || 'FALSE'}`);
+        hit = !isErr(x) && (typeof x === 'number' ? x !== 0 : typeof x === 'boolean' ? x : typeof x === 'string' && /^(true|false)$/i.test(x) ? /^true$/i.test(x) : false);
+        break;
+      }
+      case 'dup': hit = !empty && !isErr(v) && (stats().counts.get(typeof v === 'string' ? v.toLowerCase() : String(v)) || 0) > 1; break;
+      case 'unique': hit = !empty && !isErr(v) && (stats().counts.get(typeof v === 'string' ? v.toLowerCase() : String(v)) || 0) === 1; break;
+      case 'top': hit = num && v >= (stats().sorted[nth() - 1] ?? Infinity); break;
+      case 'bottom': { const st = stats(); hit = num && v <= (st.sorted[st.sorted.length - nth()] ?? -Infinity); break; }
+      case 'above': hit = num && v > stats().avg; break;
+      case 'below': hit = num && v < stats().avg; break;
       case 'bars': if (num) { const st = stats(); const lo = Math.min(0, st.min); const span = st.max - lo || 1; out = { ...out, bar: { pct: Math.max(0, Math.min(1, (v - lo) / span)), color: rule.color || '#638EC6' } }; } continue;
       case 'scale': if (num) {
-        const st = stats(); const stops = (SCALES[rule.scale] || SCALES.gyr).stops; const t = st.max === st.min ? 0.5 : (v - st.min) / (st.max - st.min);
+        const st = stats(); const stops = rule.stops?.length >= 2 ? rule.stops : (SCALES[rule.scale] || SCALES.gyr).stops; const t = st.max === st.min ? 0.5 : (v - st.min) / (st.max - st.min);
         const fill = stops.length === 2 ? mixHex(stops[0], stops[1], t) : t < 0.5 ? mixHex(stops[0], stops[1], t * 2) : mixHex(stops[1], stops[2], (t - 0.5) * 2);
         out = { ...out, fill };
       } continue;
       default: break;
     }
-    if (hit) { const st = CF_STYLES[rule.style] || CF_STYLES.red; out = { ...out, ...(st.fill ? { fill: st.fill } : {}), ...(st.color ? { color: st.color } : {}) }; }
+    if (hit) {
+      const st = rule.style === 'custom' ? rule : CF_STYLES[rule.style] || CF_STYLES.red;
+      out = { ...out, ...(st.fill ? { fill: st.fill } : {}), ...(st.color ? { color: st.color } : {}), ...(st.b ? { b: true } : {}), ...(st.i ? { i: true } : {}) };
+    }
   }
   return out;
 }
@@ -758,6 +833,7 @@ export async function xlsxToBook(blob) {
   const st = xml(get('xl/styles.xml'));
   const xfFmt = [];
   const dxfs = [];
+  const cfNotes = new Set(); // conditional formatting rules the editor leaves out
   if (st) {
     const codes = {};
     for (const n of st.getElementsByTagNameNS(S, 'numFmt')) codes[n.getAttribute('numFmtId')] = n.getAttribute('formatCode');
@@ -806,7 +882,8 @@ export async function xlsxToBook(blob) {
       const font = kid(d, 'font'); const pf = kid(kid(d, 'fill'), 'patternFill');
       const fill = pf ? colorOf(kid(pf, 'bgColor')) || colorOf(kid(pf, 'fgColor')) : null;
       const color = colorOf(kid(font, 'color'));
-      dxfs.push({ ...(fill ? { fill: fill.toUpperCase() } : {}), ...(color ? { color: color.toUpperCase() } : {}) });
+      const on = (k) => { const e = kid(font, k); return !!e && e.getAttribute('val') !== '0' && e.getAttribute('val') !== 'false'; };
+      dxfs.push({ ...(fill ? { fill: fill.toUpperCase() } : {}), ...(color ? { color: color.toUpperCase() } : {}), ...(on('b') ? { b: true } : {}), ...(on('i') ? { i: true } : {}) });
     }
   }
 
@@ -927,7 +1004,7 @@ export async function xlsxToBook(blob) {
       readHyperlinks(doc, s, (id) => srels[id]?.target || null);
       const cmRel = byType('/comments'); const tcRel = byType('/threadedComment');
       if (cmRel || tcRel) readComments(cmRel ? xml(get(cmRel.target)) : null, tcRel ? xml(get(tcRel.target)) : null, people, s);
-      readConditional(doc, s, dxfs);
+      readConditional(doc, s, dxfs, cfNotes);
       readValidation(doc, s);
       readPrint(doc, s);
       readSparklines(doc, s);
@@ -951,7 +1028,7 @@ export async function xlsxToBook(blob) {
   // What this file has that the editor doesn't keep (a save here replaces the file without it): listed from the
   // package's table of contents, so nothing big has to be read. Not stored with the workbook (not enumerable).
   const types = get('[Content_Types].xml') ? new TextDecoder().decode(get('[Content_Types].xml').data) : '';
-  const notes = [];
+  const notes = [...cfNotes];
   const has = (re) => re.test(types);
   if (has(/PartName="\/xl\/tables\//i)) notes.push('Excel tables (their names, styles and structured references)');
   if (has(/PartName="\/xl\/pivotTables\//i)) notes.push('pivot tables');
@@ -999,7 +1076,7 @@ export function printSheet(bookIn, si, title = 'Sheet') {
     const cf = cfFor(s, engine, si, r, c, memo);
     const d = display(engine.value(si, r, c), f);
     const css = [
-      `width:${s.colW[c] ?? DEFAULT_COL_W}px`, `text-align:${f.ha || d.align}`, f.b && 'font-weight:bold', f.i && 'font-style:italic',
+      `width:${s.colW[c] ?? DEFAULT_COL_W}px`, `text-align:${f.ha || d.align}`, (f.b || cf?.b) && 'font-weight:bold', (f.i || cf?.i) && 'font-style:italic',
       (f.u || f.s) && `text-decoration:${[f.u && 'underline', f.s && 'line-through'].filter(Boolean).join(' ')}`,
       (cf?.color || f.color) && `color:${cf?.color || f.color}`, (cf?.fill || f.fill) && `background:${cf?.fill || f.fill}`,
       f.size && `font-size:${f.size}pt`, f.font && `font-family:'${f.font}'`, f.wrap ? 'white-space:pre-wrap' : 'white-space:nowrap',

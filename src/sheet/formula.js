@@ -57,6 +57,12 @@ export const quoteSheet = (name) => {
   const plain = /^[A-Za-z_][A-Za-z0-9_.]*$/.test(n) && !/^[A-Za-z]{1,3}\d{1,7}$/.test(n) && !/^(TRUE|FALSE)$/i.test(n) && !/^(R\d*(C\d*)?|C\d*)$/i.test(n);
   return plain ? n : `'${n.replace(/'/g, "''")}'`;
 };
+/** The sheet part of a reference: one sheet, or a 3-D span "Jan:Mar" (quoted as a whole when either name needs it). */
+export const quoteSheetRef = (name) => {
+  const parts = String(name).split(':');
+  if (parts.length !== 2) return quoteSheet(name);
+  return parts.every((p) => quoteSheet(p) === p) ? `${parts[0]}:${parts[1]}` : `'${String(name).replace(/'/g, "''")}'`;
+};
 
 /* ---------------- Tokenizer ---------------- */
 
@@ -73,6 +79,7 @@ const TOKEN_RE = new RegExp([
   `(?<range>(?:${SHEET_RE})?${CELL_RE}(?::${CELL_RE})?(?![\\w(]))`,
   `(?<colrange>(?:${SHEET_RE})?\\$?[A-Za-z]{1,3}:\\$?[A-Za-z]{1,3}(?![\\w(]))`,
   `(?<rowrange>(?:${SHEET_RE})?\\$?\\d{1,7}:\\$?\\d{1,7}(?![\\w(]))`,
+  `(?<qname>${SHEET_RE}[A-Za-z_][\\w.]*(?![\\w(]))`, // Sheet1!Total: a name defined for that sheet
   String.raw`(?<num>(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)`,
   String.raw`(?<bool>TRUE|FALSE)(?![\w(])`,
   String.raw`(?<name>[A-Za-z_][\w.]*)`,
@@ -107,7 +114,11 @@ function cellPart(s) {
 
 /* ---------------- Parser (precedence climbing) ---------------- */
 
-const BIN = { '=': 1, '<>': 1, '<': 1, '>': 1, '<=': 1, '>=': 1, '&': 2, '+': 3, '-': 3, '*': 4, '/': 4, '^': 5 };
+// ':' between two reference-returning expressions (INDEX(C:C,2):INDEX(C:C,9), XLOOKUP(…):C6) is Excel's range
+// operator: it binds tighter than anything else.
+const BIN = { '=': 1, '<>': 1, '<': 1, '>': 1, '<=': 1, '>=': 1, '&': 2, '+': 3, '-': 3, '*': 4, '/': 4, '^': 5, ':': 8 };
+/** LET / LAMBDA parameters are stored in files as _xlpm.name. */
+const XLPM_RE = /^_xlpm\./i;
 
 export function parse(src) {
   const toks = tokenize(src).filter((t) => t.type !== 'ws');
@@ -157,7 +168,8 @@ export function parse(src) {
         if (next()?.text !== ')') fail();
         return { t: 'fn', name, args };
       }
-      case 'name': return { t: 'name', v: t.text.toUpperCase() };
+      case 'name': return { t: 'name', v: t.text.toUpperCase().replace(XLPM_RE, '') };
+      case 'qname': { const { sheet, ref } = splitSheet(t.text); return { t: 'name', v: ref.toUpperCase().replace(XLPM_RE, ''), sheet }; }
       case 'op':
         if (t.text === '{') {
           // Array constant: {1,2,3} is a row, {1;2;3} a column, {1,2;3,4} two rows. Items are values, not formulas.
@@ -257,20 +269,48 @@ export function literal(raw) {
   return s;
 }
 
+/**
+ * Text that reads as a number the way it's typed in a cell: 1,234.50, 50%, (100), ₱1,234.50, PHP 1,500, -$5, 1 1/2
+ * (VALUE and arithmetic on text use these, as Excel does). null when it isn't one.
+ */
+export function numberFromText(s0) {
+  let t = String(s0).trim();
+  if (!t) return null;
+  let neg = false;
+  const paren = /^\((.*)\)$/.exec(t);
+  if (paren) { neg = true; t = paren[1].trim(); }
+  const sign = () => { if (/^[-+]/.test(t)) { if (t[0] === '-') neg = !neg; t = t.slice(1).trim(); } };
+  sign();
+  const cur = /^(PHP|[$₱€£¥])\s?/i.exec(t);
+  if (cur) { t = t.slice(cur[0].length); if (!paren) sign(); } else t = t.replace(/\s?(PHP|[₱€£¥])$/i, '');
+  let pct = 0;
+  while (t.endsWith('%')) { pct += 1; t = t.slice(0, -1).trim(); }
+  let n = null;
+  if (/\d/.test(t) && /^(\d{1,3}(,\d{3})+|\d*)(\.\d*)?([eE][-+]?\d+)?$/.test(t)) n = Number(t.replace(/,/g, ''));
+  else {
+    const m = /^(\d+) (\d+)\/(\d+)$/.exec(t); // a whole number and a fraction: 1 1/2
+    if (m && Number(m[3]) > 0) n = Number(m[1]) + Number(m[2]) / Number(m[3]);
+  }
+  if (n == null || Number.isNaN(n)) return null;
+  if (pct) n /= 100 ** pct;
+  return neg ? -n : n;
+}
 function toNum(v0) {
-  const v = v0 && typeof v0 === 'object' && v0.rows ? v0.rows[0]?.[0] ?? null : v0; // an array used as a single value: its first item
+  const v = firstOf(v0); // an array used as a single value: its first item
   if (isErr(v)) throw v;
   if (v == null || v === '') return 0;
   if (typeof v === 'number') return v;
   if (typeof v === 'boolean') return v ? 1 : 0;
   const n = literal(v);
   if (typeof n === 'number') return n;
+  const x = numberFromText(v);
+  if (x != null) return x;
   const d = parseDateText(v);
   if (d != null && !Number.isNaN(d)) return d;
   throw ERR.value;
 }
 function toStr(v0) {
-  const v = v0 && typeof v0 === 'object' && v0.rows ? v0.rows[0]?.[0] ?? null : v0; // an array used as a single value: its first item
+  const v = firstOf(v0); // an array used as a single value: its first item
   if (isErr(v)) throw v;
   if (v == null) return '';
   if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
@@ -294,8 +334,10 @@ export function numText(n) {
 }
 /** n rounded to the 15 significant digits Excel keeps (so 0.1 + 0.2 equals 0.3). */
 const r15 = (n) => (n === 0 || !Number.isFinite(n) ? n : Number(n.toPrecision(15)));
+/** A value as TRUE / FALSE the way IF reads it (throws #VALUE! for text that isn't TRUE or FALSE). */
+export const toBoolean = (v) => toBool(v);
 function toBool(v0) {
-  const v = v0 && typeof v0 === 'object' && v0.rows ? v0.rows[0]?.[0] ?? null : v0; // an array used as a single value: its first item
+  const v = firstOf(v0); // an array used as a single value: its first item
   if (isErr(v)) throw v;
   if (typeof v === 'boolean') return v;
   if (v == null || v === '') return false;
@@ -497,7 +539,8 @@ export class Engine {
     try {
       const ast = parseFormula(raw.slice(1));
       v = ast ? this.eval(ast, si) : ERR.name;
-      if (v && typeof v === 'object' && v.rows) {
+      if (v instanceof ColView && !SPILL_FN_RE.test(raw)) v = v.at(0); // a range used as a value: its first cell
+      if (isArr(v)) {
         // Dynamic-array functions spill their result into the empty cells below / right (#SPILL! if any is filled);
         // other formulas that produce an array show its first value.
         if (SPILL_FN_RE.test(raw) && (v.rows.length > 1 || (v.rows[0]?.length || 0) > 1)) {
@@ -574,7 +617,7 @@ export class Engine {
           }
         }
       } else if (n.t === 'name') {
-        const def = this.book.names?.[n.v];
+        const def = this.nameDef(n.v, si, n.sheet);
         if (!def || names.has(n.v)) continue;
         names.add(n.v);
         const a = parsed(String(def.ref).replace(/^=/, ''));
@@ -614,22 +657,182 @@ export class Engine {
       return { rows };
     }
     const s = span[0];
-    // The same range is read by many formulas (5,000 VLOOKUPs into one table): read it once per calculation. Not
-    // while one of its cells is still being worked out (a circular reference), whose value isn't final yet.
     const rk = `${s}|${n.r1}|${n.c1}|${n.r2}|${n.c2}`;
-    const hit = this.ranges?.get(rk);
-    if (hit) return hit;
+    // One column (B2:B9000, A:A, $B$2:B5 filled down): read in place from the column's values, which each cell
+    // gives once per calculation — no copy of the range per formula (see ColView).
+    if (n.c1 === n.c2 && n.r2 - n.r1 + 1 >= COLVIEW_MIN) {
+      const view = this.views?.get(rk);
+      if (view) return view;
+      const H = n.r2 - n.r1 + 1;
+      const u = this.used(s);
+      const to = H <= PAD_LIMIT ? n.r2 : Math.min(n.r2, Math.max(u.rows - 1, n.r1));
+      if (this.fillCol(s, n.c1, n.r1, to)) {
+        const v = new ColView(this, s, n.c1, n.r1, to, H);
+        if (!this.views || this.views.size > 20000) this.views = new Map();
+        this.views.set(rk, v);
+        return v;
+      }
+      return this.readRange(n, s); // a cell of it is still being worked out (a circular reference): not kept
+    }
+    // The same range is read by many formulas (5,000 VLOOKUPs into one table): read it once per calculation and
+    // keep it while it's used (the least recently used go first past RANGE_CACHE_CELLS cells). A range read only
+    // once (a growing =SUM($B$2:B9) filled down) isn't kept. Not while one of its cells is still being worked out
+    // (a circular reference), whose value isn't final yet.
+    const ranges = (this.ranges ||= new Map());
+    const hit = ranges.get(rk);
+    if (hit) { ranges.delete(rk); ranges.set(rk, hit); return hit; }
     const out = this.readRange(n, s);
     let settled = true;
     for (const k of this.busy) {
       const [bs, br, bc] = k.split(':').map(Number);
       if (bs === s && br >= n.r1 && br <= n.r2 && bc >= n.c1 && bc <= n.c2) { settled = false; break; }
     }
-    if (settled) {
-      for (const row of out.rows) Object.freeze(row); // shared from now on: nothing may change it
-      (this.ranges ||= new Map()).set(rk, out);
+    if (!settled) return out;
+    const seen = (this.rangeSeen ||= new Set());
+    if (!seen.has(rk)) { if (seen.size > 50000) seen.clear(); seen.add(rk); return out; }
+    for (const row of out.rows) Object.freeze(row); // shared from now on: nothing may change it
+    const cells = out.rows.length * (out.rows[0]?.length || 0);
+    ranges.set(rk, out);
+    this.rangeCells = (this.rangeCells || 0) + cells;
+    for (const [k, x] of ranges) {
+      if (this.rangeCells <= RANGE_CACHE_CELLS || k === rk) break;
+      ranges.delete(k);
+      this.rangeCells -= x.rows.length * (x.rows[0]?.length || 0);
     }
     return out;
+  }
+  /** The values of column c of sheet s as worked out so far (index = row; undefined: not yet). */
+  colArr(s, c) {
+    const k = `${s}|${c}`;
+    let a = (this.cols ||= new Map()).get(k);
+    if (!a) { a = []; this.cols.set(k, a); }
+    return a;
+  }
+  /** Work out rows from … to of column c of sheet s. false if one is still being worked out (circular). */
+  fillCol(s, c, from, to) {
+    const a = this.colArr(s, c);
+    // a.lo … a.hi: a block of rows known to be worked out (so a range growing by a row only works out that row).
+    if (a.hi !== undefined && from >= a.lo && to <= a.hi) return true;
+    const start = a.hi !== undefined && from >= a.lo && from <= a.hi + 1 ? a.hi + 1 : from;
+    const u = this.used(s);
+    for (let r = start; r <= to; r++) {
+      if (a[r] !== undefined) continue;
+      if (r >= u.rows || c >= u.cols) { a[r] = null; continue; }
+      if (this.busy.has(`${s}:${r}:${c}`)) return false;
+      a[r] = this.value(s, r, c);
+    }
+    if (start !== from || a.hi === undefined) { if (a.hi === undefined) a.lo = from; a.hi = Math.max(a.hi ?? to, to); }
+    return true;
+  }
+  /**
+   * Running totals and a value index of a column from row `from` down (shared by every range that starts there:
+   * =SUM($B$2:B9) and =COUNTIF($A$2:A9,A9) filled down use one each). Made the second time a start is asked
+   * for (a one-off range is just read); null past AGG_LIMIT of them.
+   */
+  aggOf(view) {
+    const k = `${view.s}|${view.c}|${view.from}`;
+    const aggs = (this.aggs ||= new Map());
+    let g = aggs.get(k);
+    if (g) return g;
+    const seen = (this.aggSeen ||= new Set());
+    if (!seen.has(k) || aggs.size >= AGG_LIMIT) { if (seen.size > 50000) seen.clear(); seen.add(k); return null; }
+    g = { from: view.from, upTo: view.from - 1, sums: [], cnts: [], errAt: -1, err: null, idx: null, idxUpTo: view.from - 1, arr: view.arr };
+    aggs.set(k, g);
+    return g;
+  }
+  /**
+   * The result of a formula that isn't in a cell (a conditional format, a validation rule or list source) as if it
+   * were in cell (r, c) of sheet si: `raw` is written for `origin` (the rule's top-left cell) and its relative
+   * references move with (r, c), as Excel does. Arrays and ranges are returned as they are.
+   */
+  formulaAt(raw, si, r, c, origin = null) {
+    let src = String(raw ?? '');
+    if (src[0] !== '=') src = `=${src}`;
+    if (origin && (r !== origin.r || c !== origin.c)) src = shiftFormula(src, r - origin.r, c - origin.c);
+    const ast = parsed(src.slice(1));
+    if (!ast) return ERR.name;
+    const prev = this.cur;
+    this.cur = { r, c };
+    try { return this.eval(ast, si); } catch (e) { return isErr(e) ? e : ERR.value; } finally { this.cur = prev; }
+  }
+  /** Defined name `v` as seen from sheet si: the sheet's own name of that name wins over the workbook's. */
+  nameDef(v, si, sheet) {
+    const names = this.book.names;
+    if (!names) return null;
+    const own = sheet != null ? sheet : this.book.sheets[si]?.name;
+    return (own != null && names[scopedNameKey(v, own)]) || names[String(v).toUpperCase()] || null;
+  }
+  /**
+   * The reference an expression gives (a cell, a range, INDEX / OFFSET / INDIRECT / CHOOSE / IF / XLOOKUP
+   * returning one, or a ':' between two of them) as a { t: 'ref' | 'range', sheet, … } node; an error if it
+   * doesn't give a reference.
+   */
+  evalRef(n, si) {
+    if (!n) return ERR.value;
+    const ev = (x) => this.eval(x, si);
+    const num = (x) => Math.trunc(toNum(scalar(ev(x))));
+    const box = (g) => (g.t === 'ref' ? { r1: g.r, c1: g.c, r2: g.r, c2: g.c } : g);
+    const node = (sheet, r1, c1, r2, c2) => (r1 === r2 && c1 === c2 ? { t: 'ref', sheet, r: r1, c: c1 } : { t: 'range', sheet, r1, c1, r2, c2 });
+    switch (n.t) {
+      case 'ref': case 'range': return n;
+      case 'name': {
+        const def = this.nameDef(n.v, si, n.sheet);
+        if (!def) return ERR.name;
+        const k = `name:${def.sheet ?? ''}!${n.v}`;
+        if (this.busy.has(k)) return ERR.circ;
+        const ast = parseFormula(String(def.ref).replace(/^=/, ''));
+        if (!ast) return ERR.name;
+        this.busy.add(k);
+        try { return this.evalRef(ast, si); } finally { this.busy.delete(k); }
+      }
+      case 'bin': {
+        if (n.op !== ':') return ERR.value;
+        const a = this.evalRef(n.a, si); if (isErr(a)) return a;
+        const b = this.evalRef(n.b, si); if (isErr(b)) return b;
+        const sa = this.sheetSpan(a.sheet, si); const sb = this.sheetSpan(b.sheet, si);
+        if (sa.join() !== sb.join()) return ERR.value;
+        const x = box(a); const y = box(b);
+        return node(a.sheet ?? b.sheet, Math.min(x.r1, y.r1), Math.min(x.c1, y.c1), Math.max(x.r2, y.r2), Math.max(x.c2, y.c2));
+      }
+      case 'fn': {
+        const name = stripXlfn(n.name);
+        const a = n.args;
+        if (name === 'INDEX') {
+          const base = this.evalRef(a[0], si);
+          if (isErr(base)) return base;
+          const g = box(base);
+          const h = g.r2 - g.r1 + 1; const w = g.c2 - g.c1 + 1;
+          const has = (x) => x && x.t !== 'missing';
+          let ri = has(a[1]) ? num(a[1]) : (h === 1 ? 1 : 0); let ci = has(a[2]) ? num(a[2]) : (w === 1 || h === 1 ? 1 : 0);
+          if (h === 1 && !has(a[2]) && has(a[1])) { ci = ri; ri = 1; }
+          if (ri < 0 || ci < 0 || ri > h || ci > w) return ERR.ref;
+          const r1 = ri ? g.r1 + ri - 1 : g.r1; const r2 = ri ? r1 : g.r2;
+          const c1 = ci ? g.c1 + ci - 1 : g.c1; const c2 = ci ? c1 : g.c2;
+          return node(base.sheet, r1, c1, r2, c2);
+        }
+        if (name === 'OFFSET') return offsetRef(a, ev, this, si);
+        if (name === 'INDIRECT') { const r = refFromText(toStr(scalar(ev(a[0])))); return r ? this.evalRef(r, si) : ERR.ref; }
+        if (name === 'CHOOSE') { const k = num(a[0]); return k >= 1 && k < a.length ? this.evalRef(a[k], si) : ERR.value; }
+        if (name === 'IF') { const c = scalar(ev(a[0])); if (isErr(c)) return c; return toBool(c) ? this.evalRef(a[1], si) : a[2] ? this.evalRef(a[2], si) : ERR.value; }
+        if (name === 'XLOOKUP') {
+          const ret = this.evalRef(a[2], si);
+          if (isErr(ret)) return ret;
+          const g = box(ret);
+          const look = ev(a[1]);
+          const lg = grid(look);
+          const vertical = lg.length > 1 || (lg[0]?.length || 0) === 1;
+          const list = lookupList(look, vertical);
+          const mode = a[4] && a[4].t !== 'missing' ? num(a[4]) : 0; const search = a[5] && a[5].t !== 'missing' ? num(a[5]) : 1;
+          const needle = scalar(ev(a[0]));
+          if (isErr(needle)) return needle;
+          const i = xIndex(needle, list, mode, search);
+          if (i < 0) return a[3] && a[3].t !== 'missing' ? this.evalRef(a[3], si) : ERR.na;
+          return vertical ? node(ret.sheet, g.r1 + i, g.c1, g.r1 + i, g.c2) : node(ret.sheet, g.r1, g.c1 + i, g.r2, g.c1 + i);
+        }
+        return ERR.value;
+      }
+      default: return ERR.value;
+    }
   }
   readRange(n, s) {
     const H = n.r2 - n.r1 + 1; const W = n.c2 - n.c1 + 1;
@@ -663,10 +866,11 @@ export class Engine {
         if (n.v === 'TRUE' || n.v === 'FALSE') return n.v === 'TRUE';
         // LET's own names come first (innermost LET wins).
         for (let k = (this.scopes?.length || 0) - 1; k >= 0; k--) if (this.scopes[k].has(n.v)) return this.scopes[k].get(n.v);
-        // Defined names (Formulas → Name Manager): book.names[UPPER] = { name, ref } — a reference or a formula.
-        const def = this.book.names?.[n.v];
+        // Defined names (Formulas → Name Manager): book.names[UPPER] = { name, ref } — a reference or a formula;
+        // a name kept for one sheet ({ sheet }) is found first on that sheet.
+        const def = this.nameDef(n.v, si, n.sheet);
         if (!def) return ERR.name;
-        const k = `name:${n.v}`;
+        const k = `name:${def.sheet ?? ''}!${n.v}`;
         if (this.busy.has(k)) return ERR.circ;
         const ast = parseFormula(String(def.ref).replace(/^=/, ''));
         if (!ast) return ERR.name;
@@ -676,7 +880,10 @@ export class Engine {
       // Operators work element by element on ranges and arrays (=SUM(A1:A3*2), =SUMPRODUCT((A1:A3>1)*B1:B3)).
       case 'un': return lift1(this.eval(n.a, si), (v) => { const x = toNum(v); return n.op === '-' ? -x : x; });
       case 'pct': return lift1(this.eval(n.a, si), (v) => toNum(v) / 100);
-      case 'bin': return lift2(this.eval(n.a, si), this.eval(n.b, si), (a, b) => binop(n.op, a, b));
+      case 'bin': {
+        if (n.op === ':') { const g = this.evalRef(n, si); return isErr(g) ? g : this.eval(g, si); }
+        return lift2(this.eval(n.a, si), this.eval(n.b, si), (a, b) => binop(n.op, a, b));
+      }
       case 'fn': {
         const f = FUNCS[n.name] || FUNCS[stripXlfn(n.name)];
         if (!f) return ERR.name;
@@ -690,20 +897,174 @@ export class Engine {
 }
 
 Engine.filterHook = null;
+/** DOLLAR()'s currency symbol when the workbook doesn't set one (book.currency). */
+Engine.currency = '₱';
 /** Let SUBTOTAL know which rows a sheet's AutoFilter hides: fn(engine, si) → iterable of row indexes. */
 export const setFilterHook = (fn) => { Engine.filterHook = fn; };
 
-const scalar = (v) => (v && typeof v === 'object' && v.rows ? v.rows[0]?.[0] ?? null : v);
-const isArr = (v) => !!(v && typeof v === 'object' && v.rows);
+/** Key of a defined name kept for one sheet in book.names ("SHEET1!TOTAL"); workbook names are keyed "TOTAL". */
+export const scopedNameKey = (name, sheet) => (sheet == null || sheet === '' ? String(name).toUpperCase() : `${String(sheet).toUpperCase()}!${String(name).toUpperCase()}`);
+
+/** Ranges of one column at least this tall are read in place (ColView) rather than copied. */
+const COLVIEW_MIN = 32;
+/** Cells of copied ranges an Engine keeps at most (the least recently used go first). */
+const RANGE_CACHE_CELLS = 1_500_000;
+/** Running-total / index tables an Engine keeps at most (one per column and starting row). */
+const AGG_LIMIT = 4000;
+
+/**
+ * A range of one column (B2:B9000, A:A) read in place from its column's values: { rows } is only built when a
+ * function needs it; SUM, COUNT, COUNTIF(S), SUMIF(S), AVERAGEIF(S), MAXIFS / MINIFS and the lookups read it as
+ * it is. h is its real height (A:A is 1,048,576 rows; only the used part is read, the rest is blank).
+ */
+class ColView {
+  constructor(eng, s, c, from, to, h) {
+    this.eng = eng; this.s = s; this.c = c; this.from = from; this.to = to; this.h = h; this.w = 1;
+    this.r1 = from; this.c1 = c; this.si = s;
+    this.arr = eng.colArr(s, c);
+  }
+  get n() { return this.to - this.from + 1; }
+  /** Item i (0-based): its value, null for a blank (also past the part that was read). */
+  at(i) { return i >= 0 && i <= this.to - this.from ? this.arr[this.from + i] ?? null : null; }
+  /** The values read, as a list (kept for lookups unless the Engine already keeps too many). */
+  list() {
+    if (this._list) return this._list;
+    const out = this.arr.slice(this.from, this.to + 1);
+    for (let i = 0; i < out.length; i++) if (out[i] === undefined) out[i] = null;
+    if (this.eng.keep(out.length)) this._list = out;
+    return out;
+  }
+  get rows() {
+    if (this._rows) return this._rows;
+    const rows = new Array(this.n);
+    for (let i = 0; i < rows.length; i++) rows[i] = Object.freeze([this.arr[this.from + i] ?? null]);
+    if (this.eng.keep(rows.length)) this._rows = rows;
+    return rows;
+  }
+}
+/** May the Engine keep `n` more cells of copies made for column views? */
+Engine.prototype.keep = function keep(n) {
+  this.kept = (this.kept || 0) + n;
+  return this.kept <= RANGE_CACHE_CELLS;
+};
+/** Totals of numbers (and the first error) of a column from agg.from down to row `to`. */
+function aggExtend(g, to) {
+  for (let r = g.upTo + 1; r <= to; r++) {
+    const v = g.arr[r];
+    const k = r - g.from;
+    const prevS = k ? g.sums[k - 1] : 0; const prevC = k ? g.cnts[k - 1] : 0;
+    if (typeof v === 'number') { g.sums.push(prevS + v); g.cnts.push(prevC + 1); } else { g.sums.push(prevS); g.cnts.push(prevC); }
+    if (g.errAt < 0 && isErr(v)) { g.errAt = r; g.err = v; }
+  }
+  if (to > g.upTo) g.upTo = to;
+}
+/** The value index (see cellKeys) of a column from agg.from down to row `to`: key → rows, in order. */
+function aggIndex(g, to) {
+  g.idx ||= new Map();
+  for (let r = g.idxUpTo + 1; r <= to; r++) {
+    for (const k of cellKeys(g.arr[r])) { const list = g.idx.get(k); if (list) list.push(r); else g.idx.set(k, [r]); }
+  }
+  if (to > g.idxUpTo) g.idxUpTo = to;
+}
+/** How many of the sorted rows `list` are ≤ to. */
+const countUpTo = (list, to) => { let lo = 0; let hi = list.length; while (lo < hi) { const m = (lo + hi) >> 1; if (list[m] <= to) lo = m + 1; else hi = m; } return lo; };
+/**
+ * Keys a value is indexed under. Numbers n:, text s: (lower case) plus t: / tb: when the text reads as a number /
+ * TRUE or FALSE, logicals b: and sb: (their text) — so an equality criterion or an exact lookup becomes a look-up of
+ * a few keys (see critKeys, lookupKey).
+ */
+function cellKeys(v) {
+  if (typeof v === 'number') return [`n:${r15(v)}`];
+  if (typeof v === 'string') {
+    const l = literal(v);
+    if (typeof l === 'number') return [`s:${v.toLowerCase()}`, `t:${r15(l)}`];
+    if (typeof l === 'boolean') return [`s:${v.toLowerCase()}`, `tb:${l ? 1 : 0}`];
+    return [`s:${v.toLowerCase()}`];
+  }
+  if (typeof v === 'boolean') return [`b:${v ? 1 : 0}`, `sb:${v ? 'true' : 'false'}`];
+  return [];
+}
+/** The keys a COUNTIF-style criterion matches when it's a plain "equals" (5, "abc", "=x", TRUE); null otherwise. */
+function critKeys(crit) {
+  if (isErr(crit)) throw crit;
+  if (typeof crit === 'number') return [`n:${r15(crit)}`, `t:${r15(crit)}`];
+  if (typeof crit === 'boolean') return [`b:${crit ? 1 : 0}`, `tb:${crit ? 1 : 0}`];
+  if (crit == null) return null;
+  const m = /^(<=|>=|<>|<|>|=)?(.*)$/s.exec(String(crit));
+  if (m[1] && m[1] !== '=') return null;
+  const rhs = m[2];
+  if (rhs === '') return null;
+  let num = literal(rhs);
+  if (typeof num !== 'number' && rhs.trim() !== '') { const d = parseDateText(rhs); if (d != null && !Number.isNaN(d)) num = d; }
+  if (typeof num === 'number') return [`n:${r15(num)}`, `t:${r15(num)}`];
+  if (/[*?~]/.test(rhs)) return null;
+  return [`s:${rhs.toLowerCase()}`, `sb:${rhs.toLowerCase()}`];
+}
+/** The key an exact lookup (VLOOKUP …, FALSE / MATCH …, 0 / XLOOKUP) of `needle` finds; null for wildcards. */
+function lookupKey(needle) {
+  if (typeof needle === 'number') return `n:${r15(needle)}`;
+  if (typeof needle === 'boolean') return `b:${needle ? 1 : 0}`;
+  if (typeof needle === 'string' && !/[*?]/.test(needle)) return `s:${needle.toLowerCase()}`;
+  return null;
+}
+/** Offsets (0-based, in order) of a column view's items matching keys, or null when not indexed (yet). */
+function viewMatches(view, keys) {
+  const g = view.eng.aggOf(view);
+  if (!g) return null;
+  aggIndex(g, view.to);
+  const lists = keys.map((k) => g.idx.get(k)).filter(Boolean);
+  const out = [];
+  for (const list of lists) { const n = countUpTo(list, view.to); for (let i = 0; i < n; i++) out.push(list[i] - view.from); }
+  if (lists.length > 1) out.sort((x, y) => x - y);
+  return out;
+}
+/** Value (i, j) of a range or array without copying it (null for a blank past what was read). */
+const valAt = (a, i, j) => (a instanceof ColView ? (j === 0 ? a.at(i) : undefined) : isArr(a) ? itemAt(a, i, j) : i === 0 && j === 0 ? a : undefined);
+/** The list a lookup searches: a column view's values, or column 0 / row 0 of a grid (kept per grid). */
+const colMemo = new WeakMap();
+function lookupList(a, vertical) {
+  if (a instanceof ColView) return vertical ? a.list() : [a.at(0)];
+  const g = grid(a);
+  if (!vertical) return g[0] || [];
+  let l = colMemo.get(g);
+  if (!l) { l = g.map((r) => r[0]); colMemo.set(g, l); }
+  return l;
+}
+/** Exact-match index of a lookup list (kept per list): key → [first, last] position. */
+const listIdx = new WeakMap();
+function exactPos(list, needle, last = false) {
+  const k = lookupKey(needle);
+  if (k == null || list.length < COLVIEW_MIN) return undefined;
+  let idx = listIdx.get(list);
+  if (!idx) {
+    idx = new Map();
+    list.forEach((v, i) => { const key = v === null || v === undefined ? undefined : cellKeys(v)[0]; if (key === undefined) return; const e = idx.get(key); if (e) e[1] = i; else idx.set(key, [i, i]); });
+    listIdx.set(list, idx);
+  }
+  const e = idx.get(k);
+  return e ? e[last ? 1 : 0] : -1;
+}
+
+/** An array used as a single value: its first item. */
+const firstOf = (v) => (v instanceof ColView ? v.at(0) : v && typeof v === 'object' && v.rows ? v.rows[0]?.[0] ?? null : v);
+const scalar = firstOf;
+const isArr = (v) => !!(v && typeof v === 'object' && (v instanceof ColView || v.rows));
 /** Formulas using these functions spill their array result over the cells below / right. */
 const SPILL_FN_RE = /\b(UNIQUE|FILTER|SEQUENCE|SORT|TRANSPOSE)\s*\(/i;
 /** An array's real size (a whole-column range is read only as far as the used area, but is 1,048,576 rows). */
 const dims = (a) => (isArr(a) ? { h: a.h ?? a.rows.length, w: a.w ?? (a.rows[0]?.length || 0) } : { h: 1, w: 1 });
 /** Blank cells of a range past the part that was read (they count for COUNTBLANK, COUNTIF(…, "")…). */
-const virtualBlanks = (a) => { if (!isArr(a)) return 0; const { h, w } = dims(a); let n = 0; for (const row of a.rows) n += row.length; return Math.max(0, h * w - n); };
+const virtualBlanks = (a) => {
+  if (!isArr(a)) return 0;
+  const { h, w } = dims(a);
+  if (a instanceof ColView) return Math.max(0, h - a.n);
+  let n = 0; for (const row of a.rows) n += row.length;
+  return Math.max(0, h * w - n);
+};
 /** Item (i, j) of an array, null for a blank past the part that was read, undefined outside it. */
 const itemAt = (a, i, j) => {
   if (!isArr(a)) return i === 0 && j === 0 ? a : undefined;
+  if (a instanceof ColView) return j === 0 && i >= 0 && i < a.h ? a.at(i) : undefined;
   const v = a.rows[i]?.[j];
   if (v !== undefined) return v;
   const { h, w } = dims(a);
@@ -761,7 +1122,8 @@ function lift2(a, b, f) {
   return R === H && C === W ? { rows } : { rows, h: H, w: W };
 }
 
-function compare(a, b, op) {
+/** Compare two values as Excel's = < > operators do (numbers < text < logicals; text ignores case). */
+export function compare(a, b, op) {
   const norm = (v) => (v == null ? '' : v);
   let x = norm(a);
   let y = norm(b);
@@ -783,7 +1145,8 @@ function compare(a, b, op) {
 function flat(args) {
   const out = [];
   for (const a of args) {
-    if (a && typeof a === 'object' && a.rows) for (const row of a.rows) for (const v of row) out.push({ v, fromRange: true });
+    if (a instanceof ColView) for (let r = a.from; r <= a.to; r++) out.push({ v: a.arr[r] ?? null, fromRange: true });
+    else if (a && typeof a === 'object' && a.rows) for (const row of a.rows) for (const v of row) out.push({ v, fromRange: true });
     else out.push({ v: a, fromRange: false });
   }
   return out;
@@ -791,11 +1154,59 @@ function flat(args) {
 /** Numbers for SUM-like functions: text and booleans inside ranges are skipped; typed arguments are converted. */
 function nums(args) {
   const out = [];
-  for (const { v, fromRange } of flat(args)) {
-    if (isErr(v)) throw v;
-    if (fromRange) { if (typeof v === 'number') out.push(v); } else if (v !== null) out.push(toNum(v));
+  for (const a of args) {
+    if (a instanceof ColView) {
+      for (let r = a.from; r <= a.to; r++) { const v = a.arr[r]; if (typeof v === 'number') out.push(v); else if (isErr(v)) throw v; }
+    } else if (a && typeof a === 'object' && a.rows) {
+      for (const row of a.rows) for (const v of row) { if (typeof v === 'number') out.push(v); else if (isErr(v)) throw v; }
+    } else if (isErr(a)) throw a;
+    else if (a !== null && a !== undefined) out.push(toNum(a));
   }
   return out;
+}
+/**
+ * SUM of a column view, in order from its top (the same result as adding its numbers one by one): from the
+ * running totals when its starting row is shared, else read in place. Throws the first error in it.
+ */
+function viewSum(v, start = 0) {
+  const g = start === 0 ? v.eng.aggOf(v) : null;
+  if (g) {
+    aggExtend(g, v.to);
+    if (g.errAt >= 0 && g.errAt <= v.to) throw g.err;
+    return v.to >= v.from ? g.sums[v.to - v.from] : 0;
+  }
+  let t = start;
+  for (let r = v.from; r <= v.to; r++) { const x = v.arr[r]; if (typeof x === 'number') t += x; else if (isErr(x)) throw x; }
+  return t;
+}
+/** How many numbers a column view holds. */
+function viewCount(v) {
+  const g = v.eng.aggOf(v);
+  if (g) { aggExtend(g, v.to); return v.to >= v.from ? g.cnts[v.to - v.from] : 0; }
+  let n = 0;
+  for (let r = v.from; r <= v.to; r++) if (typeof v.arr[r] === 'number') n++;
+  return n;
+}
+/** A criterion test that never fails on an error value in the range (such cells just don't match, as in Excel). */
+const safeTest = (t) => (v) => { try { return !!t(v); } catch (e) { passDeep(e); return false; } };
+/**
+ * Offsets (0-based) of the items meeting every criterion pair [range, crit], for single-column ranges, by the
+ * value index when one criterion is a plain "equals" on a column view; null when this way doesn't apply.
+ */
+function ifsOffsets(pairs) {
+  if (!pairs.length || !pairs.every(([g]) => g instanceof ColView || (isArr(g) && dims(g).w === 1))) return null;
+  let cand = null; let used = -1;
+  for (let k = 0; k < pairs.length && cand == null; k++) {
+    const [g, crit] = pairs[k];
+    if (!(g instanceof ColView)) continue;
+    const keys = critKeys(crit);
+    if (!keys) continue;
+    cand = viewMatches(g, keys);
+    if (cand) used = k;
+  }
+  if (cand == null) return null;
+  const tests = pairs.map(([, crit], k) => (k === used ? null : safeTest(matcher(crit))));
+  return cand.filter((i) => pairs.every(([g], k) => k === used || tests[k](valAt(g, i, 0) ?? null)));
 }
 /** TRUE / FALSE values for AND, OR and XOR: in ranges numbers and logicals count (text and blanks don't). */
 function logicals(args) {
@@ -823,11 +1234,12 @@ function maskOf(g, crit) {
   if (!byCrit) { byCrit = new Map(); maskCache.set(g, byCrit); }
   let m = byCrit.get(key);
   if (!m) {
-    const t = matcher(crit);
+    const t = safeTest(matcher(crit));
     let count = 0;
-    const rows = g.map((row) => row.map((v) => { const ok = !!t(v); if (ok) count++; return ok; }));
-    m = { rows, count, blank: !!t(null) };
-    if (byCrit.size > 200) byCrit.clear();
+    const rows = g.map((row) => row.map((v) => { const ok = t(v); if (ok) count++; return ok; }));
+    m = { rows, count, blank: t(null) };
+    // Many criteria over one range (a SUMIFS per row): keep the most recent ones, not just the first 200.
+    if (byCrit.size >= 2000) byCrit.delete(byCrit.keys().next().value);
     byCrit.set(key, m);
   }
   return m;
@@ -885,6 +1297,19 @@ function percentile(list, p) {
   const pos = p * (n.length - 1); const lo = Math.floor(pos);
   return lo + 1 < n.length ? n[lo] + (pos - lo) * (n[lo + 1] - n[lo]) : n[lo];
 }
+function percentRank(r, x0, sig0, exc) {
+  const list = nums([r]).sort((p, q) => p - q);
+  const x = toNum(scalar(x0)); const sig = sig0 == null ? 3 : Math.trunc(toNum(scalar(sig0)));
+  const n = list.length;
+  if (!n || sig < 1) return ERR.num;
+  if (x < list[0] || x > list[n - 1]) return ERR.na;
+  let less = 0; while (less < n && list[less] < x) less++;
+  let rank;
+  if (list[less] === x) rank = exc ? (less + 1) / (n + 1) : n === 1 ? 1 : less / (n - 1);
+  else { const lo = list[less - 1]; const hi = list[less]; const f = (x - lo) / (hi - lo); rank = exc ? (less + f) / (n + 1) : (less - 1 + f) / (n - 1); }
+  const k = 10 ** sig;
+  return Math.floor(r15(rank * k)) / k;
+}
 /** Day of the week of a serial, 0 = Sunday (Excel's calendar: serial 1 was a Sunday). */
 const dowOf = (d) => (((Math.floor(d) + 6) % 7) + 7) % 7;
 const checkSerial = (d) => { if (d < 0 || d > MAX_SERIAL) throw ERR.num; return d; };
@@ -892,6 +1317,7 @@ const checkSerial = (d) => { if (d < 0 || d > MAX_SERIAL) throw ERR.num; return 
 const dateText = (v) => { const t = toStr(scalar(v)); const d = parseDateText(t); if (d == null || Number.isNaN(d)) throw ERR.value; return d; };
 /** XLOOKUP / XMATCH: the index of `needle` in `list` (-1 if none) with Excel's match and search modes. */
 function xIndex(needle, list, mode, search) {
+  if (mode === 0 && (search === 1 || search === -1)) { const at = exactPos(list, needle, search < 0); if (at !== undefined) return at; }
   const order = search < 0 ? list.map((_, i) => list.length - 1 - i) : list.map((_, i) => i);
   const wild = mode === 2 && typeof needle === 'string' ? matcher(needle) : null;
   let best = -1;
@@ -910,6 +1336,8 @@ function xIndex(needle, list, mode, search) {
 function lookupIndex(needle, list, mode) {
   // mode 0: exact (wildcards for text); 1: largest ≤ needle (sorted ascending); -1: smallest ≥ needle
   if (mode === 0) {
+    const at = exactPos(list, needle);
+    if (at !== undefined) return at;
     const test = typeof needle === 'string' && /[*?]/.test(needle) ? matcher(needle) : (v) => compare(v, needle, '=');
     return list.findIndex((v) => v !== null && test(v));
   }
@@ -997,6 +1425,11 @@ const holidays = (h) => new Set(h == null ? [] : flat([h]).map(({ v }) => v).fil
 const isWorkday = (d, off) => { const w = dowOf(d); return w !== 0 && w !== 6 && !off.has(d); };
 /** Numbers of `target` whose criteria ranges all match (AVERAGEIFS / MAXIFS / MINIFS). */
 function ifsNums(target, a) {
+  const pairs = []; for (let i = 0; i < a.length; i += 2) pairs.push([a[i], a[i + 1]]);
+  if (target instanceof ColView || (isArr(target) && dims(target).w === 1)) {
+    const hits = ifsOffsets(pairs);
+    if (hits) { const out = []; for (const i of hits) { const x = valAt(target, i, 0); if (typeof x === 'number') out.push(x); } return out; }
+  }
   const s = grid(target);
   const masks = []; for (let i = 0; i < a.length; i += 2) masks.push(maskOf(grid(a[i]), a[i + 1]));
   const out = [];
@@ -1005,37 +1438,71 @@ function ifsNums(target, a) {
 }
 
 const fns = {
-  SUM: (...a) => nums(a).reduce((s, x) => s + x, 0),
+  // A column range first is added from its running totals (=SUM($B$2:B9000) filled down stays fast); the order of
+  // the additions is unchanged, so the result is exactly the same as adding the numbers one by one.
+  SUM: (...a) => {
+    let t = 0;
+    a.forEach((x, k) => { if (x instanceof ColView) t = viewSum(x, k === 0 ? 0 : t); else for (const n of nums([x])) t += n; });
+    return t;
+  },
   PRODUCT: (...a) => nums(a).reduce((s, x) => s * x, 1),
-  AVERAGE: (...a) => { const n = nums(a); if (!n.length) return ERR.div0; return n.reduce((s, x) => s + x, 0) / n.length; },
+  AVERAGE: (...a) => {
+    if (a.length === 1 && a[0] instanceof ColView) { const k = viewCount(a[0]); return k ? viewSum(a[0]) / k : ERR.div0; }
+    const n = nums(a); if (!n.length) return ERR.div0; return n.reduce((s, x) => s + x, 0) / n.length;
+  },
   MIN: (...a) => { const n = nums(a); return n.length ? minOf(n) : 0; },
   MAX: (...a) => { const n = nums(a); return n.length ? maxOf(n) : 0; },
   MEDIAN: (...a) => { const n = nums(a).sort((x, y) => x - y); if (!n.length) return ERR.num; const h = n.length >> 1; return n.length % 2 ? n[h] : (n[h - 1] + n[h]) / 2; },
-  COUNT: (...a) => flat(a).filter(({ v, fromRange }) => typeof v === 'number' || (!fromRange && typeof literal(v) === 'number')).length,
+  COUNT: (...a) => (a.length === 1 && a[0] instanceof ColView ? viewCount(a[0]) : flat(a).filter(({ v, fromRange }) => typeof v === 'number' || (!fromRange && typeof literal(v) === 'number')).length),
   // COUNTA counts a formula that returns "" (it isn't empty); COUNTBLANK counts it as blank — both as in Excel.
   COUNTA: (...a) => flat(a).filter(({ v }) => v !== null && v !== undefined).length,
   COUNTBLANK: (...a) => flat(a).filter(({ v }) => v === null || v === '').length + a.reduce((n, x) => n + virtualBlanks(x), 0),
   COUNTIF: (range, crit) => {
+    if (range instanceof ColView) {
+      const keys = critKeys(crit);
+      const hits = keys && viewMatches(range, keys);
+      if (hits) return hits.length;
+      const t = safeTest(matcher(crit));
+      let n = 0;
+      for (let r = range.from; r <= range.to; r++) if (t(range.arr[r] ?? null)) n++;
+      return n + (t(null) ? virtualBlanks(range) : 0);
+    }
     const m = maskOf(grid(range), crit);
     return m.count + (m.blank ? virtualBlanks(range) : 0);
   },
   SUMIF: (range, crit, sumRange) => {
+    if (range instanceof ColView) {
+      const src = sumRange ?? range;
+      const keys = critKeys(crit);
+      let hits = keys && viewMatches(range, keys);
+      if (!hits) { const t = safeTest(matcher(crit)); hits = []; for (let i = 0; i < range.n; i++) if (t(range.at(i))) hits.push(i); }
+      let total = 0;
+      for (const i of hits) { const x = valAt(src, i, 0); if (typeof x === 'number') total += x; }
+      return total;
+    }
     const g = grid(range); const m = maskOf(g, crit); const s = sumRange ? grid(sumRange) : g;
     let total = 0;
     m.rows.forEach((row, i) => row.forEach((ok, j) => { if (ok) { const x = s[i]?.[j]; if (typeof x === 'number') total += x; } }));
     return total;
   },
   AVERAGEIF: (range, crit, avgRange) => {
-    const t = matcher(crit); const g = grid(range); const s = avgRange ? grid(avgRange) : g;
+    if (range instanceof ColView) {
+      const v = ifsNums(avgRange ?? range, [range, crit]);
+      return v.length ? v.reduce((p, x) => p + x, 0) / v.length : ERR.div0;
+    }
+    const t = safeTest(matcher(crit)); const g = grid(range); const s = avgRange ? grid(avgRange) : g;
     const vals = [];
     g.forEach((row, i) => row.forEach((v, j) => { if (t(v)) { const x = s[i]?.[j]; if (typeof x === 'number') vals.push(x); } }));
     return vals.length ? vals.reduce((p, x) => p + x, 0) / vals.length : ERR.div0;
   },
   COUNTIFS: (...a) => {
     if (!a.length || a.length % 2) return ERR.value;
-    const pairs = []; for (let i = 0; i < a.length; i += 2) pairs.push([a[i], maskOf(grid(a[i]), a[i + 1])]);
-    const d0 = dims(pairs[0][0]);
-    if (pairs.some(([g]) => { const d = dims(g); return d.h !== d0.h || d.w !== d0.w; })) return ERR.value; // ranges of different sizes
+    const ranges = []; for (let i = 0; i < a.length; i += 2) ranges.push(a[i]);
+    const d0 = dims(ranges[0]);
+    if (ranges.some((g) => { const d = dims(g); return d.h !== d0.h || d.w !== d0.w; })) return ERR.value; // ranges of different sizes
+    const fast0 = ifsOffsets(ranges.map((g, k) => [g, a[k * 2 + 1]]));
+    if (fast0) return fast0.length;
+    const pairs = ranges.map((g, k) => [g, maskOf(grid(g), a[k * 2 + 1])]);
     const R = Math.max(...pairs.map(([g]) => grid(g).length)); const C = d0.w;
     let n = 0;
     for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) if (pairs.every(([, m]) => meets(m, i, j))) n++;
@@ -1043,6 +1510,11 @@ const fns = {
     return n;
   },
   SUMIFS: (sumRange, ...a) => {
+    if (sumRange instanceof ColView || (isArr(sumRange) && dims(sumRange).w === 1)) {
+      const pairs = []; for (let i = 0; i < a.length; i += 2) pairs.push([a[i], a[i + 1]]);
+      const hits = ifsOffsets(pairs);
+      if (hits) { let total = 0; for (const i of hits) { const x = valAt(sumRange, i, 0); if (typeof x === 'number') total += x; } return total; }
+    }
     const s = grid(sumRange);
     const masks = []; for (let i = 0; i < a.length; i += 2) masks.push(maskOf(grid(a[i]), a[i + 1]));
     let total = 0;
@@ -1061,14 +1533,15 @@ const fns = {
   ROUND: (n, d) => round(toNum(n), toNum(d ?? 0)),
   ROUNDUP: (n, d) => roundBy(toNum(n), toNum(d ?? 0), Math.ceil),
   ROUNDDOWN: (n, d) => roundBy(toNum(n), toNum(d ?? 0), Math.trunc),
-  MROUND: (n, m) => { const x = toNum(n); const k = toNum(m); if (k === 0) return 0; if (x * k < 0) return ERR.num; return roundBy(x / k, 0, Math.round) * k; },
+  MROUND: (n, m) => { const x = toNum(n); const k = toNum(m); if (k === 0) return 0; if (x * k < 0) return ERR.num; return r15(roundBy(x / k, 0, Math.round) * k); },
   QUOTIENT: (a, b) => { const d = toNum(b); if (d === 0) return ERR.div0; return Math.trunc(toNum(a) / d); },
   FACT: (n) => { const x = Math.trunc(toNum(n)); if (x < 0 || x > 170) return ERR.num; let f = 1; for (let i = 2; i <= x; i++) f *= i; return f; },
   SUMSQ: (...a) => nums(a).reduce((s, x) => s + x * x, 0),
   ISEVEN: (v) => Math.trunc(toNum(scalar(v))) % 2 === 0,
   ISODD: (v) => Math.abs(Math.trunc(toNum(scalar(v))) % 2) === 1,
-  INT: (n) => Math.floor(toNum(n)),
-  TRUNC: (n, d) => { const f = 10 ** toNum(d ?? 0); return Math.trunc(toNum(n) * f) / f; },
+  INT: (n) => Math.floor(r15(toNum(n))),
+  // Cut at Excel's 15 significant digits first, as ROUND does: TRUNC(4.35, 2) is 4.35, not 4.34.
+  TRUNC: (n, d) => roundBy(toNum(n), toNum(d ?? 0), Math.trunc),
   ABS: (n) => Math.abs(toNum(n)),
   SQRT: (n) => { const x = toNum(n); return x < 0 ? ERR.num : Math.sqrt(x); },
   POWER: (a, b) => toNum(a) ** toNum(b),
@@ -1077,8 +1550,9 @@ const fns = {
   LOG10: (n) => { const x = toNum(n); return x <= 0 ? ERR.num : Math.log10(x); },
   LOG: (n, b) => { const x = toNum(n); const base = b == null ? 10 : toNum(b); return x <= 0 || base <= 0 ? ERR.num : Math.log(x) / Math.log(base); },
   MOD: (a, b) => { const d = toNum(b); if (d === 0) return ERR.div0; const x = toNum(a); return x - d * Math.floor(x / d); },
-  CEILING: (n, s) => { const st = toNum(s ?? 1); return st === 0 ? 0 : Math.ceil(toNum(n) / st) * st; },
-  FLOOR: (n, s) => { const st = toNum(s ?? 1); return st === 0 ? ERR.div0 : Math.floor(toNum(n) / st) * st; },
+  // The number of steps is cut to 15 significant digits first (0.3 / 0.1 is 2.9999999999999996): FLOOR(0.3, 0.1) is 0.3.
+  CEILING: (n, s) => { const st = toNum(s ?? 1); return st === 0 ? 0 : r15(Math.ceil(r15(toNum(n) / st)) * st); },
+  FLOOR: (n, s) => { const st = toNum(s ?? 1); return st === 0 ? ERR.div0 : r15(Math.floor(r15(toNum(n) / st)) * st); },
   SIGN: (n) => Math.sign(toNum(n)),
   PI: () => Math.PI,
   RAND: () => Math.random(),
@@ -1269,20 +1743,20 @@ const fns = {
     }
   },
   VLOOKUP: (needle, table, col, approx) => {
-    const g = grid(table); const k = Math.trunc(toNum(col)) - 1;
+    const k = Math.trunc(toNum(col)) - 1;
     if (k < 0) return ERR.value;
-    if (k >= (g[0]?.length || 0)) return ERR.ref;
-    const i = lookupIndex(scalar(needle), g.map((r) => r[0]), approx == null || toBool(approx) ? 1 : 0);
-    return i < 0 ? ERR.na : g[i][k];
+    if (k >= dims(table).w) return ERR.ref;
+    const i = lookupIndex(scalar(needle), lookupList(table, true), approx == null || toBool(approx) ? 1 : 0);
+    return i < 0 ? ERR.na : valAt(table, i, k) ?? null;
   },
   HLOOKUP: (needle, table, row, approx) => {
-    const g = grid(table); const k = Math.trunc(toNum(row)) - 1;
-    if (k < 0 || k >= g.length) return ERR.ref;
-    const i = lookupIndex(scalar(needle), g[0], approx == null || toBool(approx) ? 1 : 0);
-    return i < 0 ? ERR.na : g[k][i];
+    const k = Math.trunc(toNum(row)) - 1;
+    if (k < 0 || k >= (table instanceof ColView ? table.n : grid(table).length)) return ERR.ref;
+    const i = lookupIndex(scalar(needle), lookupList(table, false), approx == null || toBool(approx) ? 1 : 0);
+    return i < 0 ? ERR.na : valAt(table, k, i) ?? null;
   },
   MATCH: (needle, range, mode) => {
-    const g = grid(range); const list = g.length === 1 ? g[0] : g.map((r) => r[0]);
+    const list = lookupList(range, dims(range).h !== 1);
     const i = lookupIndex(scalar(needle), list, mode == null ? 1 : toNum(mode));
     return i < 0 ? ERR.na : i + 1;
   },
@@ -1308,14 +1782,15 @@ const fns = {
   },
   // XLOOKUP(value, lookup, return, [if_not_found], [match_mode 0 / -1 / 1 / 2 wildcards], [search_mode 1 / -1 / 2 / -2]).
   XLOOKUP: (needle, look, ret, notFound, mm, sm) => {
-    const g = grid(look); const vertical = g.length > 1 || (g[0]?.length || 0) === 1;
-    const list = vertical ? g.map((r) => r[0]) : g[0];
+    const dl = dims(look); const vertical = dl.h > 1 || dl.w === 1;
+    const list = lookupList(look, vertical);
     const mode = mm == null ? 0 : Math.trunc(toNum(scalar(mm))); const search = sm == null ? 1 : Math.trunc(toNum(scalar(sm)));
     if (![0, -1, 1, 2].includes(mode) || ![1, -1, 2, -2].includes(search)) return ERR.value;
     const n = scalar(needle);
     if (isErr(n)) return n;
     const i = xIndex(n, list, mode, search);
     if (i < 0) return notFound == null ? ERR.na : notFound;
+    if (vertical && ret instanceof ColView) return i < ret.h ? ret.at(i) : ERR.ref;
     const rg = grid(ret);
     if (vertical) { const row = rg[i]; if (!row) return ERR.ref; return row.length === 1 ? row[0] : { rows: [row] }; }
     const col = rg.map((row) => row[i]);
@@ -1323,13 +1798,13 @@ const fns = {
     return col.length === 1 ? col[0] : { rows: col.map((x) => [x]) };
   },
   XMATCH: (needle, look, mm, sm) => {
-    const g = grid(look); const list = g.length === 1 ? g[0] : g.map((r) => r[0]);
+    const list = lookupList(look, dims(look).h !== 1);
     const mode = mm == null ? 0 : Math.trunc(toNum(scalar(mm))); const search = sm == null ? 1 : Math.trunc(toNum(scalar(sm)));
     if (![0, -1, 1, 2].includes(mode) || ![1, -1, 2, -2].includes(search)) return ERR.value;
     const i = xIndex(scalar(needle), list, mode, search);
     return i < 0 ? ERR.na : i + 1;
   },
-  CHOOSE: (k, ...a) => a[toNum(k) - 1] ?? ERR.value,
+  CHOOSE: (k, ...a) => { const i = Math.trunc(toNum(scalar(k))); return i >= 1 && i <= a.length ? a[i - 1] ?? null : ERR.value; },
   // LOOKUP(value, lookup_vector, [result_vector]): approximate match in sorted data (array form without result_vector).
   LOOKUP: (needle, look, ret) => {
     const g = grid(look);
@@ -1530,21 +2005,20 @@ const fns = {
     const int = noCommas != null && toBool(noCommas) ? i : i.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
     return `${x < 0 ? '-' : ''}${int}${f ? `.${f}` : ''}`;
   },
-  DOLLAR: (n, dec) => {
-    const d = dec == null ? 2 : Math.trunc(toNum(dec)); const x = round(toNum(n), d);
-    const [i, f] = Math.abs(x).toFixed(Math.max(0, d)).split('.');
-    const body = `$${i.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}${f ? `.${f}` : ''}`;
-    return x < 0 ? `(${body})` : body;
-  },
+  // PERCENTRANK(array, x, [significance 3]): x's rank in the array as a fraction (interpolated between values),
+  // cut (not rounded) to `significance` digits. .EXC leaves out 0 and 1.
+  PERCENTRANK: (r, x, sig) => percentRank(r, x, sig, false),
+  'PERCENTRANK.INC': (r, x, sig) => percentRank(r, x, sig, false),
+  'PERCENTRANK.EXC': (r, x, sig) => percentRank(r, x, sig, true),
   'CEILING.MATH': (n, sig, mode) => {
     const x = toNum(n); const s = Math.abs(sig == null ? 1 : toNum(sig)); if (s === 0) return 0;
     const away = mode != null && toNum(mode) !== 0;
-    return x < 0 && away ? -Math.ceil(-x / s) * s : Math.ceil(x / s) * s;
+    return r15(x < 0 && away ? -Math.ceil(r15(-x / s)) * s : Math.ceil(r15(x / s)) * s);
   },
   'FLOOR.MATH': (n, sig, mode) => {
     const x = toNum(n); const s = Math.abs(sig == null ? 1 : toNum(sig)); if (s === 0) return 0;
     const toward = mode != null && toNum(mode) !== 0;
-    return x < 0 && toward ? -Math.floor(-x / s) * s : Math.floor(x / s) * s;
+    return r15(x < 0 && toward ? -Math.floor(r15(-x / s)) * s : Math.floor(r15(x / s)) * s);
   },
   'NETWORKDAYS.INTL': (a, b, weekend, hol) => {
     const off = holidays(hol); const we = weekendDays(weekend);
@@ -1644,9 +2118,7 @@ function refFromText(t) {
 }
 /** OFFSET's arguments → the reference node it points to (or an error). */
 function offsetRef(args, ev, eng, si) {
-  let base = args[0];
-  if (base?.t === 'fn' && base.name === 'INDIRECT') base = refFromText(toStr(scalar(ev(base.args[0]))));
-  else if (base?.t === 'fn' && base.name === 'OFFSET') base = offsetRef(base.args, ev, eng, si);
+  const base = eng.evalRef(args[0], si); // a cell, a range, a name, INDIRECT, INDEX, another OFFSET…
   if (isErr(base)) return base;
   if (!base || (base.t !== 'ref' && base.t !== 'range')) return ERR.value;
   const g = base.t === 'ref' ? { r1: base.r, c1: base.c, r2: base.r, c2: base.c } : base;
@@ -1754,8 +2226,18 @@ const lazy = {
     const g = offsetRef(args, ev, eng, si);
     return isErr(g) ? g : eng.eval(g, si);
   },
-  ROW: (args, ev, eng) => (args[0] ? args[0].r ?? args[0].r1 : eng.cur?.r ?? 0) + 1,
-  COLUMN: (args, ev, eng) => (args[0] ? args[0].c ?? args[0].c1 : eng.cur?.c ?? 0) + 1,
+  ROW: (args, ev, eng, si) => { if (!args[0]) return (eng.cur?.r ?? 0) + 1; const g = eng.evalRef(args[0], si); return isErr(g) ? g : (g.r ?? g.r1) + 1; },
+  COLUMN: (args, ev, eng, si) => { if (!args[0]) return (eng.cur?.c ?? 0) + 1; const g = eng.evalRef(args[0], si); return isErr(g) ? g : (g.c ?? g.c1) + 1; },
+  // DOLLAR(number, [decimals]): the number as money text in the workbook's currency (₱ unless the workbook says
+  // otherwise), negatives in brackets.
+  DOLLAR: (args, ev, eng) => {
+    const n = ev(args[0]); const dec = args[1] && args[1].t !== 'missing' ? ev(args[1]) : null;
+    const d = dec == null ? 2 : Math.trunc(toNum(dec)); const x = round(toNum(n), d);
+    const [i, f] = Math.abs(x).toFixed(Math.max(0, d)).split('.');
+    const sym = eng.book.currency || Engine.currency;
+    const body = `${sym}${i.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}${f ? `.${f}` : ''}`;
+    return x < 0 ? `(${body})` : body;
+  },
 };
 
 // A criterion given as an array (=SUM(COUNTIF(A:A,{"x","y"}))) gives one result per item, as in Excel.
@@ -1809,7 +2291,8 @@ function sections(f) {
 /** Date / time format codes: yyyy mmm dd hh:mm:ss AM/PM [h]; m is minutes right after h or before s. */
 function formatDate(v, code) {
   const toks = [];
-  const re = /"([^"]*)"|\\(.)|(\[h+\]|\[m+\]|\[s+\])|(AM\/PM|am\/pm|A\/P|a\/p)|(y+|m+|d+|h+|s+)|(\.0+)|(.)/gy;
+  // Codes are read in any case (DD/MM/YYYY, HH:MM, Mmm d): Excel doesn't mind.
+  const re = /"([^"]*)"|\\(.)|(\[h+\]|\[m+\]|\[s+\])|(AM\/PM|A\/P)|(y+|m+|d+|h+|s+)|(\.0+)|(.)/giy;
   let m;
   while ((m = re.exec(code))) {
     if (m[1] !== undefined) toks.push({ lit: m[1] });
@@ -1856,8 +2339,76 @@ function formatDate(v, code) {
   }).join('');
 }
 /** Number format codes: 0 / # / ? digits, decimals, thousands separators, %, E+00, and text around them. */
+/** Literal parts of a format code: quoted text and \x as themselves; _x (a space as wide as x) and *x (fill) as nothing. */
+const codeLits = (t) => t.replace(/"([^"]*)"|\\(.)|[_*](.)/g, (_, q, e) => q ?? e ?? '');
+/** The code split into digit placeholders and literal text: [{ ph: '0' | '#' | '?' } | { lit }]. */
+function codeParts(code) {
+  const out = [];
+  const re = /"([^"]*)"|\\(.)|[_*](.)|([0#?])|(.)/gsy;
+  let m;
+  while ((m = re.exec(code))) {
+    if (m[4]) out.push({ ph: m[4] });
+    else { const lit = m[1] ?? m[2] ?? (m[3] !== undefined ? '' : m[5]); if (out.length && out[out.length - 1].lit !== undefined) out[out.length - 1].lit += lit; else out.push({ lit }); }
+  }
+  return out;
+}
+/**
+ * A whole-number template with digits in groups split by text: ###-####, (###) ###-####, 000-00-0000. Digits fill
+ * the placeholders from the right; extra digits go in front. null when the code isn't one.
+ */
+function formatTemplate(v, code, signed) {
+  const bare = code.replace(/"[^"]*"|\\.|[_*]./g, '');
+  if (/[.%Ee/,]/.test(bare)) return null;
+  const parts = codeParts(code);
+  const groups = parts.reduce((n, p, i) => n + (p.ph && !parts[i - 1]?.ph ? 1 : 0), 0);
+  if (groups < 2) return null;
+  let digits = String(Math.round(Math.abs(v)));
+  if (digits === '0') digits = '';
+  const slots = parts.filter((p) => p.ph).length;
+  const extra = digits.length > slots ? digits.slice(0, digits.length - slots) : '';
+  let k = digits.length - 1;
+  const outParts = [];
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    if (!p.ph) { outParts.push(p.lit); continue; }
+    if (k >= extra.length) { outParts.push(digits[k]); k--; } else outParts.push(p.ph === '0' ? '0' : p.ph === '?' ? ' ' : '');
+  }
+  const firstPh = parts.findIndex((p) => p.ph);
+  const outs = outParts.reverse();
+  if (extra) outs[firstPh] = extra + outs[firstPh];
+  const out = outs.join('');
+  return `${signed && v < 0 && digits ? '-' : ''}${out}`;
+}
+/** Fractions: # ?/?, # ??/??, ?/8 (a fixed denominator), with or without the whole number. null when the code isn't one. */
+function formatFraction(v, code, signed) {
+  const bare = code.replace(/"[^"]*"|\\.|[_*]./g, '');
+  const m = /^([^#0?]*?)(?:([#0?,]+)(\s+))?([#0?]+)\/([#0?]+|\d+)(.*)$/s.exec(bare);
+  if (!m || !/\//.test(bare)) return null;
+  const [, pre, intPh, gap, numPh, denPh, post] = m;
+  const a = Math.abs(v);
+  let whole = intPh ? Math.trunc(a) : 0;
+  const frac = intPh ? a - whole : a;
+  let num; let den;
+  if (/^\d+$/.test(denPh)) { den = Number(denPh); num = Math.round(frac * den); } else {
+    const maxDen = 10 ** denPh.length - 1;
+    let best = { err: Infinity, n: 0, d: 1 };
+    for (let d = 1; d <= maxDen; d++) { const n = Math.round(frac * d); const err = Math.abs(frac - n / d); if (err < best.err - 1e-12) best = { err, n, d }; }
+    num = best.n; den = best.d;
+  }
+  if (intPh && num === den) { whole += 1; num = 0; }
+  const pad = (t, ph, left) => { const w = ph.length; const fill = ph.includes('0') ? '0' : ph.includes('?') ? ' ' : ''; return t.length >= w || !fill ? t : left ? t.padStart(w, fill) : t.padEnd(w, fill); };
+  const sign = signed && v < 0 && (whole || num) ? '-' : '';
+  const wholeText = intPh ? (whole || num === 0 ? String(whole) : intPh.includes('0') ? '0' : '') : '';
+  if (num === 0 && intPh) return `${sign}${codeLits(pre)}${wholeText}${' '.repeat(gap.length + numPh.length + 1 + denPh.length)}${codeLits(post)}`;
+  const fracText = `${pad(String(num), numPh, true)}/${pad(String(den), denPh, false)}`;
+  return `${sign}${codeLits(pre)}${wholeText}${wholeText ? gap : ''}${fracText}${codeLits(post)}`;
+}
 function formatNumber(v, code, signed) {
-  const lits = (t) => t.replace(/"([^"]*)"|\\(.)|[_*](.)/g, (_, q, e) => q ?? e ?? '');
+  const tpl = formatTemplate(v, code, signed);
+  if (tpl != null) return tpl;
+  const fr = formatFraction(v, code, signed);
+  if (fr != null) return fr;
+  const lits = codeLits;
   // Thousands-scaling commas may also follow the decimals: 0.0,,"M" shows 2,500,000 as 2.5M.
   const m = /^((?:"[^"]*"|\\.|[^0#?.,%Ee])*)([0#?,]*)(\.[0#?]*)?(,*)([Ee][+-][0#]+)?(.*)$/s.exec(code);
   if (!m || !/[0#?]/.test(`${m[2]}${m[3] || ''}`)) return `${lits(code)}`;
@@ -1888,12 +2439,35 @@ export function formatWith(v0, f0) {
   // Excel's locale currency form [$₱-3409] shows just the symbol.
   const f = String(f0).replace(/\[\$([^\]-]*)(?:-[^\]]*)?\]/g, (_, sym) => (sym ? `"${sym}"` : ''));
   let v = v0;
-  if (typeof v === 'string') { const n = literal(v); const d = typeof n === 'number' ? n : parseDateText(v); if (d == null || Number.isNaN(d)) { const t = sections(f)[3]; return t ? t.replace(/@/g, v).replace(/"/g, '') : v; } v = d; }
+  if (typeof v === 'string') {
+    const n = literal(v);
+    const d = typeof n === 'number' ? n : numberFromText(v) ?? parseDateText(v);
+    if (d == null || Number.isNaN(d)) {
+      // Text: the 4th section (or a lone section with @) shows it; its _x / *x spacing codes and quotes aren't shown.
+      const secs0 = sections(f);
+      const t = secs0[3] ?? (secs0.length === 1 && secs0[0].includes('@') ? secs0[0] : null);
+      return t ? codeLits(t.replace(/\[[^\]]*\]/g, '').replace(/@/g, '\u0000')).replace(/\u0000/g, v) : v;
+    }
+    v = d;
+  }
   if (typeof v === 'boolean' || v == null) return toStr(v ?? '');
   if (typeof v !== 'number') return toStr(v);
-  const secs = sections(f);
+  const secs = sections(f).slice(0, 3);
   let code = secs[0]; let signed = true;
-  if (secs.length > 1 && v < 0) { code = secs[1]; signed = false; } else if (secs.length > 2 && v === 0) code = secs[2];
+  // Sections with conditions ([<=9999999]###-####;(###) ###-####): the first whose condition holds; the last
+  // section (without one) is for the other values.
+  const condOf = (sec) => { const m = /\[(<=|>=|<>|<|>|=)\s*(-?[\d.]+(?:[eE][-+]?\d+)?)\]/.exec(sec || ''); return m ? { op: m[1], n: Number(m[2]) } : null; };
+  if (condOf(secs[0]) || condOf(secs[1])) {
+    const holds = (c) => compare(v, c.n, c.op);
+    const c0 = condOf(secs[0]); const c1 = condOf(secs[1]);
+    if (c0 && holds(c0)) code = secs[0];
+    else if (secs.length > 1 && (!c1 || holds(c1))) code = secs[1];
+    else if (secs.length > 2) code = secs[2];
+    else if (!c0) code = secs[0];
+    else return '#'.repeat(10); // no section for this value: Excel fills the cell with #
+    const c = condOf(code);
+    if (c && (c.op === '<' || c.op === '<=') && c.n <= 0) signed = false; // a section for negatives shows no minus
+  } else if (secs.length > 1 && v < 0) { code = secs[1]; signed = false; } else if (secs.length > 2 && v === 0) code = secs[2];
   code = code.replace(/\[(?![hms]+\])[^\]]*\]/gi, ''); // colours and conditions: [Red], [>=100]
   if (/^general$/i.test(code.trim()) || !code.trim()) return `${!signed && v < 0 ? '' : ''}${numText(signed ? v : Math.abs(v))}`;
   const bare = code.replace(/"[^"]*"|\\./g, '');
@@ -1910,8 +2484,13 @@ export function formatWith(v0, f0) {
  * Rewrite every reference in a formula (without its leading "="). `map(ref)` gets
  * { sheet, kind: 'cell'|'range'|'col'|'row', a: {r,c,ar,ac}, b } and returns a replacement object, or null for #REF!.
  */
-function rewrite(src, map) {
+function rewrite(src, map, onName = null) {
   return tokenize(src).map((t) => {
+    if (t.type === 'qname' && onName) {
+      const { sheet, ref } = splitSheet(t.text);
+      const res = onName(sheet);
+      return res === undefined ? t.text : res === null ? '#REF!' : `${quoteSheetRef(res)}!${ref}`;
+    }
     if (t.type !== 'range' && t.type !== 'colrange' && t.type !== 'rowrange') return t.text;
     const { sheet, ref } = splitSheet(t.text);
     const prefix = t.text.slice(0, t.text.length - ref.length);
@@ -1929,7 +2508,7 @@ function rewrite(src, map) {
     const res = map({ sheet, kind, a, b });
     if (!res) return '#REF!';
     const cell = (p) => `${p.ac ? '$' : ''}${colName(p.c)}${p.ar ? '$' : ''}${p.r + 1}`;
-    const pre = res.sheet !== undefined ? (res.sheet ? `${quoteSheet(res.sheet)}!` : '') : prefix;
+    const pre = res.sheet !== undefined ? (res.sheet ? `${quoteSheetRef(res.sheet)}!` : '') : prefix;
     if (kind === 'col') return `${pre}${res.a.ac ? '$' : ''}${colName(res.a.c)}:${res.b.ac ? '$' : ''}${colName(res.b.c)}`;
     if (kind === 'row') return `${pre}${res.a.ar ? '$' : ''}${res.a.r + 1}:${res.b.ar ? '$' : ''}${res.b.r + 1}`;
     return `${pre}${cell(res.a)}${res.b ? `:${cell(res.b)}` : ''}`;
@@ -1952,12 +2531,12 @@ export function shiftFormula(raw, dr, dc) {
  * Rows / columns inserted (count > 0) or deleted (count < 0) at index `at` on sheet `sheetName`:
  * references to that sheet move; references to deleted cells become #REF!.
  */
-export function adjustFormula(raw, { formulaSheet, sheetName, axis, at, count }) {
+export function adjustFormula(raw, { formulaSheet, sheetName, axis, at, count, sheets = null }) {
   if (typeof raw !== 'string' || raw[0] !== '=') return raw;
   const k = axis === 'row' ? 'r' : 'c';
   const limit = axis === 'row' ? MAX_ROWS : MAX_COLS;
   return `=${rewrite(raw.slice(1), ({ sheet, kind, a, b }) => {
-    if ((sheet ?? formulaSheet).toUpperCase() !== sheetName.toUpperCase()) return { a, b };
+    if (!inSheetSpan(sheet ?? formulaSheet, sheetName, sheets)) return { a, b };
     if ((kind === 'col' && k === 'r') || (kind === 'row' && k === 'c')) return { a, b };
     const move = (p) => {
       if (count > 0) {
@@ -1981,34 +2560,101 @@ export function adjustFormula(raw, { formulaSheet, sheetName, axis, at, count })
   })}`;
 }
 
-/** References to a renamed sheet follow the new name. */
-export function renameSheetInFormula(raw, oldName, newName) {
-  if (typeof raw !== 'string' || raw[0] !== '=') return raw;
-  return `=${rewrite(raw.slice(1), ({ sheet, a, b }) => (sheet && sheet.toUpperCase() === oldName.toUpperCase() ? { sheet: newName, a, b } : { a, b }))}`;
+/**
+ * Is a reference's sheet part (one sheet, or a 3-D span "Jan:Mar") about sheet `name`? A 3-D span covers the
+ * sheets between its ends in tab order (`sheets`: the names in order; without it only its ends count).
+ */
+function inSheetSpan(refSheet, name, sheets) {
+  const up = String(name).toUpperCase();
+  const parts = String(refSheet ?? '').split(':').map((x) => x.toUpperCase());
+  if (parts.length !== 2) return parts[0] === up;
+  if (parts.includes(up)) return true;
+  if (!sheets) return false;
+  const idx = sheets.map((x) => String(x).toUpperCase());
+  const i = idx.indexOf(up); const a = idx.indexOf(parts[0]); const b = idx.indexOf(parts[1]);
+  return i >= 0 && a >= 0 && b >= 0 && i >= Math.min(a, b) && i <= Math.max(a, b);
 }
 
-/** References to a deleted sheet become #REF!, as in Excel. */
-export function deleteSheetInFormula(raw, name) {
+/** References to a renamed sheet follow the new name (also either end of a 3-D span like Jan:Mar!B2, and Sheet!Name). */
+export function renameSheetInFormula(raw, oldName, newName) {
   if (typeof raw !== 'string' || raw[0] !== '=') return raw;
-  return `=${rewrite(raw.slice(1), ({ sheet, a, b }) => (sheet && sheet.toUpperCase() === name.toUpperCase() ? null : { a, b }))}`;
+  const up = String(oldName).toUpperCase();
+  const ren = (sheet) => {
+    if (!sheet) return undefined;
+    const parts = sheet.split(':');
+    if (!parts.some((x) => x.toUpperCase() === up)) return undefined;
+    return parts.map((x) => (x.toUpperCase() === up ? newName : x)).join(':');
+  };
+  return `=${rewrite(raw.slice(1), ({ sheet, a, b }) => { const n = ren(sheet); return n === undefined ? { a, b } : { sheet: n, a, b }; }, ren)}`;
+}
+
+/**
+ * References to a deleted sheet become #REF!, as in Excel. A 3-D span that ends on it shrinks to the next sheet
+ * inside it (`sheets`: the names in tab order before the delete); one that only passes through it is unchanged.
+ */
+export function deleteSheetInFormula(raw, name, sheets = null) {
+  if (typeof raw !== 'string' || raw[0] !== '=') return raw;
+  const up = String(name).toUpperCase();
+  const del = (sheet) => {
+    if (!sheet) return undefined;
+    const parts = sheet.split(':');
+    if (parts.length !== 2) return parts[0].toUpperCase() === up ? null : undefined;
+    const i0 = parts.findIndex((x) => x.toUpperCase() === up);
+    if (i0 < 0) return undefined;
+    const idx = (sheets || []).map((x) => String(x).toUpperCase());
+    const a = idx.indexOf(parts[0].toUpperCase()); const b = idx.indexOf(parts[1].toUpperCase());
+    if (a < 0 || b < 0 || a === b) return null;
+    const step = (i0 === 0 ? a : b) < (i0 === 0 ? b : a) ? 1 : -1;
+    const at = (i0 === 0 ? a : b) + step;
+    const other = i0 === 0 ? parts[1] : parts[0];
+    const moved = sheets[at];
+    return moved.toUpperCase() === other.toUpperCase() ? other : i0 === 0 ? `${moved}:${other}` : `${other}:${moved}`;
+  };
+  return `=${rewrite(raw.slice(1), ({ sheet, a, b }) => { const n = del(sheet); return n === undefined ? { a, b } : n === null ? null : { sheet: n, a, b }; }, del)}`;
 }
 
 /** Functions newer than Excel 2007, which .xlsx files store with an _xlfn. prefix (FILTER / SORT also _xlws.). */
 const XLFN = new Set(['AGGREGATE', 'ARABIC', 'BASE', 'BITAND', 'BITLSHIFT', 'BITOR', 'BITRSHIFT', 'BITXOR', 'CEILING.MATH', 'CEILING.PRECISE', 'CONCAT', 'COT', 'COTH', 'CSC', 'CSCH', 'DAYS', 'DECIMAL', 'FLOOR.MATH', 'FLOOR.PRECISE', 'FORECAST.LINEAR', 'FORMULATEXT', 'IFNA', 'IFS', 'IMAGE', 'ISFORMULA', 'ISOWEEKNUM', 'LAMBDA', 'LET', 'MAXIFS', 'MINIFS', 'MODE.MULT', 'MODE.SNGL', 'NUMBERVALUE', 'PERCENTILE.EXC', 'PERCENTILE.INC', 'QUARTILE.EXC', 'QUARTILE.INC', 'RANDARRAY', 'RANK.AVG', 'RANK.EQ', 'SEQUENCE', 'SHEET', 'SHEETS', 'SORTBY', 'STDEV.P', 'STDEV.S', 'SWITCH', 'TEXTAFTER', 'TEXTBEFORE', 'TEXTJOIN', 'TEXTSPLIT', 'UNICHAR', 'UNICODE', 'UNIQUE', 'VAR.P', 'VAR.S', 'VSTACK', 'HSTACK', 'XLOOKUP', 'XMATCH', 'XOR', 'TOCOL', 'TOROW', 'TAKE', 'DROP', 'CHOOSECOLS', 'CHOOSEROWS', 'EXPAND', 'WRAPROWS', 'WRAPCOLS']);
 const XLWS = new Set(['FILTER', 'SORT']);
-/** A formula (without "=") as an .xlsx file stores it: newer functions get Excel's _xlfn. prefix. */
+/** Names a formula's LET / LAMBDA calls declare as parameters (upper case). */
+function letParams(toks) {
+  const out = new Set();
+  const stack = []; // { fn, arg, start } per open bracket
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    const top = stack[stack.length - 1];
+    if (t.type === 'fn') { stack.push({ fn: stripXlfn(t.text).toUpperCase(), arg: 0, open: false }); continue; }
+    if (t.type === 'op' && t.text === '(') { if (top && top.fn && !top.open) top.open = true; else stack.push({ fn: null, arg: 0, open: true }); continue; }
+    if (t.type === 'op' && t.text === ')') { stack.pop(); continue; }
+    if (t.type === 'op' && (t.text === ',' || t.text === ';') && top) { top.arg += 1; continue; }
+    if (t.type === 'name' && top && (top.fn === 'LET' || top.fn === 'LAMBDA')) {
+      const prev = toks.slice(0, i).reverse().find((x) => x.type !== 'ws');
+      const next = toks.slice(i + 1).find((x) => x.type !== 'ws');
+      const whole = prev && (prev.text === '(' || prev.text === ',' || prev.text === ';') && next && (next.text === ',' || next.text === ';');
+      if (whole && (top.fn === 'LAMBDA' || top.arg % 2 === 0)) out.add(t.text.toUpperCase().replace(XLPM_RE, ''));
+    }
+  }
+  return out;
+}
+/**
+ * A formula (without "=") as an .xlsx file stores it: newer functions get Excel's _xlfn. prefix, LET / LAMBDA
+ * parameters _xlpm. (Excel shows =@… or #NAME? otherwise).
+ */
 export function toFileFormula(src) {
-  return tokenize(src).map((t) => {
+  const toks = tokenize(src);
+  const params = /\b(LET|LAMBDA)\s*\(/i.test(src) ? letParams(toks) : new Set();
+  return toks.map((t) => {
+    if (t.type === 'name' && params.has(t.text.toUpperCase().replace(XLPM_RE, ''))) return `_xlpm.${t.text.replace(XLPM_RE, '')}`;
     if (t.type !== 'fn') return t.text;
     const name = stripXlfn(t.text).toUpperCase();
     if (XLWS.has(name)) return `_xlfn._xlws.${name}`;
     return XLFN.has(name) ? `_xlfn.${name}` : t.text;
   }).join('');
 }
-/** A formula (without "=") read from an .xlsx file: the _xlfn. / _xlws. prefixes dropped. */
+/** A formula (without "=") read from an .xlsx file: the _xlfn. / _xlws. / _xlpm. prefixes dropped. */
 export function fromFileFormula(src) {
-  if (!/_xl(fn|ws)\./i.test(src)) return src;
-  return tokenize(src).map((t) => (t.type === 'fn' || t.type === 'name' ? stripXlfn(t.text) : t.text)).join('');
+  if (!/_xl(fn|ws|pm)\./i.test(src)) return src;
+  return tokenize(src).map((t) => (t.type === 'fn' ? stripXlfn(t.text) : t.type === 'name' ? stripXlfn(t.text).replace(XLPM_RE, '') : t.text)).join('');
 }
 
 /**

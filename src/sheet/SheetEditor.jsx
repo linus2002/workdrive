@@ -29,7 +29,7 @@ import { formulaRefs, dependentsOf, errorCells, evaluationSteps } from './audit'
 import { parseDelimited, rowsFromJson, flashFill, validates, ruleAt, listItems, describeRule, advancedMatches, consolidate, goalSeek, linearForecast } from './dataTools';
 import { ImportDialog, SortDialog, AdvancedFilterDialog, TextToColumnsDialog, RemoveDuplicatesDialog, ValidationDialog, ValidationAlert, ConsolidateDialog, GoalSeekDialog, ForecastDialog, SubtotalDialog } from './dataDialogs';
 import { keep, menuKeys, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useRibbonFit, useF6Regions } from '../editor/ribbon';
-import { Engine, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal, formulaProblem, moveRefsInFormula, qualifyRefs, maxOf, staleFormulas } from './formula';
+import { Engine, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal, formulaProblem, moveRefsInFormula, qualifyRefs, maxOf, staleFormulas, scopedNameKey } from './formula';
 import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat, csvValue, defaultCurrency } from './format';
 import {
   normalizeBook, cloneBook, newSheet, getRaw, setRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis as shiftAxis0, renameSheet as renameSheet0, freshSheetName,
@@ -1744,7 +1744,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const spark = s.sparks?.[ck];
     const style = {
       left: colX(c) - bx, top: rowY(r) - by, width: w + spill, height: h,
-      fontWeight: f.b ? 700 : undefined, fontStyle: f.i ? 'italic' : undefined,
+      fontWeight: f.b || cf?.b ? 700 : undefined, fontStyle: f.i || cf?.i ? 'italic' : undefined,
       textDecoration: f.u || f.s || link ? [(f.u || link) && 'underline', f.s && 'line-through'].filter(Boolean).join(' ') : undefined,
       color: cf?.color || d.color || f.color || (link ? '#0563C1' : undefined), // d.color: a format's [Red] etc. background: fill || (spill ? 'var(--sx-cell)' : undefined),
       fontFamily: f.font ? FONT_STACK(f.font) : undefined, fontSize: f.size ? `${f.size}pt` : undefined,
@@ -2362,10 +2362,10 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     return n.slice(0, 255);
   };
   const saveName = (data, oldKey) => {
-    mutate((_, b) => { const n = { ...(b.names || {}) }; if (oldKey) delete n[oldKey]; n[data.name.toUpperCase()] = data; b.names = n; });
+    mutate((_, b) => { const n = { ...(b.names || {}) }; if (oldKey) delete n[oldKey]; n[scopedNameKey(data.name, data.sheet)] = data; b.names = n; });
   };
   const deleteName = (k) => mutate((_, b) => { const n = { ...(b.names || {}) }; delete n[k]; b.names = n; });
-  const nameValue = (k) => { try { return engine.eval({ t: 'name', v: k }, si); } catch { return null; } };
+  const nameValue = (k) => { const d = names[k]; try { return d ? engine.eval({ t: 'name', v: String(d.name).toUpperCase(), sheet: d.sheet }, si) : null; } catch { return null; } };
   const defineName = (back) => {
     setMenu(null);
     const g = sel.r1 === sel.r2 && sel.c1 === sel.c2 ? { r1: act.r, c1: act.c, r2: act.r, c2: act.c } : clampRange(s, sel);
@@ -3656,7 +3656,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         <div className="wd-col sx-theme-col">
           <Btn icon={Tag} label="Define Name" showLabel tip="Name the selected cells" onClick={() => defineName()} />
           <Drop id="usename" {...P} icon={TextCursorInput} label="Use in Formula" showLabel>
-            {Object.keys(names).length ? Object.keys(names).sort().map((k) => <MenuItem key={k} label={names[k].name} detail={`=${names[k].ref}`} onClick={() => insertName(names[k].name)} />)
+            {Object.keys(names).length ? Object.keys(names).sort().filter((k) => names[k].sheet == null || names[k].sheet === s.name).map((k) => <MenuItem key={k} label={names[k].name} detail={`=${names[k].ref}`} onClick={() => insertName(names[k].name)} />)
               : <div className="sx-menu-note">No names yet. Use Define Name first.</div>}
           </Drop>
           <Btn icon={TableProperties} label="Create from Selection" showLabel tip="Name ranges using their row or column labels" onClick={openCreateNames} />
@@ -4991,7 +4991,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           onDelete={(k) => deleteName(k)} />
       )}
       {xd?.type === 'defineName' && (
-        <DefineNameDialog initial={xd.initial} existing={names} editingKey={xd.editingKey}
+        <DefineNameDialog initial={xd.initial} existing={names} editingKey={xd.editingKey} sheets={book.sheets.map((x) => x.name)}
           onOk={(d) => { saveName(d, xd.editingKey); if (xd.back) setXd({ type: xd.back }); else { setXd(null); focusGrid(); toast(`Name “${d.name}” defined`, { type: 'success' }); } }}
           onCancel={() => { if (xd.back) setXd({ type: xd.back }); else { setXd(null); focusGrid(); } }} />
       )}
