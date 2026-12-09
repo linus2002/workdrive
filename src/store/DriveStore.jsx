@@ -37,10 +37,10 @@ const newSession = (userId) => ({ id: uid('ss'), userId, device: deviceLabel(), 
 // It is browser-only today; a server-backed stateStore/fileStore can replace it without touching screens.
 import { stateStore, fileStore, requestPersistence, hashSecret, isServerMode, bootInfo, serverApi, fileUrl } from '../data/storage';
 import { clearBootState } from '../data/storage/mode';
-import { roomBus } from '../data/sync/room';
+import { roomBus, authStep } from '../data/sync/room';
 import { t as tr } from '../i18n/core.js';
 import { diffState, diffFields, applyChanges, applyFields, fieldClashes, hashValue, getEntity, mergeEntity, rebase } from '../data/sync/core';
-import { savePending, claimPending, TOUCH_MS as PENDING_TOUCH_MS } from '../data/storage/pendingStore';
+import { savePending, claimPending, keepPendingForLater, TOUCH_MS as PENDING_TOUCH_MS } from '../data/storage/pendingStore';
 import { trimVersions } from '../data/versionTrim.js';
 
 const SESSION_KEY = 'workvault-drive:session';
@@ -1042,6 +1042,20 @@ export function DriveStoreProvider({ children }) {
     const ops = diffState(base, cur, cur.meId);
     savePending(cur.meId, ops).then((ok) => { if (ok) pendingSaved.current = ops.length ? cur : null; });
   }, [server]);
+  /**
+   * Signed out (the session ended or expired): this tab's unsent changes are handed to a record of their own, which
+   * any tab of this person sends after the next sign-in (this one included), instead of being forgotten.
+   */
+  const keepUnsent = useCallback(() => {
+    clearTimeout(pendingTimer.current);
+    pendingTimer.current = null;
+    const base = baseRef.current; const cur = stateRef.current;
+    if (!server || !base || cur.signedOut) return;
+    const ops = diffState(base, cur, cur.meId);
+    if (ops.length) keepPendingForLater(cur.meId, ops);
+    savePending(cur.meId, []);
+    pendingSaved.current = null;
+  }, [server]);
   const schedulePending = useCallback(() => {
     if (!server || pendingTimer.current) return;
     pendingTimer.current = setTimeout(savePendingNow, 400);
@@ -1068,7 +1082,8 @@ export function DriveStoreProvider({ children }) {
       let r;
       try { r = await serverApi.ops(batch); } catch (e) { // eslint-disable-line no-await-in-loop
         if (!e.status || e.status >= 500 || e.status === 429 || e.status === 408) return false; // offline or busy: later
-        if (e.status === 401) return false; // signed out: send it after the next sign-in
+        // Signed out, or two-factor setup / a new password needed first: kept, and sent once that's done.
+        if (authStep(e)) return false;
         failed = e.message; continue; // refused as a whole: it will never go through
       }
       takeChanges(normalizeChanges(r.changes));
@@ -1112,6 +1127,8 @@ export function DriveStoreProvider({ children }) {
   flushRef.current = async () => {
     const sy = sync.current;
     if (!server || sy.inFlight || !baseRef.current) return;
+    // Waiting for two-factor setup / a new password: tried again every few seconds, not on every change.
+    if (sy.paused && Date.now() < sy.pausedUntil) return;
     const sent = stateRef.current;
     if (sent.signedOut) return;
     const all = diffState(baseRef.current, sent, sent.meId);
@@ -1129,13 +1146,26 @@ export function DriveStoreProvider({ children }) {
       const other = noteConflicts(ops, r.rejected);
       setSyncError(other.length ? tr('Some changes couldn’t be saved: {reason}', { reason: tr(String(other[0].reason)) }) : null);
       sy.retry = 0;
+      sy.paused = null;
       if (sy.maxOps && sy.maxOps < MAX_BATCH_OPS) sy.maxOps = Math.min(MAX_BATCH_OPS, sy.maxOps * 2);
     } catch (e) {
       if (e.status === 401 || e.status === 403) {
-        // Signed out elsewhere, or the account was deactivated.
-        if (e.status === 401 || /not active/i.test(e.serverMessage || e.message)) { endLocal('revoked'); return; }
+        // Signed out elsewhere, or the account was deactivated. Unsent changes stay in this browser and are sent
+        // after the next sign-in (keepUnsent).
+        if (e.status === 401 || /not active/i.test(e.serverMessage || e.message)) { keepUnsent(); endLocal('revoked'); return; }
       }
-      if (e.status >= 400 && e.status < 500 && e.status !== 429 && e.status !== 408) {
+      const step = authStep(e);
+      if (step) {
+        // The organization now requires two-factor authentication, or a new password must be chosen: nothing is
+        // undone or dropped. Changes wait (here and in this browser) and go once the step is done (checked every
+        // few seconds, and as soon as the workspace arrives again).
+        sy.paused = step;
+        sy.pausedUntil = Date.now() + 9000;
+        again = 10000;
+        setSyncError(step === 'needs2fa'
+          ? tr('Set up two-factor authentication (Settings → Security) to save your changes. They are kept in this browser until then.')
+          : tr('Choose a new password to save your changes. They are kept in this browser until then.'));
+      } else if (e.status >= 400 && e.status < 500 && e.status !== 429 && e.status !== 408) {
         // The server refused the whole request. Never throw away unrelated changes because of it: send fewer
         // operations at a time until the one it refuses is found, then undo only that one change.
         if (ops.length > 1) {
@@ -1197,8 +1227,18 @@ export function DriveStoreProvider({ children }) {
     const alive = () => { heard = Date.now(); };
     const reopen = () => { if (closed) return; clearTimeout(timer); open(); };
     const watchdog = setInterval(() => { if (Date.now() - heard > 45000) reopen(); }, 5000);
-    // A room found our connection unknown (it cleared connId): always open a new stream then.
-    roomBus.kick = () => { if (!roomBus.connId || Date.now() - heard > 2000) reopen(); };
+    // Streams that keep failing (the server refusing more of them: 429, or down) are tried again less and less
+    // often, up to once a minute, instead of every few seconds for ever; the first one that works resets this.
+    let fails = 0;
+    const retryIn = (base) => {
+      const ms = Math.min(60000, base * 2 ** Math.min(fails, 5)) + Math.round(Math.random() * 1000);
+      fails += 1;
+      heard = Date.now() + ms; // the watchdog waits too
+      return ms;
+    };
+    // A room found our connection unknown (it cleared connId): always open a new stream then (unless one is
+    // already waiting to be tried again).
+    roomBus.kick = () => { if (fails && timer) return; if (!roomBus.connId || Date.now() - heard > 2000) reopen(); };
     // Exactly one stream at a time: opening one closes the previous, and an old stream's events are ignored.
     const open = () => {
       clearTimeout(timer);
@@ -1207,20 +1247,25 @@ export function DriveStoreProvider({ children }) {
       const me = new EventSource('/api/events');
       es = me;
       const mine = (fn) => (e) => { if (es === me && !closed) fn(e); };
-      me.addEventListener('snapshot', mine((e) => { alive(); const d = JSON.parse(e.data); takeSnapshot(d.state, d.me); setSyncError(null); roomBus.setConn(d.connId || null); }));
+      me.addEventListener('snapshot', mine((e) => {
+        alive(); fails = 0;
+        const d = JSON.parse(e.data); takeSnapshot(d.state, d.me); setSyncError(null); roomBus.setConn(d.connId || null);
+        // Sending was waiting for two-factor setup or a new password: try now (that may be why this arrived).
+        if (sync.current.paused) { sync.current.pausedUntil = 0; setTimeout(() => flushRef.current(), 0); }
+      }));
       me.addEventListener('hello', mine((e) => { alive(); try { roomBus.setConn(JSON.parse(e.data).connId || null); } catch { /* the snapshot brings it too */ } })); // before the (possibly large) snapshot
       me.addEventListener('room', mine((e) => { alive(); roomBus.dispatch(JSON.parse(e.data)); })); // live co-editing (src/data/sync/room.js)
       me.addEventListener('delta', mine((e) => { alive(); takeChanges(normalizeChanges(JSON.parse(e.data).changes)); }));
       me.addEventListener('ping', mine(alive));
-      me.addEventListener('signout', mine(() => { closed = true; me.close(); endLocal('revoked'); }));
+      me.addEventListener('signout', mine(() => { closed = true; me.close(); keepUnsent(); endLocal('revoked'); }));
       me.onerror = () => {
         if (closed || es !== me || me.readyState !== 2) return; // 2 = CLOSED; otherwise the browser reconnects by itself
-        serverApi.me().then(() => { if (es === me) timer = setTimeout(open, 3000); }, (err) => { if (err.status === 401) endLocal('revoked'); else if (es === me) timer = setTimeout(open, 5000); });
+        serverApi.me().then(() => { if (es === me) timer = setTimeout(open, retryIn(3000)); }, (err) => { if (err.status === 401) { keepUnsent(); endLocal('revoked'); } else if (es === me) timer = setTimeout(open, retryIn(5000)); });
       };
     };
     open();
     return () => { closed = true; clearTimeout(timer); clearInterval(watchdog); roomBus.kick = null; es?.close(); };
-  }, [server, state.signedOut, takeChanges, takeSnapshot, endLocal]);
+  }, [server, state.signedOut, takeChanges, takeSnapshot, endLocal, keepUnsent]);
 
   // Someone else replaced a file's bytes: drop the copy loaded here so the new one is fetched.
   useEffect(() => {

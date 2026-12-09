@@ -8,6 +8,8 @@
  *   TRUSTED_PROXIES=...  the proxies' addresses / CIDR ranges (default: loopback and private networks)
  *   SETUP_TOKEN=...      the first-run setup token (default: a random one, printed below while there's no account)
  *   USER_QUOTA_MB=0      storage each person may fill with uploads (0 = no limit)
+ *   REQUEST_TIMEOUT_S=…  longest time one request may take to arrive (default: the largest upload at 128 KB/s, at
+ *                        least 3600; 0 = no limit)
  */
 import { createApp } from './app.js';
 

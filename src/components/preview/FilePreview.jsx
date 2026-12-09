@@ -429,7 +429,7 @@ function FilePreviewInner() {
   };
 
   // Live files: closing the tab while changes are still on their way (or the connection is down) asks first.
-  const liveUnsent = !!liveKind && (co.status.saving || co.status.offline || livePending);
+  const liveUnsent = !!liveKind && (co.status.saving || co.status.unsent || co.status.offline || livePending);
   useEffect(() => {
     if (!liveUnsent) return undefined;
     const onUnload = (e) => { e.preventDefault(); e.returnValue = ''; };
@@ -801,8 +801,13 @@ function FilePreviewInner() {
           )}
           {liveKind ? <PresenceStack item={item} dark people={co.peers.map((p) => ({ user: p.user || { id: p.conn, name: p.name, color: p.color }, mode: p.cursor?.editing || p.cursor?.b ? 'editing' : 'viewing', key: p.conn }))} /> : <PresenceStack item={item} dark />}
           {liveKind && co.ready && (
-            <span className={`live-status ${co.status.offline ? 'offline' : ''}`} role="status">
-              {lockedOther ? t('View only · locked by {name}', { name: lockHolder?.split(' ')[0] || t('someone else') }) : co.status.offline ? t('Offline · changes will be sent') : co.status.saving || livePending ? t('Saving…') : !co.canEdit ? t('View only') : co.status.error && co.status.error !== 'closed' ? t('Some changes weren’t saved') : t('All changes saved')}
+            <span className={`live-status ${co.status.offline || co.status.paused || co.status.tooLarge || co.status.saveError ? 'offline' : ''}`} role="status">
+              {lockedOther ? t('View only · locked by {name}', { name: lockHolder?.split(' ')[0] || t('someone else') })
+                : co.status.paused ? (co.status.paused === 'needs2fa' ? t('Set up two-factor authentication to save your changes') : co.status.paused === 'password' ? t('Choose a new password to save your changes') : t('Sign in again to save your changes'))
+                : co.status.tooLarge || co.status.saveError === 'too_large' ? t('This file is too large to save. Remove some pictures.')
+                : co.status.saveError === 'quota' ? t('Not enough storage space to save. Retrying…')
+                : co.status.saveError ? t('Couldn’t save. Retrying…')
+                : co.status.offline ? t('Offline · changes will be sent') : co.status.saving || livePending ? t('Saving…') : !co.canEdit ? t('View only') : co.status.error && co.status.error !== 'closed' ? t('Some changes weren’t saved') : t('All changes saved')}
             </span>
           )}
           {!liveKind && supportsEdit && editable && lockedOther && !editing && (

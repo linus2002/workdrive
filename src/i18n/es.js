@@ -3250,4 +3250,13 @@ export default {
   "Share blocked (DLP)": "Uso compartido bloqueado (DLP)",
   "Signature request blocked (DLP)": "Solicitud de firma bloqueada (DLP)",
   "DLP warning overridden": "Advertencia de DLP omitida",
+  // sync
+  "Set up two-factor authentication to save your changes": "Configura la autenticación en dos pasos para guardar tus cambios",
+  "Choose a new password to save your changes": "Elige una contraseña nueva para guardar tus cambios",
+  "Sign in again to save your changes": "Vuelve a iniciar sesión para guardar tus cambios",
+  "This file is too large to save. Remove some pictures.": "Este archivo es demasiado grande para guardarlo. Quita algunas imágenes.",
+  "Not enough storage space to save. Retrying…": "No hay espacio suficiente para guardar. Reintentando…",
+  "Couldn’t save. Retrying…": "No se pudo guardar. Reintentando…",
+  "Set up two-factor authentication (Settings → Security) to save your changes. They are kept in this browser until then.": "Configura la autenticación en dos pasos (Configuración → Seguridad) para guardar tus cambios. Se guardan en este navegador hasta entonces.",
+  "Choose a new password to save your changes. They are kept in this browser until then.": "Elige una contraseña nueva para guardar tus cambios. Se guardan en este navegador hasta entonces.",
 };

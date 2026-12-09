@@ -55,6 +55,18 @@ export async function savePending(userId, ops) {
   } catch { return false; }
 }
 
+let handed = 0;
+/**
+ * This tab was signed out (its session ended or expired) with changes unsent: keep them in a record of their own
+ * that no open tab holds, so the next tab of this person that signs in (this one too) sends them (claimPending).
+ */
+export async function keepPendingForLater(userId, ops) {
+  try {
+    await run('readwrite', (s) => s.put({ tabId: `${tabId}~${++handed}`, userId, savedAt: Date.now(), ops }));
+    return true;
+  } catch { return false; }
+}
+
 /** Forget every record of this person (signing out: their work must not stay on a shared computer). */
 export async function dropPendingOf(userId) {
   try {

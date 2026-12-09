@@ -12,6 +12,8 @@
  *   blobs     file bytes kept on disk: which item they belong to, size, type, who uploaded them
  *   version_data  the contents of each version of a document / workbook / deck (kept out of the item itself, so
  *             items stay small in memory and on the wire; read only when someone opens that version)
+ *   upload_sessions  resumable uploads in progress (their bytes so far wait in a file under tmp/), so an upload
+ *             carries on after a server restart
  */
 import { DatabaseSync } from 'node:sqlite';
 
@@ -38,6 +40,10 @@ CREATE TABLE IF NOT EXISTS blobs (
 CREATE INDEX IF NOT EXISTS blobs_item ON blobs(item_id);
 CREATE INDEX IF NOT EXISTS blobs_uploader ON blobs(uploader);
 CREATE TABLE IF NOT EXISTS version_data (item_id TEXT NOT NULL, version_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (item_id, version_id));
+CREATE TABLE IF NOT EXISTS upload_sessions (
+  id TEXT PRIMARY KEY, key TEXT NOT NULL, user_id TEXT NOT NULL, total INTEGER NOT NULL, mime TEXT, file TEXT NOT NULL,
+  size INTEGER NOT NULL, at INTEGER NOT NULL
+);
 `;
 
 const json = (s, fallback = null) => { try { return s == null ? fallback : JSON.parse(s); } catch { return fallback; } };
@@ -95,6 +101,12 @@ export function openDb(file) {
     vdKeys: q('SELECT item_id, version_id FROM version_data'),
     vdDelete: q('DELETE FROM version_data WHERE item_id = ? AND version_id = ?'),
     vdMedia: q("SELECT data FROM version_data WHERE data LIKE '%wdmedia:%'"),
+    vdMediaRows: q("SELECT item_id, data FROM version_data WHERE data LIKE '%wdmedia:%'"),
+
+    upPut: q('INSERT INTO upload_sessions (id, key, user_id, total, mime, file, size, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+    upTouch: q('UPDATE upload_sessions SET size = ?, at = ? WHERE id = ?'),
+    upDelete: q('DELETE FROM upload_sessions WHERE id = ?'),
+    upAll: q('SELECT * FROM upload_sessions'),
   };
 
   const userRow = (r) => (r ? { ...r, profile: json(r.profile, {}) } : null);
@@ -151,5 +163,13 @@ export function openDb(file) {
     deleteVersionData: (itemId, versionId) => st.vdDelete.run(itemId, versionId),
     /** Version contents that use presentation media (for the unused-media sweep). */
     versionDataWithMedia: () => st.vdMedia.all().map((r) => r.data),
+    /** The same, with the file each belongs to: [{ item_id, data }] (lib/mediaIndex.js). */
+    versionDataMediaRows: () => st.vdMediaRows.all(),
+
+    /** Resumable uploads in progress (kept across restarts): { id, key, user_id, total, mime, file, size, at }. */
+    putUploadSession: (u) => st.upPut.run(u.id, u.key, u.userId, u.total, u.mime || null, u.file, u.size || 0, u.at || Date.now()),
+    touchUploadSession: (id, size, at = Date.now()) => st.upTouch.run(size, at, id),
+    deleteUploadSession: (id) => st.upDelete.run(id),
+    uploadSessions: () => st.upAll.all(),
   };
 }

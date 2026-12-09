@@ -53,6 +53,25 @@ async function post(path, body) {
 }
 const clone = (v) => (typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v)));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/**
+ * The copy of the server's content that this person's waiting changes are put on (view()): a document's changes
+ * replace blocks, never change one in place, so a copy of its block list will do (not of every paragraph per
+ * change someone else makes). Others: a full copy.
+ */
+const VIEW_COPY = { doc: (c) => ({ ...c, blocks: c.blocks.slice() }) };
+/**
+ * A request refused until this person does something first (their changes are kept and sent afterwards):
+ * 'signin' (signed out), 'needs2fa' (the organization now requires two-factor sign-in), 'password' (a new password
+ * must be chosen). null for anything else.
+ */
+export function authStep(e) {
+  if (e?.status === 401) return 'signin';
+  if (e?.status === 403 && e.data?.needs2fa) return 'needs2fa';
+  if (e?.status === 403 && e.data?.code === 'password_change_required') return 'password';
+  return null;
+}
+const PAUSE_RETRY_MS = 10000;
+const TOO_LARGE_RETRY_MS = 30000;
 // What one batch may hold: below the server's limits (server/lib/rooms.js MAX_OPS, 16 MB a request), with room to spare.
 export const CHUNK_OPS = 4000;
 export const CHUNK_BYTES = 3 * 1024 * 1024;
@@ -67,8 +86,22 @@ export function chunkSize(ops) {
   }
   return max;
 }
+/**
+ * Can changes kept from an earlier visit be put on content converted again from the file? Document changes name
+ * the paragraphs they change; if one of those isn't in the new conversion, they'd land in the wrong places.
+ */
+function fitsContent(kind, content, ops) {
+  if (kind !== 'doc') return true;
+  const ids = new Set((content?.blocks || []).map((b) => b.id));
+  for (const op of ops) {
+    if (op?.t !== 'put') continue;
+    if (typeof op.base !== 'string') ids.add(op.id); // a paragraph added then
+    else if (!ids.has(op.id)) return false; // a change to a paragraph this content doesn't have
+  }
+  return true;
+}
 let counter = 0;
-const newId = (p) => `${p}${Date.now().toString(36)}${(++counter).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+const newId =(p) => `${p}${Date.now().toString(36)}${(++counter).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 /* ---- Unsent changes kept in IndexedDB (database `workdrive-room-queue`, one record per file) ---- */
 const QDB = 'workdrive-room-queue';
@@ -98,15 +131,31 @@ async function qtx(mode, fn) {
     t.onabort = () => reject(t.error);
   });
 }
-/** The unsent changes kept for a file ({ kind, epoch, seq, inflight, queued, seed, at }), or null. */
+/** The unsent changes kept for a file ({ kind, epoch, seq, rev, inflight, queued, seed, at }), or null. */
 export const loadPending = (itemId) => qtx('readonly', (s) => s.get(itemId)).then((r) => (r && Date.now() - (r.at || 0) < QUEUE_TTL ? r : null)).catch(() => null);
 const savePending = (itemId, rec) => qtx('readwrite', (s) => (rec ? s.put(rec, itemId) : s.delete(itemId))).catch(() => {});
 
 /**
  * kind: 'book' | 'deck' | 'doc'; model: { apply(content, ops) -> content (in place ok), transform(ops, past) -> ops }.
  * listeners: onContent(view, { remote, ops }) when what this person sees changes because of others or a reload
- * (ops: the others' operations, when known), onMembers(members), onStatus({ saving, offline, error, readOnly }),
- * onAccess({ canEdit }), onClosed().
+ * (ops: the others' operations, when known), onMembers(members), onStatus(status), onAccess({ canEdit, reason }),
+ * onClosed(), onReload({ reason }?).
+ *
+ * status: {
+ *   saving       changes on their way (false while they are held back: tooLarge, paused)
+ *   unsent       changes not yet confirmed by the server, whatever the reason (leaving the page asks first)
+ *   offline      the server can't be reached; changes are sent when it can
+ *   error        a change was refused ('access', 'closed' or the server's message)
+ *   readOnly     this person may only look; readOnlyReason: 'access' | 'locked' (checked out by someone else) |
+ *                'legal_hold' | null
+ *   tooLarge     the file is too large to save: further changes stay here (shown, kept in this browser) and are
+ *                sent again with the next change or in a while — "This document is too large to save. Remove some
+ *                pictures."
+ *   saveError    the server took the changes but couldn't write the file ('disk' | 'quota' | 'too_large'); it
+ *                keeps trying — "Couldn't save. Retrying…"
+ *   paused       'signin' | 'needs2fa' | 'password': sending waits until this person signs in again, sets up
+ *                two-factor sign-in or chooses a new password; nothing is lost meanwhile
+ * }
  */
 export class RoomClient {
   constructor(itemId, kind, model, listeners = {}) {
@@ -127,6 +176,12 @@ export class RoomClient {
     this.cursor = null;
     this.derived = null;
     this.pendingSeed = null; // content converted here, given to the server with the first change
+    this.rev = null; // the file's revision this browser's copy was made from (given back with a seed)
+    this.blocked = null; // 'too_large' | 'refused': changes are held back (see status)
+    this.paused = null; // see authStep
+    this.saveError = null;
+    this.readOnlyReason = null;
+    this.kept = null; // changes kept from an earlier visit, waiting for the content to be converted (seed)
     this.unsub = roomBus.on(itemId, (d) => this.onEvent(d));
     this.onRe = () => { if (!this.closed && this.confirmed !== null) this.rejoin(); };
     roomBus.reconnect.add(this.onRe);
@@ -139,13 +194,13 @@ export class RoomClient {
   persist(now = false) {
     const write = () => {
       this.persistTimer = 0;
-      const any = this.inflight || this.queued.length;
+      const any = this.inflight || this.queued.length || this.kept?.length;
       if (!any || !this.canEdit) { if (this.hadPending) { this.hadPending = false; savePending(this.itemId, null); } return; }
       this.hadPending = true;
       savePending(this.itemId, {
-        kind: this.kind, epoch: this.epoch, seq: this.seq, at: Date.now(),
+        kind: this.kind, epoch: this.epoch, seq: this.seq, rev: this.rev, at: Date.now(),
         inflight: this.inflight ? { bid: this.inflight.bid, base: this.inflight.base, orig: this.inflight.orig } : null,
-        queued: this.queued, seed: this.pendingSeed,
+        queued: this.kept?.length ? [...this.kept, ...this.queued] : this.queued, seed: this.pendingSeed,
       });
     };
     clearTimeout(this.persistTimer);
@@ -157,10 +212,21 @@ export class RoomClient {
     this.persist();
     if ('error' in extra) this.error = extra.error;
     if ('offline' in extra) this.offline = extra.offline;
-    this.l.onStatus?.({ saving: this.busy(), offline: this.offline, error: this.error, readOnly: !this.canEdit });
+    const held = !!(this.blocked || this.paused);
+    this.l.onStatus?.({
+      saving: this.busy() && !held, unsent: this.busy(), offline: this.offline, error: this.error, readOnly: !this.canEdit,
+      readOnlyReason: this.canEdit ? null : this.readOnlyReason || 'access', tooLarge: this.blocked === 'too_large', saveError: this.saveError, paused: this.paused,
+    });
   }
   pending() { return [...(this.inflight?.ops || []), ...this.queued]; }
-  view() { return this.confirmed && this.model.apply(clone(this.confirmed), this.pending()); }
+  view() { return this.confirmed && this.model.apply((VIEW_COPY[this.kind] || clone)(this.confirmed), this.pending()); }
+  /** Sending works again (after a pause for sign-in or two-factor setup). */
+  resumed() { if (this.paused) { this.paused = null; this.status({ offline: false }); } }
+  /** Wait for this person to complete a step (see authStep), keeping everything; then try again. */
+  pause(step) {
+    this.paused = step;
+    this.status({ offline: false });
+  }
   body(extra) { return { conn: roomBus.connId, cid: this.cid, ...extra }; }
 
   /** A live connection id the server knows: wait for one (and ask for a new stream when ours is stale). */
@@ -180,9 +246,12 @@ export class RoomClient {
       try {
         const d = await post(`/api/rooms/${this.itemId}/join`, this.body({ kind: this.kind, since, epoch: this.epoch }));
         this.canEdit = d.canEdit;
+        this.readOnlyReason = d.readOnly || null;
+        this.saveError = d.saveError || null;
+        this.paused = null;
         this.members = new Map(d.members.filter((m) => !(m.conn === roomBus.connId && m.cid === this.cid)).map((m) => [`${m.conn}|${m.cid}`, { conn: m.conn, userId: m.userId, cursor: m.cursor }]));
         this.l.onMembers?.(this.members);
-        this.l.onAccess?.({ canEdit: d.canEdit });
+        this.l.onAccess?.({ canEdit: d.canEdit, reason: this.readOnlyReason });
         if (this.cursor) this.sendCursor(this.cursor, true);
         return d;
       } catch (e) {
@@ -199,12 +268,12 @@ export class RoomClient {
    */
   async open() {
     const [d, kept] = await Promise.all([this.join(), loadPending(this.itemId)]);
-    this.seq = d.seq; this.confirmed = d.content; this.epoch = d.epoch;
+    this.seq = d.seq; this.confirmed = d.content; this.epoch = d.epoch; this.rev = d.rev ?? null;
     let content = d.content;
     let rec = kept && kept.kind === this.kind && d.canEdit ? kept : null;
-    if (rec && rec.seed && content !== null) {
-      // They were made on this browser's own conversion of the file, but someone else has given the server theirs
-      // since: they can't be placed in it. Say so rather than apply them in the wrong places.
+    // They were made on this browser's own conversion of the file, but someone else has given the server theirs
+    // since, or the file was saved since: they can't be placed in it. Say so rather than apply them in the wrong places.
+    if (rec && rec.seed && (content !== null || (rec.rev && d.rev && rec.rev !== d.rev))) {
       rec = null;
       savePending(this.itemId, null);
       this.error = 'Changes you made earlier on this file couldn’t be sent: someone else started editing it meanwhile. Please make them again.';
@@ -213,14 +282,19 @@ export class RoomClient {
       this.hadPending = true;
       // The file had no live content and this browser had converted it: keep that conversion (the kept changes refer to it).
       if (content === null && rec.seed) { this.pendingSeed = rec.seed; this.confirmed = clone(rec.seed); content = rec.seed; }
+      const waiting = [...(rec.inflight?.orig || []), ...(rec.queued || [])];
       if (this.confirmed !== null) {
-        const waiting = [...(rec.inflight?.orig || []), ...(rec.queued || [])];
         if (rec.inflight && rec.epoch === d.epoch && !this.pendingSeed) {
           // Same room: send the batch exactly as made (if the server already took it, its id says so).
           this.inflight = { bid: rec.inflight.bid, base: rec.inflight.base, orig: rec.inflight.orig, ops: rec.inflight.orig, restored: true };
           this.queued = rec.queued || [];
         } else this.queued = waiting;
         if (waiting.length) { content = this.view(); this.restored = waiting.length; }
+      } else if (waiting.length) {
+        // The room has no content yet (it is made from the file in this browser: see seed()). The kept changes go
+        // on top of it then, instead of being forgotten.
+        this.kept = waiting;
+        this.restored = waiting.length;
       }
     } else if (kept) savePending(this.itemId, null);
     this.status({ offline: false, error: this.error || null });
@@ -238,9 +312,22 @@ export class RoomClient {
     if (!now) {
       this.pendingSeed = prepared;
       this.confirmed = clone(prepared);
+      const kept = this.kept;
+      this.kept = null;
+      if (kept?.length) {
+        if (fitsContent(this.kind, prepared, kept)) {
+          // Changes kept from an earlier visit go on top of the file's content, and are sent.
+          this.queued = [...kept, ...this.queued];
+          this.status();
+          this.flush();
+          return this.view();
+        }
+        this.status({ error: 'Changes you made earlier on this file couldn’t be sent: someone else started editing it meanwhile. Please make them again.' });
+      }
       return clone(prepared);
     }
-    const d = await post(`/api/rooms/${this.itemId}/seed`, this.body({ content: prepared }));
+    // The revision of the file this copy was made from: the server refuses it when the file was saved since.
+    const d = await post(`/api/rooms/${this.itemId}/seed`, this.body({ content: prepared, rev: this.rev }));
     this.seq = d.seq; this.confirmed = d.content; this.epoch = d.epoch || this.epoch;
     this.pendingSeed = null;
     return d.content;
@@ -248,7 +335,7 @@ export class RoomClient {
   /** Give the converted content to the server before the first change goes out. */
   async seedNow() {
     const mine = this.pendingSeed;
-    const d = await post(`/api/rooms/${this.itemId}/seed`, this.body({ content: mine }));
+    const d = await post(`/api/rooms/${this.itemId}/seed`, this.body({ content: mine, rev: this.rev }));
     this.pendingSeed = null;
     this.epoch = d.epoch || this.epoch;
     if (JSON.stringify(d.content) === JSON.stringify(mine)) { this.seq = Math.max(this.seq, d.seq); return; }
@@ -277,17 +364,34 @@ export class RoomClient {
           for (const e of d.catchup) this.take(e.seq, e.reset ? { type: 'reset', content: e.content } : { type: 'ops', ops: e.ops, bid: e.bid }, true);
         } else {
           // A new room (the server restarted): start from its content; waiting changes are sent again on top.
+          // The server reads the file as saved (documents, workbooks, presentations): this browser's copy, however
+          // old, is never put back over it. Only a file without content yet takes this browser's copy, and only
+          // when the file wasn't saved since that copy was made (else the server refuses it: see reloadStale).
           this.epoch = d.epoch;
           this.seq = d.seq;
           this.confirmed = d.content;
+          if (d.content !== null) this.rev = d.rev ?? this.rev;
           if (this.confirmed === null && had && this.canEdit) await this.seed(had, { now: true });
           if (this.inflight) { this.queued = [...this.inflight.ops, ...this.queued]; this.inflight = null; }
           this.l.onContent?.(this.view(), { remote: true });
         }
         this.status({ offline: false, error: null });
       } catch (e) {
-        this.status({ offline: true, error: e.status === 403 ? 'access' : null });
-        if (!this.closed && e.status !== 403 && e.status !== 404) setTimeout(() => this.onRe(), 3000);
+        // Giving the new room this browser's copy failed: keep showing it, and start over next time.
+        if (this.confirmed === null && had && e.data?.code !== 'stale') { this.confirmed = had; this.epoch = null; }
+        const step = authStep(e);
+        if (step) {
+          // Nothing is lost: everything waits here until this person has signed in again / completed the step.
+          this.pause(step);
+          if (!this.closed) setTimeout(() => this.onRe(), PAUSE_RETRY_MS);
+        } else if (e.data?.code === 'stale') {
+          this.joining = null;
+          this.reloadStale();
+          return;
+        } else {
+          this.status({ offline: true, error: e.status === 403 ? 'access' : null });
+          if (!this.closed && e.status !== 403 && e.status !== 404) setTimeout(() => this.onRe(), 3000);
+        }
       } finally {
         this.joining = null;
       }
@@ -297,12 +401,26 @@ export class RoomClient {
     return this.joining;
   }
 
+  /**
+   * This browser's copy of a file without content was made before the file was last saved (the server refused it):
+   * open the file again from what is saved. This person's waiting changes are kept (in this browser) and go on top.
+   */
+  reloadStale() {
+    if (this.inflight) { this.queued = [...this.inflight.ops, ...this.queued]; this.inflight = null; }
+    this.pendingSeed = null;
+    this.confirmed = null;
+    this.persist(true);
+    this.onEvent({ type: 'reload', reason: 'stale' });
+  }
+
   /** This person changed the document (already shown in their editor). `derived`: values for previews. */
   send(ops, derived) {
     if (!ops?.length || this.closed || !this.canEdit) return;
     // A loop, not push(...ops): a big paste or clear can be 100,000+ changes, more than a call's argument limit.
     for (const op of ops) this.queued.push(op);
     if (derived) this.derived = derived;
+    // Held back because the file was too large: a new change may make it smaller, so try again with it.
+    if (this.blocked === 'too_large') { this.blocked = null; clearTimeout(this.retryTimer); }
     this.flush();
     // Once the edits settle, send the preview / search text of the final state (it isn't worked out per key).
     this.needDerive = true;
@@ -321,12 +439,30 @@ export class RoomClient {
     try { await post(`/api/rooms/${this.itemId}/ops`, this.body({ base: this.seq, ops: [], derived })); } catch { this.needDerive = true; }
   }
 
+  /** Changes are held back (see status: tooLarge, paused): sent again after `ms`, or with the next change. */
+  holdBack(blocked, ms) {
+    this.blocked = blocked;
+    this.status({ offline: false });
+    clearTimeout(this.retryTimer);
+    if (ms && !this.closed) this.retryTimer = setTimeout(() => { if (this.blocked === blocked) this.blocked = null; this.status(); this.flush(); }, ms);
+  }
+
   async flush() {
-    if (this.joining || this.inflight || this.closed || this.confirmed === null || !this.queued.length) return;
+    if (this.joining || this.inflight || this.closed || this.confirmed === null || !this.queued.length || this.blocked) return;
     if (this.pendingSeed) {
       if (this.seeding) return;
       this.seeding = this.seedNow()
-        .catch((e) => { this.status({ offline: !e.status, error: e.status === 403 ? 'access' : null }); if (!e.status && !this.closed) setTimeout(() => this.flush(), 3000); })
+        .catch((e) => {
+          const step = authStep(e);
+          if (step) { this.pause(step); if (!this.closed) setTimeout(() => this.flush(), PAUSE_RETRY_MS); return; }
+          if (e.data?.code === 'stale') { this.reloadStale(); return; }
+          // Too large to save (or not accepted at all): this person's work stays here and in this browser; say so
+          // instead of "Saving…" for ever.
+          if (e.status === 413) { this.holdBack('too_large', TOO_LARGE_RETRY_MS); return; }
+          if (e.status === 400) { this.holdBack('refused', 0); this.status({ error: e.message || 'refused' }); return; }
+          this.status({ offline: !e.status, error: e.status === 403 ? 'access' : null });
+          if (!e.status && !this.closed) setTimeout(() => this.flush(), 3000);
+        })
         .finally(() => { this.seeding = null; if (!this.pendingSeed) this.flush(); });
       return;
     }
@@ -345,29 +481,55 @@ export class RoomClient {
   async sendBatch(batch) {
     if (this.sending === batch) return;
     this.sending = batch;
+    // Still this batch? (Others' changes arriving meanwhile replace the `inflight` object — moved past them — but
+    // not its id; a rejoin that took over clears it.)
+    const ours = () => this.inflight?.bid === batch.bid;
     let tries = 0;
     for (;;) {
       try {
         const d = await post(`/api/rooms/${this.itemId}/ops`, this.body({ base: batch.base, ops: batch.orig, bid: batch.bid, derived: this.derived }));
-        if (this.inflight !== batch) { this.sending = null; return; } // a rejoin took over (and caught up with this batch)
+        if (!ours()) { if (this.sending === batch) this.sending = null; return; } // a rejoin took over (and caught up with this batch)
         this.sending = null;
         this.derived = null;
+        if (this.paused) this.resumed();
         if (d.seq <= this.seq) { this.inflight = null; this.status(); this.flush(); return; } // already taken in
         this.take(d.seq, { type: 'ack', ops: d.ops, bid: batch.bid });
         return;
       } catch (e) {
-        if (this.closed || this.inflight !== batch) { if (this.sending === batch) this.sending = null; return; }
+        if (this.closed || !ours()) { if (this.sending === batch) this.sending = null; return; }
+        const step = authStep(e);
+        if (step) {
+          // Signed out, or a step to complete first (two-factor setup, a new password): everything is kept, here
+          // and in this browser, and sent once that's done.
+          this.pause(step);
+          await wait(PAUSE_RETRY_MS);
+          if (this.closed || !ours()) { if (this.sending === batch) this.sending = null; return; }
+          continue;
+        }
         if (e.status === 409 && e.data?.rejoin && batch.restored) {
           // A batch kept from an earlier visit, made on a version too old to move past: send its changes again on top.
           this.sending = null; this.inflight = null; this.queued = [...batch.orig, ...this.queued];
           this.status({ offline: true }); this.rejoin(); return;
         }
         if (e.status === 409 && e.data?.rejoin) { this.sending = null; this.status({ offline: true }); this.rejoin(); return; }
-        if (e.status === 403 || e.status === 400 || e.status === 413) {
+        if (e.status === 413 || e.data?.code === 'too_large') {
+          // The file would be too large to save: these changes are kept (shown, and kept in this browser), not
+          // undone, and go again with the next change (removing a picture makes room) or in a while.
+          this.sending = null;
+          this.queued = [...this.inflight.ops, ...this.queued];
+          this.inflight = null;
+          this.holdBack('too_large', TOO_LARGE_RETRY_MS);
+          return;
+        }
+        if (e.status === 403 || e.status === 400) {
           // Refused: never silently. Losing edit rights makes the file read-only; other refusals are reported.
           this.sending = null;
           this.inflight = null;
-          if (e.status === 403) { this.canEdit = false; this.queued = []; this.l.onAccess?.({ canEdit: false }); }
+          if (e.status === 403) {
+            this.canEdit = false; this.queued = [];
+            this.readOnlyReason = e.data?.code === 'locked' || e.data?.code === 'legal_hold' ? e.data.code : 'access';
+            this.l.onAccess?.({ canEdit: false, reason: this.readOnlyReason });
+          }
           this.status({ error: e.status === 403 ? 'access' : e.message || 'refused' });
           this.l.onContent?.(this.view(), { remote: true });
           this.flush();
@@ -375,7 +537,7 @@ export class RoomClient {
         }
         this.status({ offline: true });
         await wait(Math.min(15000, 500 * 2 ** tries++));
-        if (this.inflight !== batch) { if (this.sending === batch) this.sending = null; return; }
+        if (!ours()) { if (this.sending === batch) this.sending = null; return; }
       }
     }
   }
@@ -388,12 +550,23 @@ export class RoomClient {
     else if (d.type === 'leave') { this.members.delete(key); this.l.onMembers?.(this.members); }
     else if (d.type === 'presence') { const m = this.members.get(key) || { conn: d.conn, userId: d.userId }; this.members.set(key, { ...m, cursor: d.cursor }); this.l.onMembers?.(this.members); }
     else if (d.type === 'access') {
+      // Edit rights changed: why it's now read-only ('access', 'locked': checked out by someone else, 'legal_hold').
       this.canEdit = !!d.canEdit;
+      this.readOnlyReason = this.canEdit ? null : d.reason || 'access';
       if (!this.canEdit) { this.queued = []; this.inflight = null; this.l.onContent?.(this.view(), { remote: true }); }
-      this.l.onAccess?.({ canEdit: this.canEdit });
+      this.l.onAccess?.({ canEdit: this.canEdit, reason: this.readOnlyReason });
       this.status({ error: this.canEdit ? null : 'access' });
+    } else if (d.type === 'status') {
+      // The server took the changes but couldn't write the file (disk full, storage quota, too large): it keeps trying.
+      this.saveError = d.saveError || null;
+      this.status();
     } else if (d.type === 'closed') { this.status({ error: 'closed' }); this.l.onClosed?.(); }
-    else if (d.type === 'reload') { this.closed = true; this.unsub(); roomBus.reconnect.delete(this.onRe); if (typeof window !== 'undefined') window.removeEventListener('beforeunload', this.onUnload); this.l.onReload?.(); }
+    else if (d.type === 'reload') {
+      this.closed = true; this.unsub(); roomBus.reconnect.delete(this.onRe); clearTimeout(this.retryTimer);
+      if (typeof window !== 'undefined') window.removeEventListener('beforeunload', this.onUnload);
+      // reason: 'stale' (this copy was older than the file), 'locked' / 'legal_hold' (the last changes couldn't be saved).
+      this.l.onReload?.(d.reason ? { reason: d.reason } : undefined);
+    }
   }
 
   /**
@@ -445,7 +618,9 @@ export class RoomClient {
     clearTimeout(this.cursorTimer);
     clearTimeout(this.deriveTimer);
     const until = Date.now() + 30000;
-    while ((this.busy() || this.joining) && Date.now() < until && this.canEdit) { this.flush(); await wait(150); }
+    // (Changes held back — too large to save, or waiting for a sign-in — can't go now: they stay in this browser.)
+    while ((this.busy() || this.joining) && Date.now() < until && this.canEdit && !this.blocked && !this.paused) { this.flush(); await wait(150); }
+    clearTimeout(this.retryTimer);
     if (this.needDerive) await this.sendDerived();
     this.closed = true;
     this.persist(true); // anything still unsent stays in this browser for next time

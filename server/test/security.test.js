@@ -305,11 +305,11 @@ describe('accounts', () => {
     assert.equal(rs.filter((r) => r.status === 429).length, 12);
   });
 
-  test('live streams: at most 10 per person; one whose session ended is closed', async () => {
+  test('live streams: at most 20 per sign-in; one whose session ended is closed', async () => {
     const c = client(s.base);
     await c.login('root@example.com');
     const streams = [];
-    for (let i = 0; i < 9; i++) streams.push(await liveStream(s.base, c)); // + the one below = 10 with none from `admin`
+    for (let i = 0; i < 19; i++) streams.push(await liveStream(s.base, c)); // + the one below = 20 for this sign-in
     const last = await liveStream(s.base, c);
     const cookie = [...c.jar].map(([k, v]) => `${k}=${v}`).join('; ');
     const extra = await fetch(`${s.base}/api/events`, { headers: { cookie } });
@@ -382,8 +382,9 @@ describe('live rooms: locks, holds and uploaded bytes', () => {
   const room = (c, live, path, body) => c.post(`/api/rooms/${fileId}/${path}`, { conn: live.connId, ...body });
 
   test('while someone else has the file checked out, nobody else changes it live; live edits replace the uploaded bytes', async () => {
-    assert.equal((await room(A, aLive, 'join', { kind: 'book' })).status, 200);
-    assert.equal((await room(A, aLive, 'seed', { content: book })).status, 200);
+    const aj = await room(A, aLive, 'join', { kind: 'book' });
+    assert.equal(aj.status, 200);
+    assert.equal((await room(A, aLive, 'seed', { content: book, rev: aj.data.rev })).status, 200);
     const it = s.app.ws.items[fileId];
     await A.ops([patch(fileId, (await A.state()).items[fileId], { lock: { by: aId, at: Date.now() } })]);
     const j = await room(B, bLive, 'join', { kind: 'book' });

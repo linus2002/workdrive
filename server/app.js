@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { pipeline } from 'node:stream';
 import { openDb } from './lib/db.js';
 import { Workspace, Reject, lazyOf, CONTENT_FIELDS } from './lib/workspace.js';
 import { createFileStore, KEY_RE, itemIdOf } from './lib/files.js';
@@ -18,6 +19,7 @@ import { createProxyTrust } from './lib/proxy.js';
 import { PAGE_HEADERS, EMBED_HEADERS, HSTS } from './lib/securityHeaders.js';
 import { createUser, InputError } from './lib/users.js';
 import { createRooms, RoomError } from './lib/rooms.js';
+import { createMediaIndex } from './lib/mediaIndex.js';
 import { createBackups } from './lib/backup.js';
 import { writeZip, safeZipPath } from './lib/zipStream.js';
 import { accessOf, isTrashedDeep, descendantIds, canEdit, canManage, canDownload, blocksPermanentDelete, teamRoleOf } from '../src/store/selectors.js';
@@ -41,9 +43,18 @@ const JSON_LIMIT = 1 * MB;
 const MAX_OPS = 20000;
 /** JSON bodies being read at once, all requests together: beyond this, new ones wait their turn (HTTP 503). */
 const JSON_BUDGET = 256 * MB;
-/** Live-update streams: per account (tabs and devices) and per address. */
-const STREAMS_PER_USER = 10;
-const STREAMS_PER_IP = 30;
+/**
+ * Live-update streams: per sign-in (one browser's tabs) and per account (all their devices). Streams need a signed-in
+ * account, so there is no tight limit per address: a whole office behind one address (or every user behind a proxy
+ * without TRUST_PROXY) shares it. The per-address cap only stops runaway numbers.
+ */
+const STREAMS_PER_SESSION = 20;
+const STREAMS_PER_USER = 40;
+const STREAMS_PER_IP = 2000;
+/** Bytes that arrive before their item (an offline upload) are kept at least as long as browsers keep the change that creates the item (14 days, src/data/storage/pendingStore.js). */
+const ORPHAN_KEEP_MS = 15 * 86400000;
+/** Unfinished resumable uploads are kept this long after their last piece (also across restarts). */
+const UPLOAD_IDLE_MS = 86400000;
 /** Bytes sent before the item they belong to exists (an upload racing the change that creates the item). */
 const PENDING_BLOBS = 5000;
 /** Things a person who must change their (temporary) password may still do. */
@@ -69,8 +80,17 @@ export function createApp(config = {}) {
   // First-run setup needs a one-time token printed in the server's log (or SETUP_TOKEN), so whoever happens to
   // open a new installation first can't make themselves its admin. Tests turn this off.
   const setupToken = db.userCount() > 0 || config.requireSetupToken === false ? null : (config.setupToken || process.env.SETUP_TOKEN || randomToken(18));
+  // Which decks use each piece of presentation media (/api/media), kept up to date as files are saved.
+  const mediaIndex = createMediaIndex(ws, db);
   const files = createFileStore(dataDir);
-  files.cleanTmp();
+  // Resumable uploads in progress survive a restart (their bytes wait in tmp/): expired ones and anything else
+  // left in tmp/ by a crash is cleared.
+  const keptUploads = [];
+  for (const u of db.uploadSessions()) {
+    if (Date.now() - u.at > UPLOAD_IDLE_MS || !files.ownsTmp(u.file)) db.deleteUploadSession(u.id);
+    else keptUploads.push(u);
+  }
+  files.cleanTmp(new Set(keptUploads.map((u) => u.file)));
   // Signing in and out changes the sessions list admins see (Admin Console -> Sessions): note it for live updates.
   const sessionStore = createSessions(db);
   const sessions = {
@@ -312,20 +332,19 @@ export function createApp(config = {}) {
   });
 
   /**
-   * Bytes uploaded for an item that never arrived (upload abandoned): removed after a day. So is presentation
-   * media that no deck (or deck version) refers to a day after it was uploaded.
+   * Bytes uploaded for an item that never arrived (upload abandoned): removed after ORPHAN_KEEP_MS (15 days: a
+   * browser that went offline keeps the change creating the item for 14 days, see pendingStore.js). Presentation
+   * media that no deck (or deck version) refers to is removed a day after it was uploaded.
    */
   function cleanOrphanBlobs() {
     const cutoff = Date.now() - 86400000;
+    const orphanCutoff = Date.now() - ORPHAN_KEEP_MS;
     let usedMedia = null;
     for (const b of db.allBlobs()) {
       if (b.created_at >= cutoff) continue;
+      if (b.item_id !== '~media' && b.created_at >= orphanCutoff) continue;
       if (b.item_id === '~media') {
-        if (!usedMedia) {
-          usedMedia = new Set();
-          for (const it of Object.values(ws.items)) if (it.deck || it.versions) for (const m of JSON.stringify(it).matchAll(/wdmedia:([\w-]+)/g)) usedMedia.add(m[1]);
-          for (const d of db.versionDataWithMedia()) for (const m of d.matchAll(/wdmedia:([\w-]+)/g)) usedMedia.add(m[1]); // old versions' decks
-        }
+        if (!usedMedia) usedMedia = new Set([...mediaIndex.used(), ...rooms.media()]); // decks, old versions' decks (lib/mediaIndex.js) and decks open live
         const id = b.key.slice('media_'.length);
         if (!usedMedia.has(id) && !recentMedia.has(id)) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); }
         continue;
@@ -732,9 +751,9 @@ export function createApp(config = {}) {
   route('GET', '/api/events', (req, res) => {
     const { user, session } = requireUser(req, { setup: true });
     const ip = ipOf(req);
-    let mine = 0; let fromIp = 0;
-    for (const c of conns) { if (c.userId === user.id) mine++; if (c.ip === ip) fromIp++; }
-    if (mine >= STREAMS_PER_USER) throw new HttpError(429, 'Too many open windows. Close some WorkDrive tabs and try again.');
+    let mine = 0; let fromIp = 0; let sameSession = 0;
+    for (const c of conns) { if (c.userId === user.id) mine++; if (c.sessionId === session.id) sameSession++; if (c.ip === ip) fromIp++; }
+    if (sameSession >= STREAMS_PER_SESSION || mine >= STREAMS_PER_USER) throw new HttpError(429, 'Too many open windows. Close some WorkDrive tabs and try again.');
     if (fromIp >= STREAMS_PER_IP) throw new HttpError(429, 'Too many live connections from this address.');
     const gzip = wantsGzip(req);
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', Vary: 'Accept-Encoding', ...(gzip ? { 'Content-Encoding': 'gzip' } : {}) });
@@ -770,7 +789,7 @@ export function createApp(config = {}) {
   };
   const cidOf = (b) => String(b.cid || '').slice(0, 80);
   route('POST', '/api/rooms/:id/join', roomCall((c, user, p, b) => rooms.join(c.id, cidOf(b), user.id, p.id, String(b.kind || ''), Number.isInteger(b.since) ? b.since : null, typeof b.epoch === 'string' ? b.epoch : null)));
-  route('POST', '/api/rooms/:id/seed', roomCall((c, user, p, b) => refuseIfDiskFull() ?? rooms.seed(c.id, cidOf(b), user.id, p.id, b.content), 32 * MB));
+  route('POST', '/api/rooms/:id/seed', roomCall((c, user, p, b) => refuseIfDiskFull() ?? rooms.seed(c.id, cidOf(b), user.id, p.id, b.content, typeof b.rev === 'string' ? b.rev : null), 32 * MB));
   // 16 MB: one document paragraph can hold several pictures (and its previous text travels with it).
   route('POST', '/api/rooms/:id/ops', roomCall((c, user, p, b) => refuseIfDiskFull() ?? rooms.ops(c.id, cidOf(b), user.id, p.id, Number(b.base), b.ops, b.derived, b.bid ? String(b.bid).slice(0, 120) : null), 16 * MB));
   route('POST', '/api/rooms/:id/presence', roomCall((c, user, p, b) => { rooms.presence(c.id, cidOf(b), user.id, p.id, b.cursor); }));
@@ -877,10 +896,25 @@ export function createApp(config = {}) {
   // ---- resumable uploads ----
   // POST /api/uploads { key, size, type } starts one; PUT /api/uploads/:id?offset=N adds the next piece (at most
   // PART_MAX bytes) and answers the new length; GET /api/uploads/:id answers the length so far (to resume after a
-  // dropped connection); POST /api/uploads/:id/finish stores the file. Unfinished uploads expire after a day.
-  // Pieces go straight to a file on disk (never held in memory).
+  // dropped connection); POST /api/uploads/:id/finish stores the file. Unfinished uploads expire after a day without
+  // a new piece. Pieces go straight to a file on disk (never held in memory); each upload is also noted in the
+  // database, so it carries on where it was after the server restarts.
   const PART_MAX = 16 * 1024 * 1024;
-  const uploads = new Map(); // id -> { key, userId, total, mime, part, busy, at }
+  const uploads = new Map(); // id -> { key, userId, total, mime, part, busy, at, restoring }
+  for (const r of keptUploads) {
+    // Kept from before a restart: the part is read back (to go on hashing) when the upload is next used.
+    uploads.set(r.id, { key: r.key, userId: r.user_id, total: r.total, mime: r.mime || 'application/octet-stream', part: { file: r.file, size: r.size, hash: null }, busy: false, at: r.at });
+  }
+  /** The upload's part, ready to take more bytes (read back from disk once after a restart). */
+  const partOf = async (id, u) => {
+    if (u.part.hash) return u.part;
+    u.restoring ||= files.restorePart(u.part.file, u.part.size);
+    try { u.part = await u.restoring; } catch {
+      uploads.delete(id); db.deleteUploadSession(id);
+      throw new HttpError(404, 'This upload has expired. Start it again.');
+    } finally { u.restoring = null; }
+    return u.part;
+  };
   const uploadOf = (req, id) => {
     const { user } = requireUser(req);
     const u = uploads.get(id);
@@ -888,6 +922,7 @@ export function createApp(config = {}) {
     u.at = Date.now();
     return { user, u };
   };
+  const dropUpload = async (id, u) => { uploads.delete(id); db.deleteUploadSession(id); await files.dropPart(u.part); };
   route('POST', '/api/uploads', async (req, res) => {
     const { user } = requireUser(req);
     const body = await readJson(req, 4096);
@@ -902,7 +937,9 @@ export function createApp(config = {}) {
     if (!key.includes('@')) quotaFor(key, total);
     if ([...uploads.values()].filter((x) => x.userId === user.id).length >= 50) throw new HttpError(429, 'Too many uploads at once. Wait for some to finish.');
     const id = randomToken(18);
-    uploads.set(id, { key, userId: user.id, total, mime: String(body.type || 'application/octet-stream').slice(0, 200), part: files.newPart(), busy: false, at: Date.now() });
+    const u = { key, userId: user.id, total, mime: String(body.type || 'application/octet-stream').slice(0, 200), part: files.newPart(), busy: false, at: Date.now() };
+    uploads.set(id, u);
+    db.putUploadSession({ id, key, userId: user.id, total, mime: u.mime, file: u.part.file, size: 0, at: u.at });
     send(res, 200, { id, offset: 0, partMax: PART_MAX });
   });
   route('GET', '/api/uploads/:id', (req, res, p) => {
@@ -918,19 +955,25 @@ export function createApp(config = {}) {
     const room = Math.min(PART_MAX, u.total - u.part.size);
     u.busy = true;
     try {
+      try { await partOf(p.id, u); } catch (e) { req.resume(); throw e; }
       await files.appendPart(u.part, req, room);
     } catch (e) {
+      if (e instanceof HttpError) throw e;
       if (e.code === 'TOO_LARGE') throw new HttpError(413, 'This piece is larger than the file', { offset: u.part.size });
       throw new HttpError(400, 'The piece didn’t arrive completely', { offset: u.part.size });
     } finally { u.busy = false; }
+    if (uploads.get(p.id) === u) db.touchUploadSession(p.id, u.part.size, u.at);
     send(res, 200, { offset: u.part.size });
   });
   route('POST', '/api/uploads/:id/finish', async (req, res, p) => {
     const { user, u } = uploadOf(req, p.id);
     if (u.busy) throw new HttpError(409, 'A piece of this upload is still arriving');
     if (u.part.size !== u.total) throw new HttpError(409, 'The upload isn’t complete yet', { offset: u.part.size });
-    try { checkWrite(user.id, u.key); } catch (e) { uploads.delete(p.id); await files.dropPart(u.part); throw e; }
+    try { checkWrite(user.id, u.key); } catch (e) { await dropUpload(p.id, u); throw e; }
+    u.busy = true;
+    try { await partOf(p.id, u); } finally { u.busy = false; }
     uploads.delete(p.id);
+    db.deleteUploadSession(p.id);
     const r = await files.finishPart(u.part, u.key);
     db.putBlob({ key: u.key, itemId: itemIdOf(u.key), size: r.size, mime: u.mime, etag: r.etag, uploader: user.id });
     ws.bytesChanged(itemIdOf(u.key));
@@ -939,12 +982,11 @@ export function createApp(config = {}) {
   });
   route('DELETE', '/api/uploads/:id', async (req, res, p) => {
     const { u } = uploadOf(req, p.id);
-    uploads.delete(p.id);
-    await files.dropPart(u.part);
+    await dropUpload(p.id, u);
     send(res, 200, { ok: true });
   });
   const uploadSweeper = setInterval(() => {
-    for (const [id, u] of uploads) if (!u.busy && Date.now() - u.at > 86400000) { uploads.delete(id); files.dropPart(u.part).catch(() => {}); }
+    for (const [id, u] of uploads) if (!u.busy && Date.now() - u.at > UPLOAD_IDLE_MS) dropUpload(id, u).catch(() => {});
   }, 3600000);
   uploadSweeper.unref?.();
 
@@ -1041,7 +1083,9 @@ export function createApp(config = {}) {
     headers['Content-Length'] = b.size ? end - start + 1 : 0;
     res.writeHead(status, headers);
     if (req.method === 'HEAD' || !b.size) { res.end(); return; }
-    fs.createReadStream(files.pathOf(key), { start, end }).on('error', () => res.destroy()).pipe(res);
+    // pipeline: a download cancelled or a video seeking elsewhere (the browser drops the request) closes the file
+    // too, instead of leaving it open.
+    pipeline(fs.createReadStream(files.pathOf(key), { start, end }), res, () => {});
   }
 
   // A file's contents, for a file sent without them (large ones, see lazyOf in lib/workspace.js): read when opened.
@@ -1083,8 +1127,21 @@ export function createApp(config = {}) {
   const MEDIA_RE = /^([0-9a-f]{32}|f[0-9a-f]{3,40})$/;
   const mediaKey = (id) => `media_${id}`;
   const recentMedia = new Map(); // id → user id: lets the uploader read it back before their deck is saved
-  const usesMedia = (items, ref) => items.some((it) => it && (it.deck || it.versions) && JSON.stringify(it).includes(ref))
-    || db.versionDataWithMedia().some((d) => d.includes(ref)); // a picture an old version of a deck still shows
+  /** Does one of these items (ids) use media `id`, in its deck or in one of its versions? Answered from mediaIndex. */
+  const usesMedia = (ids, id) => {
+    const refs = mediaIndex.refsOf(id);
+    if (!refs.size) return false;
+    for (const x of ids) if (refs.has(x)) return true;
+    return false;
+  };
+  /** May this person see a deck (or deck version) that uses media `id`? Only the few files that use it are checked. */
+  const seesMedia = (userId, id) => {
+    const refs = mediaIndex.refsOf(id);
+    if (!refs.size) return false;
+    const S = ws.stateFor(userId);
+    for (const x of refs) { const it = ws.items[x]; if (it && accessOf(S, it) !== 'none') return true; }
+    return false;
+  };
   const mediaMatches = (id, r) => (id.startsWith('f') && id.length !== 32 ? r.fnv === id : r.etag === id);
 
   route('PUT', '/api/media/:id', async (req, res, p) => {
@@ -1123,9 +1180,9 @@ export function createApp(config = {}) {
   route('GET', '/api/media/:id', (req, res, p) => {
     const { user } = requireUser(req);
     if (!MEDIA_RE.test(p.id)) throw new HttpError(404, 'Not found');
-    const ref = `wdmedia:${p.id}`;
-    const vis = ws.visibleItems(user.id);
-    const ok = recentMedia.get(p.id) === user.id || usesMedia([...vis].map((id) => ws.items[id]), ref);
+    // Their own upload, a picture in a deck they have open live (a co-editor may have just put it in), or one in a
+    // file (or a version of it) they can see.
+    const ok = recentMedia.get(p.id) === user.id || rooms.usesMedia(user.id, p.id) || seesMedia(user.id, p.id);
     if (!ok) throw new HttpError(404, 'Not found');
     streamBlob(req, res, mediaKey(p.id));
   });
@@ -1133,7 +1190,7 @@ export function createApp(config = {}) {
   route('GET', '/api/links/:token/media/:id', (req, res, p) => {
     const la = linkAccess(req, p.token);
     if (!la || !la.allowed || !MEDIA_RE.test(p.id)) throw new HttpError(404, 'Not found');
-    if (!usesMedia(linkItems(la.it).map((id) => ws.items[id]), `wdmedia:${p.id}`)) throw new HttpError(404, 'Not found');
+    if (!usesMedia(linkItems(la.it), p.id)) throw new HttpError(404, 'Not found');
     streamBlob(req, res, mediaKey(p.id));
   });
 
@@ -1409,7 +1466,7 @@ export function createApp(config = {}) {
     headers['Content-Length'] = stat.size;
     res.writeHead(200, headers);
     if (req.method === 'HEAD') { res.end(); return; }
-    fs.createReadStream(target).pipe(res);
+    pipeline(fs.createReadStream(target), res, () => {});
   }
 
   // One line per API request (method, path, status, time, user), for investigating problems: LOG_REQUESTS=0 turns
@@ -1455,6 +1512,12 @@ export function createApp(config = {}) {
       send(res, 500, { error: 'Something went wrong on the server' });
     }
   });
+  // How long one request may take to arrive in full. Node's default (5 minutes) cuts off uploads sent in one request
+  // (a slide video of up to MAX_UPLOAD_MB, a part of a .zip download) on slower connections: by default, enough for
+  // the largest upload at 128 KB/s, at least an hour (REQUEST_TIMEOUT_S, 0 = no limit). Headers must still arrive
+  // within a minute (headersTimeout), so idle connections that send nothing are closed as before.
+  const requestTimeoutS = Number(config.requestTimeoutS ?? process.env.REQUEST_TIMEOUT_S ?? Math.max(3600, Math.ceil(maxUpload / (128 * 1024))));
+  server.requestTimeout = Number.isFinite(requestTimeoutS) && requestTimeoutS >= 0 ? requestTimeoutS * 1000 : 3600000;
 
   return {
     server, db, ws, sessions, rooms, backups,
