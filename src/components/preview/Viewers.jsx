@@ -15,6 +15,7 @@ import { parseCsv } from '../../utils/csv';
 import { lazyNamed } from '../../utils/lazy';
 import { useT } from '../../i18n';
 import { docHtml } from '../../editor/docCollab';
+import { accessOf, canManage } from '../../store/selectors';
 
 // The document editor and formatted view load when a document is first opened.
 const DocEditor = lazyNamed(() => import('../../editor/DocEditor'));
@@ -226,7 +227,7 @@ export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast,
     if (liveDoc.error) return <NoPreview item={item} text={t('This document couldn’t be opened: {error}', { error: liveDoc.error })} />;
     if (liveDoc.closed) return <NoPreview item={item} text={t('You no longer have access to this file.')} />;
     if (!liveDoc.ready) return <Loading />;
-    return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={docHtml(liveDoc.content)} name={item.name} toast={toast} author={author} onCreateDoc={onCreateDoc} collab={liveDoc.collab} status={liveDoc.status} peers={othersOf(liveDoc.peers, state.meId)} flushRef={flushRef} onPending={onPending} /></Suspense>;
+    return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={docHtml(liveDoc.content)} name={item.name} toast={toast} author={author} onCreateDoc={onCreateDoc} collab={liveDoc.collab} status={liveDoc.status} canManage={state.users?.find((u) => u.id === state.meId)?.role === 'Admin' || canManage(accessOf(state, item))} peers={othersOf(liveDoc.peers, state.meId)} flushRef={flushRef} onPending={onPending} /></Suspense>;
   }
   if (editing) return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={draft} onChange={setDraft} name={item.name} onSave={onSave} toast={toast} author={author} onCreateDoc={onCreateDoc} flushRef={flushRef} /></Suspense>;
   if (uploadedBinary && item.ext === 'docx') {
