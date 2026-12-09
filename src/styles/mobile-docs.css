@@ -1,0 +1,116 @@
+/* ---------- Docs editor on phones (src/editor/DocEditor.jsx) ----------
+   Phone-only: every rule sits inside the same 720px query as the editor's useNarrow(), so tablets and desktops
+   are untouched. Phones get a compact toolbar at the bottom (.wd-mtb), the full ribbon in a "More" bottom sheet
+   (.wd-msheet), side panes as bottom sheets, and tables that scroll inside themselves. */
+@media (max-width: 720px) {
+  /* The editor keeps clear of the on-screen keyboard (--wd-kb is set from visualViewport). */
+  .wd-editor { padding-bottom: var(--wd-kb, 0px); box-sizing: border-box; }
+  .wd-editor.wd-kb-open > .wd-status { display: none; }
+
+  /* The ribbon and its tabs only show inside the "More" sheet. */
+  .wd-editor:not(.wd-focus) > .wd-tabs, .wd-editor:not(.wd-focus) > .wd-ribbon { display: none; }
+  .wd-editor.wd-msheet { --wd-sheet-h: min(46vh, 400px); --wd-mtb-h: calc(53px + env(safe-area-inset-bottom, 0px)); }
+  .wd-editor.wd-msheet > .wd-tabs, .wd-editor.wd-msheet > .wd-ribbon { display: flex; position: fixed; left: 0; right: 0; z-index: 41; }
+  .wd-editor.wd-msheet > .wd-tabs {
+    bottom: calc(var(--wd-kb, 0px) + var(--wd-mtb-h) + var(--wd-sheet-h)); height: 48px; box-sizing: border-box; align-items: stretch; padding: 4px 4px 0 8px;
+    border-radius: 14px 14px 0 0; border-bottom: 1px solid var(--border); box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.18);
+  }
+  .wd-editor.wd-msheet > .wd-tabs .wd-tab { height: 44px; font-size: 15px; }
+  .wd-editor.wd-msheet > .wd-tabs .wd-tablist { align-items: stretch; }
+  .wd-editor.wd-msheet > .wd-tabs .wd-tabs-right { padding: 0; align-items: center; }
+  .wd-editor.wd-msheet > .wd-tabs .wd-tabs-right > .wd-btn { display: none; }
+  .wd-mtb-sheet-close { width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; color: var(--text); flex: none; }
+  .wd-mtb-sheet-close:active { background: var(--wd-on); }
+  .wd-editor.wd-msheet > .wd-ribbon {
+    bottom: calc(var(--wd-kb, 0px) + var(--wd-mtb-h)); height: var(--wd-sheet-h); box-sizing: border-box; flex-wrap: wrap; align-content: flex-start; align-items: flex-start;
+    overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 6px 6px 10px; gap: 6px 0; box-shadow: none;
+  }
+  .wd-editor.wd-msheet > .wd-ribbon .wd-group { min-height: 0; padding: 4px 6px 2px; border-right: 0; border-bottom: 1px solid var(--border); flex: 1 1 auto; max-width: 100%; box-sizing: border-box; }
+  .wd-editor.wd-msheet > .wd-ribbon .wd-group-body { flex-wrap: wrap; }
+  .wd-editor.wd-msheet > .wd-ribbon .wd-group-label { display: block; text-align: left; padding: 2px 2px 4px; }
+  .wd-editor.wd-msheet > .wd-ribbon .wd-row { flex-wrap: wrap; gap: 2px; }
+  .wd-editor.wd-msheet > .wd-ribbon .wd-btn { min-width: 40px; min-height: 40px; }
+  .wd-editor.wd-msheet > .wd-ribbon .wd-drop.split .split-main, .wd-editor.wd-msheet > .wd-ribbon .wd-drop.split .arrow-only { min-height: 40px; }
+  .wd-editor.wd-msheet > .wd-ribbon .wd-drop.split .arrow-only { min-width: 24px; }
+  .wd-editor.wd-msheet > .wd-ribbon .wd-btn.big { height: auto; min-height: 56px; }
+  .wd-editor.wd-msheet > .wd-ribbon .wd-combo { height: 40px; }
+  .wd-editor.wd-msheet > .wd-ribbon .wd-combo-btn { width: 32px; }
+  .wd-editor.wd-msheet > .wd-ribbon .wd-styles { max-width: none; flex-wrap: wrap; height: auto; }
+  .wd-editor.wd-msheet > .wd-ribbon .wd-launcher { width: 32px; height: 32px; }
+  .wd-msheet-back { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, 0.32); border: 0; padding: 0; }
+  /* Menus opened from the sheet or the toolbar: a panel along the bottom of the screen, above the sheet. */
+  .wd-editor.wd-msheet .wd-pop, .wd-mtb .wd-pop {
+    position: fixed !important; left: 8px !important; right: 8px !important; top: auto !important; width: auto; min-width: 0;
+    bottom: calc(var(--wd-kb, 0px) + 64px) !important; max-height: min(60vh, 460px) !important; z-index: 45; overflow: auto;
+  }
+  .wd-editor.wd-msheet .wd-pop .wd-menu-item, .wd-mtb .wd-pop .wd-menu-item { min-height: 44px; font-size: 15px; white-space: normal; }
+  .wd-editor .wd-form { width: auto; }
+
+  /* Compact toolbar */
+  .wd-mtb {
+    flex: none; display: flex; align-items: center; gap: 2px; padding: 4px 4px calc(4px + env(safe-area-inset-bottom, 0px));
+    background: var(--wd-ribbon); border-top: 1px solid var(--border); position: relative; z-index: 42;
+  }
+  .wd-mtb-scroll { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .wd-mtb-scroll::-webkit-scrollbar { display: none; }
+  .wd-mtb-more { flex: none; border-left: 1px solid var(--border) !important; border-radius: 0 !important; }
+  .wd-mtb .wd-btn, .wd-mtb-btn { min-width: 44px; height: 44px; flex: none; border-radius: 8px; color: var(--text); display: inline-flex; align-items: center; justify-content: center; }
+  .wd-mtb .wd-btn > svg { width: 20px; height: 20px; }
+  .wd-mtb-btn:active { background: var(--wd-on); }
+  .wd-mtb .wd-drop { flex: none; }
+  .wd-mtb .wd-drop .wd-btn { padding: 0 4px; }
+  .wd-mtb-sep { width: 1px; height: 26px; background: var(--border); flex: none; margin: 0 3px; }
+  .wd-mtb-style { flex: none; height: 40px; max-width: 128px; font-size: 16px; padding: 0 6px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text); }
+  .wd-mtb-more { gap: 4px; padding: 0 10px !important; font-size: 14px; font-weight: 600; color: var(--wd-accent) !important; }
+  .wd-editor.wd-focus > .wd-mtb { display: none; }
+
+  /* Status bar: bigger buttons, no zoom (the text is reflowed to the screen) */
+  .wd-status { height: 40px; gap: 10px; padding: 0 8px; }
+  .wd-status-btn { min-width: 40px; height: 36px; }
+  .wd-status-btn.wd-zoom-val, .wd-status-btn[aria-label='Zoom out'], .wd-status-btn[aria-label='Zoom in'], .wd-status-btn[aria-label='Focus'] { display: none; }
+
+  /* Find and replace: full width at the top of the page */
+  .wd-find, .wd-stage.with-comments .wd-find { left: 6px; right: 6px; top: 6px; width: auto; z-index: 7; }
+  .wd-find-row .input { height: 40px; font-size: 16px; }
+  .wd-find-row .icon-btn { width: 40px; height: 40px; flex: none; }
+  .wd-find-row .btn { min-height: 40px; }
+  .wd-find-count { min-width: 0; }
+  .wd-find-opts { padding-left: 0; gap: 4px 14px; }
+  .wd-find-opts label { min-height: 36px; font-size: 14px; }
+
+  /* Side panes (comments, selection, editor, thesaurus, accessibility, revisions, navigation): bottom sheets */
+  .wd-stage.with-comments .wd-canvas, .wd-stage.with-nav > .wd-canvas { margin: 0; }
+  .wd-stage .wd-comments, .wd-stage .wd-nav {
+    top: auto; left: 0; right: 0; bottom: 0; width: auto; height: min(72%, 560px); z-index: 8; border: 0; border-top: 1px solid var(--border-strong);
+    border-radius: 14px 14px 0 0; box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.22); padding: 6px 12px 12px;
+  }
+  .wd-comments-head, .wd-nav > :first-child { position: sticky; top: -6px; z-index: 1; background: var(--bg); padding: 6px 0; min-height: 44px; }
+  .wd-comments-head .icon-btn, .wd-nav .icon-btn, .wd-comments .icon-btn { width: 40px; height: 40px; }
+  .wd-comments .btn-sm, .wd-nav .btn-sm { min-height: 40px; }
+  .wd-comments .input, .wd-nav .input, .wd-nav input { font-size: 16px; min-height: 40px; }
+  .wd-comment-actions { flex-wrap: wrap; }
+  .wd-comment-actions .input { flex: 1 1 100%; }
+  .wd-nav-tab { min-height: 40px; font-size: 14px; }
+  .wd-nav-link, .wd-nav-result { min-height: 40px; font-size: 15px; display: flex; align-items: center; }
+  .wd-nav-twist { width: 32px; height: 40px; }
+
+  /* Dialogs fit the screen; boxes are 16px so iOS doesn't zoom */
+  .sx-dialog.wd-dialog { max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); box-sizing: border-box; }
+  .wd-dialog .input, .wd-dialog select, .wd-dialog textarea, .wd-form .input, .wd-form textarea, .wd-combo-input { font-size: 16px !important; }
+  .wd-dialog .input, .wd-dialog select { min-height: 40px; }
+  .wd-dialog .btn, .wd-form .btn { min-height: 40px; }
+  .wd-zoom-dlg { grid-template-columns: 1fr; }
+  .wd-dlg-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wd-dlg-grid.three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wd-dlg-grid > *, .wd-dlg-field { min-width: 0; }
+  .wd-dialog .input, .wd-dialog select { width: 100%; min-width: 0; box-sizing: border-box; }
+
+  /* Reflowed page: wide tables scroll inside themselves, pictures fit the width */
+  html body .wd-canvas.wd-narrow .wd-body table { display: block; width: max-content !important; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  html body .wd-canvas.wd-narrow .wd-body td, html body .wd-canvas.wd-narrow .wd-body th { word-break: normal; overflow-wrap: normal; min-width: 6.5em; }
+  html body .wd-canvas.wd-narrow .wd-body img { max-width: 100% !important; height: auto !important; }
+  .wd-canvas.wd-narrow .wd-page { padding-bottom: 24px !important; }
+  /* Read Mode: page-turn buttons out of the text's way */
+  .wd-read-turn { width: 40px; height: 72px; }
+  .wd-read-btn { height: 40px; }
+}

@@ -3445,4 +3445,14 @@ export default {
   "Your changes couldn’t be saved: {msg}": "Hindi ma-save ang mga pagbabago mo: {msg}",
   "You can view this document, but not edit it.": "Makikita mo ang dokumentong ito, pero hindi mo ito mae-edit.",
   "You’re offline. Your changes will be saved when you’re back online.": "Offline ka. Mase-save ang mga pagbabago mo pagbalik mo online.",
+  // mobile-docs
+  "Editing tools": "Mga tool sa pag-edit",
+  "Align": "I-align",
+  "Insert picture": "Maglagay ng larawan",
+  "Insert link": "Maglagay ng link",
+  "Insert table": "Maglagay ng table",
+  "Add comment": "Magdagdag ng komento",
+  "More tools": "Iba pang tool",
+  "More": "Iba pa",
+  "Close more tools": "Isara ang iba pang tool",
 };
