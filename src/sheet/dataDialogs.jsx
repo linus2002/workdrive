@@ -3,6 +3,7 @@
 import { useMemo, useState, useRef } from 'react';
 import { useDialogFocus } from '../utils/useDialogFocus';
 import { parseDelimited, VALIDATION_TYPES, VALIDATION_OPS, CONSOLIDATE_FNS } from './dataTools';
+import { t } from '../i18n/core.js';
 
 function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', extra, closeLabel }) {
   const dlgRef = useRef(null);
@@ -174,8 +175,9 @@ export function ValidationDialog({ rule: r0, onOk, onClear, onCancel }) {
   const needsB = r.op === 'between' || r.op === 'notBetween';
   const ok = () => {
     if (r.type === 'list' && !String(r.list || '').trim()) { setErr('Enter the list items (comma-separated) or a range like =$A$1:$A$5.'); setTab('settings'); return; }
-    if (!['any', 'list'].includes(r.type) && (r.a == null || r.a === '' || (needsB && (r.b == null || r.b === '')))) { setErr('Enter the limits for this rule.'); setTab('settings'); return; }
-    onOk(r);
+    if (r.type === 'custom' && !String(r.a || '').replace(/^=/, '').trim()) { setErr(t('Enter a formula that gives TRUE for allowed entries, like =AND(B2>0,B2<1000).')); setTab('settings'); return; }
+    if (!['any', 'list', 'custom'].includes(r.type) && (r.a == null || r.a === '' || (needsB && (r.b == null || r.b === '')))) { setErr('Enter the limits for this rule.'); setTab('settings'); return; }
+    onOk(r.type === 'custom' ? { ...r, a: `=${String(r.a).trim().replace(/^=/, '')}` } : r);
   };
   return (
     <Shell title="Data Validation" width={480} onCancel={onCancel} onOk={ok} extra={<button type="button" className="btn btn-ghost btn-sm" onClick={onClear}>Clear All</button>}>
@@ -185,18 +187,19 @@ export function ValidationDialog({ rule: r0, onOk, onClear, onCancel }) {
       {tab === 'settings' && (
         <div className="sx-fc-grid2">
           <label className="sx-field">Allow
-            <select className="select" value={r.type} onChange={(e) => set({ type: e.target.value })}>{Object.entries(VALIDATION_TYPES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+            <select className="select" value={r.type} onChange={(e) => set({ type: e.target.value })}>{Object.entries(VALIDATION_TYPES).map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}</select>
           </label>
-          {!['any', 'list'].includes(r.type) && (
+          {!['any', 'list', 'custom'].includes(r.type) && (
             <label className="sx-field">Data
               <select className="select" value={r.op} onChange={(e) => set({ op: e.target.value })}>{Object.entries(VALIDATION_OPS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
             </label>
           )}
           {r.type === 'list' && <label className="sx-field sx-fc-full">Source<input className="input" value={r.list || ''} placeholder="Yes, No, Maybe   or   =$A$1:$A$5" onChange={(e) => set({ list: e.target.value })} /></label>}
-          {!['any', 'list'].includes(r.type) && (
+          {r.type === 'custom' && <label className="sx-field sx-fc-full">{t('Formula')}<input className="input mono" value={r.a ?? ''} placeholder="=AND(B2>0,B2<1000)" onChange={(e) => set({ a: e.target.value })} /></label>}
+          {!['any', 'list', 'custom'].includes(r.type) && (
             <>
-              <label className="sx-field">{needsB ? 'Minimum' : 'Value'}<input className="input" value={r.a ?? ''} placeholder={r.type === 'date' ? '1/1/2026' : ''} onChange={(e) => set({ a: e.target.value })} /></label>
-              {needsB && <label className="sx-field">Maximum<input className="input" value={r.b ?? ''} placeholder={r.type === 'date' ? '12/31/2026' : ''} onChange={(e) => set({ b: e.target.value })} /></label>}
+              <label className="sx-field">{needsB ? 'Minimum' : 'Value'}<input className="input" value={r.a ?? ''} placeholder={r.type === 'date' ? '1/1/2026' : r.type === 'time' ? '8:00 AM' : ''} onChange={(e) => set({ a: e.target.value })} /></label>
+              {needsB && <label className="sx-field">Maximum<input className="input" value={r.b ?? ''} placeholder={r.type === 'date' ? '12/31/2026' : r.type === 'time' ? '5:00 PM' : ''} onChange={(e) => set({ b: e.target.value })} /></label>}
             </>
           )}
           {r.type !== 'any' && <label className="sx-check sx-fc-full"><input type="checkbox" checked={r.allowBlank !== false} onChange={(e) => set({ allowBlank: e.target.checked })} /> Ignore blank</label>}
@@ -222,6 +225,36 @@ export function ValidationDialog({ rule: r0, onOk, onClear, onCancel }) {
       )}
       <Err msg={err} />
     </Shell>
+  );
+}
+
+const DV_ROW = 24;
+const DV_VIEW = 220;
+/**
+ * A List rule's dropdown. Only the rows in view are drawn, so a list of thousands of items (a whole column, a long
+ * named range) opens at once and scrolls smoothly.
+ */
+export function ValidationList({ items, current, style, onPick }) {
+  const boxRef = useRef(null);
+  const [top, setTop] = useState(() => Math.max(0, items.indexOf(current) * DV_ROW - DV_VIEW / 2));
+  const setBox = (el) => { if (el && !boxRef.current && top) el.scrollTop = top; boxRef.current = el; };
+  const from = Math.max(0, Math.floor(top / DV_ROW) - 5);
+  const to = Math.min(items.length, Math.ceil((top + DV_VIEW) / DV_ROW) + 5);
+  const wide = useMemo(() => { let m = 0; for (let i = 0; i < Math.min(items.length, 5000); i++) m = Math.max(m, String(items[i]).length); return Math.min(420, m * 8 + 28); }, [items]);
+  return (
+    <div ref={setBox} className="sx-dv-list" role="listbox" aria-label={t('Choose a value')} style={{ ...style, display: 'block', width: Math.max(style?.minWidth || 0, wide) }}
+      onMouseDown={(e) => e.stopPropagation()} onScroll={(e) => setTop(e.currentTarget.scrollTop)}>
+      {items.length > 0 && (
+        <div style={{ position: 'relative', height: items.length * DV_ROW }}>
+          {items.slice(from, to).map((it, k) => (
+            <button key={from + k} type="button" role="option" aria-selected={current === it} aria-setsize={items.length} aria-posinset={from + k + 1}
+              style={{ position: 'absolute', left: 0, right: 0, top: (from + k) * DV_ROW, height: DV_ROW, boxSizing: 'border-box', overflow: 'hidden', textOverflow: 'ellipsis' }}
+              onMouseDown={(e) => e.preventDefault()} onClick={() => onPick(it)}>{it}</button>
+          ))}
+        </div>
+      )}
+      {!items.length && <div className="sx-fc-hint">The list is empty</div>}
+    </div>
   );
 }
 

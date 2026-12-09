@@ -86,6 +86,52 @@ const TOKEN_RE = new RegExp([
   String.raw`(?<op><>|<=|>=|[-+*/^&=<>%(),:;{}])`,
 ].join('|'), 'iyu');
 
+/**
+ * F4 in a formula: the reference (or range) at the caret, or touched by the selection [caret, end], cycles
+ * A1 → $A$1 → A$1 → $A1 → A1 (A:A ↔ $A:$A, 1:1 ↔ $1:$1). Returns { text, start, end } with the reference's new
+ * place (to select it, as Excel does), or null when there's no reference there.
+ */
+export function cycleRefAt(text, caret, end = caret) {
+  if (typeof text !== 'string' || text[0] !== '=') return null;
+  const toks = tokenize(text.slice(1));
+  let pos = 1;
+  const hits = [];
+  for (const t of toks) {
+    const a = pos; const b = pos + t.text.length;
+    pos = b;
+    if (!['range', 'colrange', 'rowrange'].includes(t.type)) continue;
+    if ((caret >= a && caret <= b) || (end > a && caret < b)) hits.push({ t, a, b });
+  }
+  if (!hits.length) return null;
+  let out = text;
+  let shift = 0;
+  let first = null; let last = null;
+  for (const { t, a, b } of hits) {
+    const bang = t.text.lastIndexOf('!');
+    const pre = bang >= 0 ? t.text.slice(0, bang + 1) : '';
+    const parts = t.text.slice(pre.length).split(':');
+    const lead = /^(\$?)([A-Za-z]*)(\$?)(\d*)$/.exec(parts[0]);
+    if (!lead) continue;
+    const kind = t.type === 'colrange' ? 'col' : t.type === 'rowrange' ? 'row' : 'cell';
+    // The state of the first part: 0 A1, 1 $A$1, 2 A$1, 3 $A1 — the whole reference moves to the next state.
+    const cur = kind === 'col' ? (lead[1] ? 1 : 0) : kind === 'row' ? (lead[3] ? 1 : 0) : lead[1] && lead[3] ? 1 : lead[3] ? 2 : lead[1] ? 3 : 0;
+    const next = kind === 'cell' ? (cur + 1) % 4 : (cur + 1) % 2;
+    const colAbs = kind === 'col' ? next === 1 : kind === 'cell' && (next === 1 || next === 3);
+    const rowAbs = kind === 'row' ? next === 1 : kind === 'cell' && (next === 1 || next === 2);
+    const body = parts.map((p) => {
+      const m = /^\$?([A-Za-z]*)\$?(\d*)$/.exec(p);
+      if (!m) return p;
+      return `${m[1] ? `${colAbs ? '$' : ''}${m[1]}` : ''}${m[2] ? `${rowAbs ? '$' : ''}${m[2]}` : ''}`;
+    }).join(':');
+    const nt = pre + body;
+    out = out.slice(0, a + shift) + nt + out.slice(b + shift);
+    if (first == null) first = a + shift;
+    shift += nt.length - t.text.length;
+    last = b + shift;
+  }
+  return first == null ? null : { text: out, start: first, end: last };
+}
+
 export function tokenize(src) {
   const out = [];
   TOKEN_RE.lastIndex = 0;
@@ -2261,7 +2307,7 @@ export const FUNCS = {
 /** Function names grouped like Excel's Formulas tab (also used for autocomplete hints). */
 export const FUNCTION_GROUPS = {
   'Math & Trig': ['SUBTOTAL', 'SUM', 'SUMIF', 'SUMIFS', 'SUMPRODUCT', 'PRODUCT', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'INT', 'TRUNC', 'ABS', 'SQRT', 'POWER', 'MOD', 'CEILING', 'FLOOR', 'EXP', 'LN', 'LOG', 'LOG10', 'PI', 'RAND', 'RANDBETWEEN', 'SIGN', 'MROUND', 'QUOTIENT', 'FACT', 'SUMSQ'],
-  Statistical: ['AVERAGE', 'AVERAGEIF', 'AVERAGEIFS', 'MAXIFS', 'MINIFS', 'COUNT', 'COUNTA', 'COUNTBLANK', 'COUNTIF', 'COUNTIFS', 'MAX', 'MIN', 'MEDIAN', 'MODE', 'STDEV', 'STDEV.S', 'STDEV.P', 'STDEVP', 'VAR', 'VAR.S', 'VAR.P', 'VARP', 'PERCENTILE', 'PERCENTILE.INC', 'QUARTILE', 'QUARTILE.INC', 'LARGE', 'SMALL', 'RANK'],
+  Statistical: ['AVERAGE', 'AVERAGEIF', 'AVERAGEIFS', 'MAXIFS', 'MINIFS', 'COUNT', 'COUNTA', 'COUNTBLANK', 'COUNTIF', 'COUNTIFS', 'MAX', 'MIN', 'MEDIAN', 'MODE', 'STDEV', 'STDEV.S', 'STDEV.P', 'STDEVP', 'VAR', 'VAR.S', 'VAR.P', 'VARP', 'PERCENTILE', 'PERCENTILE.INC', 'QUARTILE', 'QUARTILE.INC', 'PERCENTRANK', 'PERCENTRANK.INC', 'PERCENTRANK.EXC', 'LARGE', 'SMALL', 'RANK'],
   Logical: ['IF', 'IFS', 'IFERROR', 'IFNA', 'SWITCH', 'AND', 'OR', 'XOR', 'NOT', 'TRUE', 'FALSE'],
   Text: ['CONCAT', 'CONCATENATE', 'TEXTJOIN', 'LEFT', 'RIGHT', 'MID', 'LEN', 'UPPER', 'LOWER', 'PROPER', 'TRIM', 'SUBSTITUTE', 'REPLACE', 'FIND', 'SEARCH', 'REPT', 'TEXT', 'VALUE', 'EXACT', 'CHAR', 'CODE', 'CLEAN'],
   'Date & Time': ['TODAY', 'NOW', 'DATE', 'TIME', 'YEAR', 'MONTH', 'DAY', 'HOUR', 'MINUTE', 'SECOND', 'WEEKDAY', 'WEEKNUM', 'ISOWEEKNUM', 'EDATE', 'EOMONTH', 'DAYS', 'DATEDIF', 'DATEVALUE', 'TIMEVALUE', 'YEARFRAC', 'NETWORKDAYS', 'WORKDAY'],
@@ -2301,8 +2347,8 @@ function formatDate(v, code) {
     else if (m[4]) toks.push({ ampm: m[4] });
     else if (m[5]) toks.push({ t: m[5].toLowerCase() });
     else if (m[6]) toks.push({ frac: m[6].length - 1 });
-    else toks.push({ lit: m[7] === '_' || m[7] === '*' ? '' : m[7] });
-    if (m[7] === '_' || m[7] === '*') re.lastIndex += 1; // _x / *x: spacing in Excel, nothing here
+    else toks.push({ lit: m[7] === '_' ? ' ' : m[7] === '*' ? '' : m[7] });
+    if (m[7] === '_' || m[7] === '*') re.lastIndex += 1; // _x: a space (as TEXT gives); *x: fill, nothing in TEXT
   }
   const parts = toks.filter((x) => x.t || x.el);
   parts.forEach((x, i) => {
@@ -2339,16 +2385,19 @@ function formatDate(v, code) {
   }).join('');
 }
 /** Number format codes: 0 / # / ? digits, decimals, thousands separators, %, E+00, and text around them. */
-/** Literal parts of a format code: quoted text and \x as themselves; _x (a space as wide as x) and *x (fill) as nothing. */
-const codeLits = (t) => t.replace(/"([^"]*)"|\\(.)|[_*](.)/g, (_, q, e) => q ?? e ?? '');
+/**
+ * Literal parts of a format code: quoted text and \x as themselves; _x (a space as wide as x) as one space and
+ * *x (fill to the cell's width) as nothing, as Excel's TEXT gives them.
+ */
+const codeLits = (t) => t.replace(/"([^"]*)"|\\(.)|_(.)|\*(.)/g, (_, q, e, sp) => q ?? e ?? (sp !== undefined ? ' ' : ''));
 /** The code split into digit placeholders and literal text: [{ ph: '0' | '#' | '?' } | { lit }]. */
 function codeParts(code) {
   const out = [];
-  const re = /"([^"]*)"|\\(.)|[_*](.)|([0#?])|(.)/gsy;
+  const re = /"([^"]*)"|\\(.)|([_*].)|([0#?])|(.)/gsy;
   let m;
   while ((m = re.exec(code))) {
     if (m[4]) out.push({ ph: m[4] });
-    else { const lit = m[1] ?? m[2] ?? (m[3] !== undefined ? '' : m[5]); if (out.length && out[out.length - 1].lit !== undefined) out[out.length - 1].lit += lit; else out.push({ lit }); }
+    else { const lit = m[1] ?? m[2] ?? (m[3] !== undefined ? (m[3][0] === '_' ? ' ' : '') : m[5]); if (out.length && out[out.length - 1].lit !== undefined) out[out.length - 1].lit += lit; else out.push({ lit }); }
   }
   return out;
 }
@@ -2614,7 +2663,7 @@ export function deleteSheetInFormula(raw, name, sheets = null) {
 }
 
 /** Functions newer than Excel 2007, which .xlsx files store with an _xlfn. prefix (FILTER / SORT also _xlws.). */
-const XLFN = new Set(['AGGREGATE', 'ARABIC', 'BASE', 'BITAND', 'BITLSHIFT', 'BITOR', 'BITRSHIFT', 'BITXOR', 'CEILING.MATH', 'CEILING.PRECISE', 'CONCAT', 'COT', 'COTH', 'CSC', 'CSCH', 'DAYS', 'DECIMAL', 'FLOOR.MATH', 'FLOOR.PRECISE', 'FORECAST.LINEAR', 'FORMULATEXT', 'IFNA', 'IFS', 'IMAGE', 'ISFORMULA', 'ISOWEEKNUM', 'LAMBDA', 'LET', 'MAXIFS', 'MINIFS', 'MODE.MULT', 'MODE.SNGL', 'NUMBERVALUE', 'PERCENTILE.EXC', 'PERCENTILE.INC', 'QUARTILE.EXC', 'QUARTILE.INC', 'RANDARRAY', 'RANK.AVG', 'RANK.EQ', 'SEQUENCE', 'SHEET', 'SHEETS', 'SORTBY', 'STDEV.P', 'STDEV.S', 'SWITCH', 'TEXTAFTER', 'TEXTBEFORE', 'TEXTJOIN', 'TEXTSPLIT', 'UNICHAR', 'UNICODE', 'UNIQUE', 'VAR.P', 'VAR.S', 'VSTACK', 'HSTACK', 'XLOOKUP', 'XMATCH', 'XOR', 'TOCOL', 'TOROW', 'TAKE', 'DROP', 'CHOOSECOLS', 'CHOOSEROWS', 'EXPAND', 'WRAPROWS', 'WRAPCOLS']);
+const XLFN = new Set(['AGGREGATE', 'ARABIC', 'BASE', 'BITAND', 'BITLSHIFT', 'BITOR', 'BITRSHIFT', 'BITXOR', 'CEILING.MATH', 'CEILING.PRECISE', 'CONCAT', 'COT', 'COTH', 'CSC', 'CSCH', 'DAYS', 'DECIMAL', 'FLOOR.MATH', 'FLOOR.PRECISE', 'FORECAST.LINEAR', 'FORMULATEXT', 'IFNA', 'IFS', 'IMAGE', 'ISFORMULA', 'ISOWEEKNUM', 'LAMBDA', 'LET', 'MAXIFS', 'MINIFS', 'MODE.MULT', 'MODE.SNGL', 'NUMBERVALUE', 'PERCENTILE.EXC', 'PERCENTILE.INC', 'PERCENTRANK.EXC', 'PERCENTRANK.INC', 'QUARTILE.EXC', 'QUARTILE.INC', 'RANDARRAY', 'RANK.AVG', 'RANK.EQ', 'SEQUENCE', 'SHEET', 'SHEETS', 'SORTBY', 'STDEV.P', 'STDEV.S', 'SWITCH', 'TEXTAFTER', 'TEXTBEFORE', 'TEXTJOIN', 'TEXTSPLIT', 'UNICHAR', 'UNICODE', 'UNIQUE', 'VAR.P', 'VAR.S', 'VSTACK', 'HSTACK', 'XLOOKUP', 'XMATCH', 'XOR', 'TOCOL', 'TOROW', 'TAKE', 'DROP', 'CHOOSECOLS', 'CHOOSEROWS', 'EXPAND', 'WRAPROWS', 'WRAPCOLS']);
 const XLWS = new Set(['FILTER', 'SORT']);
 /** Names a formula's LET / LAMBDA calls declare as parameters (upper case). */
 function letParams(toks) {

@@ -5,8 +5,16 @@
  *   { t: 'cell', s, r, c, v }              a cell's raw content ('' clears it)
  *   { t: 'map', s, f, k, v }               one entry of a per-cell or per-row/column map (formatting, notes, sizes…);
  *                                          v null removes it
- *   { t: 'sf', s, f, v, del }              any other sheet field, replaced whole (merges, filters, objects…)
- *   { t: 'bf', f, v, del }                 a workbook field (theme, names, calculation mode…)
+ *   { t: 'mapp', s, f, k, p }              some properties of one formatting entry (fmt, rowFmt, colFmt): p is
+ *                                          { prop: value }, null removes the property — so two people setting bold
+ *                                          and a fill colour on the same cell both keep theirs
+ *   { t: 'item', s, f, id, v, after }      one item of a list field (conditional formats, validation, objects by
+ *                                          id; merges by range): v null removes it, a new one goes after `after`
+ *   { t: 'filt', s, k, v }                 the values the AutoFilter hides in column k (null: none)
+ *   { t: 'sf', s, f, v, del }              any other sheet field, replaced whole (frozen panes, print settings…);
+ *                                          also lists whose items have no ids or were reordered
+ *   { t: 'bf', f, v, del }                 a workbook field (theme, calculation mode…)
+ *   { t: 'bk', f, k, v }                   one entry of a workbook map (defined names): v null removes it
  *   { t: 'addSheet', s, at, sheet }        a new sheet
  *   { t: 'order', ids }                    the order of the sheet tabs
  *   { t: 'shift', s, axis, at, count, name } insert (count > 0) or delete rows / columns; formulas follow (name:
@@ -33,6 +41,14 @@ const BOOK_SKIP = new Set(['sheets', 'active']); // the open sheet is each perso
 export const MACROS = new Set(['shift', 'rename', 'delSheet', 'perm']);
 
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+/** Formatting maps whose entries are objects of properties (merged property by property). */
+const PROP_MAPS = new Set(['fmt', 'rowFmt', 'colFmt']);
+/** List fields sent item by item, and each item's key. */
+const rangeKey = (g) => (g && typeof g === 'object' ? `${g.r1},${g.c1},${g.r2},${g.c2}` : undefined);
+const ITEM_KEYS = { cf: (x) => x?.id, validation: (x) => x?.id, objects: (x) => x?.id, merges: rangeKey };
+/** Workbook maps sent entry by entry. */
+const BOOK_MAPS = new Set(['names']);
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 /**
  * A copy of a workbook to change without touching the original, made cheaply: rows are copied (their text is
@@ -68,6 +84,15 @@ export function completeSheet(s) {
   }
   if (!Array.isArray(s.data)) s.data = [];
   s.data = s.data.map((r) => (Array.isArray(r) ? r.map((x) => (x == null ? '' : String(x))) : []));
+  // Validation rules get ids (made from their place, so every copy that loads the same sheet gives the same ones),
+  // so co-editors' changes to different rules are sent one rule at a time.
+  const used = new Set(s.validation.map((v) => v?.id).filter(Boolean));
+  s.validation.forEach((v, i) => {
+    if (!v || typeof v !== 'object' || v.id) return;
+    let id = `dv${i}`; let n = 0;
+    while (used.has(id)) id = `dv${i}_${++n}`;
+    used.add(id); v.id = id;
+  });
   return s;
 }
 
@@ -101,6 +126,10 @@ export function diffBook(a, b) {
   }
   for (const f of new Set([...Object.keys(a), ...Object.keys(b)])) {
     if (BOOK_SKIP.has(f) || same(a[f], b[f])) continue;
+    if (BOOK_MAPS.has(f) && isObj(a[f]) && isObj(b[f])) { // one defined name at a time
+      for (const k of new Set([...Object.keys(a[f]), ...Object.keys(b[f])])) if (!same(a[f][k], b[f][k])) ops.push({ t: 'bk', f, k, v: b[f][k] === undefined ? null : clone(b[f][k]) });
+      continue;
+    }
     ops.push(f in b && b[f] !== undefined ? { t: 'bf', f, v: clone(b[f]) } : { t: 'bf', f, del: true });
   }
   return ops;
@@ -123,14 +152,48 @@ function diffSheet(a, b, ops) {
     if (ma === mb) continue;
     for (const k of new Set([...Object.keys(ma), ...Object.keys(mb)])) {
       if (same(ma[k], mb[k])) continue;
-      ops.push({ t: 'map', s, f, k, v: mb[k] === undefined ? null : clone(mb[k]) });
+      if (PROP_MAPS.has(f) && isObj(ma[k]) && isObj(mb[k])) { // only the properties that changed
+        const p = {};
+        for (const q of new Set([...Object.keys(ma[k]), ...Object.keys(mb[k])])) if (!same(ma[k][q], mb[k][q])) p[q] = mb[k][q] === undefined ? null : clone(mb[k][q]);
+        ops.push({ t: 'mapp', s, f, k, p });
+      } else ops.push({ t: 'map', s, f, k, v: mb[k] === undefined ? null : clone(mb[k]) });
     }
   }
   if (a.name !== b.name) ops.push({ t: 'sf', s, f: 'name', v: b.name });
   for (const f of new Set([...Object.keys(a), ...Object.keys(b)])) {
     if (OWN.has(f) || same(a[f], b[f])) continue;
+    if (ITEM_KEYS[f] && diffItems(s, f, a[f], b[f], ops)) continue;
+    if (f === 'filter' && diffFilter(s, a.filter, b.filter, ops)) continue;
     ops.push(f in b && b[f] !== undefined ? { t: 'sf', s, f, v: clone(b[f]) } : { t: 'sf', s, f, del: true });
   }
+}
+/**
+ * A list field (conditional formats, validation, objects, merges) as item operations; false when it can't be
+ * (an item without a key, two with the same key, or the items kept were reordered): then it's sent whole.
+ */
+function diffItems(s, f, la, lb, ops) {
+  if (!Array.isArray(la) || !Array.isArray(lb)) return false;
+  const key = ITEM_KEYS[f];
+  const ka = la.map(key); const kb = lb.map(key);
+  const ok = (ks) => ks.every((k) => k != null && k !== '') && new Set(ks).size === ks.length;
+  if (!ok(ka) || !ok(kb)) return false;
+  const inB = new Set(kb); const inA = new Map(la.map((x, i) => [ka[i], x]));
+  const keptA = ka.filter((k) => inB.has(k)); const keptB = kb.filter((k) => inA.has(k));
+  if (keptA.join('\u0001') !== keptB.join('\u0001')) return false;
+  const out = [];
+  for (const k of ka) if (!inB.has(k)) out.push({ t: 'item', s, f, id: k, v: null });
+  lb.forEach((x, i) => { if (!inA.has(kb[i]) || !same(inA.get(kb[i]), x)) out.push({ t: 'item', s, f, id: kb[i], v: clone(x), after: i ? kb[i - 1] : null }); });
+  ops.push(...out);
+  return true;
+}
+/** The AutoFilter's hidden values column by column, when only they changed (false otherwise). */
+function diffFilter(s, fa, fb, ops) {
+  if (!isObj(fa) || !isObj(fb)) return false;
+  const rest = (x) => { const { hide, ...o } = x; void hide; return o; };
+  if (!same(rest(fa), rest(fb))) return false;
+  const ha = fa.hide || {}; const hb = fb.hide || {};
+  for (const k of new Set([...Object.keys(ha), ...Object.keys(hb)])) if (!same(ha[k], hb[k])) ops.push({ t: 'filt', s, k, v: hb[k] === undefined ? null : clone(hb[k]) });
+  return true;
 }
 
 // ---- Applying operations ----
@@ -158,8 +221,46 @@ export function applyOps(book, ops) {
         s[op.f] = m;
         break;
       }
+      case 'mapp': {
+        const s = book.sheets.find((x) => x.id === op.s);
+        if (!s || !isObj(op.p)) break;
+        const m = { ...(s[op.f] || {}) };
+        const e = { ...(isObj(m[op.k]) ? m[op.k] : {}) };
+        for (const [q, v] of Object.entries(op.p)) { if (v == null) delete e[q]; else e[q] = clone(v); }
+        if (Object.keys(e).length) m[op.k] = e; else delete m[op.k];
+        s[op.f] = m;
+        break;
+      }
+      case 'item': {
+        const s = book.sheets.find((x) => x.id === op.s);
+        const key = ITEM_KEYS[op.f];
+        if (!s || !key) break;
+        const list = Array.isArray(s[op.f]) ? [...s[op.f]] : [];
+        const i = list.findIndex((x) => key(x) === op.id);
+        if (op.v == null) { if (i >= 0) list.splice(i, 1); } else if (i >= 0) list[i] = clone(op.v);
+        else {
+          const j = op.after == null ? -1 : list.findIndex((x) => key(x) === op.after);
+          list.splice(op.after == null ? 0 : j >= 0 ? j + 1 : list.length, 0, clone(op.v));
+        }
+        s[op.f] = list;
+        break;
+      }
+      case 'filt': {
+        const s = book.sheets.find((x) => x.id === op.s);
+        if (!s?.filter) break;
+        const hide = { ...(s.filter.hide || {}) };
+        if (op.v == null) delete hide[op.k]; else hide[op.k] = clone(op.v);
+        s.filter = { ...s.filter, hide };
+        break;
+      }
       case 'sf': { const s = book.sheets.find((x) => x.id === op.s); if (!s) break; if (op.del) delete s[op.f]; else s[op.f] = clone(op.v); break; }
       case 'bf': if (op.del) delete book[op.f]; else book[op.f] = clone(op.v); break;
+      case 'bk': {
+        const m = { ...(isObj(book[op.f]) ? book[op.f] : {}) };
+        if (op.v == null) delete m[op.k]; else m[op.k] = clone(op.v);
+        book[op.f] = m;
+        break;
+      }
       case 'addSheet':
         if (sheetIndex(book, op.s) < 0) book.sheets.splice(Math.max(0, Math.min(op.at ?? book.sheets.length, book.sheets.length)), 0, completeSheet({ ...clone(op.sheet), id: op.s }));
         break;
@@ -204,10 +305,12 @@ export function transformOp(op, m, opFirst = false) {
     if (op.s === m.s && op.t !== 'addSheet') return [];
     // A formula someone typed meanwhile that points at the deleted sheet shows #REF!, like the others.
     if (op.t === 'cell' && m.name && isF(op.v)) return [{ ...op, v: deleteSheetInFormula(op.v, m.name) }];
+    if (m.name) return [ruleFormulasPast(op, (v) => deleteSheetInFormula(v, m.name), (d) => d?.sheet != null && String(d.sheet).toUpperCase() === String(m.name).toUpperCase())];
     return [op];
   }
   if (m.t === 'rename') {
     if (op.t === 'cell' && m.from && isF(op.v)) return [{ ...op, v: renameSheetInFormula(op.v, m.from, m.name) }];
+    if (m.from) return [ruleFormulasPast(op, (v) => renameSheetInFormula(v, m.from, m.name), null, m)];
     return [op];
   }
   if (m.t === 'perm') return transformPastPerm(op, m);
@@ -225,11 +328,17 @@ export function transformOp(op, m, opFirst = false) {
       shiftOtherSheetRules(tmp, m.name, m.axis, m.at, m.count);
       return [{ ...op, v: tmp[op.f] }];
     }
+    if (op.t === 'item' && op.v && (op.f === 'validation' || op.f === 'cf')) {
+      const tmp = { name: OTHER_SHEET, [op.f]: [clone(op.v)] };
+      shiftOtherSheetRules(tmp, m.name, m.axis, m.at, m.count);
+      return [{ ...op, v: tmp[op.f][0] }];
+    }
     if (op.t === 'bf' && op.f === 'names' && !op.del && op.v && typeof op.v === 'object') {
       const names = {};
-      for (const [k, d] of Object.entries(op.v)) names[k] = { ...d, ref: fx(`=${String(d?.ref ?? '').replace(/^=/, '')}`, '').slice(1) };
+      for (const [k, d] of Object.entries(op.v)) names[k] = { ...d, ref: fx(`=${String(d?.ref ?? '').replace(/^=/, '')}`, d?.sheet || '').slice(1) };
       return [{ ...op, v: names }];
     }
+    if (op.t === 'bk' && op.f === 'names' && isObj(op.v)) return [{ ...op, v: { ...op.v, ref: fx(`=${String(op.v.ref ?? '').replace(/^=/, '')}`, op.v.sheet || '').slice(1) } }];
     return [op];
   }
   const row = m.axis === 'row';
@@ -246,7 +355,7 @@ export function transformOp(op, m, opFirst = false) {
       shiftSheetFields(tmp, m.axis, m.at, m.count, m.name || OTHER_SHEET);
       return [{ ...op, v: tmp[op.f] }];
     }
-    case 'map': {
+    case 'map': case 'mapp': {
       if (CELL_MAPS.includes(op.f)) {
         const [r0, c0] = String(op.k).split(',').map(Number);
         const r = row ? mapIndex(r0, m) : r0; const c = row ? c0 : mapIndex(c0, m);
@@ -254,6 +363,26 @@ export function transformOp(op, m, opFirst = false) {
       }
       if (INDEX_MAPS[op.f] === m.axis) { const n = mapIndex(Number(op.k), m); return n == null ? [] : [{ ...op, k: String(n) }]; }
       return [op];
+    }
+    case 'item': {
+      // One rule / object / merge added, changed or removed meanwhile: its rows / columns move like the sheet's.
+      if (!SHIFTED_FIELDS.has(op.f)) return [op];
+      const moved = (v) => { const tmp = { name: m.name || OTHER_SHEET, [op.f]: [clone(v)] }; shiftSheetFields(tmp, m.axis, m.at, m.count, m.name || OTHER_SHEET); return tmp[op.f][0] || null; };
+      if (op.f === 'merges') {
+        const g = op.v || (() => { const [r1, c1, r2, c2] = String(op.id).split(',').map(Number); return { r1, c1, r2, c2 }; })();
+        const ng = moved(g);
+        if (!ng) return [];
+        const after = op.after == null ? op.after : (() => { const [r1, c1, r2, c2] = String(op.after).split(',').map(Number); return rangeKey(moved({ r1, c1, r2, c2 })) ?? null; })();
+        return [{ ...op, id: rangeKey(ng), ...(op.v ? { v: ng, after } : {}) }];
+      }
+      if (op.v == null) return [op];
+      const nv = moved(op.v);
+      return nv ? [{ ...op, v: nv }] : [{ ...op, v: null }];
+    }
+    case 'filt': {
+      if (m.axis !== 'col') return [op];
+      const n = mapIndex(Number(op.k), m);
+      return n == null ? [] : [{ ...op, k: String(n) }];
     }
     case 'shift': {
       if (op.axis !== m.axis) return [op];
@@ -298,7 +427,7 @@ function transformPastPerm(op, m) {
       const v = typeof op.v === 'string' && op.v[0] === '=' ? shiftFormula(op.v, r - op.r, 0) : op.v;
       return [{ ...op, r, v }];
     }
-    case 'map': {
+    case 'map': case 'mapp': {
       if (CELL_MAPS.includes(op.f)) {
         const [r0, c0] = String(op.k).split(',').map(Number);
         const r = inCols(c0) ? permTarget(m, r0) : null;
@@ -348,6 +477,42 @@ const OTHER_SHEET = '\u0000';
 /** Sheet fields (replaced whole by 'sf' operations) that hold row / column positions. */
 const SHIFTED_FIELDS = new Set(['tables', 'merges', 'cf', 'hiddenRows', 'hiddenCols', 'filter', 'advFilter', 'validation', 'objects', 'freeze', 'print', 'outline', 'editRanges']);
 
+/**
+ * `op` past a rename / delete of a sheet: formulas in conditional formats, validation rules and defined names
+ * follow. `drop(name)`: a defined name that goes away; `ren`: the rename (names kept to that sheet move with it).
+ */
+function ruleFormulasPast(op, fix, drop = null, ren = null) {
+  const fixRule = (x) => {
+    if (!isObj(x)) return x;
+    let out = x;
+    for (const k of ['list', 'a', 'b', 'formula']) if (typeof x[k] === 'string' && x[k][0] === '=') { const nv = fix(x[k]); if (nv !== x[k]) out = { ...out, [k]: nv }; }
+    return out;
+  };
+  const fixName = (d) => {
+    if (!isObj(d)) return d;
+    const own = ren && d.sheet != null && String(d.sheet).toUpperCase() === String(ren.from).toUpperCase();
+    return { ...d, ref: fix(`=${String(d.ref ?? '').replace(/^=/, '')}`).slice(1), ...(own ? { sheet: ren.name } : {}) };
+  };
+  if ((op.t === 'item' && (op.f === 'cf' || op.f === 'validation')) && op.v) return { ...op, v: fixRule(op.v) };
+  if (op.t === 'sf' && !op.del && (op.f === 'cf' || op.f === 'validation') && Array.isArray(op.v)) return { ...op, v: op.v.map(fixRule) };
+  if (op.t === 'bk' && op.f === 'names' && op.v) {
+    if (drop?.(op.v)) return { ...op, v: null };
+    const v = fixName(op.v);
+    const k = ren && v.sheet === ren.name && op.v.sheet !== ren.name ? `${String(ren.name).toUpperCase()}!${String(v.name || String(op.k).split('!').pop()).toUpperCase()}` : op.k;
+    return { ...op, k, v };
+  }
+  if (op.t === 'bf' && op.f === 'names' && !op.del && isObj(op.v)) {
+    const names = {};
+    for (const [k, d] of Object.entries(op.v)) {
+      if (drop?.(d)) continue;
+      const v = fixName(d);
+      names[ren && v.sheet === ren.name && d.sheet !== ren.name ? `${String(ren.name).toUpperCase()}!${String(v.name || k.split('!').pop()).toUpperCase()}` : k] = v;
+    }
+    return { ...op, v: names };
+  }
+  return op;
+}
+
 /** Every op of `ops` moved past each of `past` in turn. */
 export function transformOps(ops, past, opFirst = false) {
   let out = ops;
@@ -367,6 +532,50 @@ export const macrosOf = (ops) => (ops || []).filter((o) => MACROS.has(o.t));
 // ---- Undo ----
 
 /**
+ * The undo of `ops` (found by diffBook(before, after), no structural changes) read from `before` op by op, without
+ * comparing the whole workbook again. null if an operation isn't one diffBook makes.
+ */
+export function invertDiff(before, after, ops) {
+  const out = [];
+  const sheetOf = (id) => before.sheets.find((x) => x.id === id);
+  const lists = new Set(); // list fields changed item by item: put back as items, in order
+  for (const op of ops || []) {
+    const s = op.s != null ? sheetOf(op.s) : null;
+    switch (op.t) {
+      case 'cell': out.push({ t: 'cell', s: op.s, r: op.r, c: op.c, v: s?.data[op.r]?.[op.c] ?? '' }); break;
+      case 'map': { const e = s?.[op.f]?.[op.k]; out.push({ t: 'map', s: op.s, f: op.f, k: op.k, v: e === undefined ? null : clone(e) }); break; }
+      case 'mapp': {
+        const e = s?.[op.f]?.[op.k];
+        if (!isObj(e)) { out.push({ t: 'map', s: op.s, f: op.f, k: op.k, v: e === undefined ? null : clone(e) }); break; }
+        const p = {};
+        for (const q of Object.keys(op.p || {})) p[q] = e[q] === undefined ? null : clone(e[q]);
+        out.push({ t: 'mapp', s: op.s, f: op.f, k: op.k, p });
+        break;
+      }
+      case 'item': lists.add(`${op.s}\u0001${op.f}`); break;
+      case 'filt': { const v = s?.filter?.hide?.[op.k]; out.push({ t: 'filt', s: op.s, k: op.k, v: v === undefined ? null : clone(v) }); break; }
+      case 'sf': out.push(s && s[op.f] !== undefined ? { t: 'sf', s: op.s, f: op.f, v: clone(s[op.f]) } : { t: 'sf', s: op.s, f: op.f, del: true }); break;
+      case 'bf': out.push(before[op.f] !== undefined ? { t: 'bf', f: op.f, v: clone(before[op.f]) } : { t: 'bf', f: op.f, del: true }); break;
+      case 'bk': { const v = before[op.f]?.[op.k]; out.push({ t: 'bk', f: op.f, k: op.k, v: v === undefined ? null : clone(v) }); break; }
+      case 'addSheet': out.push({ t: 'delSheet', s: op.s }); break;
+      case 'delSheet': { const at = sheetIndex(before, op.s); if (at >= 0) out.push({ t: 'addSheet', s: op.s, at, sheet: clone(before.sheets[at]) }); break; }
+      case 'order': out.push({ t: 'order', ids: before.sheets.map((x) => x.id) }); break;
+      default: return null;
+    }
+  }
+  out.reverse();
+  for (const k of lists) {
+    const [id, f] = k.split('\u0001');
+    const sa = after.sheets.find((x) => x.id === id); const sb = sheetOf(id);
+    if (!sa || !sb) continue;
+    const items = [];
+    if (!diffItems(id, f, sa[f] || [], sb[f] || [], items)) out.push(sb[f] !== undefined ? { t: 'sf', s: id, f, v: clone(sb[f]) } : { t: 'sf', s: id, f, del: true });
+    else out.push(...items);
+  }
+  return out;
+}
+
+/**
  * Operations that undo a change: `before` and `after` are the workbook around it (no one else's edits in between),
  * `ops` the change. Structural changes are reversed first, then whatever still differs is put back.
  */
@@ -383,7 +592,7 @@ export function invertOps(before, after, ops) {
       inv.push({ t: 'perm', s: m.s, r1: m.r1, c1: m.c1, c2: m.c2, order: back });
     }
   }
-  if (!inv.length) return diffBook(after, before); // nothing structural: just put back what differs
+  if (!inv.length) return invertDiff(before, after, ops) || diffBook(after, before); // nothing structural: put back what changed
   const back = applyOps(copyBook(after), inv);
   return [...inv, ...diffBook(back, before)];
 }

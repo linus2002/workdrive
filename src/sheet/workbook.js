@@ -392,6 +392,9 @@ export function filteredRows(s, engine, si) {
 }
 export const textOf = (engine, s, si, r, c) => display(engine.value(si, r, c), effFmt(s, r, c)).text;
 
+/** Excel 365's cell metadata that marks a formula (cm="1") as a dynamic array that spills. */
+const DYNAMIC_ARRAY_METADATA = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><metadata xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xda="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray"><metadataTypes count="1"><metadataType name="XLDAPR" minSupportedVersion="120000" copy="1" pasteAll="1" pasteValues="1" merge="1" splitFirst="1" rowColShift="1" clearFormats="1" clearComments="1" assign="1" coerce="1" cellMeta="1"/></metadataTypes><futureMetadata name="XLDAPR" count="1"><bk><extLst><ext uri="{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}"><xda:dynamicArrayProperties fDynamic="1" fCollapsed="0"/></ext></extLst></bk></futureMetadata><cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata></metadata>';
+
 /* ---------------- Conditional formatting ---------------- */
 
 export const CF_STYLES = {
@@ -401,6 +404,12 @@ export const CF_STYLES = {
   redFill: { label: 'Light Red Fill', fill: '#FFC7CE' },
   redText: { label: 'Red Text', color: '#FF0000' },
 };
+/** "A Date Occurring" choices, as in Excel. */
+export const CF_PERIOD_LABELS = [
+  ['yesterday', 'Yesterday'], ['today', 'Today'], ['tomorrow', 'Tomorrow'], ['last7Days', 'In the last 7 days'],
+  ['lastWeek', 'Last week'], ['thisWeek', 'This week'], ['nextWeek', 'Next week'],
+  ['lastMonth', 'Last month'], ['thisMonth', 'This month'], ['nextMonth', 'Next month'],
+];
 export const SCALES = {
   gyr: { label: 'Green - Yellow - Red', stops: ['#63BE7B', '#FFEB84', '#F8696B'] },
   ryg: { label: 'Red - Yellow - Green', stops: ['#F8696B', '#FFEB84', '#63BE7B'] },
@@ -414,7 +423,7 @@ const mixHex = (a, b, t) => {
 };
 
 /** All the areas a conditional formatting / validation rule covers. */
-export const ruleAreas = (rule) => (rule?.range ? [rule.range, ...(rule.more || [])] : []);
+const cfAreas = (rule) => (rule?.range ? [rule.range, ...(rule.more || [])] : []);
 const inArea = (g, r, c) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2;
 const today = () => { const d = new Date(); return dateToSerial(d.getFullYear(), d.getMonth() + 1, d.getDate()); };
 /** Is the date serial x in the time period ('today', 'last7Days', 'thisMonth' …)? Weeks start on Sunday, as in Excel. */
@@ -468,7 +477,7 @@ export function cfFor(s, engine, si, r, c, memo) {
       if (!st) {
         const vals = [];
         const counts = new Map();
-        for (const ar of ruleAreas(rule)) {
+        for (const ar of cfAreas(rule)) {
           const cg = clampRange(s, ar);
           for (let rr = cg.r1; rr <= cg.r2; rr++) for (let cc = cg.c1; cc <= cg.c2; cc++) {
             const x = engine.value(si, rr, cc);
@@ -558,7 +567,7 @@ export function valuesOf(book, si = 0, engine = new Engine(book)) {
 }
 
 /** A displayed number (-5, -$1,234.50, -12%, -1.2E+03, (500)): safe to leave as it is in a CSV file. */
-const NUMBER_TEXT = /^[-+]?\(?[$€£¥]?\s?[-+]?(\d{1,3}(,\d{3})+|\d*)(\.\d+)?(E[-+]?\d+)?%?\)?$/i;
+const NUMBER_TEXT = /^[-+]?\(?(?:[$€£¥₱]|PHP)?\s?[-+]?(\d{1,3}(,\d{3})+|\d*)(\.\d+)?(E[-+]?\d+)?%?\)?$/i;
 /**
  * Rows of displayed values → CSV text. Text that starts with = + - @ (or a tab / carriage return) would run as a
  * formula when the file is opened in Excel or Google Sheets, so it gets a leading apostrophe; numbers such as -5
@@ -625,12 +634,24 @@ export function bookToXlsx(bookIn) {
     return id;
   };
 
+  let dynamic = false; // any spilling formula: Excel then needs xl/metadata.xml to treat it as a dynamic array
   const sheetXml = book.sheets.map((s, si) => {
     const u = usedRange(s);
     // The last formatted column of each row, worked out once (not by scanning every format for every row).
     const fmtWidth = new Map();
     for (const k of Object.keys(s.fmt)) { const [r, c] = k.split(',').map(Number); if ((fmtWidth.get(r) || 0) < c + 1) fmtWidth.set(r, c + 1); }
-    const lastRow = maxOf([u.rows - 1, ...fmtWidth.keys(), ...Object.keys(s.rowH).map(Number), ...s.hiddenRows, -1]);
+    // Spilling formulas (UNIQUE, FILTER, SEQUENCE…): the anchor is written as a dynamic array formula over the
+    // spill range (t="array" ref="…" cm="1", as Excel 365 does) and the cells it fills get its results as values.
+    const spillRef = new Map(); const spillVal = new Map();
+    for (const a of engine.hasSpills(si) ? engine.anchors(si) : []) {
+      const sp = engine.spillOf(si, a.r, a.c);
+      const h = sp?.rows?.length || 0; const w = h ? Math.max(...sp.rows.map((row) => row.length)) : 0;
+      if (h * w <= 1) continue;
+      spillRef.set(key(a.r, a.c), `${cellName(a.r, a.c)}:${cellName(a.r + h - 1, a.c + w - 1)}`);
+      sp.rows.forEach((row, y) => row.forEach((v, x) => { if ((y || x) && getRaw(s, a.r + y, a.c + x) === '') spillVal.set(key(a.r + y, a.c + x), v); }));
+      for (let y = 0; y < h; y++) if ((fmtWidth.get(a.r + y) || 0) < a.c + w) fmtWidth.set(a.r + y, a.c + w);
+    }
+    const lastRow = maxOf([u.rows - 1, ...fmtWidth.keys(), ...Object.keys(s.rowH).map(Number), ...s.hiddenRows, -1]); // fmtWidth includes spill ranges
     const rows = [];
     for (let r = 0; r <= lastRow; r++) {
       const cells = [];
@@ -641,10 +662,25 @@ export function bookToXlsx(bookIn) {
         const st = styleId(f);
         const ref = cellName(r, c);
         const sAttr = st ? ` s="${st}"` : '';
-        if (raw === '') { if (st) cells.push(`<c r="${ref}"${sAttr}/>`); continue; }
+        if (raw === '') {
+          const sv = spillVal.get(key(r, c));
+          if (sv === undefined || sv === null || sv === '') { if (st) cells.push(`<c r="${ref}"${sAttr}/>`); continue; }
+          if (typeof sv === 'number') cells.push(`<c r="${ref}"${sAttr}><v>${sv}</v></c>`);
+          else if (typeof sv === 'boolean') cells.push(`<c r="${ref}"${sAttr} t="b"><v>${sv ? 1 : 0}</v></c>`);
+          else if (isErr(sv)) { if (EXCEL_ERRORS.has(sv.code)) cells.push(`<c r="${ref}"${sAttr} t="e"><v>${xmlEsc(sv.code)}</v></c>`); } else cells.push(`<c r="${ref}"${sAttr} t="str"><v>${xmlEsc(sv)}</v></c>`);
+          continue;
+        }
         if (raw[0] === '=' && raw.length > 1 && !s.fmt[key(r, c)]?.q) {
           const v = engine.value(si, r, c);
-          const formula = `<f>${xmlEsc(toFileFormula(raw.slice(1)))}</f>`;
+          const spill = spillRef.get(key(r, c));
+          if (spill) dynamic = true;
+          const formula = spill ? `<f t="array" ref="${spill}">${xmlEsc(toFileFormula(raw.slice(1)))}</f>` : `<f>${xmlEsc(toFileFormula(raw.slice(1)))}</f>`;
+          if (spill) { // cm="1": the dynamic-array cell metadata in xl/metadata.xml
+            const vv = isErr(v) ? (EXCEL_ERRORS.has(v.code) ? `<v>${xmlEsc(v.code)}</v>` : '') : typeof v === 'boolean' ? `<v>${v ? 1 : 0}</v>` : v == null ? '' : `<v>${xmlEsc(v)}</v>`;
+            const tt = isErr(v) && EXCEL_ERRORS.has(v.code) ? ' t="e"' : typeof v === 'boolean' ? ' t="b"' : typeof v === 'string' ? ' t="str"' : '';
+            cells.push(`<c r="${ref}"${sAttr}${tt} cm="1">${formula}${vv}</c>`);
+            continue;
+          }
           // #CIRC! is ours, not an Excel error value: leave the result out (Excel recalculates on opening).
           if (isErr(v) && !EXCEL_ERRORS.has(v.code)) cells.push(`<c r="${ref}"${sAttr}>${formula}</c>`);
           else if (isErr(v)) cells.push(`<c r="${ref}"${sAttr} t="e">${formula}<v>${xmlEsc(v.code)}</v></c>`);
@@ -713,8 +749,9 @@ export function bookToXlsx(bookIn) {
 
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${numFmts.length ? `<numFmts count="${numFmts.length}">${numFmts.map((n) => `<numFmt numFmtId="${n.id}" formatCode="${xmlEsc(n.code)}"/>`).join('')}</numFmts>` : ''}<fonts count="${fonts.length}">${fonts.join('')}</fonts><fills count="${fills.length}">${fills.join('')}</fills><borders count="${borders.length}">${borders.join('')}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>${dxfs.length ? `<dxfs count="${dxfs.length}">${dxfs.join('')}</dxfs>` : ''}</styleSheet>`;
   const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="${book.active}"/></bookViews><sheets>${book.sheets.map((s, i) => `<sheet name="${xmlEsc(s.name)}" sheetId="${i + 1}"${isSheetHidden(s) ? ` state="${s.hidden}"` : ''} r:id="rId${i + 1}"/>`).join('')}</sheets>${definedNamesXml(book)}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`;
-  const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${book.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${book.sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>${people.list.length ? `<Relationship Id="rId${book.sheets.length + 2}" Type="${NS.person}" Target="persons/person.xml"/>` : ''}</Relationships>`;
+  const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${book.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${book.sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>${people.list.length ? `<Relationship Id="rId${book.sheets.length + 2}" Type="${NS.person}" Target="persons/person.xml"/>` : ''}${dynamic ? `<Relationship Id="rId${book.sheets.length + 3}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata" Target="metadata.xml"/>` : ''}</Relationships>`;
   if (people.list.length) { extra.push({ path: 'xl/persons/person.xml', data: people.xml() }); overrides.push(['/xl/persons/person.xml', 'application/vnd.ms-excel.person+xml']); }
+  if (dynamic) { extra.push({ path: 'xl/metadata.xml', data: DYNAMIC_ARRAY_METADATA }); overrides.push(['/xl/metadata.xml', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml']); }
   const types = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="gif" ContentType="image/gif"/><Default Extension="bmp" ContentType="image/bmp"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${book.sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${overrides.map(([pn, ct]) => `<Override PartName="${pn}" ContentType="${ct}"/>`).join('')}</Types>`;
   const zip = makeZip([
     { path: '[Content_Types].xml', data: types },
@@ -738,6 +775,8 @@ const MAX_IMPORT_COLS = 300;
 const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 // SUBTOTAL leaves out the rows a sheet's AutoFilter hides (worked out here, where cells' displayed text is known).
+// Only the shared filter counts, never someone's "just for me" view: a formula's result is stored in the file and
+// must be the same for everyone (and for Excel), so a personal view changes what's shown, not the totals.
 setFilterHook((engine, si) => { const s = engine.book.sheets[si]; return s?.filter ? filteredRows(s, engine, si) : []; });
 const kids = (el, local) => [...(el?.childNodes || [])].filter((n) => n.nodeType === 1 && n.localName === local);
 const kid = (el, local) => kids(el, local)[0] || null;

@@ -26,14 +26,15 @@ import { SheetObject, SHAPES, ICONS, OBJ_COLORS, readImageFile } from './objects
 import { FormatCellsDialog, PivotDialog, NoteDialog, PasteSpecialDialog, SymbolDialog } from './dialogs';
 import { InsertFunctionDialog, NameManagerDialog, DefineNameDialog, CreateNamesDialog, ErrorCheckDialog, EvaluateDialog } from './formulaDialogs';
 import { formulaRefs, dependentsOf, errorCells, evaluationSteps } from './audit';
-import { parseDelimited, rowsFromJson, flashFill, validates, ruleAt, listItems, describeRule, advancedMatches, consolidate, goalSeek, linearForecast } from './dataTools';
-import { ImportDialog, SortDialog, AdvancedFilterDialog, TextToColumnsDialog, RemoveDuplicatesDialog, ValidationDialog, ValidationAlert, ConsolidateDialog, GoalSeekDialog, ForecastDialog, SubtotalDialog } from './dataDialogs';
+import { parseDelimited, rowsFromJson, flashFill, validates, ruleAt, ruleAreas, listItems, describeRule, advancedMatches, consolidate, goalSeek, linearForecast } from './dataTools';
+import { ImportDialog, SortDialog, AdvancedFilterDialog, TextToColumnsDialog, RemoveDuplicatesDialog, ValidationDialog, ValidationAlert, ValidationList, ConsolidateDialog, GoalSeekDialog, ForecastDialog, SubtotalDialog } from './dataDialogs';
 import { keep, menuKeys, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useRibbonFit, useF6Regions } from '../editor/ribbon';
-import { Engine, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal, formulaProblem, moveRefsInFormula, qualifyRefs, maxOf, staleFormulas, scopedNameKey } from './formula';
+import { t as tr } from '../i18n/core.js';
+import { Engine, parsed, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal, formulaProblem, moveRefsInFormula, qualifyRefs, maxOf, staleFormulas, scopedNameKey, cycleRefAt } from './formula';
 import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat, csvValue, defaultCurrency } from './format';
 import {
   normalizeBook, cloneBook, newSheet, getRaw, setRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis as shiftAxis0, renameSheet as renameSheet0, freshSheetName,
-  copyBlock, pasteBlock, fillRange, sortRows as sortRows0, currentRegion, filteredRows, textOf, cfFor, CF_STYLES, SCALES, bookToXlsx, valuesOf, toCsv,
+  copyBlock, pasteBlock, fillRange, sortRows as sortRows0, currentRegion, filteredRows, textOf, cfFor, CF_STYLES, CF_PERIOD_LABELS, SCALES, bookToXlsx, valuesOf, toCsv,
   printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt as deleteSheetAt0, xlsxExportGaps,
   isSheetHidden, visibleActive,
 } from './workbook';
@@ -352,7 +353,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   // Opened with formulas that can't be calculated here (Excel's saved values are shown): say so once, plainly.
   useEffect(() => {
     try {
-      const st = staleFormulas(bookRef.current);
+      const st = staleFormulas(bookRef.current, book.calc === 'manual' ? undefined : engine); // the grid's own engine: its results are reused, not worked out twice
       if (st.count) toast(`${st.count} formula ${st.count === 1 ? 'cell uses' : 'cells use'} ${st.names.length ? `functions WorkDrive can’t calculate (${st.names.join(', ')})` : 'something WorkDrive can’t calculate'}. ${st.count === 1 ? 'It shows' : 'They show'} Excel’s last result (marked with an orange corner) and won’t update when their inputs change.`, { type: 'warning', duration: 15000 });
     } catch { /* only a notice */ }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -599,12 +600,27 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     }
     let ops = null; let inv = null;
     try {
-      recordChanges(b, cellChanges(before.sheets, b), author);
       ensureSheetIds(b);
       // The change as operations: the structural ones as they happened, then everything else that differs. Its
       // undo is worked out now, from the workbook just before and after it, so undoing later reverses only this.
+      // Without structural changes the cells changed (for Show Changes) and the undo are read from the operations,
+      // so the whole workbook is compared once, not three times.
       const mid = macros.length ? applyBookOps(copyBook(before), macros) : before;
+      if (macros.length) recordChanges(b, cellChanges(before.sheets, b), author);
       ops = [...macros, ...diffBook(mid, b)];
+      if (!macros.length) {
+        const groups = new Map();
+        for (const op of ops) {
+          if (op.t !== 'cell') continue;
+          const sh = b.sheets.find((x) => x.id === op.s); const old = before.sheets.find((x) => x.id === op.s);
+          if (!sh || !old) continue;
+          if (!groups.has(sh.name)) groups.set(sh.name, []);
+          groups.get(sh.name).push({ r: op.r, c: op.c, old: old.data[op.r]?.[op.c] ?? '', new: op.v });
+        }
+        const had = b.changes;
+        recordChanges(b, [...groups].map(([sheet, cells]) => ({ sheet, cells })), author);
+        if (b.changes !== had) ops.push({ t: 'bf', f: 'changes', v: JSON.parse(JSON.stringify(b.changes)) });
+      }
       inv = invertOps(before, b, ops);
     } catch (err) {
       console.error('Couldn’t record the change for undo', err); // eslint-disable-line no-console
@@ -861,7 +877,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       const rule = ruleAt(sh0, e.r, e.c);
       if (rule && rule.showError !== false && String(e.text).trim()[0] !== '=') {
         const { raw: typed } = parseInput(e.text, effFmt(sh0, e.r, e.c));
-        if (!validates(rule, typed === '' ? '' : literal(typed), bookRef.current, live.current.si)) { setValAlert({ rule, dr, dc }); return false; }
+        if (!validates(rule, typed === '' ? '' : literal(typed), bookRef.current, live.current.si, { r: e.r, c: e.c })) { setValAlert({ rule, dr, dc }); return false; }
       }
     }
     mutate((sh) => {
@@ -919,7 +935,10 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
 
   /* ----- Formatting ----- */
   const af = effFmt(s, act.r, act.c);
-  const fmtSel = (patch) => mutate((sh) => patchFmt(sh, sel, patch));
+  // F4 (Repeat) in the grid applies the last formatting command again, to whatever is selected then.
+  const repeatRef = useRef(null);
+  const remember = (f, a) => { repeatRef.current = { f, a }; return true; };
+  const fmtSel = (patch) => remember('fmtSel', [patch]) && mutate((sh) => patchFmt(sh, sel, patch));
   const toggle = (k) => fmtSel({ [k]: af[k] ? undefined : true });
   const growFont = (d) => {
     const cur = af.size || DEFAULT_SIZE;
@@ -950,7 +969,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       patchFmt(sh, { r1: r, c1: c, r2: r, c2: c }, { bd: Object.keys(bd).length ? bd : undefined });
     }
   };
-  const setBorders = (kind) => mutate((sh) => bordersOn(sh, kind));
+  const setBorders = (kind) => remember('setBorders', [kind]) && mutate((sh) => bordersOn(sh, kind));
   /** Columns still at the default width grow to fit numbers in the selection (Excel does this when a format is applied). */
   const widenFor = (sh, g) => {
     const cg = clampRange(sh, g);
@@ -968,7 +987,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       if (need > DEFAULT_COL_W) sh.colW[c] = Math.min(400, Math.ceil(need));
     }
   };
-  const setNumber = (nf, dp, sep) => mutate((sh) => {
+  const setNumber = (nf, dp, sep) => remember('setNumber', [nf, dp, sep]) && mutate((sh) => {
     // Currency and Accounting use the default symbol (₱ on computers set to Philippine time; see defaultCurrency).
     const money = nf === 'currency' || nf === 'accounting';
     const sym = money ? defaultCurrency() : undefined;
@@ -982,7 +1001,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const next = Math.max(0, Math.min(15, cur + d));
     mutate((sh) => { patchFmt(sh, sel, { dp: next, ...(af.nf ? {} : { nf: 'number' }) }); widenFor(sh, sel); });
   };
-  const applyCellStyle = (patch) => mutate((sh) => {
+  const applyCellStyle = (patch) => remember('applyCellStyle', [patch]) && mutate((sh) => {
     const g = clampRange(sh, sel);
     for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) {
       const cur = sh.fmt[key(r, c)] || {};
@@ -1069,6 +1088,16 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     setSelObj(null); setEditObj(null); setNoteHover(null); setInkSel([]);
     if (!keepFocus) focusGrid();
   };
+  // A .csv file keeps one sheet: say so when a second one appears, and again on Save.
+  const isCsv = /\.csv$/i.test(name);
+  const csvWarned = useRef(false);
+  const csvWarn = () => toast(tr('CSV files keep only the first sheet. Save as .xlsx to keep all sheets.'), { type: 'warning', duration: 10000 });
+  const sheetCount = book.sheets.length;
+  useEffect(() => {
+    if (!isCsv || readOnly || sheetCount < 2 || csvWarned.current) return;
+    csvWarned.current = true;
+    csvWarn();
+  }, [sheetCount]); // eslint-disable-line react-hooks/exhaustive-deps
   const addSheet = () => {
     const at = si + 1;
     if (mutate((_, b) => { b.sheets.splice(at, 0, newSheet(freshSheetName(b))); }) === false) return;
@@ -1427,6 +1456,12 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (e.altKey && k === 'ArrowDown' && !readOnly && ruleAt(s, act.r, act.c)?.type === 'list') { e.preventDefault(); setDvOpen(true); return; }
     // Formulas: F9 calculates (needed in Manual mode), Shift+F3 Insert Function, Ctrl+F3 Name Manager.
     if (k === 'F9') { e.preventDefault(); calcNow(); return; }
+    if (k === 'F4' && !mod && !readOnly) { // Repeat: the last formatting command again
+      e.preventDefault();
+      const x = repeatRef.current;
+      if (x) ({ fmtSel, setBorders, setNumber, applyCellStyle })[x.f](...x.a);
+      return;
+    }
     if (k === 'F3' && !readOnly) { e.preventDefault(); setXd({ type: mod ? 'names' : 'insertFn' }); return; }
     // Review: F7 Spelling, Shift+F7 Thesaurus, Shift+F2 New / Edit Note, Ctrl+Alt+M New Comment.
     if (k === 'F7' && !readOnly) { e.preventDefault(); if (e.shiftKey) togglePane('thesaurus'); else startSpelling(); return; }
@@ -1498,6 +1533,16 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (e.key === 'Tab') { e.preventDefault(); if (tabStart.current == null) tabStart.current = edit.c; commitEdit(0, e.shiftKey ? -1 : 1); return; }
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelEdit(); return; }
     if (e.key === 'F2') { e.preventDefault(); setEdit({ ...edit, mode: edit.mode === 'enter' ? 'edit' : 'enter' }); return; }
+    // F4 (Mac: ⌘T) in a formula: the reference at the caret cycles A1 → $A$1 → A$1 → $A1 → A1.
+    if ((e.key === 'F4' || (e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 't')) && String(edit?.text)[0] === '=') {
+      const el = e.currentTarget;
+      const res = cycleRefAt(edit.text, el.selectionStart ?? edit.text.length, el.selectionEnd ?? el.selectionStart ?? edit.text.length);
+      e.preventDefault();
+      if (!res) return;
+      setEdit({ ...edit, text: res.text, mode: 'edit' });
+      setTimeout(() => el.setSelectionRange(res.start, res.end), 0);
+      return;
+    }
     if (!bar && edit?.mode === 'enter' && !mod && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) && !(edit.text[0] === '=' && canPoint())) {
       e.preventDefault();
       const d = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
@@ -2734,10 +2779,10 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const openValidation = () => { setMenu(null); setXd({ type: 'validation', rule: actRule || {} }); };
   const saveValidation = (rule) => {
     const g = sel.r1 === sel.r2 && sel.c1 === sel.c2 ? { r1: act.r, c1: act.c, r2: act.r, c2: act.c } : clampRange(s, sel, 0);
-    const overlap = (v) => !(v.range.r2 < g.r1 || v.range.r1 > g.r2 || v.range.c2 < g.c1 || v.range.c1 > g.c2);
+    const overlap = (v) => ruleAreas(v).some((x) => !(x.r2 < g.r1 || x.r1 > g.r2 || x.c2 < g.c1 || x.c1 > g.c2));
     mutate((sh) => {
       sh.validation = (sh.validation || []).filter((v) => !overlap(v));
-      if (rule && rule.type !== 'any') sh.validation.push({ ...rule, range: g });
+      if (rule && rule.type !== 'any') { const one = { ...rule, range: g, id: `dv${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}` }; delete one.more; sh.validation.push(one); }
     });
     setXd(null); focusGrid();
   };
@@ -2745,10 +2790,12 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const invalidCells = () => {
     const out = [];
     for (const v of s.validation || []) {
-      const g = clampRange(s, v.range);
-      for (let r = g.r1; r <= g.r2 && out.length < 500; r++) for (let c = g.c1; c <= g.c2; c++) {
-        if (getRaw(s, r, c) === '') continue;
-        if (!validates(v, engine.value(si, r, c), book, si)) out.push({ r, c });
+      for (const area of ruleAreas(v)) {
+        const g = clampRange(s, area);
+        for (let r = g.r1; r <= g.r2 && out.length < 500; r++) for (let c = g.c1; c <= g.c2; c++) {
+          if (getRaw(s, r, c) === '') continue;
+          if (!validates(v, engine.value(si, r, c), book, si, { r, c }, engine)) out.push({ r, c });
+        }
       }
     }
     return out;
@@ -3065,7 +3112,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     setMenu(null);
     setDialog({
       title, fields: [...fields, { name: 'style', label: 'with', value: 'red', options: Object.entries(CF_STYLES).map(([k, v]) => [k, v.label]) }],
-      onOk: (v) => { mutate((sh) => { sh.cf.push({ id: `cf${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, range: { ...sel }, type, a: v.a, b: v.b, style: v.style }); }); setDialog(null); focusGrid(); },
+      onOk: (v) => {
+        // A formula rule is worked out for the top-left cell of the selection; relative parts follow each cell.
+        const a = type === 'formula' && v.a && !String(v.a).startsWith('=') ? `=${v.a}` : v.a;
+        if (type === 'formula' && !parsed(String(a || '').slice(1))) { toast(tr('Enter a formula that gives TRUE or FALSE, like =$B2>100'), { type: 'warning' }); return; }
+        mutate((sh) => { sh.cf.push({ id: `cf${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, range: { ...sel }, type, a, ...(v.b !== undefined ? { b: v.b } : {}), style: v.style }); });
+        setDialog(null); focusGrid();
+      },
     });
   };
   const addCf = (rule) => { setMenu(null); mutate((sh) => { sh.cf.push({ id: `cf${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, range: { ...sel }, ...rule }); }); };
@@ -3231,18 +3284,32 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           <MenuItem label="Less Than…" onClick={cfRule('lt', 'Less Than', [{ name: 'a', label: 'Format cells that are LESS THAN:', value: '0' }])} />
           <MenuItem label="Between…" onClick={cfRule('between', 'Between', [{ name: 'a', label: 'Format cells that are BETWEEN:', value: '0' }, { name: 'b', label: 'and', value: '100' }])} />
           <MenuItem label="Equal To…" onClick={cfRule('eq', 'Equal To', [{ name: 'a', label: 'Format cells that are EQUAL TO:', value: '' }])} />
+          <MenuItem label={tr('Greater Than or Equal To…')} onClick={cfRule('ge', tr('Greater Than or Equal To'), [{ name: 'a', label: tr('Format cells that are GREATER THAN OR EQUAL TO (a value or a formula like =$B$1):'), value: '0' }])} />
+          <MenuItem label={tr('Less Than or Equal To…')} onClick={cfRule('le', tr('Less Than or Equal To'), [{ name: 'a', label: tr('Format cells that are LESS THAN OR EQUAL TO (a value or a formula like =$B$1):'), value: '0' }])} />
+          <MenuItem label={tr('Not Equal To…')} onClick={cfRule('ne', tr('Not Equal To'), [{ name: 'a', label: tr('Format cells that are NOT EQUAL TO:'), value: '' }])} />
+          <MenuItem label={tr('Not Between…')} onClick={cfRule('notBetween', tr('Not Between'), [{ name: 'a', label: tr('Format cells that are NOT BETWEEN:'), value: '0' }, { name: 'b', label: 'and', value: '100' }])} />
           <MenuItem label="Text that Contains…" onClick={cfRule('text', 'Text That Contains', [{ name: 'a', label: 'Format cells that contain the text:', value: '' }])} />
+          <MenuItem label={tr('Text that Does Not Contain…')} onClick={cfRule('notText', tr('Text That Does Not Contain'), [{ name: 'a', label: tr('Format cells that do not contain the text:'), value: '' }])} />
+          <MenuItem label={tr('Text that Begins With…')} onClick={cfRule('begins', tr('Text That Begins With'), [{ name: 'a', label: tr('Format cells that begin with:'), value: '' }])} />
+          <MenuItem label={tr('Text that Ends With…')} onClick={cfRule('ends', tr('Text That Ends With'), [{ name: 'a', label: tr('Format cells that end with:'), value: '' }])} />
+          <MenuItem label={tr('A Date Occurring…')} onClick={cfRule('period', tr('A Date Occurring'), [{ name: 'a', label: tr('Format cells that contain a date occurring:'), value: 'today', options: CF_PERIOD_LABELS.map(([k, l]) => [k, tr(l)]) }])} />
           <MenuItem label="Duplicate Values" onClick={() => addCf({ type: 'dup', style: 'red' })} />
+          <MenuItem label={tr('Unique Values')} onClick={() => addCf({ type: 'unique', style: 'green' })} />
+          <MenuItem label={tr('Blank Cells')} onClick={() => addCf({ type: 'blank', style: 'yellow' })} />
+          <MenuItem label={tr('Cells with Errors')} onClick={() => addCf({ type: 'errors', style: 'red' })} />
           <div className="sx-menu-head">Top/Bottom Rules</div>
           <MenuItem label="Top 10 Items" onClick={() => addCf({ type: 'top', a: 10, style: 'green' })} />
           <MenuItem label="Bottom 10 Items" onClick={() => addCf({ type: 'bottom', a: 10, style: 'red' })} />
           <MenuItem label="Above Average" onClick={() => addCf({ type: 'above', style: 'yellow' })} />
+          <MenuItem label={tr('Below Average')} onClick={() => addCf({ type: 'below', style: 'red' })} />
+          <div className="sx-menu-head">{tr('Formula')}</div>
+          <MenuItem label={tr('Use a Formula to Format Cells…')} onClick={cfRule('formula', tr('Use a Formula to Format Cells'), [{ name: 'a', label: tr('Format cells where this formula is TRUE (written for the top-left cell, like =$C2>1000):'), value: '=' }])} />
           <div className="sx-menu-head">Data Bars</div>
           <div className="sx-swatches">{['#638EC6', '#63C384', '#FF555A', '#FFB628', '#008AEF', '#D6007B'].map((c) => <button key={c} type="button" className="sx-bar-swatch" style={{ '--bar': c }} onMouseDown={keep} onClick={() => addCf({ type: 'bars', color: c })} aria-label={`Data bar ${c}`} />)}</div>
           <div className="sx-menu-head">Color Scales</div>
           <div className="sx-swatches">{Object.entries(SCALES).map(([k, v]) => <button key={k} type="button" className="sx-scale" style={{ background: `linear-gradient(90deg, ${v.stops.join(', ')})` }} onMouseDown={keep} onClick={() => addCf({ type: 'scale', scale: k })} aria-label={v.label} data-tip={v.label} />)}</div>
           <div className="wd-sep" />
-          <MenuItem icon={Eraser} label="Clear Rules from Selected Cells" onClick={() => { setMenu(null); mutate((sh) => { sh.cf = sh.cf.filter((r) => r.range.r2 < sel.r1 || r.range.r1 > sel.r2 || r.range.c2 < sel.c1 || r.range.c1 > sel.c2); }); }} />
+          <MenuItem icon={Eraser} label="Clear Rules from Selected Cells" onClick={() => { setMenu(null); mutate((sh) => { sh.cf = sh.cf.filter((r) => [r.range, ...(r.more || [])].every((g) => !g || g.r2 < sel.r1 || g.r1 > sel.r2 || g.c2 < sel.c1 || g.c1 > sel.c2)); }); }} />
           <MenuItem icon={Eraser} label="Clear Rules from Entire Sheet" onClick={() => { setMenu(null); mutate((sh) => { sh.cf = []; }); }} />
         </Drop>
         <Drop id="table" {...P} big icon={Table} label="Format as Table">
@@ -4567,12 +4634,10 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         out.push(<button key="dvb" type="button" className="sx-dv-btn" style={{ left: b.x + b.w + 1, top: b.y + b.h - 18 }} aria-label="Show list" aria-expanded={dvOpen}
           onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }} onClick={() => setDvOpen(!dvOpen)}><ChevronDown size={12} /></button>);
         if (dvOpen) {
-          const items = listItems(actRule, book, si, engine);
+          const items = listItems(actRule, book, si, engine, { r: act.r, c: act.c });
           out.push(
-            <div key="dvl" className="sx-dv-list" role="listbox" aria-label="Choose a value" style={{ left: b.x, top: b.y + b.h + 1, minWidth: Math.max(b.w + 18, 120) }} onMouseDown={(e) => e.stopPropagation()}>
-              {items.map((it) => <button key={it} type="button" role="option" aria-selected={textOf(engine, s, si, act.r, act.c) === it} onMouseDown={(e) => e.preventDefault()} onClick={() => { setDvOpen(false); mutate((sh) => writeCell(sh, act.r, act.c, it)); focusGrid(); }}>{it}</button>)}
-              {!items.length && <div className="sx-fc-hint">The list is empty</div>}
-            </div>,
+            <ValidationList key="dvl" items={items} current={textOf(engine, s, si, act.r, act.c)} style={{ left: b.x, top: b.y + b.h + 1, minWidth: Math.max(b.w + 18, 120) }}
+              onPick={(it) => { setDvOpen(false); mutate((sh) => writeCell(sh, act.r, act.c, it)); focusGrid(); }} />,
           );
         }
       }
@@ -4582,7 +4647,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     }
     if (circles) {
       for (const cl of circles) {
-        if (validates(ruleAt(s, cl.r, cl.c), engine.value(si, cl.r, cl.c), book, si) || getRaw(s, cl.r, cl.c) === '') continue; // fixed since
+        if (validates(ruleAt(s, cl.r, cl.c), engine.value(si, cl.r, cl.c), book, si, cl, engine) || getRaw(s, cl.r, cl.c) === '') continue; // fixed since
         const b = rect(cl.r, cl.c);
         out.push(<div key={`ci${cl.r}:${cl.c}`} className="sx-dv-circle" style={{ left: b.x - 4, top: b.y - 3, width: b.w + 8, height: b.h + 6 }} />);
       }
@@ -4658,7 +4723,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
               <button type="button" className={`wd-tab wd-file sx-file ${menu === 'file' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMenu(menu === 'file' ? null : 'file')} aria-haspopup="true" aria-expanded={menu === 'file'} aria-keyshortcuts="Alt+F">File{keyTips && <span className="sx-keytip" aria-hidden="true">F</span>}</button>
               {menu === 'file' && (
                 <div className="wd-pop" role="menu" onKeyDown={menuKeys}>
-                  {onSave && <MenuItem icon={Save} label="Save" detail="Ctrl+S" onClick={() => { setMenu(null); if (edit) commitEdit(); setTimeout(() => onSave(), 0); }} />}
+                  {onSave && <MenuItem icon={Save} label="Save" detail="Ctrl+S" onClick={() => { setMenu(null); if (edit) commitEdit(); if (isCsv && bookRef.current.sheets.length > 1) csvWarn(); setTimeout(() => onSave(), 0); }} />}
                   <MenuItem icon={FileDown} label="Download as Excel (.xlsx)" onClick={() => download('xlsx')} />
                   <MenuItem icon={FileDown} label="Download this sheet as CSV" onClick={() => download('csv')} />
                   <MenuItem icon={Printer} label="Print / Save as PDF" detail="Ctrl+P" onClick={() => { setMenu(null); printSheet(bookRef.current, si, name); }} />
@@ -4934,7 +4999,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           {stats && <span>Count: {stats.count}</span>}
           {stats && stats.nums > 0 && <span>Sum: {fmtStat(stats.sum)}</span>}
           {mine && (
-            <span className="sx-ro sx-myview" role="status">
+            <span className="sx-ro sx-myview" role="status" title={tr('SUBTOTAL formulas still use the shared filter, so their results are the same for everyone.')}>
               Filtered just for you
               {!readOnly && <button type="button" className="link-btn" onClick={() => { const h = mine; setMyHide((m) => { const n = { ...m }; delete n[s.id]; return n; }); mutate((sh) => { if (sh.filter) sh.filter = { ...sh.filter, hide: h }; }); }}>Apply to everyone</button>}
               <button type="button" className="link-btn" onClick={() => setMyHide((m) => { const n = { ...m }; delete n[s.id]; return n; })}>Show the shared view</button>

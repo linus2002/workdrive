@@ -162,8 +162,9 @@ export function validates(rule, value, book, si, at = null, engine = null) {
   const o = originOf(rule);
   const pos = at || o;
   const withValue = () => {
-    // The book as if the value were already in the cell, so the formula checks the new entry.
-    if (!at) return engine || new Engine(book);
+    // The book as if the value were already in the cell, so the formula checks the new entry. With an `engine`
+    // the value is the cell's own (checking what's there), so that engine is used as it is.
+    if (!at || engine) return engine || new Engine(book);
     const sh = book.sheets[si];
     const row = [...(sh.data[at.r] || [])];
     while (row.length <= at.c) row.push('');
