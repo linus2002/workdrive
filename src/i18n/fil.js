@@ -3445,4 +3445,17 @@ export default {
   "Your changes couldn’t be saved: {msg}": "Hindi ma-save ang mga pagbabago mo: {msg}",
   "You can view this document, but not edit it.": "Makikita mo ang dokumentong ito, pero hindi mo ito mae-edit.",
   "You’re offline. Your changes will be saved when you’re back online.": "Offline ka. Mase-save ang mga pagbabago mo pagbalik mo online.",
+  // mobile-sheets
+  "More tools": "Iba pang tool",
+  "Quick tools": "Mabilisang tool",
+  "Edit cell": "I-edit ang cell",
+  "Bold": "Bold",
+  "Italic": "Italic",
+  "Fill Color": "Kulay ng fill",
+  "Font Color": "Kulay ng font",
+  "Number Format": "Format ng numero",
+  "Alignment": "Alignment",
+  "Fill Down": "I-fill pababa",
+  "Fill Right": "I-fill pakanan",
+  "Functions": "Mga function",
 };
