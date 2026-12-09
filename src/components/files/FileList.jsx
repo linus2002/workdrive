@@ -117,11 +117,12 @@ export const FileRow = memo(function FileRow({
       ))}
       <div className="cell cell-actions" role="gridcell">
         {context === 'trash' ? (
-          <button className="icon-btn sm row-quick" onClick={(e) => { e.stopPropagation(); onQuickRestore(item); }} data-tip={t('Restore')} aria-label={t('Restore {name}', { name: item.name })}><RotateCcw size={16} /></button>
+          <button className="icon-btn sm row-quick" tabIndex={-1} onClick={(e) => { e.stopPropagation(); onQuickRestore(item); }} data-tip={t('Restore')} aria-label={t('Restore {name}', { name: item.name })}><RotateCcw size={16} /></button>
         ) : (
           <>
-            <button className="icon-btn sm row-quick" onClick={(e) => { e.stopPropagation(); onQuickShare(item); }} data-tip={t('Share')} aria-label={t('Share {name}', { name: item.name })}><Share2 size={16} /></button>
-            <button className="icon-btn sm row-quick" onClick={(e) => { e.stopPropagation(); onQuickDownload(item); }} data-tip={t('Download')} aria-label={t('Download {name}', { name: item.name })}><Download size={16} /></button>
+            {/* Out of the Tab order (one stop per row, the ⋮ menu): the same actions are in the menu and Shift+F10. */}
+            <button className="icon-btn sm row-quick" tabIndex={-1} onClick={(e) => { e.stopPropagation(); onQuickShare(item); }} data-tip={t('Share')} aria-label={t('Share {name}', { name: item.name })}><Share2 size={16} /></button>
+            <button className="icon-btn sm row-quick" tabIndex={-1} onClick={(e) => { e.stopPropagation(); onQuickDownload(item); }} data-tip={t('Download')} aria-label={t('Download {name}', { name: item.name })}><Download size={16} /></button>
           </>
         )}
         <button className="icon-btn sm" onClick={(e) => { e.stopPropagation(); onMore(e, item); }} aria-label={t('More actions for {name}', { name: item.name })} data-tip={t('More actions')}><MoreVertical size={16} /></button>
@@ -130,20 +131,25 @@ export const FileRow = memo(function FileRow({
   );
 });
 
-export function FileListHeader({ columns, sort, onSort, allChecked, someChecked, onToggleAll }) {
-  const t = useT();
-  const ariaSort = (k) => (sort.key === k ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
-  const Head = ({ k, label, className }) => (
+/** A column's sort button. Defined outside FileListHeader so it isn't a new component on every render
+ * (which remounted the button and lost keyboard focus after each sort). */
+function Head({ k, label, className, sort, onSort }) {
+  return (
     <button className={`th ${className || ''} ${sort.key === k ? 'sorted' : ''}`} onClick={() => onSort(k)}>
       {label}
       {sort.key === k && (sort.dir === 'asc' ? <ChevronUp size={14} /> : <ChevronDown size={14} />)}
     </button>
   );
+}
+
+export function FileListHeader({ columns, sort, onSort, allChecked, someChecked, onToggleAll }) {
+  const t = useT();
+  const ariaSort = (k) => (sort.key === k ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
   return (
     <div className="file-row file-head" role="row" aria-rowindex={1}>
       <div className="cell cell-check" role="columnheader" aria-label={t('Select all')}><Checkbox checked={allChecked} indeterminate={someChecked && !allChecked} onChange={onToggleAll} label={t('Select all')} /></div>
-      <div className="cell cell-name" role="columnheader" aria-sort={ariaSort('name')}><Head k="name" label={t('Name')} /></div>
-      {columns.map((key) => <div key={key} className={`cell cell-${key}`} role="columnheader" aria-sort={ariaSort(key)}><Head k={key} label={COLUMNS[key].label} /></div>)}
+      <div className="cell cell-name" role="columnheader" aria-sort={ariaSort('name')}><Head k="name" label={t('Name')} sort={sort} onSort={onSort} /></div>
+      {columns.map((key) => <div key={key} className={`cell cell-${key}`} role="columnheader" aria-sort={ariaSort(key)}><Head k={key} label={COLUMNS[key].label} sort={sort} onSort={onSort} /></div>)}
       <div className="cell cell-actions" role="columnheader"><span className="sr-only">{t('Actions')}</span></div>
     </div>
   );

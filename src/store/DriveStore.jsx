@@ -1276,6 +1276,8 @@ export function DriveStoreProvider({ children }) {
 
   // Server mode: the server records who did it and from which address, and keeps the log to its own size
   // (cutting the list here would delete older entries on the server, see listLimits.js).
+  /** Activity entry ids: the details panel shows an item's history by id (names can repeat). */
+  const idsOf = (ids) => (ids.length === 1 ? { itemId: ids[0] } : { itemIds: ids });
   const log = (s, action, target, details = '', extra = {}) => ({
     ...s,
     audit: withAudit(s.audit, { id: uid('a'), actorId: s.meId, action, target, details, at: Date.now(), ...(server ? {} : { ip: '10.0.1.24' }), ...extra }, server),
@@ -1528,7 +1530,7 @@ export function DriveStoreProvider({ children }) {
             const ext = it.type === 'file' ? (finalName.includes('.') ? finalName.split('.').pop().toLowerCase() : '') : it.ext;
             ns = patchItems(ns, { [id]: { name: finalName, ext, modifiedAt: Date.now(), modifiedBy: s.meId } });
           }
-          return log(ns, 'Bulk renamed', `${todo.length} item${todo.length === 1 ? '' : 's'}`, todo.slice(0, 3).map((p) => `"${s.items[p.id].name}" → "${p.name.trim()}"`).join(', ') + (todo.length > 3 ? '…' : ''));
+          return log(ns, 'Bulk renamed', `${todo.length} item${todo.length === 1 ? '' : 's'}`, todo.slice(0, 3).map((p) => `"${s.items[p.id].name}" → "${p.name.trim()}"`).join(', ') + (todo.length > 3 ? '…' : ''), idsOf(todo.map((p) => p.id)));
         });
         return todo.length;
       },
@@ -1549,7 +1551,7 @@ export function DriveStoreProvider({ children }) {
             const it = newItem(ns, { id: sid, name: s.items[targetId].name, type: 'shortcut', target: targetId, parentId, space });
             ns = { ...ns, items: { ...ns.items, [sid]: it } };
           }
-          return log(ns, 'Shortcut created', plan.length === 1 ? ns.items[plan[0].sid].name : `${plan.length} items`, parentId ? `in "${s.items[parentId]?.name}"` : '');
+          return log(ns, 'Shortcut created', plan.length === 1 ? ns.items[plan[0].sid].name : `${plan.length} items`, parentId ? `in "${s.items[parentId]?.name}"` : '', idsOf(plan.map((p) => p.targetId)));
         });
         return plan.map((p) => p.sid);
       },
@@ -1614,7 +1616,7 @@ export function DriveStoreProvider({ children }) {
             ns = patchItems(ns, patches);
             movedNow++;
           }
-          return movedNow ? log(ns, 'Moved', `${movedNow} item(s)`, '') : s;
+          return movedNow ? log(ns, 'Moved', `${movedNow} item(s)`, '', idsOf(ids.filter((id) => patches[id]))) : s;
         });
         return result;
       },
@@ -1674,7 +1676,7 @@ export function DriveStoreProvider({ children }) {
               name: p.isRoot ? uniqueName(ns, src.name, p.parentId, targetSpace) : src.name,
             };
           }
-          return log(ns, 'Copied', `${roots.length} item(s)`, '');
+          return log(ns, 'Copied', `${roots.length} item(s)`, '', idsOf(roots));
         });
         return roots.length;
       },
@@ -1695,12 +1697,13 @@ export function DriveStoreProvider({ children }) {
           const patches = {};
           const ok = ids.filter((id) => s.items[id] && !lockedInside(s, id) && (canEdit(accessOf(s, s.items[id])) || s.items[id].ownerId === s.meId));
           if (!ok.length) return s;
-          for (const id of ok) patches[id] = { trashed: true, trashedAt: now, trashedBy: s.meId, favorite: false };
+          // Favorites stay starred: Favorites never lists trashed items, and Undo / Restore brings the star back.
+          for (const id of ok) patches[id] = { trashed: true, trashedAt: now, trashedBy: s.meId };
           const names = ok.map((id) => s.items[id]?.name).filter(Boolean);
           // Requests for PDFs inside a trashed folder can't be signed any more either.
           const inside = ok.flatMap((id) => [id, ...descendantIds(s.items, id)]);
           const ns = cancelRequestsFor(patchItems(s, patches), inside, 'The document was moved to Trash');
-          return log(ns, 'File deleted', names.length === 1 ? names[0] : `${names.length} items`, 'Moved to trash');
+          return log(ns, 'File deleted', names.length === 1 ? names[0] : `${names.length} items`, 'Moved to trash', idsOf(ok));
         });
         return res;
       },
@@ -1736,7 +1739,8 @@ export function DriveStoreProvider({ children }) {
             patches[id] = { trashed: false, trashedAt: null, trashedBy: null, parentId, name: uniqueName(ns, it.name, parentId, it.space, id) };
             ns = patchItems(ns, { [id]: patches[id] });
           }
-          return log(ns, 'Restored', ids.length === 1 ? s.items[ids[0]]?.name : `${ids.length} items`, 'From trash');
+          return log(ns, 'Restored', ids.length === 1 ? s.items[ids[0]]?.name : `${ids.length} items`, 'From trash', idsOf(ids));
+
         });
         return relocated;
       },

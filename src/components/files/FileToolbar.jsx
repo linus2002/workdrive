@@ -52,7 +52,8 @@ function SortDropdown({ sort, setSort, options }) {
   const label = t(options.find((o) => o.key === sort.key)?.label || 'Name');
   return (
     <div className="popover-anchor" ref={pop.ref}>
-      <button className="filter-btn ghost" onClick={pop.toggle} aria-haspopup="menu" aria-label={t('Sort by {name}', { name: label })}>
+      <button className="filter-btn ghost" onClick={pop.toggle} aria-haspopup="menu" aria-expanded={pop.open} aria-label={t('Sort by {name}', { name: label })}>
+
         <ArrowUpDown size={14} /><span className="hide-xs">{label}</span>
         {sort.dir === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
       </button>
@@ -85,18 +86,27 @@ export default function FileToolbar({
   if (n > 0) {
     const allFav = selectedItems.every((i) => i.favorite);
     const isTrash = context === 'trash';
+    // The buttons do what the same entries of the ⋮ menu do, and are unavailable (with the same reason) when
+    // those are: e.g. Move for view-only items, Remove from Shared with Me instead of Trash for others' files.
+    const menu = actions.menu(selectedItems);
+    const entry = (id) => menu.find((m) => m && m.id === id);
+    const like = (id, own) => {
+      const m = entry(id);
+      if (!m) return own;
+      return { ...own, label: id === 'trash' || id === 'deleteForever' ? m.label : own.label, icon: own.icon, onClick: m.onClick, disabled: !!m.disabled, hint: m.hint };
+    };
     const bulk = isTrash
       ? [
-        { label: t('Restore'), icon: RotateCcw, onClick: () => actions.restore(selectedItems) },
-        { label: t('Delete permanently'), icon: XCircle, danger: true, onClick: () => actions.deleteForever(selectedItems) },
+        like('restore', { label: t('Restore'), icon: RotateCcw, onClick: () => actions.restore(selectedItems) }),
+        like('deleteForever', { label: t('Delete permanently'), icon: XCircle, danger: true, onClick: () => actions.deleteForever(selectedItems) }),
       ]
       : [
-        n === 1 && { label: t('Share'), icon: Share2, onClick: () => actions.share(selectedItems[0]) },
-        { label: t('Download'), icon: Download, onClick: () => actions.download(selectedItems) },
-        { label: t('Move'), icon: FolderInput, onClick: () => actions.move(selectedItems) },
-        { label: t('Copy'), icon: Copy, onClick: () => actions.copy(selectedItems) },
+        n === 1 && like('share', { label: t('Share'), icon: Share2, onClick: () => actions.share(selectedItems[0]) }),
+        like('download', { label: t('Download'), icon: Download, onClick: () => actions.download(selectedItems) }),
+        like('move', { label: t('Move'), icon: FolderInput, onClick: () => actions.move(selectedItems) }),
+        like('copy', { label: t('Copy'), icon: Copy, onClick: () => actions.copy(selectedItems) }),
         { label: allFav ? t('Unfavorite') : t('Favorite'), icon: Star, onClick: () => actions.setFavorite(selectedItems, !allFav) },
-        { label: t('Move to Trash'), icon: Trash2, danger: true, onClick: () => actions.trash(selectedItems) },
+        like('trash', { label: t('Move to Trash'), icon: Trash2, danger: true, onClick: () => actions.trash(selectedItems) }),
       ].filter(Boolean);
     return (
       <div className="file-toolbar selection-mode" role="toolbar" aria-label={t('Selection actions')}>
@@ -105,7 +115,10 @@ export default function FileToolbar({
         {n < totalCount && <button className="link-btn" onClick={onSelectAll}>{t('Select all {n}', { n: totalCount })}</button>}
         <div className="sel-actions">
           {bulk.map((b) => (
-            <button key={b.label} type="button" className={`tool-btn ${b.danger ? 'danger' : ''}`} onClick={b.onClick} data-tip={b.label} aria-label={b.label}>
+            // Unavailable buttons stay focusable (aria-disabled) so the reason can be heard and seen, as in the menu.
+            <button key={b.label} type="button" className={`tool-btn ${b.danger ? 'danger' : ''} ${b.disabled ? 'is-disabled' : ''}`} onClick={() => { if (!b.disabled) b.onClick(); }}
+              data-tip={b.disabled && b.hint ? `${b.label}: ${b.hint}` : b.label} aria-label={b.label} aria-disabled={b.disabled ? 'true' : undefined}
+              aria-description={b.disabled && b.hint ? b.hint : undefined}>
               <b.icon size={16} aria-hidden="true" /><span className="tool-label" aria-hidden="true">{b.label}</span>
             </button>
           ))}

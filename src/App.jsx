@@ -15,6 +15,7 @@ import { safeNext } from './utils/safeNext';
 import { lazyNamed } from './utils/lazy';
 import ErrorBoundary from './components/common/ErrorBoundary';
 import { featureAvailable, NotAvailablePage } from './components/common/availability';
+import { t, useT } from './i18n';
 
 // Screens that aren't needed to show the file list load on first visit (keeps the first download small).
 const PublicLinkView = lazyNamed(() => import('./views/PublicViews'), 'PublicLinkView');
@@ -36,7 +37,7 @@ const EmbedView = lazyNamed(() => import('./sharing/EmbedView'));
 
 /** Shown for the moment a screen's code is loading. */
 function ScreenLoading() {
-  return <div className="screen-loading" role="status" aria-live="polite"><span className="spinner" aria-hidden="true" /> <span className="sr-only">Loading…</span></div>;
+  return <div className="screen-loading" role="status" aria-live="polite"><span className="spinner" aria-hidden="true" /> <span className="sr-only">{t('Loading…')}</span></div>;
 }
 
 /** Applies theme + density to the document root. */
@@ -62,7 +63,8 @@ function ThemeSync() {
 }
 
 function NotFound() {
-  return <div className="page"><EmptyState icon={Compass} title="Page not found" text="The page you're looking for doesn't exist." action={<Link to="/folders" className="btn btn-primary">Go to My Folders</Link>} /></div>;
+  const t = useT();
+  return <div className="page"><EmptyState heading="h1" icon={Compass} title={t('Page not found')} text={t("The page you're looking for doesn't exist.")} action={<Link to="/folders" className="btn btn-primary">{t('Go to My Folders')}</Link>} /></div>;
 }
 
 function Shell() {

@@ -5,7 +5,7 @@ import { uploadBlob, watchUpload, cancelUpload } from '../data/storage/uploads';
 import { useUI } from './UIContext';
 import { uid, splitName, formatSize } from '../utils/format';
 import { getFileType } from '../utils/fileTypes';
-import { quotaError, spaceLabel } from './selectors';
+import { quotaError, spaceLabel, isTrashedDeep } from './selectors';
 import { t as tr } from '../i18n/core.js';
 
 export const MAX_FILE_SIZE = 250 * 1024 * 1024; // per-file upload limit in the browser-only demo (IndexedDB)
@@ -35,6 +35,13 @@ export async function readUploadExtras(file) {
     if (cat === 'text' && file.size <= INLINE_TEXT_MAX) out.content = await readAs(file, 'text');
   } catch { /* fall back to blob only */ }
   return out;
+}
+
+/** Is this destination folder gone (deleted, in Trash, or not a folder)? Uploads and new items must not go there. */
+export function destinationGone(state, parentId) {
+  if (!parentId) return false;
+  const p = state.items[parentId];
+  return !p || p.type !== 'folder' || isTrashedDeep(state.items, parentId);
 }
 
 /** Existing, non-trashed child of a folder (or space root) with this name, compared case-insensitively. */
@@ -232,6 +239,7 @@ export function UploadProvider({ children }) {
   const upload = useCallback((files, parentId, space = 'my', opts = {}) => {
     const emptyDirs = files?.emptyDirs || [];
     if (!files?.length && !emptyDirs.length) return;
+    if (destinationGone(stateRef.current, parentId)) { toast(tr('That folder was deleted or moved to Trash. Choose another folder.'), { type: 'error' }); return; }
     if (!opts.decisions) {
       const conflicts = findUploadConflicts(stateRef.current, files, parentId || null, space);
       if (conflicts.length) { openDialog('uploadConflicts', { files, parentId: parentId || null, space, conflicts }); return; }

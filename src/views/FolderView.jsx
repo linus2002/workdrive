@@ -42,10 +42,17 @@ export default function FolderView({ mode }) {
   const title = folder ? folder.name : team ? team.name : t('My Folders');
 
   useEffect(() => {
-    if (blocked) return;
+    // A folder that's missing, trashed or not yours to open is no place for New / Upload / dropped files: they
+    // go through the dialogs, which pick a writable folder instead (the URL can switch folders without remounting).
+    if (blocked) { ui.setCwd({ parentId: null, space: 'my', writable: false, inFolder: false, label: t('My Folders') }); return; }
     ui.setCwd({ parentId: folder?.id || null, space, writable, inFolder: true, label: title });
     ui.setDetailsId(folder?.id || null);
   }, [folder?.id, space, writable, blocked, title]); // eslint-disable-line
+  // Opening a folder counts as opening it (Shared with Me counts the ones you haven't opened yet).
+  useEffect(() => {
+    if (blocked || !folder || (folder.lastOpened && Date.now() - folder.lastOpened < 60000)) return;
+    api.markOpened(folder.id);
+  }, [folder?.id, blocked]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => ui.setCwd({ parentId: null, space: 'my', writable: true, inFolder: false, label: t('My Folders') }), []); // eslint-disable-line
 
   // ?restore=1 (e.g. from an unusual-activity notification) opens "Restore to a date" for this team folder or folder.
@@ -70,8 +77,8 @@ export default function FolderView({ mode }) {
     return (
       <div className="page">
         {missing
-          ? <EmptyState icon={FolderX} title={askable ? t('Folder not found, or not shared with you') : t('Folder not found')} text={askable ? t('It may have been moved or deleted, or you may not have access. You can ask its owner for access.') : t('It may have been moved or deleted.')} action={<>{askAction}<Link className={`btn ${askable ? 'btn-secondary' : 'btn-primary'}`} to="/folders">{t('Go to My Folders')}</Link></>} />
-          : <EmptyState icon={Lock} title={t("You don't have access")} text={team && !folder ? (membershipExpired ? t('Your access to "{name}" has expired. Ask a team admin to extend it.', { name: team.name }) : t('You\'re not a member of "{name}". Ask a team admin to add you.', { name: team.name })) : t('Ask the owner to share this folder with you.')} action={<>{askAction}<Link className={`btn ${askable ? 'btn-secondary' : 'btn-primary'}`} to="/folders">{t('Go to My Folders')}</Link></>} />}
+          ? <EmptyState heading="h1" icon={FolderX} title={askable ? t('Folder not found, or not shared with you') : t('Folder not found')} text={askable ? t('It may have been moved or deleted, or you may not have access. You can ask its owner for access.') : t('It may have been moved or deleted.')} action={<>{askAction}<Link className={`btn ${askable ? 'btn-secondary' : 'btn-primary'}`} to="/folders">{t('Go to My Folders')}</Link></>} />
+          : <EmptyState heading="h1" icon={Lock} title={t("You don't have access")} text={team && !folder ? (membershipExpired ? t('Your access to "{name}" has expired. Ask a team admin to extend it.', { name: team.name }) : t('You\'re not a member of "{name}". Ask a team admin to add you.', { name: team.name })) : t('Ask the owner to share this folder with you.')} action={<>{askAction}<Link className={`btn ${askable ? 'btn-secondary' : 'btn-primary'}`} to="/folders">{t('Go to My Folders')}</Link></>} />}
       </div>
     );
   }

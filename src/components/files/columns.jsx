@@ -45,6 +45,12 @@ function OwnerCell({ userId, state }) {
   return <span className="cell-owner"><Avatar user={u} size={24} /><span className="truncate">{u ? (u.id === state.meId ? t('Me') : u.name) : t('Unknown')}</span></span>;
 }
 
+// Sort and display read the same value: who shared it with you (else the owner), and your role including
+// what you get from a shared folder above it.
+const sharerId = (i, s) => i.sharedWith.find((x) => x.userId === s.meId)?.sharedBy || i.ownerId;
+const myRole = (i, s) => effectiveShares(s.items, i.id).find((x) => x.userId === s.meId)?.role;
+const ROLE_RANK = { viewer: 1, commenter: 2, editor: 3, owner: 4 };
+
 /** Column registry. Each column: label, sort (value getter), render, width */
 export const COLUMNS = {
   owner: { get label() { return t('Owner'); }, width: '160px', sort: (i, s) => s.users.find((u) => u.id === i.ownerId)?.name || '', render: (i, s) => <OwnerCell userId={i.ownerId} state={s} /> },
@@ -52,9 +58,9 @@ export const COLUMNS = {
   size: { get label() { return t('Size'); }, width: '110px', sort: (i, s) => (i.type === 'folder' ? -1 : i.size), render: (i, s) => <span className="cell-muted">{i.type === 'folder' ? t('{n, plural, one {# item} other {# items}}', { n: itemCount(s.items, i.id) }) : i.type === 'shortcut' ? <ShortcutCell item={i} state={s} /> : formatSize(i.size)}</span> },
   shared: { get label() { return t('Shared'); }, width: '140px', sort: (i, s) => effectiveShares(s.items, i.id).length + (i.link?.enabled ? 0.5 : 0), render: (i, s) => <SharedCell item={i} state={s} /> },
   type: { get label() { return t('Type'); }, width: '130px', sort: (i) => (i.type === 'folder' ? '' : i.type === 'shortcut' ? 'Shortcut' : getFileType(i.ext).name), render: (i) => <span className="cell-muted">{i.type === 'folder' ? t('Folder') : i.type === 'shortcut' ? t('Shortcut') : getFileType(i.ext).name}</span> },
-  sharedBy: { get label() { return t('Shared by'); }, width: '170px', sort: (i, s) => s.users.find((u) => u.id === i.ownerId)?.name || '', render: (i, s) => <OwnerCell userId={i.sharedWith.find((x) => x.userId === s.meId)?.sharedBy || i.ownerId} state={s} /> },
+  sharedBy: { get label() { return t('Shared by'); }, width: '170px', sort: (i, s) => s.users.find((u) => u.id === sharerId(i, s))?.name || '', render: (i, s) => <OwnerCell userId={sharerId(i, s)} state={s} /> },
   sharedOn: { get label() { return t('Shared on'); }, width: '130px', sort: (i, s) => i.sharedWith.find((x) => x.userId === s.meId)?.sharedAt || 0, render: (i, s) => <span className="cell-muted">{formatDate(i.sharedWith.find((x) => x.userId === s.meId)?.sharedAt)}</span> },
-  permission: { get label() { return t('Permission'); }, width: '120px', sort: (i, s) => i.sharedWith.find((x) => x.userId === s.meId)?.role || '', render: (i, s) => { const r = effectiveShares(s.items, i.id).find((x) => x.userId === s.meId)?.role; return <span className={`pill pill-${r === 'editor' ? 'green' : r === 'commenter' ? 'amber' : 'gray'}`}>{ROLE_LABEL[r] ? t(ROLE_LABEL[r]) : '—'}</span>; } },
+  permission: { get label() { return t('Permission'); }, width: '120px', sort: (i, s) => ROLE_RANK[myRole(i, s)] || 0, render: (i, s) => { const r = myRole(i, s); return <span className={`pill pill-${r === 'editor' ? 'green' : r === 'commenter' ? 'amber' : 'gray'}`}>{ROLE_LABEL[r] ? t(ROLE_LABEL[r]) : '—'}</span>; } },
   sharedWith: { get label() { return t('Shared with'); }, width: '180px', sort: (i) => i.sharedWith.length, render: (i, s) => {
     const users = i.sharedWith.map((x) => s.users.find((u) => u.id === x.userId)).filter(Boolean);
     return <span className="cell-owner">{users.slice(0, 3).map((u) => <Avatar key={u.id} user={u} size={28} />)}<span className="cell-muted">{users.length ? t('{n, plural, one {# person} other {# people}}', { n: users.length }) : ''}{i.link?.enabled ? `${users.length ? ' + ' : ''}${t('link')}` : ''}</span></span>;

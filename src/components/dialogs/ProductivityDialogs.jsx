@@ -177,7 +177,8 @@ export const SHORTCUT_GROUPS = [
 ];
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-const keyLabel = (k) => (isMac ? k.replace(/Ctrl/g, '⌘') : k);
+/** The keys as pressed on this computer: ⌘ for Ctrl on a Mac, and ⌘⌫ for Delete (Macs have no Delete key; plain ⌫ goes back). */
+export const keyLabel = (k, mac = isMac) => (!mac ? k : k === 'Delete' ? '⌘ + ⌫' : k.replace(/Ctrl/g, '⌘'));
 
 export function ShortcutsDialog({ onClose }) {
   const t = useT();

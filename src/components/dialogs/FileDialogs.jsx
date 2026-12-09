@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useEffect } from 'react';
+import { useId, useMemo, useRef, useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { FolderPlus, PenLine, FolderInput, Copy, AlertTriangle, Search, FileText, Sheet, Presentation, LayoutTemplate, Users, Home, Folder, Check, CornerUpRight } from 'lucide-react';
@@ -8,6 +8,7 @@ import { writableFolders, descendantIds, folderRoute, spaceRoute, uniqueName, lo
 import { splitName } from '../../utils/format';
 import { Modal, FolderGlyph } from '../common';
 import { TEMPLATES } from '../../data/defaults';
+import { destinationGone } from '../../store/UploadContext';
 import { TemplatePreview } from '../../views/TemplatesView';
 import { t, useT } from '../../i18n';
 
@@ -55,7 +56,11 @@ export function ConfirmDialog({ title, message, confirmLabel, cancelLabel, dange
 const optName = (o) => (o.root && o.space === 'my' ? t(o.name) : o.name);
 const optPath = (o) => (o.shared ? o.path.replace(/^Shared with me/, t('Shared with Me')) : o.space === 'my' ? o.path.replace(/^My Folders/, t('My Folders')) : o.path);
 
-export function FolderSelect({ value, onChange, id }) {
+/**
+ * A select-only combobox (listbox pattern): focus stays on the button, the highlighted option is announced
+ * through aria-activedescendant. `label` names it (the chosen folder is its value).
+ */
+export function FolderSelect({ value, onChange, id, label }) {
   const { state } = useDrive();
   const options = useMemo(() => writableFolders(state), [state.items, state.teams, state.meId]); // eslint-disable-line react-hooks/exhaustive-deps
   const [open, setOpen] = useState(false);
@@ -65,6 +70,13 @@ export function FolderSelect({ value, onChange, id }) {
   const listRef = useRef(null);
   const keyOf = (o) => `${o.space}|${o.id || ''}`;
   const current = options.find((o) => keyOf(o) === value) || options[0];
+  const uid = useId();
+  const listId = `${uid}-list`;
+  const optId = (i) => `${uid}-opt-${i}`;
+  // A folder that isn't listed (deleted, trashed, or no longer writable) can't be the destination: the value
+  // becomes the first option, which is what the button shows, so the dialog never uses a folder you can't see.
+  const listed = options.some((o) => keyOf(o) === value);
+  useEffect(() => { if (!listed && options.length) onChange(keyOf(options[0])); }, [listed, options]); // eslint-disable-line react-hooks/exhaustive-deps
   const iconFor = (o, size = 16) => {
     const Icon = o.root ? (o.team ? Users : Home) : Folder;
     return <Icon size={size} strokeWidth={1.8} className="fsel-icon" />;
@@ -108,18 +120,19 @@ export function FolderSelect({ value, onChange, id }) {
   return (
     <>
       <button
-        ref={btnRef} id={id} type="button" className="select full fsel-btn"
-        aria-haspopup="listbox" aria-expanded={open} data-popup-open={open || undefined}
+        ref={btnRef} id={id} type="button" className="select full fsel-btn" role="combobox" aria-label={label}
+        aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined}
+        aria-activedescendant={open && options[active] ? optId(active) : undefined} data-popup-open={open || undefined}
         onClick={() => (open ? setOpen(false) : show())} onKeyDown={onKey}
       >
         {current && iconFor(current)}
         <span className="truncate">{current && optName(current)}</span>
       </button>
       {open && pos && createPortal(
-        <ul ref={listRef} className="fsel-list" role="listbox"
+        <ul ref={listRef} id={listId} className="fsel-list" role="listbox" aria-label={label}
           style={{ left: pos.left, width: pos.width, top: pos.top, bottom: pos.bottom, maxHeight: pos.maxH }}>
           {options.map((o, i) => (
-            <li key={keyOf(o)} data-idx={i} role="option" aria-selected={keyOf(o) === value}
+            <li key={keyOf(o)} id={optId(i)} data-idx={i} role="option" aria-selected={keyOf(o) === value}
               className={`fsel-opt ${i === active ? 'active' : ''} ${keyOf(o) === value ? 'selected' : ''} ${o.root ? 'root' : ''}`}
               style={{ paddingLeft: 10 + o.depth * 16 }}
               onMouseEnter={() => setActive(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(o)}>
@@ -153,6 +166,7 @@ export function CreateFolderDialog({ parentId, space = 'my', onClose }) {
     setTouched(true);
     if (err) return;
     const d = parseDest(dest);
+    if (destinationGone(state, d.parentId)) { toast(t('That folder was deleted or moved to Trash. Choose another folder.'), { type: 'error' }); return; }
     const finalName = uniqueName(state, name.trim(), d.parentId || null, d.space);
     const id = api.createFolder(name.trim(), d.parentId, d.space);
     toast(finalName === name.trim() ? t('Folder "{name}" created', { name: finalName }) : t('Folder "{name}" created: a folder named "{original}" already exists here', { name: finalName, original: name.trim() }), { type: 'success' });
@@ -175,7 +189,7 @@ export function CreateFolderDialog({ parentId, space = 'my', onClose }) {
         </label>
         <label className="field">
           <span className="field-label">{t('Location')}</span>
-          <FolderSelect value={dest} onChange={setDest} />
+          <FolderSelect value={dest} onChange={setDest} label={t('Location')} />
         </label>
         <label className="check-row">
           <input type="checkbox" className="cb" checked={openAfter} onChange={(e) => setOpenAfter(e.target.checked)} /> {t('Open folder after creating')}
@@ -369,7 +383,7 @@ const KIND = {
 };
 
 export function CreateDocDialog({ kind = 'docx', template, stay = false, onClose }) {
-  const { api } = useDrive();
+  const { api, state } = useDrive();
   const ui = useUI();
   const navigate = useNavigate();
   const t = useT();
@@ -382,13 +396,14 @@ export function CreateDocDialog({ kind = 'docx', template, stay = false, onClose
     e.preventDefault();
     if (err) return;
     const d = parseDest(dest);
+    if (destinationGone(state, d.parentId)) { ui.toast(t('That folder was deleted or moved to Trash. Choose another folder.'), { type: 'error' }); return; }
     const body = template?.content ?? (kind === 'docx' ? '' : null);
     const sheet = template?.sheet || (kind === 'xlsx' ? [['', '', '', ''], ['', '', '', ''], ['', '', '', '']] : null);
     const slides = template?.slides || (kind === 'pptx' ? [{ title: '', body: '' }] : null); // empty placeholders show their prompts
     const content = body;
     const size = (content?.length || 0) + JSON.stringify(sheet || slides || '').length + 4096;
     const created = api.createFile({ name: `${name.trim()}.${k.ext}`, ext: k.ext, parentId: d.parentId, space: d.space, content, sheet, slides, size });
-    api.logEvent(template ? 'Created from template' : 'File created', created.name, template ? template.name : '');
+    api.logEvent(template ? 'Created from template' : 'File created', created.name, template ? template.name : '', { itemId: created.id });
     ui.toast(t(k.created, { name: created.name }), { type: 'success' });
     // Also close the template picker underneath, if this was opened from it.
     ui.closeAllDialogs();
@@ -417,7 +432,7 @@ export function CreateDocDialog({ kind = 'docx', template, stay = false, onClose
         </label>
         <label className="field">
           <span className="field-label">{t('Save in')}</span>
-          <FolderSelect value={dest} onChange={setDest} />
+          <FolderSelect value={dest} onChange={setDest} label={t('Save in')} />
         </label>
       </form>
     </Modal>

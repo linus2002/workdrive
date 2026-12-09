@@ -65,7 +65,11 @@ export default function TeamFoldersView() {
         </div>
       </PageHeader>
       <div className="page-scroll">
-        {teams.length === 0 && <EmptyState icon={Users} title={t('No team folders')} text={t('Create a team folder to collaborate with your teammates.')} action={canCreate ? <button className="btn btn-primary" onClick={() => ui.openDialog('teamCreate')}>{t('Create team folder')}</button> : null} />}
+        {teams.length === 0 && (scope === 'mine' && state.teams.length > 0
+          // Other teams exist, you're just not in one: point to them (and offer Create only when you may).
+          ? <EmptyState icon={Users} title={t('You’re not in any team folders yet')} text={t('See the team folders in your organization, and ask a team admin to add you.')}
+            action={<div className="btn-row center"><button className="btn btn-primary" onClick={() => setScope('all')}>{t('All in organization')}</button>{canCreate && <button className="btn btn-secondary" onClick={() => ui.openDialog('teamCreate')}>{t('Create team folder')}</button>}</div>} />
+          : <EmptyState icon={Users} title={t('No team folders')} text={canCreate ? t('Create a team folder to collaborate with your teammates.') : t('Your organization doesn’t have any team folders yet.')} action={canCreate ? <button className="btn btn-primary" onClick={() => ui.openDialog('teamCreate')}>{t('Create team folder')}</button> : null} />)}
         {view === 'grid' ? (
           <div className="team-grid">
             {teams.map((tm) => {
@@ -73,13 +77,15 @@ export default function TeamFoldersView() {
               const members = tm.members.map((m) => state.users.find((u) => u.id === m.userId)).filter(Boolean);
               const role = myRole(tm);
               return (
-                <div key={tm.id} className="team-card" role="button" tabIndex={0} onClick={() => openTeam(tm)}
-                  onKeyDown={(e) => e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), openTeam(tm))}>
+                // The card isn't a button itself (a button can't hold another): its name is the button that opens
+                // it, and the ⋮ menu is a separate button next to it. A click anywhere on the card still opens it.
+                <div key={tm.id} className="team-card" onClick={() => openTeam(tm)}>
                   <div className="team-card-top">
                     <FolderGlyph size={38} color={tm.color} team />
                     <button className="icon-btn sm" onClick={(e) => menu(e, tm)} aria-label={t('Options for {name}', { name: tm.name })}><MoreVertical size={16} /></button>
                   </div>
-                  <div className="team-name">{tm.name}</div>
+                  <button type="button" className="team-name team-name-btn" onClick={(e) => { e.stopPropagation(); openTeam(tm); }}>{tm.name}</button>
+
                   <div className="team-desc">{tm.description}</div>
                   <div className="team-meta">
                     <AvatarStack users={members} max={4} size={24} />

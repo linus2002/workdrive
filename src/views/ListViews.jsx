@@ -61,6 +61,16 @@ export function RecentView() {
   const { state } = useDrive();
   const t = useT();
   const [tab, setTab] = useState('opened');
+  // Tabs pattern: arrow keys move between the two tabs (and select), only the selected one is in the Tab order.
+  const TABS = ['opened', 'modified'];
+  const onTabKey = (e) => {
+    const i = TABS.indexOf(tab);
+    const next = e.key === 'ArrowRight' ? TABS[(i + 1) % 2] : e.key === 'ArrowLeft' ? TABS[(i + 1) % 2] : e.key === 'Home' ? TABS[0] : e.key === 'End' ? TABS[1] : null;
+    if (!next) return;
+    e.preventDefault();
+    setTab(next);
+    setTimeout(() => document.getElementById(`recent-tab-${next}`)?.focus(), 0);
+  };
   const items = useMemo(() => {
     const all = alive(state).filter((i) => i.type === 'file' && canSee(state, i));
     if (tab === 'opened') return all.filter((i) => i.lastOpened).sort((a, b) => b.lastOpened - a.lastOpened).slice(0, 100);
@@ -69,16 +79,19 @@ export function RecentView() {
   return (
     <div className="page page-browser">
       <PageHeader title={t('Recent Files')}>
-        <div className="tabs" role="tablist">
-          <button role="tab" aria-selected={tab === 'opened'} className={tab === 'opened' ? 'active' : ''} onClick={() => setTab('opened')}>{t('Recently opened')}</button>
-          <button role="tab" aria-selected={tab === 'modified'} className={tab === 'modified' ? 'active' : ''} onClick={() => setTab('modified')}>{t('Recently modified')}</button>
+        <div className="tabs" role="tablist" aria-label={t('Recent Files')} onKeyDown={onTabKey}>
+          <button role="tab" id="recent-tab-opened" aria-selected={tab === 'opened'} aria-controls="recent-panel" tabIndex={tab === 'opened' ? 0 : -1} className={tab === 'opened' ? 'active' : ''} onClick={() => setTab('opened')}>{t('Recently opened')}</button>
+          <button role="tab" id="recent-tab-modified" aria-selected={tab === 'modified'} aria-controls="recent-panel" tabIndex={tab === 'modified' ? 0 : -1} className={tab === 'modified' ? 'active' : ''} onClick={() => setTab('modified')}>{t('Recently modified')}</button>
         </div>
       </PageHeader>
+      <div role="tabpanel" id="recent-panel" aria-labelledby={`recent-tab-${tab}`} className="tabpanel-fill">
       <FileBrowser key={tab} items={items} loadingKey={`recent-${tab}`} foldersFirst={false}
         columns={tab === 'opened' ? ['lastOpened', 'location', 'owner'] : ['modified', 'location', 'owner']}
         defaultSort={tab === 'opened' ? { key: 'lastOpened', dir: 'desc' } : { key: 'modified', dir: 'desc' }}
         emptyState={{ icon: Clock, title: tab === 'opened' ? t('No recently opened files') : t('No recent changes'), text: t('Files you open or edit will appear here for quick access.') }} />
+      </div>
     </div>
+
   );
 }
 
@@ -100,14 +113,17 @@ export function TrashView() {
   const ui = useUI();
   const t = useT();
   const items = useMemo(() => trashedForMe(state), [state]);
+  // Only what Empty Trash really deletes for you (not held, not checked out, yours to delete) is counted.
+  const deletableCount = useMemo(() => trashDeletable(state).length, [state]);
   const emptyTrash = () => ui.openDialog('confirm', {
     title: t('Empty Trash?'),
-    // Only what Empty Trash really deletes for you (not held, not checked out, yours to delete) is counted.
-    message: t('{n, plural, one {All # item in Trash will be permanently deleted. This action cannot be undone.} other {All # items in Trash will be permanently deleted. This action cannot be undone.}}', { n: trashDeletable(state).length }),
+    message: deletableCount === items.length
+      ? t('{n, plural, one {All # item in Trash will be permanently deleted. This action cannot be undone.} other {All # items in Trash will be permanently deleted. This action cannot be undone.}}', { n: deletableCount })
+      : t('{n, plural, one {# of the {total} items in Trash will be permanently deleted. The others stay: they’re on legal hold, checked out, or only their owner can delete them. This action cannot be undone.} other {# of the {total} items in Trash will be permanently deleted. The others stay: they’re on legal hold, checked out, or only their owner can delete them. This action cannot be undone.}}', { n: deletableCount, total: items.length }),
     confirmLabel: t('Empty Trash'), cancelLabel: t('Cancel'), danger: true,
     onConfirm: () => {
       const { deleted, held, locked, kept } = api.emptyTrash();
-      ui.toast(t('{n, plural, one {# item permanently deleted} other {# items permanently deleted}}', { n: deleted }), { type: 'success' });
+      if (deleted) ui.toast(t('{n, plural, one {# item permanently deleted} other {# items permanently deleted}}', { n: deleted }), { type: 'success' });
       if (held) ui.toast(t('{n, plural, one {# item stays in Trash because of a legal hold} other {# items stay in Trash because of a legal hold}}', { n: held }), { type: 'warning', duration: 6000 });
       if (kept) ui.toast(t('{n, plural, one {# item stays in Trash: only its owner or a team folder manager can delete it permanently} other {# items stay in Trash: only their owners or a team folder manager can delete them permanently}}', { n: kept }), { type: 'info', duration: 6000 });
       if (locked) ui.toast(t('{n, plural, one {# item stays in Trash because it contains a file someone else has checked out} other {# items stay in Trash because they contain files someone else has checked out}}', { n: locked }), { type: 'warning', duration: 6000 });
@@ -135,7 +151,9 @@ export function TrashView() {
       <PageHeader title={t('Trash')} actions={items.length > 0 && (
         <>
           <button className="btn btn-secondary" onClick={restoreAll}>{t('Restore all')}</button>
-          <button className="btn btn-danger-outline" onClick={emptyTrash}><Trash2 size={15} /> {t('Empty Trash')}</button>
+          {/* Nothing here you may delete permanently: say why instead of offering "All 0 items". */}
+          <button className="btn btn-danger-outline" onClick={emptyTrash} disabled={!deletableCount}
+            title={deletableCount ? undefined : t('Nothing here can be deleted permanently by you: these items are on legal hold, checked out, or only their owners can delete them.')}><Trash2 size={15} /> {t('Empty Trash')}</button>
         </>
       )}>
         <div className="banner info"><Info size={16} /> {days ? t('Items in Trash are permanently deleted after {days} days.', { days }) : t('Your organization keeps Trash items until you delete them.')} {t('Restoring returns them to their original folder.')}{heldCount ? ` ${t('{n, plural, one {# item is on legal hold and won\'t be deleted.} other {# items are on legal hold and won\'t be deleted.}}', { n: heldCount })}` : ''}</div>

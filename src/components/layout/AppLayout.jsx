@@ -22,21 +22,27 @@ import { appName } from './brand';
 
 /** Full-window overlay shown when OS files are dragged anywhere over the app. */
 function GlobalDropOverlay() {
-  const { cwd, toast, openDialog } = useUI();
+  const { cwd, toast, openDialog, dialog } = useUI();
   const uploads = useUploads();
   const t = useT();
   const [active, setActive] = useState(false);
   useEffect(() => {
     let depth = 0;
     const isFiles = (e) => e.dataTransfer?.types?.includes('Files') && !e.dataTransfer.types.includes('application/x-workvault-items');
-    const enter = (e) => { if (!isFiles(e)) return; depth++; setActive(true); };
+    // While a dialog is open (the Upload dialog has its own drop area), the window ignores dropped files: no
+    // overlay naming the wrong place, and a drop that misses the drop area doesn't replace the dialog.
+    const enter = (e) => { if (!isFiles(e) || dialog) return; depth++; setActive(true); };
     const leave = (e) => { if (!isFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) setActive(false); };
     const over = (e) => { if (isFiles(e)) e.preventDefault(); };
     // Capture phase: always hide the overlay, even when an inner drop target stops propagation.
     const reset = () => { depth = 0; setActive(false); };
     const drop = (e) => {
       if (!isFiles(e)) return;
-      e.preventDefault();
+      e.preventDefault(); // never let the browser open the file instead of the app
+      if (dialog) {
+        if (dialog.type === 'upload') toast(tr('Drop the files on the upload area'), { type: 'info' });
+        return;
+      }
       // Reads dropped folders too (their contents keep their structure).
       readDrop(e.dataTransfer).then((files) => {
         if (!files.length && !files.emptyDirs.length) return;
@@ -59,7 +65,8 @@ function GlobalDropOverlay() {
       window.removeEventListener('dragend', reset, true);
       window.removeEventListener('drop', drop);
     };
-  }, [cwd, uploads, toast, openDialog]);
+  }, [cwd, uploads, toast, openDialog, dialog]);
+  useEffect(() => { if (dialog) setActive(false); }, [dialog]);
   if (!active) return null;
   return (
     <div className="global-drop" aria-hidden="true">
@@ -92,8 +99,9 @@ function useGlobalShortcuts() {
       if (k === 'g' && !e.shiftKey) { pendingG.current = Date.now(); return; }
       if (k === 'n' && !e.shiftKey) {
         e.preventDefault();
-        if (!ui.cwd.writable) { ui.toast(tr('You have view-only access here'), { type: 'warning' }); return; }
-        ui.openDialog('createFolder', { parentId: ui.cwd.parentId, space: ui.cwd.space });
+        if (ui.cwd.inFolder && !ui.cwd.writable) { ui.toast(tr('You have view-only access here'), { type: 'warning' }); return; }
+        // Not on a folder you can add to (e.g. a folder that was deleted): the dialog starts in My Folders.
+        ui.openDialog('createFolder', ui.cwd.writable ? { parentId: ui.cwd.parentId, space: ui.cwd.space } : { parentId: null, space: 'my' });
       } else if (k === 'u' && !e.shiftKey) {
         e.preventDefault();
         ui.openDialog('upload');
@@ -115,6 +123,10 @@ function useIdleTimeout() {
   const last = useRef(Date.now());
   const touched = useRef(0);
   const warning = useRef(null); // id of the "you'll be signed out" toast
+  // A running upload is activity: signing out would stop it.
+  const { queue } = useUploads();
+  const uploading = useRef(false);
+  uploading.current = queue.some((x) => x.status === 'uploading' || x.status === 'queued');
   useEffect(() => {
     // Activity in any open tab of this app counts: the tabs share the time of the last input, so one tab left
     // in the background doesn't sign everyone out while the person is working in another.
@@ -142,6 +154,7 @@ function useIdleTimeout() {
     window.addEventListener('storage', onStorage);
     const timer = setInterval(() => {
       if (!minutes) return;
+      if (uploading.current) { bump(); return; }
       last.current = Math.max(last.current, shared());
       const idle = Date.now() - last.current;
       if (idle > minutes * 60000) { clearWarning(); api.signOut('idle'); return; }
@@ -217,7 +230,7 @@ export default function AppLayout() {
   useGlobalShortcuts();
   useIdleTimeout();
   useLiveNotifications();
-  const { state, persistError } = useDrive();
+  const { state, api, persistError } = useDrive();
   const { setMobileNav, hideMenu, closeDialog, closePreview, toast, preview } = useUI();
   const location = useLocation();
   const t = useT();
@@ -240,13 +253,28 @@ export default function AppLayout() {
     return () => behind.forEach((el) => { el.inert = false; });
   }, [preview]);
 
+  // A file opened from a link (?preview=…) counts as opened too, as one opened from the list does.
+  const previewId = preview?.id;
+  useEffect(() => {
+    const item = previewId && state.items[previewId];
+    if (item && item.type === 'file' && !item.trashed && (!item.lastOpened || Date.now() - item.lastOpened > 60000)) api.markOpened(item.id);
+  }, [previewId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // "Skip to content" lands on the file list when the page has one (past the page's header and toolbar).
+  const skipToContent = (e) => {
+    const target = document.querySelector('#main .browser-body') || document.getElementById('main');
+    if (!target) return;
+    e.preventDefault();
+    target.focus();
+  };
+
   // Leaving a page closes anything floating over it (menus, mobile nav, dialogs).
   useEffect(() => { setMobileNav(false); hideMenu(); closeDialog(); }, [location.pathname]); // eslint-disable-line
   useEffect(() => { if (persistError) toast(persistError, { type: 'warning' }); }, [persistError]); // eslint-disable-line
 
   return (
     <div className={`app ${state.settings.sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
-      <a href="#main" className="skip-link">{t('Skip to content')}</a>
+      <a href="#main" className="skip-link" onClick={skipToContent}>{t('Skip to content')}</a>
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{pageAnnouncement}</div>
       <Sidebar />
       <div className="app-main">

@@ -227,18 +227,31 @@ function DemoSwitch() {
 
 function UserProfileMenu() {
   const { state, api } = useDrive();
+  const { openDialog } = useUI();
+  const { queue } = useUploads();
   const me = useMe();
   const t = useT();
   const navigate = useNavigate();
   const pop = usePopover();
   const used = myUsage(state);
+  // No quota known yet (as in the sidebar): show what's used, without a bar that divides by nothing.
+  const quota = state.org.userQuota;
+  const hasQuota = Number(quota) > 0;
+  const signOut = () => { api.signOut(); navigate('/login', { replace: true }); };
+  // Signing out stops uploads still on their way: ask first.
+  const pending = queue.filter((x) => x.status === 'uploading' || x.status === 'queued').length;
+  const askSignOut = () => (pending ? openDialog('confirm', {
+    title: t('Sign out?'),
+    message: t('{n, plural, one {# upload hasn’t finished. Signing out stops it.} other {# uploads haven’t finished. Signing out stops them.}}', { n: pending }),
+    confirmLabel: t('Sign out'), cancelLabel: t('Keep uploading'), danger: true, onConfirm: signOut,
+  }) : signOut());
   const items = [
     { label: t('Profile'), icon: User, onClick: () => navigate('/settings/profile') },
     { label: t('Preferences'), icon: SlidersHorizontal, onClick: () => navigate('/settings/preferences') },
     { label: t('Storage'), icon: HardDrive, onClick: () => navigate('/settings/storage') },
     me?.role === 'Admin' && { label: t('Admin Console'), icon: Building2, onClick: () => navigate('/admin') },
     { divider: true },
-    { label: t('Sign out'), icon: LogOut, danger: true, onClick: () => { api.signOut(); navigate('/login', { replace: true }); } },
+    { label: t('Sign out'), icon: LogOut, danger: true, onClick: askSignOut },
   ].filter(Boolean);
   return (
     <div className="popover-anchor profile-anchor" ref={pop.ref}>
@@ -258,8 +271,8 @@ function UserProfileMenu() {
             </div>
           </div>
           <div className="profile-storage">
-            <ProgressBar value={(used / state.org.userQuota) * 100} />
-            <span>{t('{used} of {quota} used', { used: formatSize(used), quota: formatSize(state.org.userQuota) })}</span>
+            {hasQuota && <ProgressBar value={Math.min(100, (used / quota) * 100)} />}
+            <span>{hasQuota ? t('{used} of {quota} used', { used: formatSize(used), quota: formatSize(quota) }) : t('{used} used', { used: formatSize(used) })}</span>
           </div>
           <ThemePicker />
           {serverReachable() && (isDemoView() || me?.role === 'Admin') && <DemoSwitch />}

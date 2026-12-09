@@ -372,13 +372,14 @@ export function Toasts() {
   const { toasts, dismissToast, pauseToast, resumeToast } = useUI();
   const t = useActiveT();
   return (
+    // One live region for all toasts (each toast being its own region too made screen readers say some twice).
+    // It is always in the page, so a toast added to it is read out when it appears.
     <div className="toasts" aria-live="polite" aria-relevant="additions">
       {toasts.map((toast) => {
         const Icon = TOAST_ICON[toast.type] || Info;
-        const urgent = toast.type === 'error';
         return (
           // Hover or keyboard focus keeps a toast on screen (so its Undo can be reached); leaving resumes the timer.
-          <div key={toast.id} className={`toast toast-${toast.type}`} role={urgent ? 'alert' : 'status'} aria-live={urgent ? 'assertive' : 'polite'} aria-atomic="true"
+          <div key={toast.id} className={`toast toast-${toast.type}`}
             onMouseEnter={() => pauseToast(toast.id)} onMouseLeave={() => resumeToast(toast.id)}
             onFocus={() => pauseToast(toast.id)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) resumeToast(toast.id); }}>
             <Icon size={18} className="toast-icon" aria-hidden="true" />
@@ -393,12 +394,13 @@ export function Toasts() {
 }
 
 /* ---------------- Misc ---------------- */
-export function EmptyState({ icon: Icon, title, text, action, compact }) {
+export function EmptyState({ icon: Icon, title, text, action, compact, heading = 'h2' }) {
+  const Heading = heading; // 'h1' when the empty state is the whole page (not found, no access)
   return (
     <div className={`empty-state ${compact ? 'compact' : ''}`}>
       {Icon && <div className="empty-icon"><Icon size={compact ? 28 : 40} strokeWidth={1.4} /></div>}
       {/* h2: an empty state sits right under the page's h1 (an h3 there skips a level for screen readers). */}
-      <h2 className="empty-title">{title}</h2>
+      <Heading className="empty-title">{title}</Heading>
       {text && <p>{text}</p>}
       {action}
     </div>

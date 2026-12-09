@@ -3,7 +3,7 @@ import { LifeBuoy, Keyboard, BookOpen, MessageCircle, ChevronDown } from 'lucide
 import { useUI } from '../../store/UIContext';
 import { useDrive, useMe } from '../../store/DriveStore';
 import { Modal } from '../common';
-import { SHORTCUT_GROUPS } from './ProductivityDialogs';
+import { SHORTCUT_GROUPS, keyLabel } from './ProductivityDialogs';
 import { useT } from '../../i18n';
 
 // The most useful ones; the full list lives in the shortcuts sheet (press ?).
@@ -25,7 +25,10 @@ export function HelpDialog({ onClose }) {
   const { state } = useDrive();
   const me = useMe();
   // Requests go to the support address the admin set (Admin Console → Organization), through your email app.
-  const supportEmail = state.org.supportEmail || `it@${state.org.domain}`;
+  // Without one: it@ the organization's domain, else an administrator's address; with neither, no Contact tab.
+  const admin = state.users.find((u) => u.role === 'Admin' && u.email && u.status !== 'deactivated');
+  const supportEmail = state.org.supportEmail || (state.org.domain ? `it@${state.org.domain}` : admin?.email) || null;
+  const tabs = supportEmail ? ['shortcuts', 'faq', 'contact'] : ['shortcuts', 'faq'];
   const sendRequest = (e) => {
     e.preventDefault();
     const body = `${msg.trim()}
@@ -42,9 +45,9 @@ Browser: ${navigator.userAgent}`;
   return (
     <Modal title={t('Help & support')} onClose={onClose} width={600} icon={<LifeBuoy size={20} />}>
       <div className="tabs" role="tablist" aria-label={t('Help sections')} onKeyDown={(e) => {
-        const order = ['shortcuts', 'faq', 'contact'];
+        const order = tabs;
         const i = order.indexOf(tab);
-        const next = e.key === 'ArrowRight' ? order[(i + 1) % 3] : e.key === 'ArrowLeft' ? order[(i + 2) % 3] : null;
+        const next = e.key === 'ArrowRight' ? order[(i + 1) % order.length] : e.key === 'ArrowLeft' ? order[(i + order.length - 1) % order.length] : null;
         if (!next) return;
         e.preventDefault();
         setTab(next);
@@ -52,13 +55,13 @@ Browser: ${navigator.userAgent}`;
       }}>
         <button role="tab" id="help-tab-shortcuts" aria-selected={tab === 'shortcuts'} aria-controls="help-panel" tabIndex={tab === 'shortcuts' ? 0 : -1} className={tab === 'shortcuts' ? 'active' : ''} onClick={() => setTab('shortcuts')}><Keyboard size={14} /> {t('Shortcuts')}</button>
         <button role="tab" id="help-tab-faq" aria-selected={tab === 'faq'} aria-controls="help-panel" tabIndex={tab === 'faq' ? 0 : -1} className={tab === 'faq' ? 'active' : ''} onClick={() => setTab('faq')}><BookOpen size={14} /> {t('FAQ')}</button>
-        <button role="tab" id="help-tab-contact" aria-selected={tab === 'contact'} aria-controls="help-panel" tabIndex={tab === 'contact' ? 0 : -1} className={tab === 'contact' ? 'active' : ''} onClick={() => setTab('contact')}><MessageCircle size={14} /> {t('Contact support')}</button>
+        {supportEmail && <button role="tab" id="help-tab-contact" aria-selected={tab === 'contact'} aria-controls="help-panel" tabIndex={tab === 'contact' ? 0 : -1} className={tab === 'contact' ? 'active' : ''} onClick={() => setTab('contact')}><MessageCircle size={14} /> {t('Contact support')}</button>}
       </div>
       <div role="tabpanel" id="help-panel" aria-labelledby={`help-tab-${tab}`}>
       {tab === 'shortcuts' && (
         <>
           <div className="shortcut-grid">
-            {SHORTCUTS.map(([k, d]) => <div key={k} className="shortcut"><kbd>{k}</kbd><span>{t(d)}</span></div>)}
+            {SHORTCUTS.map(([k, d]) => <div key={k} className="shortcut"><kbd>{keyLabel(k)}</kbd><span>{t(d)}</span></div>)}
           </div>
           <div className="btn-row end"><button className="btn btn-secondary btn-sm" onClick={() => pushDialog('shortcuts')}><Keyboard size={14} /> {t('All shortcuts')}</button></div>
         </>
@@ -73,7 +76,8 @@ Browser: ${navigator.userAgent}`;
           ))}
         </div>
       )}
-      {tab === 'contact' && (
+      {tab === 'contact' && supportEmail && (
+
         <form className="form" onSubmit={sendRequest}>
           <p className="muted small">{(() => { const [a, b = ''] = t('Your request goes to {email} from your email app.', { email: '\u0000' }).split('\u0000'); return <>{a}<strong>{supportEmail}</strong>{b}</>; })()}</p>
           <label className="field"><span className="field-label">{t('Topic')}</span>

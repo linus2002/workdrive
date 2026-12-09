@@ -136,7 +136,11 @@ export default function Sidebar() {
     const timer = setTimeout(() => asideRef.current?.querySelector('.sidebar-close')?.focus(), 50);
     const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); setMobileNav(false); } };
     window.addEventListener('keydown', onKey);
-    return () => { clearTimeout(timer); window.removeEventListener('keydown', onKey); };
+    // The drawer is modal: the rest of the app is inert while it's open, so Tab stays in it and screen readers
+    // don't read the page behind (as for the file preview). Toasts stay usable.
+    const behind = [...document.querySelectorAll('.app > :not(.sidebar):not(.sidebar-scrim):not(.toasts)')];
+    behind.forEach((el) => { el.inert = true; });
+    return () => { clearTimeout(timer); window.removeEventListener('keydown', onKey); behind.forEach((el) => { el.inert = false; }); };
   }, [mobileNav, setMobileNav]);
 
   // Icon-only sidebar: show each entry's label in a floating flyout on hover/focus. It is fixed-positioned
@@ -230,7 +234,8 @@ export default function Sidebar() {
   return (
     <>
       {mobileNav && <div className="sidebar-scrim" onClick={() => setMobileNav(false)} />}
-      <aside ref={asideRef} className={`sidebar ${collapsed ? 'collapsed' : ''} ${mobileNav ? 'mobile-open' : ''}`} aria-label={t('Primary')}>
+      <aside ref={asideRef} className={`sidebar ${collapsed ? 'collapsed' : ''} ${mobileNav ? 'mobile-open' : ''}`} aria-label={t('Primary')}
+        role={mobileNav ? 'dialog' : undefined} aria-modal={mobileNav || undefined}>
         <div className="sidebar-brand">
           <button className="brand" onClick={() => { navigate('/folders'); onNavigate(); }} aria-label={t('{name} home', { name: appName(state.org) })}>
             <img className="brand-logo" src="/logo.png" alt="" />

@@ -159,7 +159,7 @@ export default function SearchView() {
         items={results}
         query={q}
         showSnippets
-        loadingKey={`search:${q}:${loc.search}`}
+        loadingKey={`search:${q}:${Object.keys(DEFAULTS).map((k) => f[k]).join('|')}`}
         columns={['location', 'owner', 'modified', 'size']}
         foldersFirst={false}
         relevanceSort={!!q.trim()}

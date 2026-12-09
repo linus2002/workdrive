@@ -103,7 +103,8 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
   const team = item.space.startsWith('t') ? state.teams.find((t) => t.id === item.space) : null;
   const pdfThumb = usePdfThumb(item);
   const thumb = thumbUrl(item);
-  const activity = state.audit.filter((a) => a.itemId === item.id || a.target === item.name).slice(0, 25);
+  // By id only: another file with the same name has its own history. (Events about several items list them all.)
+  const activity = state.audit.filter((a) => a.itemId === item.id || a.itemIds?.includes(item.id)).slice(0, 25);
   const parent = item.parentId ? state.items[item.parentId] : null;
 
   const goLocation = () => navigate(parent ? folderRoute(parent) : spaceRoute(item.space));
@@ -247,7 +248,7 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
                 <li key={a.id}>
                   <Avatar user={u} size={26} />
                   <div className="min0">
-                    <div><strong>{u?.id === state.meId ? t('You') : u?.name}</strong> · {a.action.toLowerCase()}</div>
+                    <div><strong>{u?.id === state.meId ? t('You') : u?.name}</strong> · {t(a.action)}</div>
                     {a.details && <div className="muted small truncate">{a.details}</div>}
                     <div className="muted small">{formatDate(a.at)}</div>
                   </div>

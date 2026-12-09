@@ -575,7 +575,7 @@ export default function AdminView() {
   const { tab = 'users' } = useParams();
   const me = useMe();
   const t = useT();
-  if (me?.role !== 'Admin') return <div className="page"><EmptyState icon={ShieldCheck} title={t('Admins only')} text={t('You need administrator access to manage the organization.')} /></div>;
+  if (me?.role !== 'Admin') return <div className="page"><EmptyState heading="h1" icon={ShieldCheck} title={t('Admins only')} text={t('You need administrator access to manage the organization.')} /></div>;
   const tabs = TABS.filter((x) => !x.server || isServerMode());
   if (!tabs.find((x) => x.id === tab)) return <Navigate to="/admin/users" replace />;
   const Panel = { backups: BackupsTab, users: UsersTab, teams: TeamsTab, storage: StorageTab, organization: OrgTab, organize: OrganizeTab, policies: PoliciesTab, retention: RetentionTab, sessions: SessionsTab, search: SearchTab, dlp: DataProtectionTab, guests: GuestsTab, branding: BrandingTab, audit: AuditTab }[tab];

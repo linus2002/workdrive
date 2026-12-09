@@ -12,7 +12,7 @@ import { prepareServerZip } from './serverZip';
 import { formatSize } from '../utils/format';
 import { linkPath } from '../utils/sharing';
 import { useUI } from './UIContext';
-import { accessOf, canEdit, folderRoute, parentRoute, isTrashedDeep, lockedByOther, lockedInside, canForceUnlock, openCommentCount, isPinned, shortcutTarget, uniqueName, canCommentAccess, blocksPermanentDelete, canManage, canDownload, quotaError, shareActive, zipPlan } from './selectors';
+import { accessOf, ancestors, canEdit, folderRoute, parentRoute, isTrashedDeep, lockedByOther, lockedInside, canForceUnlock, openCommentCount, isPinned, shortcutTarget, uniqueName, canCommentAccess, blocksPermanentDelete, canManage, canDownload, quotaError, shareActive, zipPlan } from './selectors';
 import { getFileType, MIME, genThumb } from '../utils/fileTypes';
 import { makeZip, makePdf, makeXlsx, svgToRaster, svgToRasterNatural, dataUrlToBlob, saveBlob } from '../utils/exporters';
 import { sampleSheet, sampleText, sampleSlides, sampleArchive } from '../utils/sampleContent';
@@ -34,6 +34,22 @@ function downloadFromUrl(url) {
   a.click();
   a.remove();
 }
+
+/** Activity entry ids for a download of several items (the details panel matches on these, not on names). */
+const zipIds = (list) => ({ itemIds: list.map((i) => i.id), ...(list.length === 1 ? { itemId: list[0].id } : {}) });
+
+/** Items you may delete permanently: yours to delete, not on legal hold, nothing inside checked out by someone else. */
+export function permanentlyDeletable(state, items) {
+  return items.filter((i) => canDeleteTree(state, i.id) && !blocksPermanentDelete(state, i.id) && !lockedInside(state, i.id));
+}
+
+/** All of these were shared with you directly (others' items in Shared with Me): you remove them, not trash them. */
+export function sharedWithMeAll(state, items) {
+  return items.length > 0 && items.every((i) => i.ownerId !== state.meId && i.space === 'user' && (i.sharedWith || []).some((x) => x.userId === state.meId && shareActive(x)));
+}
+
+/** The folder page open now (/folders/:id or /team-folders/:team/:id), if any. */
+const currentFolderId = () => window.location.pathname.match(/^\/(?:folders|team-folders\/[^/]+)\/([^/]+)\/?$/)?.[1] || null;
 
 // Time of the last folder open, shared by every list/grid so a double-click can't chain into a second folder.
 const FOLDER_OPEN_GUARD_MS = 500;
@@ -197,7 +213,7 @@ export function useItemActions() {
           });
           downloadFromUrl(url);
         } finally { ui.dismissToast(tid); }
-        api.logEvent('File downloaded', name, `${files.length + empty.length} file(s)`);
+        api.logEvent('File downloaded', name, `${files.length + empty.length} file(s)`, zipIds(list));
         toast(t('Downloading {name}', { name }), { type: 'success' });
         return;
       }
@@ -219,7 +235,7 @@ export function useItemActions() {
       for (const path of empty) entries.push({ path, data: new Uint8Array() });
       saveBlob(makeZip(entries), name);
       ui.dismissToast(tid);
-      api.logEvent('File downloaded', name, `${entries.length} file(s)`);
+      api.logEvent('File downloaded', name, `${entries.length} file(s)`, zipIds(list));
       toast(t('Downloaded {name}', { name }), { type: 'success' });
     } catch (e) {
       // The server's own reasons (a file no longer shared, too large, out of space) say more than a generic failure.
@@ -303,6 +319,11 @@ export function useItemActions() {
     if (!items.length) return;
     const ids = items.map((i) => i.id);
     const doIt = () => {
+      // Trashing the folder you're in (or one above it): go to the parent first instead of "Folder not found".
+      const here = currentFolderId();
+      // The topmost one being trashed (its parent stays).
+      const gone = here && [...ancestors(state.items, here), state.items[here]].find((a) => a && ids.includes(a.id));
+      if (gone) navigate(parentRoute(state, gone));
       api.trashItems(ids);
       setDetailsId((d) => (ids.includes(d) ? null : d));
       toast(ids.length === 1 ? t('"{name}" moved to Trash', { name: items[0].name }) : t('{n} items moved to Trash', { n: ids.length }), {
@@ -330,10 +351,20 @@ export function useItemActions() {
     if (relocated) toast(t('{n, plural, one {# item went back to the top level because the original folder no longer exists} other {# items went back to the top level because the original folder no longer exists}}', { n: relocated }), { type: 'info' });
   }, [api, toast, t]);
 
-  const deleteForever = useCallback((items) => {
+  const deleteForever = useCallback((all) => {
+    // Count only what really goes (the toolbar and the Delete key pass the whole selection): yours to delete,
+    // not on legal hold, nothing inside checked out by someone else.
+    const items = permanentlyDeletable(state, all);
+    const kept = all.length - items.length;
+    if (!items.length) {
+      toast(all.length === 1 ? t('You can’t delete "{name}" permanently: only its owner can, and not while it’s on legal hold or checked out.', { name: all[0].name })
+        : t('You can’t delete these items permanently: only their owners can, and not while they’re on legal hold or checked out.'), { type: 'warning', duration: 7000 });
+      return;
+    }
+    const keptNote = kept ? ` ${t('{n, plural, one {# other selected item stays in Trash: you can’t delete it permanently.} other {# other selected items stay in Trash: you can’t delete them permanently.}}', { n: kept })}` : '';
     openDialog('confirm', {
       title: t('Delete permanently?'),
-      message: items.length === 1 ? t('"{name}" will be deleted forever. This action cannot be undone.', { name: items[0].name }) : t('{n} items will be deleted forever. This action cannot be undone.', { n: items.length }),
+      message: (items.length === 1 ? t('"{name}" will be deleted forever. This action cannot be undone.', { name: items[0].name }) : t('{n} items will be deleted forever. This action cannot be undone.', { n: items.length })) + keptNote,
       confirmLabel: t('Delete forever'), cancelLabel: t('Cancel'), danger: true,
       onConfirm: () => {
         const { deleted, held, locked, denied } = api.deleteForever(items.map((i) => i.id));
@@ -343,7 +374,40 @@ export function useItemActions() {
         if (held) toast(t('{n, plural, one {# item is on legal hold and can\'t be permanently deleted} other {# items are on legal hold and can\'t be permanently deleted}}', { n: held }), { type: 'warning', duration: 6000 });
       },
     });
-  }, [api, openDialog, toast, t]);
+  }, [api, openDialog, state, toast, t]);
+
+  /** Shared with Me: take items out of your list (only the owner can delete them). */
+  const removeFromShared = useCallback((items) => {
+    const ids = items.map((i) => i.id);
+    if (isServerMode()) {
+      // Only the owner can change who an item is shared with: hide it from your own Shared with Me instead.
+      api.hideShared(ids, true);
+      toast(items.length === 1 ? t('Removed "{name}" from Shared with Me', { name: items[0].name }) : t('Removed {n} items from Shared with Me', { n: items.length }), {
+        type: 'success', duration: 8000, action: { label: t('Undo'), onClick: () => api.hideShared(ids, false) },
+      });
+      return;
+    }
+    const before = items.map((i) => ({ id: i.id, shares: i.sharedWith }));
+    items.forEach((i) => api.removeMyAccess(i.id));
+    toast(items.length === 1 ? t('Removed "{name}" from Shared with Me. You no longer have access.', { name: items[0].name }) : t('Removed {n} items. You no longer have access.', { n: items.length }), {
+      // Put back only your own entry (the owner may have changed other people's access meanwhile).
+      type: 'success', duration: 8000, action: { label: t('Undo'), onClick: () => before.forEach((b) => { const mine = (b.shares || []).find((x) => x.userId === api.get().meId); const cur = api.get().items[b.id]?.sharedWith || []; if (mine && !cur.some((x) => x.userId === mine.userId)) api.setShares(b.id, [...cur, mine]); }) },
+    });
+  }, [api, toast, t]);
+
+  /** Delete key and toolbar: what the menu's last entry does (Shared with Me: remove from your list; else Trash). */
+  const remove = useCallback((items) => (sharedWithMeAll(state, items) ? removeFromShared(items) : trash(items)), [state, removeFromShared, trash]);
+
+  /** F2: rename one item, or bulk-rename several, when you may change them all (as the menu's Rename). */
+  const rename = useCallback((items) => {
+    if (!items.length) return;
+    const viewOnly = items.find((i) => !canEdit(accessOf(state, i)));
+    const locked = items.find((i) => lockedByOther(state, i));
+    if (viewOnly) { toast(items.length === 1 ? t('You have view-only access') : t('You have view-only access to "{name}", so these items can’t be renamed', { name: viewOnly.name }), { type: 'warning' }); return; }
+    if (locked) { toast(t('"{name}" is locked and can\'t be renamed', { name: locked.name }), { type: 'error' }); return; }
+    if (items.length === 1) openDialog('rename', { id: items[0].id });
+    else openDialog('bulkRename', { ids: items.map((i) => i.id) });
+  }, [state, openDialog, toast, t]);
 
   const setFavorite = useCallback((items, value) => {
     api.setFavorite(items.map((i) => i.id), value);
@@ -386,10 +450,10 @@ export function useItemActions() {
       // Only owners and managers may delete permanently (the server refuses anyone else).
       const deletable = items.filter((i) => canDeleteTree(state, i.id));
       return [
-        { label: t('Restore'), icon: RotateCcw, onClick: () => restore(items) },
+        { id: 'restore', label: t('Restore'), icon: RotateCcw, onClick: () => restore(items) },
         items.some((i) => blocksPermanentDelete(state, i.id))
-          ? { label: items.length === 1 ? t('On legal hold — can’t delete') : t('Some items are on legal hold'), icon: ShieldAlert, disabled: items.every((i) => blocksPermanentDelete(state, i.id)) || !deletable.length, onClick: () => deleteForever(deletable) }
-          : { label: t('Delete permanently'), icon: XCircle, danger: true, onClick: () => deleteForever(deletable), disabled: !deletable.length, hint: deletable.length ? undefined : t('Only the owner can delete this permanently') },
+          ? { id: 'deleteForever', label: items.length === 1 ? t('On legal hold — can’t delete') : t('Some items are on legal hold'), icon: ShieldAlert, disabled: items.every((i) => blocksPermanentDelete(state, i.id)) || !deletable.length, onClick: () => deleteForever(deletable) }
+          : { id: 'deleteForever', label: t('Delete permanently'), icon: XCircle, danger: true, onClick: () => deleteForever(deletable), disabled: !deletable.length, hint: deletable.length ? undefined : t('Only the owner can delete this permanently') },
         single && { divider: true },
         single && { label: t('View details'), icon: Info, onClick: () => showDetails(single) },
       ].filter(Boolean);
@@ -402,15 +466,15 @@ export function useItemActions() {
       return [
         { label: target?.type === 'folder' ? t('Open folder') : t('Open'), icon: ExternalLink, onClick: () => open(single), disabled: !target, shortcut: 'Enter' },
         target && { label: t('Show original location'), icon: FolderOpen, onClick: () => showInFolder(target) },
-        target && { label: t('Share original'), icon: Share2, onClick: () => openDialog('share', { id: target.id }), disabled: !canShareItem(state, target) },
-        target?.type === 'file' && { label: t('Download'), icon: Download, onClick: () => download([single]) },
+        target && { id: 'share', label: t('Share original'), icon: Share2, onClick: () => openDialog('share', { id: target.id }), disabled: !canShareItem(state, target) },
+        target?.type === 'file' && { id: 'download', label: t('Download'), icon: Download, onClick: () => download([single]) },
         { divider: true },
         { label: t('Rename shortcut'), icon: PenLine, onClick: () => openDialog('rename', { id: single.id }), disabled: !own, shortcut: 'F2' },
-        { label: t('Move shortcut'), icon: FolderInput, onClick: () => openDialog('moveCopy', { ids, mode: 'move' }), disabled: !own },
+        { id: 'move', label: t('Move shortcut'), icon: FolderInput, onClick: () => openDialog('moveCopy', { ids, mode: 'move' }), disabled: !own },
         isPinned(state, single.id) ? { label: t('Unpin from sidebar'), icon: PinOff, onClick: () => togglePin(single) } : { label: t('Pin to sidebar'), icon: Pin, onClick: () => togglePin(single) },
         { label: t('View details'), icon: Info, onClick: () => showDetails(single), shortcut: 'I' },
         { divider: true },
-        { label: t('Remove shortcut'), icon: Trash2, danger: true, onClick: () => trash([single]), disabled: !own, shortcut: 'Del' },
+        { id: 'trash', label: t('Remove shortcut'), icon: Trash2, danger: true, onClick: () => trash([single]), disabled: !own, shortcut: 'Del' },
       ].filter(Boolean);
     }
     const accesses = items.map((i) => accessOf(state, i));
@@ -428,8 +492,7 @@ export function useItemActions() {
       : editable && { label: t('Lock file'), icon: Lock, onClick: () => toggleLock(singleFile) });
     const comments = singleFile ? openCommentCount(singleFile) : 0;
     const pendingApproval = singleFile && (state.approvals || []).some((a) => a.itemId === singleFile.id && a.status === 'pending');
-    const directShare = (i) => (i.sharedWith || []).some((x) => x.userId === state.meId && shareActive(x));
-    const sharedWithMe = items.every((i) => i.ownerId !== state.meId && i.space === 'user' && directShare(i));
+    const sharedWithMe = sharedWithMeAll(state, items);
     const isPdf = singleFile?.ext === 'pdf' && !singleFile.trashed;
     const mySign = isPdf ? signWaitingForMe(state).find((r) => r.itemId === singleFile.id) : null;
     return [
@@ -440,16 +503,16 @@ export function useItemActions() {
       isFolder && editable && state.org.policies.fileRequests && featureAvailable('fileRequests') && { label: t('Request files'), icon: Inbox, onClick: () => openDialog('fileRequest', { folderId: single.id }) },
       isFolder && (canManage(accesses[0]) || state.users.find((u) => u.id === state.meId)?.role === 'Admin') && { label: t('Restore to a date…'), icon: History, onClick: () => openDialog('restoreFolder', { folderId: single.id }) },
       { divider: true },
-      { label: t('Share'), icon: Share2, onClick: () => openDialog('share', { id: items[0].id }), disabled: !single || !canShareItem(state, single), hint: !single ? t('Select one item to share') : !canShareItem(state, single) ? t('Only the owner or a manager can share this') : undefined },
+      { id: 'share', label: t('Share'), icon: Share2, onClick: () => openDialog('share', { id: items[0].id }), disabled: !single || !canShareItem(state, single), hint: !single ? t('Select one item to share') : !canShareItem(state, single) ? t('Only the owner or a manager can share this') : undefined },
       { label: t('Copy link'), icon: Link2, onClick: () => copyLink(items[0]), disabled: !single, hint: !single ? t('Select one item') : undefined },
-      { label: t('Download'), icon: Download, onClick: () => download(items), disabled: !items.some((i) => canDownload(state, i)) },
+      { id: 'download', label: t('Download'), icon: Download, onClick: () => download(items), disabled: !items.some((i) => canDownload(state, i)) },
       singleFile?.ext === 'zip' && { label: t('Extract here'), icon: FileArchive, onClick: () => extractZip(singleFile), disabled: !parentEditable },
       { divider: true },
       single
         ? { label: t('Rename'), icon: PenLine, onClick: () => openDialog('rename', { id: single.id }), disabled: !modifiable, hint: modifiable ? undefined : why, shortcut: 'F2' }
         : { label: t('Rename {n} items', { n: items.length }), icon: PenLine, onClick: () => openDialog('bulkRename', { ids }), disabled: !modifiable, hint: modifiable ? undefined : why, shortcut: 'F2' },
-      { label: t('Move to'), icon: FolderInput, onClick: () => openDialog('moveCopy', { ids, mode: 'move' }), disabled: !modifiable, hint: modifiable ? undefined : why },
-      { label: t('Copy to'), icon: Copy, onClick: () => openDialog('moveCopy', { ids, mode: 'copy' }), disabled: !items.some((i) => canDownload(state, i)) },
+      { id: 'move', label: t('Move to'), icon: FolderInput, onClick: () => openDialog('moveCopy', { ids, mode: 'move' }), disabled: !modifiable, hint: modifiable ? undefined : why },
+      { id: 'copy', label: t('Copy to'), icon: Copy, onClick: () => openDialog('moveCopy', { ids, mode: 'copy' }), disabled: !items.some((i) => canDownload(state, i)), hint: items.some((i) => canDownload(state, i)) ? undefined : t('Your administrator doesn’t allow viewers to download files') },
       { label: t('Add shortcut to…'), icon: CornerUpRight, onClick: () => openDialog('moveCopy', { ids, mode: 'shortcut' }) },
       { label: allFav ? t('Remove from Favorites') : t('Add to Favorites'), icon: allFav ? StarOff : Star, onClick: () => setFavorite(items, !allFav) },
       single && (isPinned(state, single.id)
@@ -472,26 +535,12 @@ export function useItemActions() {
       single && { label: t('View details'), icon: Info, onClick: () => showDetails(single), shortcut: 'I' },
       { divider: true },
       sharedWithMe
-        ? { label: t('Remove from Shared with Me'), icon: UserMinus, danger: true, onClick: () => {
-          if (isServerMode()) {
-            // Only the owner can change who an item is shared with: hide it from your own Shared with Me instead.
-            api.hideShared(ids, true);
-            toast(items.length === 1 ? t('Removed "{name}" from Shared with Me', { name: items[0].name }) : t('Removed {n} items from Shared with Me', { n: items.length }), {
-              type: 'success', duration: 8000, action: { label: t('Undo'), onClick: () => api.hideShared(ids, false) },
-            });
-            return;
-          }
-          const before = items.map((i) => ({ id: i.id, shares: i.sharedWith }));
-          items.forEach((i) => api.removeMyAccess(i.id));
-          toast(items.length === 1 ? t('Removed "{name}" from Shared with Me. You no longer have access.', { name: items[0].name }) : t('Removed {n} items. You no longer have access.', { n: items.length }), {
-            // Put back only your own entry (the owner may have changed other people's access meanwhile).
-            type: 'success', duration: 8000, action: { label: t('Undo'), onClick: () => before.forEach((b) => { const mine = (b.shares || []).find((x) => x.userId === api.get().meId); const cur = api.get().items[b.id]?.sharedWith || []; if (mine && !cur.some((x) => x.userId === mine.userId)) api.setShares(b.id, [...cur, mine]); }) },
-          });
-        } }
-        : { label: t('Move to Trash'), icon: Trash2, danger: true, onClick: () => trash(items), disabled: !modifiable, hint: modifiable ? undefined : why, shortcut: 'Del' },
+        ? { id: 'trash', label: t('Remove from Shared with Me'), icon: UserMinus, danger: true, onClick: () => removeFromShared(items), shortcut: 'Del' }
+        : { id: 'trash', label: t('Move to Trash'), icon: Trash2, danger: true, onClick: () => trash(items), disabled: !modifiable, hint: modifiable ? undefined : why, shortcut: 'Del' },
     ].filter(Boolean);
-  }, [state, api, lockHolder, open, openDialog, copyLink, download, setFavorite, showDetails, showInFolder, trash, restore, deleteForever, toast, toggleLock, togglePin, extractZip, t]);
+  }, [state, lockHolder, open, openDialog, copyLink, download, setFavorite, showDetails, showInFolder, trash, restore, deleteForever, removeFromShared, toggleLock, togglePin, extractZip, t]);
 
-  return useMemo(() => ({ open, download, copyLink, trash, restore, deleteForever, setFavorite, showDetails, showInFolder, menuFor, toggleLock, togglePin, extractZip }),
-    [open, download, copyLink, trash, restore, deleteForever, setFavorite, showDetails, showInFolder, menuFor, toggleLock, togglePin, extractZip]);
+  return useMemo(() => ({ open, download, copyLink, trash, remove, rename, restore, deleteForever, setFavorite, showDetails, showInFolder, menuFor, toggleLock, togglePin, extractZip }),
+    [open, download, copyLink, trash, remove, rename, restore, deleteForever, setFavorite, showDetails, showInFolder, menuFor, toggleLock, togglePin, extractZip]);
+
 }

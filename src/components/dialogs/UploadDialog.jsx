@@ -76,7 +76,7 @@ export function UploadDialog({ onClose, initialFiles = [] }) {
 
       <label className="field">
         <span className="field-label">{t('Upload to')}</span>
-        <FolderSelect value={dest} onChange={setDest} />
+        <FolderSelect value={dest} onChange={setDest} label={t('Upload to')} />
       </label>
     </Modal>
   );

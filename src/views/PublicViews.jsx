@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams, useLocation } from 'react-router-dom';
+import { Link, useParams, useLocation, useNavigate } from 'react-router-dom';
 import {
   Link2Off, Clock, KeyRound, LogIn, ShieldAlert, Download, ExternalLink, Eye, ChevronRight, Folder, UploadCloud, X,
   CheckCircle2, Inbox, Lock, FileUp, ArrowLeft, Mail, MessageSquareText, Loader2, AlertTriangle,
@@ -153,6 +153,48 @@ export function viewerFor(item, onDownload) {
 /* ------------------------------------------------------------------ */
 /* /link/:id — what a recipient sees when opening a shared link        */
 /* ------------------------------------------------------------------ */
+/**
+ * Where a visitor is inside a shared folder, from the address (?path=<folder ids>&file=<id>), so Back, refresh
+ * and copied addresses work. Only folders and files inside the shared folder count: the path stops at the first
+ * id that isn't a subfolder of the one before it, and a file must be in the folder shown.
+ */
+export function linkLocation(items, rootId, search) {
+  const p = new URLSearchParams(search);
+  const path = [];
+  let parent = rootId;
+  for (const id of (p.get('path') || '').split(',').filter(Boolean)) {
+    const f = items[id];
+    if (!f || f.type !== 'folder' || f.trashed || f.parentId !== parent) break;
+    path.push(id);
+    parent = id;
+  }
+  const fid = p.get('file');
+  const f = fid ? items[fid] : null;
+  return { path, file: f && f.type === 'file' && !f.trashed && f.parentId === parent ? fid : null };
+}
+
+/** Address search string for a place inside a shared folder (keeps ?as= and ?src=). */
+export function linkSearch(search, path, file) {
+  const p = new URLSearchParams(search);
+  if (path.length) p.set('path', path.join(',')); else p.delete('path');
+  if (file) p.set('file', file); else p.delete('file');
+  const s = p.toString();
+  return s ? `?${s}` : '';
+}
+
+// One lookup per link at a time: the page asks again when it re-renders (and twice in development), which made a
+// bad link ask the server twice. A finished answer is reused for a moment.
+const linkLookups = new Map();
+function lookupLink(api, token, signedOut) {
+  const key = `${token}|${signedOut ? 0 : 1}`;
+  const hit = linkLookups.get(key);
+  if (hit && (hit.pending || Date.now() - hit.at < 3000)) return hit.promise;
+  const entry = { pending: true, at: 0 };
+  entry.promise = api.openLink(token).finally(() => { entry.pending = false; entry.at = Date.now(); });
+  linkLookups.set(key, entry);
+  return entry.promise;
+}
+
 export function PublicLinkView() {
   const { id: param } = useParams(); // the link's token (older demo links: the item id)
   const loc = useLocation();
@@ -164,7 +206,7 @@ export function PublicLinkView() {
   useEffect(() => {
     if (!server) return undefined;
     let alive = true;
-    api.openLink(param).then((r) => { if (alive) setLinkInfo(r || 'missing'); });
+    lookupLink(api, param, state.signedOut).then((r) => { if (alive) setLinkInfo(r || 'missing'); });
     return () => { alive = false; };
   }, [server, param, state.signedOut, api]);
   const id = server
@@ -189,8 +231,13 @@ export function PublicLinkView() {
   const hasAccess = myAccess !== 'none';
   const [unlocked, setUnlocked] = useState(false);
   const [pwdError, setPwdError] = useState('');
-  const [path, setPath] = useState([]); // folder ids below the shared folder
-  const [openId, setOpenId] = useState(null); // file being viewed inside a shared folder
+  // Folder ids below the shared folder, and the file being viewed inside it: in the address, one history entry
+  // per step, so Back goes up a level (and doesn't leave the link) and refreshing keeps your place.
+  const navigate = useNavigate();
+  const { path, file: openId } = useMemo(() => linkLocation(state.items, id, loc.search), [state.items, id, loc.search]);
+  const setPath = (next) => navigate({ pathname: loc.pathname, search: linkSearch(loc.search, next, null) });
+  const setOpenId = (file) => navigate({ pathname: loc.pathname, search: linkSearch(loc.search, path, file) });
+
   const [zipping, setZipping] = useState(null); // Download all: { done, total }
 
   const visitor = useMemo(() => ({ who: me ? { name: me.name, email: me.email } : null, device: deviceLabel(), ip: sessionIp() }), [me]);

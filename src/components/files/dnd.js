@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { useDrive } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { useUploads } from '../../store/UploadContext';
-import { spaceLabel, accessOf, canEdit } from '../../store/selectors';
+import { spaceLabel, accessOf, canEdit, ancestors } from '../../store/selectors';
 import { readDrop } from '../../utils/dropFiles';
 import { t } from '../../i18n';
 
@@ -19,7 +19,7 @@ export function dragSourceProps(item, selectedIds, enabled = true) {
       e.dataTransfer.effectAllowed = 'copyMove';
       const ghost = document.createElement('div');
       ghost.className = 'drag-ghost';
-      ghost.textContent = ids.length > 1 ? `${ids.length} items` : item.name;
+      ghost.textContent = ids.length > 1 ? t('{n} items', { n: ids.length }) : item.name;
       document.body.appendChild(ghost);
       e.dataTransfer.setDragImage(ghost, 12, 12);
       setTimeout(() => ghost.remove(), 0);
@@ -59,7 +59,13 @@ export function useDropTarget(folderId, space, enabled = true) {
         e.stopPropagation();
         const raw = e.dataTransfer.getData(DRAG_TYPE);
         if (raw) {
-          const all = JSON.parse(raw).filter((id) => id !== folderId);
+          const dragged = JSON.parse(raw);
+          // A folder dropped on one of its own subfolders: say so (it can't go inside itself).
+          if (folderId && ancestors(state.items, folderId).some((a) => dragged.includes(a.id))) {
+            toast(t('You can’t move a folder into itself'), { type: 'warning' });
+            return;
+          }
+          const all = dragged.filter((id) => id !== folderId); // dropped on one of the dragged folders: the rest go in
           if (!all.length) return;
           // Only items you can edit may be moved (same rule as the Move dialog / context menu).
           const ids = all.filter((id) => canEdit(accessOf(state, state.items[id])));

@@ -520,7 +520,8 @@ function FilePreviewInner() {
   });
 
   const gone = preview && (!item || item.type !== 'file' || accessOf(state, item) === 'none' || (isTrashedDeep(state.items, item.id) && !item.trashed));
-  useEffect(() => { if (gone) closePreview(); }, [gone, closePreview]);
+  // Say why it closed (a link to a deleted file, or one you can't open, would otherwise just do nothing).
+  useEffect(() => { if (gone) { closePreview(); ui.toast(t("This file was deleted or you don't have access."), { type: 'error' }); } }, [gone, closePreview]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Markup saved on a different version may not line up with this one.
   const annots = item?.annotations || [];

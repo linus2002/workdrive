@@ -164,6 +164,7 @@ export default function FileBrowser({
   const loading = false;
   const sentinel = useRef(null);
   const rootRef = useRef(null);
+  const mainRef = useRef(null); // the toolbar and the list: where the list's keyboard shortcuts apply
 
   // New location: clear selection, filters and the details panel so nothing carries over silently.
   useEffect(() => {
@@ -355,7 +356,8 @@ export default function FileBrowser({
     },
     copy: (its) => ui.openDialog('moveCopy', { ids: its.map((i) => i.id), mode: 'copy' }),
     setFavorite: actions.setFavorite,
-    trash: actions.trash,
+    trash: actions.remove,
+
     restore: actions.restore,
     deleteForever: actions.deleteForever,
     menu: (its) => actions.menuFor(its, context === 'trash' ? 'trash' : 'browse', { siblings: processed, inFolder }),
@@ -374,6 +376,10 @@ export default function FileBrowser({
       };
       if (isTypingEl(document.activeElement) || isTypingEl(e.target)) return;
       if (document.querySelector('.popover')) return;
+      // Only for the file list: focus in it (or its toolbar), or nowhere in particular. Keys pressed in the
+      // sidebar, the top bar or a page header belong to those.
+      const ae = document.activeElement;
+      if (e.key !== 'Escape' && ae && ae !== document.body && !mainRef.current?.contains(ae)) return;
       const idx = processed.findIndex((i) => i.id === focusId);
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault(); setSelected(new Set(processed.map((i) => i.id)));
@@ -439,16 +445,14 @@ export default function FileBrowser({
       } else if ((e.key === 'Delete' || (e.key === 'Backspace' && e.metaKey)) && selectedItems.length) {
         // Plain Backspace is "go back" for many users, so only Delete (or ⌘⌫ on Mac) trashes.
         e.preventDefault();
-        // actions.trash handles mixed selections (it trashes what it can and says what it skipped, e.g. view-only items).
+        // The same as the menu's last entry. Trash: only what you may delete permanently is counted and deleted.
+        // Elsewhere: Shared with Me removes from your list; actions.trash handles mixed selections (it trashes what
+        // it can and says what it skipped, e.g. view-only items).
         if (context === 'trash') actions.deleteForever(selectedItems);
-        else actions.trash(selectedItems);
-      } else if (e.key === 'F2' && selectedItems.length > 1 && context !== 'trash') {
+        else actions.remove(selectedItems);
+      } else if (e.key === 'F2' && selectedItems.length && context !== 'trash') {
         e.preventDefault();
-        ui.openDialog('bulkRename', { ids: selectedItems.map((i) => i.id) });
-      } else if (e.key === 'F2' && selectedItems.length === 1 && context !== 'trash') {
-        e.preventDefault();
-        if (lockedByOther(state, selectedItems[0])) ui.toast(t('"{name}" is locked and can\'t be renamed', { name: selectedItems[0].name }), { type: 'error' });
-        else if (canEdit(accessOf(state, selectedItems[0]))) ui.openDialog('rename', { id: selectedItems[0].id });
+        actions.rename(selectedItems); // says why when you can't (view-only, locked)
       } else if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey && selectedItems.length === 1) {
         actions.showDetails(selectedItems[0]);
       }
@@ -496,7 +500,7 @@ export default function FileBrowser({
 
   return (
     <div className={`browser ${detailsOpen ? 'with-details' : ''}`}>
-      <div className="browser-main">
+      <div className="browser-main" ref={mainRef}>
         <FileToolbar
           selectedItems={selectedItems} clearSelection={() => setSelected(new Set())} context={context} actions={bulkActions}
           filters={filters} setFilters={setFilters} sort={sort} setSort={setSort} sortOptions={sortOptions} customFilters={toolbarFilters}
