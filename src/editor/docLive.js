@@ -2,11 +2,20 @@
 // in what others changed without disturbing the paragraph being typed in, undoes only this person's own changes,
 // and works out where the others' carets are. See ./docCollab.js for the operations.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { joinDoc, splitDoc, sanitizeHtml, htmlToText, htmlToDocx } from './richText';
-
-/** The size the file list shows: that of the Word file a download makes (not of the HTML kept for editing). */
-const docSize = (html) => { try { return htmlToDocx(html).size; } catch { return new Blob([html]).size; } };
+import { joinDoc, splitDoc, sanitizeHtml, htmlToText } from './richText';
 import { diffDoc, applyDocOps, docHtml } from './docCollab';
+
+/**
+ * The size the file list shows: about that of the Word file a download makes. Estimated from the HTML (building
+ * the whole .docx every few seconds while someone types made typing stutter in long or picture-heavy documents):
+ * pictures count at their real size (base64 is 4/3 of it, and they don't compress), the rest as Word's zipped XML.
+ */
+export function docSize(html) {
+  const s = String(html || '');
+  let pics = 0;
+  for (const m of s.matchAll(/data:image\/[a-z+]+;base64,([A-Za-z0-9+/=]+)/g)) pics += m[1].length;
+  return Math.round(pics * 0.75 + (s.length - pics) * 0.3 + 6000);
+}
 
 const newBid = () => `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -98,13 +107,42 @@ function likeness(a, b) {
   return p + q;
 }
 
-export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied }) {
+/**
+ * ed: the editable page; setupRef / setSetup: the page setup; collab: the room (see coedit.js); onApplied: called
+ * after others' changes are shown; startHtml: the document the page was opened from; clean(html): a block's HTML
+ * as it is stored (e.g. mail-merge fields back to their «Name» while results are previewed).
+ */
+export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied, startHtml = null, clean = null }) {
   const last = useRef(null); // content as last sent or received (from the page)
   const viewHtml = useRef(new Map()); // block id -> html in the room's view when last applied
+  const viewHead = useRef(null); // the page setup in the room's view
   const own = useRef({ stack: [], i: 0 });
   const derivedAt = useRef(0);
   const [hist, setHist] = useState({ undo: false, redo: false });
   const [tick, setTick] = useState(0);
+  const cleanRef = useRef(clean);
+  cleanRef.current = clean;
+
+  // Each block's HTML is kept until something in it changes (a MutationObserver says what): sending a change then
+  // serialises only the paragraphs touched, not the whole document (long documents with pictures stuttered).
+  const cache = useRef(new WeakMap());
+  const obs = useRef(null);
+  const forget = useCallback((records) => {
+    const root = ed.current;
+    for (const r of records) {
+      if (r.target === root) { for (const n of r.removedNodes) cache.current.delete(n); continue; }
+      const b = blockOf(root, r.target);
+      if (b) cache.current.delete(b);
+    }
+  }, [ed]);
+  useEffect(() => {
+    const root = ed.current;
+    if (!collab || !root || typeof MutationObserver === 'undefined') return undefined;
+    const o = new MutationObserver(forget);
+    o.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+    obs.current = o;
+    return () => { o.disconnect(); obs.current = null; cache.current = new WeakMap(); };
+  }, [collab, ed, forget]);
 
   /** The page as content: every top-level block gets an id (a duplicate, e.g. after Enter, gets a new one). */
   const read = useCallback(() => {
@@ -113,18 +151,21 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
     for (const n of [...root.childNodes]) {
       if (n.nodeType === 3 && n.nodeValue.trim()) { const p = document.createElement('p'); root.insertBefore(p, n); p.appendChild(n); }
     }
+    const o = obs.current;
+    if (o) forget(o.takeRecords());
     fixBids([...root.children], (id) => last.current?.blocks.find((b) => b.id === id)?.html ?? viewHtml.current.get(id));
+    if (o) forget(o.takeRecords());
+    const htmlOf = (el) => {
+      let h = o ? cache.current.get(el) : undefined;
+      if (h === undefined) {
+        h = cleanRef.current ? cleanRef.current(el.outerHTML) : el.outerHTML;
+        if (o) cache.current.set(el, h);
+      }
+      return h;
+    };
     const head = joinDoc(setupRef.current, '').slice(0, -'</div>'.length);
-    return { head, blocks: [...root.children].map((el) => ({ id: el.getAttribute('data-bid'), html: el.outerHTML })) };
-  }, [ed, setupRef]);
-
-  // Start: the page as loaded is the baseline. The search text goes along once edits settle.
-  useEffect(() => {
-    if (!collab) return;
-    collab.setDerive?.(() => { const c = read(); if (!c) return null; const html = docHtml(c); return { content: htmlToText(html).slice(0, 500000), size: docSize(html) }; });
-    last.current = read();
-    viewHtml.current = new Map((last.current?.blocks || []).map((b) => [b.id, b.html]));
-  }, [collab]); // eslint-disable-line react-hooks/exhaustive-deps
+    return { head, blocks: [...root.children].map((el) => ({ id: el.getAttribute('data-bid'), html: htmlOf(el) })) };
+  }, [ed, setupRef, forget]);
 
   /** Send what changed on the page since the last send (called whenever the editor reports a change). */
   const sync = useCallback((undoable = true) => {
@@ -142,15 +183,20 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
       setHist({ undo: true, redo: false });
     }
     last.current = now;
+    // The base of each change is the block as the room has it: a block drawn from the room can be written a little
+    // differently on this page (a picture's attributes in another order…), which is no change by anyone else, and
+    // must not make the room merge (or keep two copies of) the paragraph.
+    const sent = ops.map((op) => (op.t === 'put' && op.base != null && viewHtml.current.has(op.id) ? { ...op, base: viewHtml.current.get(op.id) }
+      : op.t === 'head' && viewHead.current != null ? { ...op, base: viewHead.current } : op));
     // These are now the room's view of those blocks too: a change from someone else won't redraw them.
-    for (const op of ops) { if (op.t === 'put') viewHtml.current.set(op.id, op.html); else if (op.t === 'del') viewHtml.current.delete(op.id); }
+    for (const op of ops) { if (op.t === 'put') viewHtml.current.set(op.id, op.html); else if (op.t === 'del') viewHtml.current.delete(op.id); else if (op.t === 'head') viewHead.current = op.v; }
     let derived = null;
     if (Date.now() - derivedAt.current > 4000) {
       derivedAt.current = Date.now();
       const html = docHtml(now);
       derived = { content: htmlToText(html).slice(0, 500000), size: docSize(html) };
     }
-    collab.send(ops, derived);
+    collab.send(sent, derived);
     setTick((t) => t + 1);
   }, [collab, readOnly, read]);
 
@@ -195,10 +241,34 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
       setSetup(setup);
     }
     viewHtml.current = new Map(content.blocks.map((b) => [b.id, b.html]));
+    if (content.head) viewHead.current = content.head;
     last.current = read();
     setTick((t) => t + 1);
     onApplied?.();
   }, [ed, read, setupRef, setSetup, onApplied]);
+
+  // Start: the page is brought up to the room's current view — changes (even someone else giving the document
+  // first, or resetting it) can arrive between the room opening and this editor loading and listening, and must
+  // not leave the page stale. The page setup is only taken from the room when the room's differs from the one the
+  // page was opened with (the page may have dropped the import notes it has just shown: that goes to the room with
+  // the next change). The search text goes along once edits settle.
+  useEffect(() => {
+    if (!collab) return;
+    collab.setDerive?.(() => { const c = read(); if (!c) return null; const html = docHtml(c); return { content: htmlToText(html).slice(0, 500000), size: docSize(html) }; });
+    const view = collab.view?.();
+    const startHead = startHtml != null ? /^<div[^>]*>/.exec(String(startHtml))?.[0] ?? null : null;
+    if (view && Array.isArray(view.blocks)) {
+      const roomHead = view.head;
+      show({ head: roomHead && roomHead !== startHead ? roomHead : null, blocks: view.blocks }, false);
+      viewHead.current = roomHead ?? null;
+      // The baseline is the room's setup: if the page's differs (import notes dropped), the next change sends it.
+      if (roomHead && last.current) last.current = { ...last.current, head: roomHead };
+    } else {
+      last.current = read();
+      viewHtml.current = new Map((last.current?.blocks || []).map((b) => [b.id, b.html]));
+      viewHead.current = last.current?.head ?? null;
+    }
+  }, [collab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Others' changes: first send anything typed here but not sent yet, then show the room's view. While an input
   // method is composing (Chinese, Japanese, accents…), redrawing would break the composition: wait for it to end.

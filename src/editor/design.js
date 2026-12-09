@@ -115,12 +115,21 @@ export const isDefaultDesign = (d) => Object.keys(DEFAULT_DESIGN).every((k) => (
 const fontStack = (f) => `'${f}', Calibri, 'Segoe UI', Arial, sans-serif`;
 
 /** CSS custom properties for a design (put on the page; the page CSS reads them). */
-export function designVars(design) {
+export function designVars(design, text = null) {
   const d = validDesign(design);
   const c = COLOR_SETS[d.colors];
   const f = FONT_SETS[d.fonts];
   const s = SPACING[d.spacing];
-  return { '--doc-h': c.h, '--doc-a': c.a, '--doc-hfont': fontStack(f.h), '--doc-font': fontStack(f.b), '--doc-after': `${s.after}pt`, '--doc-line': String(s.line) };
+  const vars = { '--doc-h': c.h, '--doc-a': c.a, '--doc-hfont': fontStack(f.h), '--doc-font': fontStack(f.b), '--doc-after': `${s.after}pt`, '--doc-line': String(s.line) };
+  // Body text read from a Word file's own Normal style (setup.text) takes the place of the theme's.
+  const t = text && typeof text === 'object' ? text : {};
+  if (typeof t.font === 'string' && /^[\w\s-]{1,60}$/.test(t.font)) vars['--doc-font'] = fontStack(t.font);
+  if (Number(t.size) >= 4 && Number(t.size) <= 96) vars['--doc-size'] = `${Number(t.size)}pt`;
+  if (Number.isFinite(Number(t.before)) && t.before != null) vars['--doc-before'] = `${Number(t.before)}pt`;
+  if (Number.isFinite(Number(t.after)) && t.after != null) vars['--doc-after'] = `${Number(t.after)}pt`;
+  if (Number(t.line) > 0) vars['--doc-line'] = String(Number(t.line));
+  else if (Number(t.lineExact) > 0) vars['--doc-line'] = `${Number(t.lineExact)}pt`;
+  return vars;
 }
 /** Classes for the body element (style set and picture effects). */
 export const designClass = (design) => { const d = validDesign(design); return `ss-${d.styleSet} ie-${d.effects}`; };

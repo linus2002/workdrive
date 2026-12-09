@@ -3193,4 +3193,18 @@ export default {
   "This download isn’t ready yet": "Esta descarga aún no está lista",
   "This download has already started": "Esta descarga ya comenzó",
   "Kept own change after a conflict": "Conservó su cambio tras un conflicto",
+  // docs
+  "Comment by {name}": "Comentario de {name}",
+  "Delete comment": "Eliminar comentario",
+  "Show in the document": "Mostrar en el documento",
+  "Resolved": "Resuelto",
+  "Only the person who wrote this comment, or someone who manages the file, can delete it": "Solo quien escribió este comentario, o alguien que administra el archivo, puede eliminarlo",
+  "Picture added. Add alt text so people using screen readers know what it shows.": "Imagen agregada. Agregue texto alternativo para que quienes usan lectores de pantalla sepan qué muestra.",
+  "Add alt text": "Agregar texto alternativo",
+  "{n, plural, one {# picture couldn’t be pasted} other {# pictures couldn’t be pasted}} (they were files on the other computer). Save them, then use Insert → Pictures.": "{n, plural, one {No se pudo pegar # imagen} other {No se pudieron pegar # imágenes}} (eran archivos en la otra computadora). Guárdelas y luego use Insertar → Imágenes.",
+  "Two people edited this paragraph at once. Review and delete one copy.": "Dos personas editaron este párrafo a la vez. Revise y elimine una copia.",
+  "You can’t edit this document any more. Your latest changes weren’t saved.": "Ya no puede editar este documento. Sus últimos cambios no se guardaron.",
+  "Your changes couldn’t be saved: {msg}": "No se pudieron guardar sus cambios: {msg}",
+  "You can view this document, but not edit it.": "Puede ver este documento, pero no editarlo.",
+  "You’re offline. Your changes will be saved when you’re back online.": "Está sin conexión. Sus cambios se guardarán cuando vuelva a conectarse.",
 };

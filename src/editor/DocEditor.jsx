@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Bold, Italic, Underline, Strikethrough, Subscript, Superscript, Baseline, Highlighter, PaintBucket, RemoveFormatting, CaseSensitive,
   AArrowUp, AArrowDown, List, ListOrdered, ListTree, IndentDecrease, IndentIncrease, ArrowDownAZ, Pilcrow, AlignLeft, AlignCenter,
@@ -17,9 +17,9 @@ import {
   Globe, Focus, Glasses, SquareSplitVertical, ArrowUp, ArrowDown, Plus, LetterText, ChevronsLeft, ChevronsRight, Rows3,
   TableCellsMerge, TableCellsSplit, Grid2x2, SquareDashed, TableProperties, MoveHorizontal,
 } from 'lucide-react';
-import { splitDoc, joinDoc, sanitizeHtml, docHtmlOf, PAGE_SIZES, MARGINS, pageInches, printDoc, htmlToDocx, PAGE_CSS, DEFAULT_FONT, DEFAULT_SIZE_PT, hfFill, docxToHtml, textToHtml, marginsOf, columnStyle, LINE_NUMBERS, htmlToText, DEFAULT_SETUP } from './richText';
+import { splitDoc, joinDoc, sanitizeHtml, docHtmlOf, PAGE_SIZES, MARGINS, pageInches, printDoc, htmlToDocx, PAGE_CSS, DEFAULT_FONT, DEFAULT_SIZE_PT, hfFill, docxToHtml, textToHtml, marginsOf, columnStyle, LINE_NUMBERS, htmlToText, DEFAULT_SETUP, commentThread, numberingCss } from './richText';
 import {
-  MERGE_TYPES, ENVELOPES, LABEL_PRODUCTS, hasList, activeRecords, recordObj, mfLabel, mfValue, guessMap, parseCsv, listFromGrid, mergeCopies,
+  MERGE_TYPES, ENVELOPES, LABEL_PRODUCTS, hasList, activeRecords, recordObj, mfLabel, mfValue, mergeFieldNames, guessMap, parseCsv, listFromGrid, mergeCopies,
 } from './mail';
 import {
   AddressListDialog, RecipientsDialog, MatchFieldsDialog, AddressBlockDialog, GreetingDialog, RuleDialog, FinishDialog, EmailsDialog, EnvelopesDialog,
@@ -43,7 +43,8 @@ import {
   validView, validImmersive, COLUMN_WIDTHS, PAGE_COLORS, LINE_FOCUS, LEVEL_LABELS, levelOfTag, tagOfLevel, shiftLevel, outlineRows,
   searchResults, zoomFor,
 } from './docView';
-import { imageToDataUrl } from './images';
+import { shrinkPicture } from './images';
+import { t } from '../i18n/core';
 import { useDocLive, peerCarets } from './docLive';
 import {
   svgToPng, SHAPE_LIST, ShapeSvg, shapeSize, ICON_NAMES, IconSvg, MODELS, smartArt, COVERS, coverHtml, TEXT_BOXES, WORDART, ESIGN_FIELDS,
@@ -210,7 +211,7 @@ const firstFont = (ff) => (ff || '').split(',')[0].replace(/['"]/g, '').trim();
 /** CSS length (px, pt, in, cm, mm) → points; 0 when empty. */
 const toPtCss = (v) => { const m = /^(-?[\d.]+)(px|pt|in|cm|mm)?$/.exec(String(v || '').trim()); if (!m) return 0; const n = Number(m[1]); return Math.round({ px: n * 0.75, pt: n, in: n * 72, cm: (n * 72) / 2.54, mm: (n * 72) / 25.4 }[m[2] || 'px'] * 10) / 10; };
 const pxPerIn = 96;
-const UNDO_KEYS = ['size', 'orient', 'margins', 'sizeCustom', 'marginsCustom', 'columns', 'lineNumbers', 'hyphenate', 'header', 'headerAlign', 'footer', 'footerAlign', 'design'];
+const UNDO_KEYS = ['size', 'orient', 'margins', 'sizeCustom', 'marginsCustom', 'columns', 'lineNumbers', 'hyphenate', 'header', 'headerAlign', 'footer', 'footerAlign', 'design', 'text', 'comments'];
 const pickUndo = (s) => Object.fromEntries(UNDO_KEYS.map((k) => [k, s[k]]));
 const setupKey = (s) => JSON.stringify(UNDO_KEYS.map((k) => s[k]));
 
@@ -232,7 +233,7 @@ const pageZoom = (page, fallback = 1) => {
  * HTML with those embedded, and how many couldn't be (they are left out by the sanitizer).
  */
 async function inlineWebPictures(html) {
-  if (!/<img[^>]*\ssrc\s*=\s*["']?https?:/i.test(html) || typeof DOMParser === 'undefined') return { html, failed: 0 };
+  if (!/<img\b[^>]*\ssrc\s*=\s*["']?https?:/i.test(html) || typeof DOMParser === 'undefined') return { html, failed: 0 };
   const doc = new DOMParser().parseFromString(html, 'text/html');
   // Tracking pixels (pasted emails are full of them) are dropped without being fetched: fetching one tells the sender
   // who opened their message, and from where.
@@ -249,7 +250,7 @@ async function inlineWebPictures(html) {
       const r = await fetch(im.getAttribute('src'), { mode: 'cors', credentials: 'omit', signal: ctl.signal }).finally(() => clearTimeout(timer));
       const blob = r.ok ? await r.blob() : null;
       if (!blob || !/^image\//.test(blob.type) || blob.size > 20 * 1024 * 1024) throw new Error('not a picture');
-      const { src } = await imageToDataUrl(new File([blob], 'picture', { type: blob.type }));
+      const { src } = await shrinkPicture(blob);
       im.setAttribute('src', src);
     } catch { failed += 1; im.remove(); }
   }));
@@ -259,7 +260,7 @@ async function inlineWebPictures(html) {
 const HISTORY_STEPS = 300;
 const HISTORY_BYTES = 24 * 1024 * 1024; // as the presentation editor's undo (src/slides/history.js)
 
-export default function DocEditor({ html, onChange, name = 'Document', onSave, toast = () => {}, author = 'You', onCreateDoc, flushRef, collab = null, peers = [], onPending }) {
+export default function DocEditor({ html, onChange, name = 'Document', onSave, toast = () => {}, author = 'You', onCreateDoc, flushRef, collab = null, peers = [], onPending, status = null, canManage = !collab }) {
   const drags = useDrags();
   usePageCss();
   const docTitle = name.replace(/\.[^.]+$/, '') || 'Document';
@@ -330,6 +331,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const [comments, setComments] = useState([]);
   const [lineNums, setLineNums] = useState([]);
   const [showSel, setShowSel] = useState(false);
+  const [numCss, setNumCss] = useState('');
+  const [conflicts, setConflicts] = useState(0);
   const [mm, setMm] = useState({ preview: false, pos: 0, hl: false }); // Mailings: preview, the record shown, highlight fields
   const mmRef = useRef(mm);
   mmRef.current = mm;
@@ -440,16 +443,21 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   onPendingRef.current = onPending;
   const pendingOn = useRef(false);
   const setPending = useCallback((on) => { if (pendingOn.current !== on) { pendingOn.current = on; onPendingRef.current?.(on); } }, []);
+  // Mail merge's Preview Results shows a recipient's values in the merge fields: what is saved (and shared) always
+  // holds the fields' names, never someone's data.
+  const cleanMf = useCallback((h) => (mmRef.current.preview ? mergeFieldNames(h) : h), []);
+  const pageHtml = useCallback(() => joinDoc(setupRef.current, cleanMf(ed.current.innerHTML)), [cleanMf]);
   const emit = useCallback(() => {
     emitTimer.current = 0;
     setPending(false);
     if (!ed.current) return;
-    lastEmitted.current = joinDoc(setupRef.current, ed.current.innerHTML);
+    // Live: only the paragraphs that changed are read and sent (docLive); nothing else needs the whole page.
+    if (liveRef.current) { liveRef.current.sync(); return; }
+    lastEmitted.current = pageHtml();
     onChangeRef.current?.(lastEmitted.current);
-    liveRef.current?.sync();
-  }, [setPending]);
+  }, [setPending, pageHtml]);
   // Save / Cancel / close ask the editor to report anything not yet reported (only if it really changed).
-  if (flushRef) flushRef.current = () => { clearTimeout(emitTimer.current); if (ed.current && joinDoc(setupRef.current, ed.current.innerHTML) !== lastEmitted.current) emit(); };
+  if (flushRef) flushRef.current = () => { clearTimeout(emitTimer.current); if (liveRef.current) { liveRef.current.sync(); return; } if (ed.current && pageHtml() !== lastEmitted.current) emit(); };
   const syncHist = () => { const h = hist.current; setHistState({ undo: h.i > 0, redo: h.i < h.stack.length - 1 }); };
   // Undo covers the page setup and design too (margins, size, orientation, columns, watermark, page colour, header
   // and footer, style set…), not Track Changes, protection, mail merge or sources.
@@ -508,6 +516,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   // Co-editing: undo / redo reverse (or repeat) only this person's own changes.
   const liveStep = (r) => { if (r?.skipped) toast('Part of this couldn’t be undone: someone else has changed that paragraph since.', { type: 'warning' }); };
   const undo = () => { if (collab) { clearTimeout(emitTimer.current); emit(); liveStep(liveRef.current?.undo()); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i > 0) { h.i -= 1; applySnap(h.stack[h.i]); } };
+  const undoRef = useRef(null);
+  undoRef.current = undo;
+  const altRef = useRef(null); // opens Alt Text for the picture last inserted
   const redo = () => { if (collab) { liveStep(liveRef.current?.redo()); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i < h.stack.length - 1) { h.i += 1; applySnap(h.stack[h.i]); } };
   /** Call after any change made by a command. */
   const changed = () => { syncRefs(); pushHistory(); emit(); refresh(); };
@@ -632,12 +643,13 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     el.querySelectorAll('span.doc-comment[data-cid]').forEach((s) => {
       const c = byId.get(s.dataset.cid);
       if (c) { c.quote += s.textContent; return; }
-      let replies = [];
-      try { replies = JSON.parse(s.dataset.replies || '[]'); } catch { /* none */ }
-      byId.set(s.dataset.cid, { cid: s.dataset.cid, text: s.dataset.comment || '', author: s.dataset.author || '', at: Number(s.dataset.at) || 0, quote: s.textContent, replies, resolved: s.dataset.resolved === '1' });
+      const th = commentThread(setupRef.current, s.dataset.cid, s);
+      byId.set(s.dataset.cid, { cid: s.dataset.cid, text: s.dataset.comment || '', author: s.dataset.author || '', at: Number(s.dataset.at) || 0, quote: s.textContent, replies: th.replies, resolved: th.resolved });
     });
     const list = [...byId.values()];
     setComments((prev) => (JSON.stringify(prev) === JSON.stringify(list) ? prev : list));
+    setNumCss(numberingCss(el)); // Word's list and heading numbers ("1.1", "(a)") drawn with CSS counters
+    setConflicts(el.querySelectorAll('.doc-conflict').length); // paragraphs two people changed at once
     if (a11yRef.current) setA11y((prev) => ({ ...prev, issues: docAccessibility(el) }));
     const ln = lineNumbersOf(el, page, z, ph);
     setLineNums((prev) => (JSON.stringify(prev) === JSON.stringify(ln) ? prev : ln));
@@ -689,7 +701,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const appliedRef = useRef(null);
   appliedRef.current = () => { scheduleCounts(); refresh(); };
   const onApplied = useCallback(() => appliedRef.current?.(), []);
-  const live = useDocLive({ ed, setupRef, setSetup: setSetupState, collab, readOnly: false, onApplied });
+  const live = useDocLive({ ed, setupRef, setSetup: setSetupState, collab, readOnly: false, onApplied, startHtml: html, clean: cleanMf });
   liveRef.current = collab ? live : null;
   useEffect(() => { if (collab) setHistState(live.hist); }, [collab, live.hist]);
   useEffect(() => {
@@ -700,6 +712,13 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   }, [collab, live.caret]); // eslint-disable-line react-hooks/exhaustive-deps
   const [carets, setCarets] = useState([]);
   useLayoutEffect(() => { setCarets(collab ? peerCarets(ed.current, peers, pageZoom(pageRef.current, zoom), pageRef.current) : []); }, [collab, peers, live.tick, zoom, effMode]);
+
+  // The shared document's state (live editing): not saved, offline, or this person can't edit it any more.
+  const liveNote = !collab || !status ? null
+    : status.error === 'access' ? { kind: 'error', text: t('You can’t edit this document any more. Your latest changes weren’t saved.') }
+      : status.error ? { kind: 'error', text: t('Your changes couldn’t be saved: {msg}', { msg: String(status.error).slice(0, 200) }) }
+        : status.readOnly ? { kind: 'info', text: t('You can view this document, but not edit it.') }
+          : status.offline ? { kind: 'info', text: t('You’re offline. Your changes will be saved when you’re back online.') } : null;
 
   /* ----- Mount ----- */
   useLayoutEffect(() => {
@@ -787,7 +806,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   // Closing the editor (or the file): report the last keystrokes still waiting for the batched report, so the
   // final ~¼ s of typing is never lost. A layout-effect cleanup runs before the room (useCoEdit) closes.
   const unsentRef = useRef(() => false);
-  unsentRef.current = () => !!ed.current && joinDoc(setupRef.current, ed.current.innerHTML) !== lastEmitted.current;
+  unsentRef.current = () => !!ed.current && (!!liveRef.current || pageHtml() !== lastEmitted.current);
   useLayoutEffect(() => () => {
     clearTimeout(emitTimer.current);
     try { if (unsentRef.current()) emit(); } catch { /* the page is already gone */ }
@@ -1099,6 +1118,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         for (const l of lists) {
           const nl = l.tagName === want ? l : retag(l, want.toLowerCase(), swap);
           if (type) nl.style.listStyleType = type; else nl.style.removeProperty('list-style-type');
+          nl.removeAttribute('data-lt'); // Word's own number format ("1.1", "(a)") gives way to the chosen one
           if (!nl.getAttribute('style')) nl.removeAttribute('style');
         }
         return;
@@ -1296,9 +1316,16 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const insertPicture = async (file) => {
     if (!file || !/^image\//.test(file.type)) { toast('Choose a picture file (PNG, JPG, GIF or WEBP)', { type: 'warning' }); return; }
     try {
-      const { src, width } = await imageToDataUrl(file);
+      // Downscaled to 2000 px at most and recompressed (photos as JPEG, graphics as PNG); small ones kept as they are.
+      const { src, natW } = await shrinkPicture(file);
       const pageW = (pageInches(setupRef.current).w - marginsOf(setupRef.current)[1] - marginsOf(setupRef.current)[3]) * pxPerIn;
-      insertHtmlInline(`<img src="${src}" alt="${file.name.replace(/["<>&]/g, '')}" width="${Math.round(Math.min(width, pageW))}">`);
+      // A file name ("IMG_2041.jpg") isn't a description: no alt text until someone writes one.
+      insertHtmlInline(`<img src="${src}" alt="" width="${Math.round(Math.min(natW || 600, 600, pageW))}">`);
+      // The picture just added: the last one without alt text before the cursor.
+      const r = rangeRef.current;
+      const pic = [...ed.current.querySelectorAll('img[alt=""]')].filter((im) => { try { return !r || r.comparePoint(im, 0) < 0; } catch { return false; } }).pop();
+      altRef.current = pic ? () => { if (pic.isConnected) { selectNode(pic); setDlg({ kind: 'alt', el: pic }); } } : null;
+      toast(t('Picture added. Add alt text so people using screen readers know what it shows.'), { type: 'info', action: { label: t('Add alt text'), onClick: () => altRef.current?.() } });
     } catch (e) {
       toast(e?.message || 'Could not insert the picture', { type: 'error' });
     }
@@ -1308,6 +1335,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const escHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const contentWidth = () => { const s = setupRef.current; const m = marginsOf(s); return (pageInches(s).w - m[1] - m[3]) * pxPerIn; };
   const closeDlg = () => { setDlg(null); ed.current?.focus({ preventScroll: true }); restoreSel(); };
+  // Live: the list goes from the shared document now, so it isn't shown again to the next person who opens it.
+  const closeNotes = () => { closeDlg(); liveRef.current?.sync(); };
   const selectNodeText = (node) => {
     if (!node) return;
     const r = document.createRange(); r.selectNodeContents(node);
@@ -1478,11 +1507,17 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     emit();
     refresh();
   };
+  // Only the comment's author, or someone who manages the file, may delete it; it can be put back with Undo.
+  const mayDeleteComment = (c) => canManage || !c.author || c.author === author;
   const deleteComment = (cid) => {
+    const c = comments.find((x) => x.cid === cid) || { author: ed.current.querySelector(`span.doc-comment[data-cid="${CSS.escape(cid)}"]`)?.dataset.author || '' };
+    if (!mayDeleteComment(c)) { toast(t('Only the person who wrote this comment, or someone who manages the file, can delete it'), { type: 'info' }); return; }
     pushHistory();
     ed.current.querySelectorAll(`span.doc-comment[data-cid="${CSS.escape(cid)}"]`).forEach((s) => s.replaceWith(...s.childNodes));
     ed.current.normalize();
+    if (setupRef.current.comments?.[cid]) { const { [cid]: gone, ...rest } = setupRef.current.comments; setupRef.current = { ...setupRef.current, comments: rest }; setSetupState(setupRef.current); } // eslint-disable-line no-unused-vars
     changed();
+    toast(t('Comment deleted'), { type: 'success', action: { label: t('Undo'), onClick: () => undoRef.current?.() } });
   };
   const showComment = (cid) => {
     const spans = [...ed.current.querySelectorAll(`span.doc-comment[data-cid="${CSS.escape(cid)}"]`)];
@@ -1974,26 +2009,31 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!showComments) { setShowComments(true); setShowSel(false); setPane(null); }
   };
   const currentCommentId = () => { const r = restoreSel(); return r && elOf(r.startContainer)?.closest('span.doc-comment')?.dataset.cid; };
-  const setCommentData = (cid, fn) => {
-    pushHistory();
-    ed.current.querySelectorAll(`span.doc-comment[data-cid="${CSS.escape(cid)}"]`).forEach(fn);
-    changed();
+  // Replies and "resolved" live in the page setup (merged reply by reply when people work at once); a comment from
+  // an older document moves its thread there the first time it changes.
+  const setThread = (cid, fn) => {
+    const spans = [...ed.current.querySelectorAll(`span.doc-comment[data-cid="${CSS.escape(cid)}"]`)];
+    const th = commentThread(setupRef.current, cid, spans[0]);
+    const next = fn({ r: Object.fromEntries(th.replies.map(({ id, ...x }) => [id, x])), done: th.resolved });
+    const legacy = spans.some((sp) => sp.hasAttribute('data-replies') || sp.hasAttribute('data-resolved'));
+    if (legacy) { pushHistory(); spans.forEach((sp) => { sp.removeAttribute('data-replies'); sp.removeAttribute('data-resolved'); }); }
+    setPage({ comments: { ...setupRef.current.comments, [cid]: next } });
+    if (legacy) changed();
   };
   const replyComment = (cid) => {
     const text = (replyDraft[cid] || '').trim();
     if (!text) return;
-    const c = comments.find((x) => x.cid === cid);
-    const replies = JSON.stringify([...(c?.replies || []), { a: author, t: text, at: Date.now() }]);
-    setCommentData(cid, (sp) => { sp.dataset.replies = replies; });
+    setThread(cid, (th) => ({ ...th, r: { ...th.r, [newId('r')]: { a: author, t: text, at: Date.now() } } }));
     setReplyDraft({ ...replyDraft, [cid]: '' });
   };
-  const resolveComment = (cid, on) => setCommentData(cid, (sp) => { if (on) sp.dataset.resolved = '1'; else delete sp.dataset.resolved; });
+  const resolveComment = (cid, on) => setThread(cid, (th) => ({ ...th, done: !!on }));
   const deleteAllComments = () => {
     setMenu(null);
     if (!comments.length) { toast('There are no comments', { type: 'info' }); return; }
     restoreSel(); pushHistory();
     ed.current.querySelectorAll('span.doc-comment').forEach((sp) => sp.replaceWith(...sp.childNodes));
     ed.current.normalize();
+    if (Object.keys(setupRef.current.comments || {}).length) { setupRef.current = { ...setupRef.current, comments: {} }; setSetupState(setupRef.current); }
     changed();
   };
   const openPane = (name) => { setPane((p0) => (p0 === name ? null : name)); setShowComments(false); setShowSel(false); };
@@ -2357,7 +2397,13 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Design */
   const design = setup.design;
-  const setDesign = (patch) => setPage({ design: { ...setupRef.current.design, ...patch } });
+  const setDesign = (patch) => {
+    // Choosing theme fonts or paragraph spacing takes over from the body text a Word file brought with it.
+    const text = { ...(setupRef.current.text || {}) };
+    if ('fonts' in patch) { delete text.font; delete text.size; }
+    if ('spacing' in patch) { delete text.before; delete text.after; delete text.line; delete text.lineExact; }
+    setPage({ design: { ...setupRef.current.design, ...patch }, text });
+  };
   const themeOf = (d) => THEMES.find((t) => t.colors === d.colors && t.fonts === d.fonts && t.effects === d.effects);
   const setAsDefault = () => {
     const { watermark, wmLayout, pageColor, border, borderColor, ...look } = setupRef.current.design; // eslint-disable-line no-unused-vars
@@ -2989,19 +3035,29 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const dt = e.clipboardData;
     if (!dt) return;
     if (blockedEdit()) { e.preventDefault(); return; }
-    if (setupRef.current.review.track) {
-      // Tracked pastes go in as text: say so when the clipboard also held pictures (they aren't pasted).
-      e.preventDefault();
-      const tx = dt.getData('text/plain');
-      if (tx) replaceSelection(tx);
-      if ([...dt.files].some((f) => f.type.startsWith('image/')) || /<img/i.test(dt.getData('text/html'))) toast('Pictures can’t be pasted while Track Changes is on — only the text was pasted. Turn Track Changes off to paste pictures.', { type: 'warning', duration: 7000 });
-      return;
-    }
-    const file = [...dt.files].find((f) => f.type.startsWith('image/'));
+    const tracking = setupRef.current.review.track;
+    const files = [...dt.files].filter((f) => f.type.startsWith('image/'));
+    const file = files[0];
     let html = dt.getData('text/html');
     const text = dt.getData('text/plain');
     e.preventDefault();
+    // Track Changes: formatting, tables and pictures are pasted too, all marked as the paster's insertion
+    // (insertHtmlInline → insertFragment); plain text goes in as tracked text.
+    if (tracking && (!html || plainPaste.current) && !(file && !html)) { plainPaste.current = false; if (text) replaceSelection(text); return; }
     if (file && !html) { await insertPicture(file); return; }
+    // Word and Outlook put pictures in the HTML as files on the copier's computer (file:///…), which can't be read
+    // here; the clipboard often carries the pictures themselves too: use those, in order. Any left over are said.
+    const local = html.match(/<img\b[^>]*\ssrc\s*=\s*["']?file:[^>]*>/gi) || [];
+    if (local.length) {
+      const srcs = [];
+      for (const f of files) {
+        try { srcs.push((await shrinkPicture(f)).src); } catch { /* unreadable: counted as lost below */ } // eslint-disable-line no-await-in-loop
+      }
+      let k = 0;
+      html = html.replace(/<img\b[^>]*\ssrc\s*=\s*["']?file:[^>]*>/gi, (m) => { const src = srcs[k++]; return src ? m.replace(/\ssrc\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/i, () => ` src="${src}"`) : ''; });
+      const lostPics = local.length - Math.min(local.length, srcs.length);
+      if (lostPics) toast(t('{n, plural, one {# picture couldn’t be pasted} other {# pictures couldn’t be pasted}} (they were files on the other computer). Save them, then use Insert → Pictures.', { n: lostPics }), { type: 'warning', duration: 8000 });
+    }
     if (html && !plainPaste.current) {
       // Pictures from web pages point at their website: bring them in when that site allows it, else say so.
       // While they download the caret may move: the paste still goes where it was asked for, once.
@@ -3011,13 +3067,23 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       pasting.current = true;
       let web;
       try { web = await inlineWebPictures(html); } finally { pasting.current = false; }
-      html = web.html;
+      html = await shrinkHtmlPictures(web.html);
       if (at && ed.current?.contains(at.startContainer)) { rangeRef.current = at; }
       // Word adds a lot of its own markup; only the formatting the editor understands is kept.
       insertHtmlInline(sanitizeHtml(html.replace(/<!--\[if[\s\S]*?endif\]-->/g, '').replace(/^[\s\S]*<!--StartFragment-->|<!--EndFragment-->[\s\S]*$/g, '')));
       if (web.failed) toast(`${web.failed} picture${web.failed === 1 ? '' : 's'} from the web couldn’t be pasted (the website doesn’t allow copying ${web.failed === 1 ? 'it' : 'them'}). Save ${web.failed === 1 ? 'it' : 'them'} to your computer, then use Insert → Pictures.`, { type: 'warning', duration: 8000 });
-    } else insertText(text);
+    } else if (tracking) { if (text) replaceSelection(text); } else insertText(text);
     plainPaste.current = false;
+  };
+  /** Pasted pictures held in the HTML (data: URLs) downscaled and recompressed like inserted ones. */
+  const shrinkHtmlPictures = async (h) => {
+    const srcs = [...new Set(h.match(/data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g) || [])];
+    let out = h;
+    for (const src of srcs) {
+      const small = await shrinkPicture(src).catch(() => ({ src })); // eslint-disable-line no-await-in-loop
+      if (small.src !== src) out = out.split(src).join(small.src);
+    }
+    return out;
   };
 
   const onDrop = async (e) => {
@@ -4426,7 +4492,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       }}>
       {focusMode && <button type="button" className="wd-focus-exit" onMouseDown={keep} onClick={() => setFocusMode(false)} aria-label="Leave Focus (Esc)" data-tip="Leave Focus (Esc)"><X size={18} /></button>}
       {readMode && <ReadMode html={readMode.html} name={docTitle || name} bodyClass={`${designClass(design)} mk-${markup.insdel ? markup.view : 'none'}${markup.comments ? '' : ' mk-nocomments'}`}
-        bodyStyle={designVars(design)} settings={readSet} onSettings={setRead}
+        bodyStyle={designVars(design, setup.text)} settings={readSet} onSettings={setRead}
         onExit={() => { setReadMode(null); requestAnimationFrame(() => { ed.current?.focus({ preventScroll: true }); restoreSel(); }); }} />}
       <div className="wd-tabs">
         <div className="wd-drop" data-menu="file">
@@ -4517,12 +4583,21 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         )}
       {vw.mode === 'outline' && <style>{olCss}</style>}
       <style ref={breakStyle} />
+      {numCss && <style>{numCss}</style>}
+      {liveNote && <div className={`wd-live-banner ${liveNote.kind}`} role={liveNote.kind === 'error' ? 'alert' : 'status'}>{liveNote.text}</div>}
+      {conflicts > 0 && (
+        <div className="wd-live-banner warn" role="status">
+          {t('Two people edited this paragraph at once. Review and delete one copy.')}
+          {' '}<button type="button" className="link-btn" onMouseDown={keep} onClick={() => { const c = ed.current?.querySelector('.doc-conflict'); if (c) { selectNode(c); c.scrollIntoView({ block: 'center' }); } }}>{t('Show')}</button>
+          {' '}<button type="button" className="link-btn" onMouseDown={keep} onClick={() => { const c = ed.current?.querySelector('.doc-conflict'); if (!c) return; pushHistory(); c.classList.remove('doc-conflict'); if (!c.className) c.removeAttribute('class'); changed(); }}>{t('Keep both')}</button>
+        </div>
+      )}
       <div className={`wd-canvas ${viewCls}${vw.grid ? ' wd-gridlines' : ''}`} ref={canvasRef} onScroll={immersive?.lineFocus ? placeBand : undefined}
         style={{ ...(vw.split ? { flex: `0 0 ${splitAt * 100}%` } : {}), ...imStyle }}>
         {vw.ruler && printLike && <HRuler pageW={pin.w} mar={mar} zoom={zoom} onSetup={() => setDlg({ kind: 'pagesetup' })}
           indents={{ left: (fmt.indentL || 0) / CM, right: (fmt.indentR || 0) / CM, first: (fmt.firstLine || 0) / CM }}
           onMargin={rulerMargin} onIndent={rulerIndent} />}
-        <div className={`wd-page ${marks ? 'wd-show-marks' : ''} ${painter ? 'wd-painting' : ''} ${mm.hl ? 'wd-mf-hl' : ''}`} ref={pageRef} style={{ ...pageStyle, ...designVars(design), ...(design.pageColor ? { backgroundColor: design.pageColor } : {}), minHeight: `${pin.h * pxPerIn * counts.pages}px` }}>
+        <div className={`wd-page ${marks ? 'wd-show-marks' : ''} ${painter ? 'wd-painting' : ''} ${mm.hl ? 'wd-mf-hl' : ''}`} ref={pageRef} style={{ ...pageStyle, ...designVars(design, setup.text), ...(design.pageColor ? { backgroundColor: design.pageColor } : {}), minHeight: `${pin.h * pxPerIn * counts.pages}px` }}>
           {vw.ruler && printLike && <VRuler pageH={pin.h} mar={mar} pages={counts.pages} />}
           {printLike && <PageDecor design={design} pages={counts.pages} pin={pin} />}
           {printLike && lineNums.map((l) => <span key={l.top} className="wd-ln" aria-hidden="true" style={{ top: l.top, height: l.h, lineHeight: `${l.h}px`, right: `calc(100% - ${mar[3]}in + 0.12in)` }}>{l.n}</span>)}
@@ -4542,7 +4617,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         <>
           <div className="wd-splitter" role="separator" aria-orientation="horizontal" aria-label="Split bar" onPointerDown={splitDrag} />
           <div className={`wd-canvas wd-mirror ${viewCls}${vw.grid ? ' wd-gridlines' : ''}`} style={imStyle} role="region" aria-label="Second view of the document">
-            <div className="wd-page" style={{ ...pageStyle, ...designVars(design), ...(design.pageColor ? { backgroundColor: design.pageColor } : {}), minHeight: `${pin.h * pxPerIn * counts.pages}px` }}>
+            <div className="wd-page" style={{ ...pageStyle, ...designVars(design, setup.text), ...(design.pageColor ? { backgroundColor: design.pageColor } : {}), minHeight: `${pin.h * pxPerIn * counts.pages}px` }}>
               <div className={`wd-body ${designClass(design)}${setup.hyphenate ? ' hyph' : ''} mk-${markup.insdel ? markup.view : 'none'}`} style={columnStyle(setup)}
                 title="Click to move the cursor here" onClick={mirrorClick} dangerouslySetInnerHTML={{ __html: mirror }} />
             </div>
@@ -4586,19 +4661,23 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
             </div>
             {comments.length === 0 && <p className="wd-comments-empty">No comments yet. Select some text, then choose Insert → Comment.</p>}
             {comments.map((c) => (
-              <div key={c.cid} className={`wd-comment ${c.resolved ? 'resolved' : ''}`} role="button" tabIndex={0} onClick={() => showComment(c.cid)} onKeyDown={(e) => { if (e.key === 'Enter') showComment(c.cid); }}>
+              // A group, not a button: it holds buttons and a reply box. The comment's text is the button that shows
+              // it in the document.
+              <div key={c.cid} className={`wd-comment ${c.resolved ? 'resolved' : ''}`} role="group" aria-label={t('Comment by {name}', { name: c.author || t('Unknown') })}>
                 <div className="wd-comment-head">
                   <span className="wd-comment-avatar" aria-hidden="true">{(c.author || '?').trim().charAt(0).toUpperCase()}</span>
-                  <span className="wd-comment-who"><strong>{c.author || 'Unknown'}</strong>{c.at > 0 && <small>{new Date(c.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</small>}</span>
-                  <button type="button" className="icon-btn sm" onClick={(e) => { e.stopPropagation(); deleteComment(c.cid); }} aria-label="Delete comment" data-tip="Delete comment"><Trash2 size={14} /></button>
+                  <span className="wd-comment-who"><strong>{c.author || t('Unknown')}</strong>{c.at > 0 && <small>{new Date(c.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</small>}</span>
+                  {mayDeleteComment(c) && <button type="button" className="icon-btn sm" onClick={() => deleteComment(c.cid)} aria-label={t('Delete comment')} data-tip={t('Delete comment')}><Trash2 size={14} /></button>}
                 </div>
-                {c.quote.trim() && <div className="wd-comment-quote">{c.quote.trim().slice(0, 120)}{c.quote.trim().length > 120 ? '…' : ''}</div>}
-                <div className="wd-comment-text">{c.text}</div>
-                {c.replies.map((rp, i) => (
-                  <div key={i} className="wd-comment-reply"><strong>{rp.a}</strong> <small className="muted">{rp.at ? new Date(rp.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : ''}</small><div>{rp.t}</div></div>
+                <button type="button" className="wd-comment-body" onClick={() => showComment(c.cid)} aria-label={t('Show in the document')}>
+                  {c.quote.trim() && <span className="wd-comment-quote">{c.quote.trim().slice(0, 120)}{c.quote.trim().length > 120 ? '…' : ''}</span>}
+                  <span className="wd-comment-text">{c.text}</span>
+                </button>
+                {c.replies.map((rp) => (
+                  <div key={rp.id} className="wd-comment-reply"><strong>{rp.a}</strong> <small className="muted">{rp.at ? new Date(rp.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : ''}</small><div>{rp.t}</div></div>
                 ))}
-                {c.resolved ? <div className="wd-comment-resolved">Resolved <button type="button" className="link-btn" onClick={(e) => { e.stopPropagation(); resolveComment(c.cid, false); }}>Reopen</button></div> : (
-                  <div className="wd-comment-actions" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                {c.resolved ? <div className="wd-comment-resolved">{t('Resolved')} <button type="button" className="link-btn" onClick={() => resolveComment(c.cid, false)}>{t('Reopen')}</button></div> : (
+                  <div className="wd-comment-actions">
                     <input className="input" placeholder="Reply…" value={replyDraft[c.cid] || ''} onChange={(e) => setReplyDraft({ ...replyDraft, [c.cid]: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); replyComment(c.cid); } }} aria-label={`Reply to ${c.author}`} />
                     <button type="button" className="btn btn-secondary btn-sm" disabled={!(replyDraft[c.cid] || '').trim()} onClick={() => replyComment(c.cid)}>Reply</button>
                     <button type="button" className="btn btn-secondary btn-sm" onClick={() => resolveComment(c.cid, true)}>Resolve</button>
@@ -4699,7 +4778,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         valid={(v) => !!v.long.trim()}
         onOk={(v) => { setDlg(null); insertMark(`<span class="doc-ta" contenteditable="false" data-ta="${escHtml([v.cat, v.long.trim().replace(/\|/g, '/'), (v.short.trim() || v.long.trim()).replace(/\|/g, '/')].join('|'))}"></span>`); }} />}
       {dlg?.kind === 'importNotes' && (
-        <Shell title="Some parts of this Word file can’t be edited here" width={520} okLabel="Continue editing" onCancel={closeDlg} onOk={closeDlg}>
+        <Shell title="Some parts of this Word file can’t be edited here" width={520} okLabel="Continue editing" onCancel={closeNotes} onOk={closeNotes}>
           <p className="wd-dlg-note">Saving keeps everything else in the file. These parts are simplified or left out of the saved copy:</p>
           <ul className="wd-import-notes">{dlg.notes.map((n) => <li key={n}>{n}</li>)}</ul>
           <p className="wd-dlg-note">To keep them exactly, close without saving and edit the file in Word, or save your changes as a new file.</p>
@@ -4790,6 +4869,8 @@ export function RichDocView({ html, item, fallbackText = '', zoom = 1 }) {
     const z = zoom * fit;
     setPages(Math.max(1, Math.ceil((el.getBoundingClientRect().height / z + (mar[0] + mar[2]) * pxPerIn - 2) / (pin.h * pxPerIn))));
   }, [clean, zoom, fit, mar[0], mar[2], pin.h]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Word's list and heading numbers ("1.1", "(a)"), drawn with CSS counters.
+  const numCss = useMemo(() => { if (typeof document === 'undefined') return ''; const tpl = document.createElement('template'); tpl.innerHTML = clean; return numberingCss(tpl.content); }, [clean]);
   const title = (item?.name || '').replace(/\.[^.]+$/, '');
   // Phones: the text reflows to the screen width at a readable size instead of a shrunken page.
   const narrow = useNarrow();
@@ -4798,11 +4879,10 @@ export function RichDocView({ html, item, fallbackText = '', zoom = 1 }) {
   const commentAt = (target) => {
     const sp = target.closest?.('span.doc-comment[data-cid]');
     if (!sp || !bodyRef.current?.contains(sp)) return null;
-    let replies = [];
-    try { replies = JSON.parse(sp.dataset.replies || '[]'); } catch { /* none */ }
+    const { replies, resolved } = commentThread(setup, sp.dataset.cid, sp);
     const r = sp.getBoundingClientRect();
     const w = Math.min(320, window.innerWidth - 24);
-    return { cid: sp.dataset.cid, author: sp.dataset.author || 'Comment', at: Number(sp.dataset.at) || 0, text: sp.dataset.comment || '', replies, resolved: sp.dataset.resolved === '1',
+    return { cid: sp.dataset.cid, author: sp.dataset.author || 'Comment', at: Number(sp.dataset.at) || 0, text: sp.dataset.comment || '', replies, resolved,
       x: Math.max(12, Math.min(r.left, window.innerWidth - w - 12)), y: r.bottom + 6 + 160 > window.innerHeight ? Math.max(8, r.top - 6 - 160) : r.bottom + 6 };
   };
   useEffect(() => {
@@ -4828,7 +4908,8 @@ export function RichDocView({ html, item, fallbackText = '', zoom = 1 }) {
   };
   return (
     <div className={`wd-canvas readonly${narrow ? ' mode-web wd-narrow' : ''}`} ref={box} tabIndex={0} role="region" aria-label="Document">
-      <div className="wd-page" style={{ '--wd-pw': `${pin.w * pxPerIn}px`, '--wd-ph': `${pin.h * pxPerIn}px`, zoom: narrow ? 1 : zoom * fit, padding: `${mar[0]}in ${mar[1]}in ${mar[2]}in ${mar[3]}in`, minHeight: narrow ? undefined : `${pin.h * pxPerIn * pages}px`, ...designVars(setup.design), ...(setup.design.pageColor ? { backgroundColor: setup.design.pageColor } : {}) }}>
+      <div className="wd-page" style={{ '--wd-pw': `${pin.w * pxPerIn}px`, '--wd-ph': `${pin.h * pxPerIn}px`, zoom: narrow ? 1 : zoom * fit, padding: `${mar[0]}in ${mar[1]}in ${mar[2]}in ${mar[3]}in`, minHeight: narrow ? undefined : `${pin.h * pxPerIn * pages}px`, ...designVars(setup.design, setup.text), ...(setup.design.pageColor ? { backgroundColor: setup.design.pageColor } : {}) }}>
+        {numCss && <style>{numCss}</style>}
         {!narrow && <PageDecor design={setup.design} pages={pages} pin={pin} />}
         {narrow && setup.header && <div className="wd-hf-flow" style={{ textAlign: setup.headerAlign }}>{hfFill(setup.header, { page: 1, pages, title })}</div>}
         {!narrow && <PageHF setup={setup} mar={mar} pages={pages} pin={pin} title={title} />}

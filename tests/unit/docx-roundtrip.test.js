@@ -80,6 +80,12 @@ beforeAll(async () => {
   await page.evaluate(() => {
     window.partsOf = (html) => Object.fromEntries(window.RT.docxParts(html, { title: 'Spec' }).map((p) => [p.path, typeof p.data === 'string' ? p.data : `<${p.data.length} bytes>`]));
     window.reimport = (html) => window.RT.docxToHtml(window.RT.htmlToDocx(html, { title: 'Spec' }));
+    // Open a Word file made of the parts of an exported one, with some parts replaced.
+    window.importParts = async (over) => {
+      const parts = window.RT.docxParts('<p>x</p>').filter((x) => !(x.path in over));
+      for (const [path, data] of Object.entries(over)) parts.push({ path, data });
+      return window.RT.docxToHtml(new Blob([window.makeZip(parts)]));
+    };
   });
 }, 60000);
 afterAll(async () => { await Promise.race([browser?.close(), new Promise((r) => { setTimeout(r, 5000); })]); }, 15000);
@@ -112,7 +118,9 @@ describe('docx export / import', () => {
     expect(h).toContain('rev-ins');
     expect(h).toContain('rev-del');
     expect(h).toMatch(/class="doc-comment"[^>]*data-comment="Check this"/);
-    expect(h).toContain('data-replies=');
+    // Replies live in the page setup's comment threads now, not on the highlighted text.
+    expect(h).not.toContain('data-replies=');
+    expect(Object.values(splitDoc(h).setup.comments).flatMap((c) => Object.values(c.r)).map((r) => r.t)).toEqual(['Done']);
     expect(h).toContain('class="fn-ref"');
     expect(h).toContain('class="en-ref"');
     expect(h).toContain('A footnote.');
@@ -220,5 +228,127 @@ describe('docx export / import', () => {
     expect(notes.join('\n')).toMatch(/Charts/);
     expect(notes.join('\n')).toMatch(/Tracked formatting changes/);
     expect(notes.join('\n')).toMatch(/paragraph-mark/);
+  });
+
+  // A Word body: paragraphs as [style, numId, ilvl, text] (or raw XML strings).
+  const W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const body = (paras) => `<?xml version="1.0"?><w:document ${W_NS}><w:body>${paras.map((x) => (typeof x === 'string' ? x : `<w:p><w:pPr>${x[0] ? `<w:pStyle w:val="${x[0]}"/>` : ''}${x[1] ? `<w:numPr><w:ilvl w:val="${x[2]}"/><w:numId w:val="${x[1]}"/></w:numPr>` : ''}</w:pPr><w:r><w:t>${x[3]}</w:t></w:r></w:p>`)).join('')}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`;
+  const lvl = (i, fmt, text, start = 1) => `<w:lvl w:ilvl="${i}"><w:start w:val="${start}"/><w:numFmt w:val="${fmt}"/><w:lvlText w:val="${text}"/></w:lvl>`;
+  const numbering = (lists) => `<?xml version="1.0"?><w:numbering ${W_NS}>${lists.map((l, i) => `<w:abstractNum w:abstractNumId="${i}">${l.join('')}</w:abstractNum>`).join('')}${lists.map((l, i) => `<w:num w:numId="${i + 1}"><w:abstractNumId w:val="${i}"/></w:num>`).join('')}</w:numbering>`;
+
+  run('a list a paragraph interrupts goes on numbering as in Word (no extra item), and comes back the same', async () => {
+    const res = await page.evaluate(async ({ doc, num }) => {
+      const h1 = await window.importParts({ 'word/document.xml': doc, 'word/numbering.xml': num });
+      const p = window.partsOf(h1);
+      const h2 = await window.RT.docxToHtml(window.RT.htmlToDocx(h1, { title: 'Spec' }));
+      return { h1: window.RT.splitDoc(h1).body, h2: window.RT.splitDoc(h2).body, doc: p['word/document.xml'], num: p['word/numbering.xml'] };
+    }, { doc: body([[null, 1, 0, 'One'], [null, 0, 0, 'Interrupt'], [null, 1, 1, 'One A'], [null, 1, 0, 'Two']]), num: numbering([[lvl(0, 'decimal', '%1.'), lvl(1, 'decimal', '%1.%2.')]]) });
+    // The level above "One A" only holds its place: no number, the number "One" had, so "Two" is still 2.
+    expect(res.h1).toMatch(/<li style="list-style-type: none"><ol [^>]*data-num="1" data-lt="decimal,decimal\|%1\.%2\.">/);
+    expect(res.h1).toMatch(/<ol data-num="1" data-lt="decimal\|%1\.">(<li[^>]*>)?One/);
+    expect(res.h1).not.toContain('start="2"');
+    // One Word list: "Two" continues it (no restart), and the level texts are kept.
+    expect((res.num.match(/<w:num /g) || []).length).toBe(1);
+    expect(res.num).toContain('<w:lvlText w:val="%1.%2."/>');
+    expect((res.doc.match(/<w:numId w:val="1"\/>/g) || []).length).toBe(3);
+    expect(res.h2).toBe(res.h1);
+  });
+
+  run('numbered headings stay headings with their numbers ("1.", "1.1"); headings 4 to 6 are kept', async () => {
+    const res = await page.evaluate(async ({ doc, num }) => {
+      const parts = window.RT.docxParts('<p>x</p>');
+      const styles = parts.find((x) => x.path === 'word/styles.xml').data
+        .replace('<w:style w:type="paragraph" w:styleId="Heading1">', '<w:style w:type="paragraph" w:styleId="Heading1"><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>');
+      const h1 = await window.importParts({ 'word/document.xml': doc, 'word/numbering.xml': num, 'word/styles.xml': styles });
+      const t = document.createElement('template'); t.innerHTML = window.RT.splitDoc(h1).body;
+      const p = window.partsOf(h1);
+      const back = await window.RT.docxToHtml(window.RT.htmlToDocx(h1, { title: 'Spec' }));
+      return { h1: window.RT.splitDoc(h1).body, css: window.RT.numberingCss(t.content), doc: p['word/document.xml'], styles: p['word/styles.xml'], back: window.RT.splitDoc(back).body };
+    }, { doc: body([['Heading1', 0, 0, 'Scope'], ['Heading2', 1, 1, 'Parts'], ['Heading4', 0, 0, 'Four'], ['Heading5', 0, 0, 'Five'], ['Heading6', 0, 0, 'Six']]), num: numbering([[lvl(0, 'decimal', '%1.'), lvl(1, 'decimal', '%1.%2')]]) });
+    expect(res.h1).toMatch(/<h1 data-num="1" data-lt="decimal\|%1\."[^>]*>Scope<\/h1>/);
+    expect(res.h1).toMatch(/<h2 data-num="1" data-lt="decimal,decimal\|%1\.%2"[^>]*>Parts<\/h2>/);
+    expect(res.h1).toMatch(/<h4[^>]*>Four<\/h4><h5[^>]*>Five<\/h5><h6[^>]*>Six<\/h6>/);
+    expect(res.css).toContain('counter-increment:wdn1');
+    expect(res.css).toContain('counter(wdn0, decimal) "." counter(wdn1, decimal)');
+    expect(res.doc).toMatch(/<w:pStyle w:val="Heading1"\/><w:numPr><w:ilvl w:val="0"\/><w:numId w:val="\d+"\/><\/w:numPr>/);
+    expect(res.doc).toContain('<w:pStyle w:val="Heading5"/>');
+    expect(res.styles).toContain('w:styleId="Heading6"');
+    expect(res.back).toMatch(/<h2 data-num="\d+" data-lt="decimal,decimal\|%1\.%2"/);
+    expect(res.back).toContain('Six</h6>');
+  });
+
+  run('Word styles are kept: body text defaults, styles based on others, character and table styles, exact spacing', async () => {
+    const styles = `<?xml version="1.0"?><w:styles ${W_NS}><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>`
+      + '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="Book Antiqua" w:hAnsi="Book Antiqua"/></w:rPr></w:style>'
+      + '<w:style w:type="paragraph" w:styleId="MyBase"><w:name w:val="My Base"/><w:basedOn w:val="Normal"/><w:rPr><w:color w:val="FF0000"/></w:rPr></w:style>'
+      + '<w:style w:type="paragraph" w:styleId="MyNote"><w:name w:val="My Note"/><w:basedOn w:val="MyBase"/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:i/></w:rPr></w:style>'
+      + '<w:style w:type="character" w:styleId="Emph"><w:name w:val="Emph"/><w:rPr><w:b/></w:rPr></w:style>'
+      + '<w:style w:type="table" w:styleId="Grid4"><w:name w:val="Grid 4"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4"/></w:tblBorders></w:tblPr><w:tblStylePr w:type="firstRow"><w:rPr><w:b/></w:rPr><w:tcPr><w:shd w:val="clear" w:fill="4472C4"/></w:tcPr></w:tblStylePr><w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:fill="D9E2F3"/></w:tcPr></w:tblStylePr></w:style></w:styles>';
+    const row = (t) => `<w:tr><w:tc><w:p><w:r><w:t>${t}</w:t></w:r></w:p></w:tc></w:tr>`;
+    const doc = body([['MyNote', 0, 0, 'Styled'],
+      '<w:p><w:r><w:rPr><w:rStyle w:val="Emph"/></w:rPr><w:t>Strong</w:t></w:r></w:p>',
+      '<w:p><w:pPr><w:spacing w:line="360" w:lineRule="exact"/></w:pPr><w:r><w:t>Exact</w:t></w:r></w:p>',
+      `<w:tbl><w:tblPr><w:tblStyle w:val="Grid4"/><w:tblLook w:firstRow="1" w:noHBand="0"/></w:tblPr>${row('Head')}${row('Band')}${row('Plain')}</w:tbl>`]);
+    const res = await page.evaluate(async ({ d, st }) => {
+      const h = await window.importParts({ 'word/document.xml': d, 'word/styles.xml': st });
+      const p = window.partsOf(h);
+      return { h, setup: window.RT.splitDoc(h).setup, doc: p['word/document.xml'], styles: p['word/styles.xml'] };
+    }, { d: doc, st: styles });
+    expect(res.setup.text).toEqual({ font: 'Book Antiqua', size: 10, after: 0, line: 1.15 });
+    expect(res.h).toMatch(/<p style="[^"]*color: #FF0000[^"]*">Styled/);
+    expect(res.h).toMatch(/<p style="[^"]*text-align: center[^"]*">Styled/);
+    expect(res.h).toMatch(/<p style="[^"]*font-style: italic[^"]*">Styled/);
+    expect(res.h).toMatch(/<span style="font-weight: bold">Strong<\/span>/);
+    expect(res.h).toMatch(/line-height: 18pt[^>]*>Exact/);
+    expect(res.h).toMatch(/background-color: #4472C4[^>]*>Head/);
+    expect(res.h).toMatch(/background-color: #D9E2F3[^>]*>Band/);
+    expect(res.h).not.toMatch(/background-color[^>]*>Plain/);
+    expect(res.setup.importNotes.join('\n')).toMatch(/Style names/);
+    expect(res.setup.importNotes.join('\n')).not.toMatch(/default font/);
+    // Written back: the body text defaults, exact spacing, the look of the styled text.
+    expect(res.styles).toContain('<w:rFonts w:ascii="Book Antiqua" w:hAnsi="Book Antiqua" w:eastAsia="Book Antiqua" w:cs="Book Antiqua"/><w:sz w:val="20"/>');
+    expect(res.styles).toContain('<w:spacing w:after="0" w:line="276" w:lineRule="auto"/>');
+    expect(res.doc).toContain('<w:spacing w:line="360" w:lineRule="exact"/>');
+    expect(res.doc).toMatch(/<w:color w:val="FF0000"\/>.*Styled/);
+  });
+
+  run('a cropped Word picture shows cropped (and pictures are downscaled)', async () => {
+    const res = await page.evaluate(async () => {
+      const c = document.createElement('canvas'); c.width = 40; c.height = 20;
+      const ctx = c.getContext('2d'); ctx.fillStyle = '#f00'; ctx.fillRect(0, 0, 20, 20); ctx.fillStyle = '#00f'; ctx.fillRect(20, 0, 20, 20);
+      const parts = window.RT.docxParts(`<p><img src="${c.toDataURL('image/png')}" width="40"></p>`);
+      const d = parts.find((x) => x.path === 'word/document.xml');
+      d.data = d.data.replace(/(<a:blip [^>]*\/>)/, '$1<a:srcRect l="50000"/>');
+      const h = await window.RT.docxToHtml(new Blob([window.makeZip(parts)]));
+      const src = /<img src="([^"]+)"/.exec(h)[1];
+      const img = new Image(); img.src = src; await img.decode();
+      const k = document.createElement('canvas'); k.width = img.naturalWidth; k.height = img.naturalHeight;
+      const kc = k.getContext('2d'); kc.drawImage(img, 0, 0);
+      const px = kc.getImageData(1, 1, 1, 1).data;
+      // A big photo comes back at most 2000 px wide, as JPEG.
+      const big = document.createElement('canvas'); big.width = 3000; big.height = 1500;
+      const bc = big.getContext('2d');
+      const noise = bc.createImageData(3000, 1500);
+      for (let i = 0; i < noise.data.length; i += 4) { noise.data[i] = (i * 7919) % 251; noise.data[i + 1] = (i * 104729) % 241; noise.data[i + 2] = (i * 15485863) % 239; noise.data[i + 3] = 255; }
+      bc.putImageData(noise, 0, 0);
+      const shrunk = await window.RT.docxToHtml(window.RT.htmlToDocx(`<p><img src="${big.toDataURL('image/png')}"></p>`));
+      const bsrc = /<img src="([^"]+)"/.exec(shrunk)[1];
+      const bi = new Image(); bi.src = bsrc; await bi.decode();
+      return { w: img.naturalWidth, h: img.naturalHeight, red: px[0], blue: px[2], bigW: bi.naturalWidth, bigType: bsrc.slice(0, 15), notes: window.RT.splitDoc(h).setup.importNotes };
+    });
+    expect([res.w, res.h]).toEqual([20, 20]);
+    expect(res.blue).toBeGreaterThan(200);
+    expect(res.red).toBeLessThan(50);
+    expect(res.bigW).toBe(2000);
+    expect(res.bigType).toBe('data:image/jpeg');
+    expect(res.notes.join('\n')).not.toMatch(/crop/i);
+  }, 30000);
+
+  run('the sanitizer keeps list ids, level texts and long comments; drops bad level texts', async () => {
+    const h = await page.evaluate(() => window.RT.sanitizeHtml(`<ol data-num="3" data-lt="decimal,lower-alpha|(%2)"><li>a</li></ol><h2 data-num="5" data-lt="decimal,decimal|%1.%2">T</h2><ol data-lt="decimal|&lt;b&gt;"><li>x</li></ol><p><span class="doc-comment" data-cid="c1" data-comment="${'x'.repeat(9000)}">t</span></p>`));
+    expect(h).toContain('<ol data-num="3" data-lt="decimal,lower-alpha|(%2)">');
+    expect(h).toContain('<h2 data-num="5" data-lt="decimal,decimal|%1.%2">');
+    expect(h).not.toContain('data-lt="decimal|');
+    expect(h).toContain(`data-comment="${'x'.repeat(9000)}"`);
   });
 });

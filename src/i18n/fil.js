@@ -3193,4 +3193,18 @@ export default {
   "This download isn’t ready yet": "Hindi pa handa ang download na ito",
   "This download has already started": "Nagsimula na ang download na ito",
   "Kept own change after a conflict": "Pinanatili ang sariling pagbabago matapos ang conflict",
+  // docs
+  "Comment by {name}": "Komento ni {name}",
+  "Delete comment": "Burahin ang komento",
+  "Show in the document": "Ipakita sa dokumento",
+  "Resolved": "Nalutas na",
+  "Only the person who wrote this comment, or someone who manages the file, can delete it": "Ang sumulat lang ng komentong ito, o ang namamahala sa file, ang makakapagbura nito",
+  "Picture added. Add alt text so people using screen readers know what it shows.": "Naidagdag ang larawan. Lagyan ng alt text para malaman ng gumagamit ng screen reader kung ano ang ipinapakita nito.",
+  "Add alt text": "Magdagdag ng alt text",
+  "{n, plural, one {# picture couldn’t be pasted} other {# pictures couldn’t be pasted}} (they were files on the other computer). Save them, then use Insert → Pictures.": "{n, plural, one {Hindi ma-paste ang # larawan} other {Hindi ma-paste ang # larawan}} (mga file ito sa ibang computer). I-save muna, saka gamitin ang Insert → Pictures.",
+  "Two people edited this paragraph at once. Review and delete one copy.": "Sabay na binago ng dalawang tao ang talatang ito. Suriin at burahin ang isang kopya.",
+  "You can’t edit this document any more. Your latest changes weren’t saved.": "Hindi mo na mae-edit ang dokumentong ito. Hindi na-save ang huli mong mga pagbabago.",
+  "Your changes couldn’t be saved: {msg}": "Hindi ma-save ang mga pagbabago mo: {msg}",
+  "You can view this document, but not edit it.": "Makikita mo ang dokumentong ito, pero hindi mo ito mae-edit.",
+  "You’re offline. Your changes will be saved when you’re back online.": "Offline ka. Mase-save ang mga pagbabago mo pagbalik mo online.",
 };

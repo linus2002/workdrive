@@ -226,7 +226,7 @@ export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast,
     if (liveDoc.error) return <NoPreview item={item} text={t('This document couldn’t be opened: {error}', { error: liveDoc.error })} />;
     if (liveDoc.closed) return <NoPreview item={item} text={t('You no longer have access to this file.')} />;
     if (!liveDoc.ready) return <Loading />;
-    return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={docHtml(liveDoc.content)} name={item.name} toast={toast} author={author} onCreateDoc={onCreateDoc} collab={liveDoc.collab} peers={othersOf(liveDoc.peers, state.meId)} flushRef={flushRef} onPending={onPending} /></Suspense>;
+    return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={docHtml(liveDoc.content)} name={item.name} toast={toast} author={author} onCreateDoc={onCreateDoc} collab={liveDoc.collab} status={liveDoc.status} peers={othersOf(liveDoc.peers, state.meId)} flushRef={flushRef} onPending={onPending} /></Suspense>;
   }
   if (editing) return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={draft} onChange={setDraft} name={item.name} onSave={onSave} toast={toast} author={author} onCreateDoc={onCreateDoc} flushRef={flushRef} /></Suspense>;
   if (uploadedBinary && item.ext === 'docx') {
