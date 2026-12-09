@@ -179,3 +179,37 @@ export function useEditorCss() {
     cssAdded = true;
   }, []);
 }
+
+/**
+ * Phones: a portrait screen up to 720px wide, or a touch screen turned sideways (up to 500px high). Phones get the
+ * compact toolbar and bottom sheets (styles/mobile-slides.css); desktops and tablets never match.
+ */
+export const PHONE_MQ = '(max-width: 720px), (max-height: 500px) and (pointer: coarse)';
+export const isPhone = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(PHONE_MQ).matches;
+export function usePhone() {
+  const [on, setOn] = useState(isPhone);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia(PHONE_MQ);
+    const upd = () => setOn(mq.matches);
+    upd();
+    mq.addEventListener?.('change', upd);
+    return () => mq.removeEventListener?.('change', upd);
+  }, []);
+  return on;
+}
+
+/** Phones: how much of the window the on-screen keyboard covers (0 while it is down), from the visual viewport. */
+export function useKeyboardInset(active) {
+  const [kb, setKb] = useState(0);
+  useEffect(() => {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!active || !vv) { setKb(0); return undefined; }
+    const upd = () => { const h = Math.round(window.innerHeight - vv.height - vv.offsetTop); setKb(h > 80 ? h : 0); };
+    upd();
+    vv.addEventListener('resize', upd);
+    vv.addEventListener('scroll', upd);
+    return () => { vv.removeEventListener('resize', upd); vv.removeEventListener('scroll', upd); };
+  }, [active]);
+  return kb;
+}

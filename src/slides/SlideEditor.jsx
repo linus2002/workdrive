@@ -12,9 +12,10 @@ import {
   SpellCheck, BookA, Accessibility, Video, Music, ChartColumn, Network, Smile, Hash, CalendarDays, FolderPlus, Pencil, Timer, Presentation,
   BookOpen, NotebookText, ListTree, Contrast, ListChecks, Users, Captions, PanelBottom, ALargeSmall, Play as PlayIcon,
   Group as GroupIcon, Ungroup, Combine, Crop, SunMedium, Droplet, Grid2x2, TableCellsMerge, TableCellsSplit, Columns3, ArrowLeftToLine, ArrowRightToLine, ListPlus, ArrowRightLeft, MousePointerClick, Sigma, Monitor, Disc, Mic, Film, BadgeCheck, Captions as CaptionsIcon, Box as BoxIcon, ZoomIn as ZoomIcon, Lasso, History, GitCompare, Languages, Globe, ArrowDownUp, Columns2,
+  MoreHorizontal,
 } from 'lucide-react';
 import { keep, menuKeys, Btn, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useF6Regions, useDrags, onDrag, offDrag } from '../editor/ribbon';
-import { Group, useRibbonFold, ConfirmDialog, useScrollHints, useEditorCss } from './editorUi';
+import { Group, useRibbonFold, ConfirmDialog, useScrollHints, useEditorCss, usePhone, isPhone, useKeyboardInset } from './editorUi';
 import { useMediaSrc, mediaUrl, putMedia, persistDeckMedia, releaseMedia, loadAll } from './media';
 import { setClip, getClip } from './clipboard';
 import { createHistory } from './history';
@@ -54,6 +55,8 @@ import { TABLE_STYLES, TABLE_OPTIONS, TABLE_CSS, NEW_TABLE_CLASS, gridOf, posOf,
 
 import { EFFECTS, STARTS, makeAnim, animId, buildSequence, sequenceCss, sequenceLength, paraCount, markParas, triggerMap } from './anim';
 import { AnimationPane, EffectGallery, EffectTile, SecondsBox, shapeLabel } from './animUI';
+// Phone layout (compact toolbar, bottom sheets, slide show by touch): every rule is inside a phone-only media query.
+import '../styles/mobile-slides.css';
 
 const FONTS = ['Aptos', 'Aptos Display', 'Arial', 'Arial Black', 'Calibri', 'Cambria', 'Century Gothic', 'Consolas', 'Courier New', 'Georgia', 'Impact', 'Segoe UI', 'Segoe UI Semibold', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'];
 const SIZES_PT = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96];
@@ -455,6 +458,7 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
   const [at, setAt] = useState(() => { const p = Math.max(0, order.indexOf(start)); return { pos: p, step: first(order[p]), still: !settings.anims, offset: 0, n: 0 }; });
   const [prev, setPrev] = useState(null);
   const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
+  const phone = usePhone();
   const [idle, setIdle] = useState(false);
   const [tool, setTool] = useState('arrow'); // arrow | laser | pen | highlighter | eraser
   const [ink, setInk] = useState({}); // slide index → strokes drawn during the show
@@ -707,7 +711,18 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
       onDrag(drags, erase, up);
     }
   };
+  // Phones: swipe left / right for the next / previous slide; a tap on the left third of the screen goes back.
+  const swipe = useRef(null);
+  const onSwipeDown = (e) => { swipe.current = e.pointerType === 'touch' && tool === 'arrow' && !e.target.closest('.pp-show-bar, .pp-show-grid, .pp-show-menu, .pp-rehearse') ? { x: e.clientX, y: e.clientY } : null; };
+  const onSwipeUp = (e) => {
+    const s = swipe.current;
+    swipe.current = null;
+    if (!s) return;
+    const dx = e.clientX - s.x; const dy = e.clientY - s.y;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) { swipe.current = { swiped: true }; if (dx < 0) next(); else back(); }
+  };
   const onClickShow = (e) => {
+    if (swipe.current?.swiped) { swipe.current = null; return; }
     if (e.target.closest('.pp-show-bar, .pp-rehearse, .pp-pv-side, .pp-show-grid, .pp-show-menu, video, audio, iframe')) return;
     if (screen) { setScreen(null); return; }
     if (tool === 'pen' || tool === 'highlighter' || tool === 'eraser') return;
@@ -735,6 +750,7 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     if (sh?.kind === 'zoom') { const n = deck.slides.findIndex((x) => x.id === sh.slideId); const p2 = order.indexOf(n); if (p2 >= 0) toSlide(p2, p2 < pos); return; }
     if (sh?.link?.slide) { const n = deck.slides.findIndex((s) => s.id === sh.link.slide); const p = order.indexOf(n); if (p >= 0) toSlide(p, p < pos); return; }
     if ((cur?.transition?.click === false || settings.kiosk || mode === 'export') && !ended) return;
+    if (phone && !ended && pos > 0 && e.clientX < view.w * 0.3) { back(); return; }
     next();
   };
   const tr = cur?.transition || { type: 'none' };
@@ -849,7 +865,8 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
   }
   return createPortal(
     <div className={`pp-show ${idle || mode === 'export' ? 'idle' : ''} ${windowed ? 'windowed' : ''} ${mode === 'export' ? 'exporting' : ''} tool-${tool}`} ref={root} tabIndex={-1} onKeyDown={onKey} role="dialog" aria-label={windowed ? 'Reading view' : 'Slide show'}
-      onMouseMove={() => setIdle(false)} onClick={onClickShow} onContextMenu={(e) => { e.preventDefault(); back(); }}>
+      onMouseMove={() => setIdle(false)} onClick={onClickShow} onContextMenu={(e) => { e.preventDefault(); back(); }}
+      onPointerDown={phone ? onSwipeDown : undefined} onPointerUp={phone ? onSwipeUp : undefined}>
       {windowed && <div className="pp-reading-top" onClick={(e) => e.stopPropagation()}><strong>{deckToSlides(deck)[si]?.title || 'Presentation'}</strong><button type="button" onClick={onClose}>Exit Reading View</button></div>}
       {stage}
       {bar}
@@ -952,7 +969,11 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const [menu, setMenu] = useState(null);
   const [zoom, setZoom] = useState('fit');
   const [stage, setStage] = useState({ w: 900, h: 500 });
-  const [notesOpen, setNotesOpen] = useState(() => !readOnly || deck.slides.some((s) => s.notes));
+  // Phones: notes open as a sheet on demand (the slide gets the room); the ribbon is in the "More" sheet.
+  const phone = usePhone();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const kb = useKeyboardInset(phone);
+  const [notesOpen, setNotesOpen] = useState(() => !isPhone() && (!readOnly || deck.slides.some((s) => s.notes)));
   const [sorter, setSorter] = useState(false);
   const [show, setShow] = useState(null);
   const [guides, setGuides] = useState([]);
@@ -1008,6 +1029,10 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   live.current = { cur, sel, editing, master: masterView };
   useMenuDismiss(menu, setMenu);
   useMenuPlacement(rootRef, menu, setMenu);
+  // Phones: when the on-screen keyboard comes up, keep the text being typed in view above it.
+  useEffect(() => {
+    if (phone && kb) (textRef.current || (document.activeElement?.closest?.('.pp-root') ? document.activeElement : null))?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [phone, kb]);
   useRibbonFold(ribbonRef, `${tab}:${readOnly}:${sel.length ? 's' : ''}`);
   useF6Regions(rootRef, ['.wd-tablist [role="tab"][aria-selected="true"]', '.pp-canvas', '.pp-rail-list', '.wd-status']);
 
@@ -1670,6 +1695,17 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       sig: fingerprint(JSON.stringify([d.size, d.theme, d.variant, d.custom, d.hf, d.master, d.pkg?.ref, Object.keys(d.layers || {}).length])) };
   }
 
+  /** Phones: a sideways swipe on the slide (not on an object) goes to the next or previous slide. */
+  const swipeSlides = (e) => {
+    const x0 = e.clientX; const y0 = e.clientY;
+    const onMove = () => {};
+    const onUp = (ev) => {
+      offDrag(drags, onMove, onUp);
+      const dx = ev.clientX - x0; const dy = ev.clientY - y0;
+      if (ev.type === 'pointerup' && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) goSlide(live.current.cur + (dx < 0 ? 1 : -1));
+    };
+    onDrag(drags, onMove, onUp);
+  };
   const onSlideDown = (e) => {
     if (e.button !== 0) return;
     setCtx(null);
@@ -1712,6 +1748,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     if (!hitShape) {
       commitText();
       if (!e.shiftKey) setSel([]);
+      if (phone && e.pointerType === 'touch' && !masterView) { swipeSlides(e); return; } // phones: a finger swipes between slides
       if (readOnly) return;
       const start = p;
       const base = e.shiftKey ? sel : [];
@@ -3526,6 +3563,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const startShow = (opts) => {
     commitText(); setMenu(null);
     const o = { start: live.current.cur, ...opts };
+    if (o.mode === 'presenter' && isPhone()) delete o.mode; // a phone has no second screen: the ordinary show
+    setMoreOpen(false);
     if (validShow(deckRef.current.show).subs && !consent.speech && o.mode !== 'export') {
       setDlg({ kind: 'confirm', title: 'Live Subtitles', okLabel: 'Use Subtitles', cancelLabel: 'Show Without Subtitles',
         message: 'Live subtitles use your browser’s speech recognition. In most browsers (Chrome, Edge) this sends what the microphone hears to the browser maker’s online speech service while the show runs.\n\nUse subtitles for this session?',
@@ -3966,6 +4005,42 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     });
   };
 
+  // Phones: one row of the most-used commands instead of the ribbon (which opens as a sheet from More). With an
+  // object selected the row shows what applies to it (bold, italic, colour, arrange, delete); otherwise what adds things.
+  const objectTools = sel.length > 0 || !!editing;
+  const mobileBar = (
+    <div className="pp-mbar" role="toolbar" aria-label={t('Quick tools')}>
+      <Btn icon={Undo2} label={t('Undo')} onClick={undo} disabled={!hist.undo} />
+      <Btn icon={Redo2} label={t('Redo')} onClick={redo} disabled={!hist.redo} />
+      <span className="pp-mbar-sep" aria-hidden="true" />
+      {objectTools ? (
+        <>
+          <Btn icon={Bold} label={t('Bold')} active={on('b')} onClick={() => fmtText('b')} />
+          <Btn icon={Italic} label={t('Italic')} active={on('i')} onClick={() => fmtText('i')} />
+          <Drop id="mfcolor" {...P} icon={Baseline} label={t('Font Color')}>
+            <Palette automatic={theme.text} onPick={(c) => { setMenu(null); setFontColor(c); fmtText('color', c); }} />
+          </Drop>
+          <Drop id="marrange" {...P} icon={Layers} label={t('Arrange')} disabled={!sel.length}>
+            <MenuItem icon={BringToFront} label={t('Bring to Front')} onClick={() => { setMenu(null); arrange('front'); }} />
+            <MenuItem icon={ArrowUpToLine} label={t('Bring Forward')} onClick={() => { setMenu(null); arrange('forward'); }} />
+            <MenuItem icon={ArrowDownToLine} label={t('Send Backward')} onClick={() => { setMenu(null); arrange('backward'); }} />
+            <MenuItem icon={SendToBack} label={t('Send to Back')} onClick={() => { setMenu(null); arrange('back'); }} />
+          </Drop>
+          <Btn icon={Trash2} label={t('Delete')} onClick={() => { commitText(); deleteShapes(); }} disabled={!sel.length} />
+        </>
+      ) : (
+        <>
+          <Btn icon={Plus} label={t('New Slide')} onClick={() => addSlide()} disabled={masterView} />
+          <Btn icon={Type} label={t('Text Box')} active={insertMode === 'textbox'} onClick={() => pickShape('textbox')} />
+          <Btn icon={ImageIcon} label={t('Picture')} onClick={() => fileInput.current?.click()} />
+          {shapesGallery('mshapes', false)}
+        </>
+      )}
+      <span className="grow" />
+      {!objectTools && <Btn icon={Play} label={t('Start Slide Show')} onClick={() => startShow({})} />}
+      <Btn icon={MoreHorizontal} label={t('More')} active={moreOpen} aria-expanded={moreOpen} aria-haspopup="dialog" onClick={() => { commitText(); setMenu(null); setMoreOpen(!moreOpen); }} />
+    </div>
+  );
   const tabs = readOnly ? [] : masterView ? [['master', 'Slide Master'], ['home', 'Home'], ['insert', 'Insert'], ['draw', 'Draw'], ['review', 'Review'], ['view', 'View']] : [['home', 'Home'], ['insert', 'Insert'], ['draw', 'Draw'], ['design', 'Design'], ['transitions', 'Transitions'], ['animations', 'Animations'], ['show', 'Slide Show'], ['record', 'Record'], ['review', 'Review'], ['view', 'View']];
   const inTable = (editing && isTableShape(slide.shapes.find((x) => x.id === editing))) || (!editing && selShapes.length === 1 && isTableShape(selShapes[0]));
   const fmtTabs = readOnly ? [] : inTable ? [['tbldesign', 'Table Design'], ['tbllayout', 'Layout']] : !selShapes.length || editing ? [] : [
@@ -3975,7 +4050,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     ...(selShapes.some((x) => x.kind === 'image') ? [['picfmt', 'Picture Format']] : []),
   ];
   const tabNow = (['shapefmt', 'picfmt', 'tbldesign', 'tbllayout', 'chartdesign', 'smartdesign'].includes(tab) && !fmtTabs.some(([k]) => k === tab)) || (tab === 'master' && !masterView) ? 'home' : tab;
-  const phone = typeof window !== 'undefined' && window.innerWidth <= 760;
+  const stripRail = typeof window !== 'undefined' && window.innerWidth <= 760;
   const tabListRef = useRef(null);
   const tabHint = useScrollHints(tabListRef, `${fmtTabs.length}:${masterView}`);
   // Thumbnails fill the rail's real inner width (what's left after its scrollbar), so they never slide under it.
@@ -3990,13 +4065,16 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     return () => ro.disconnect();
   }, [sorter]);
   // Number column (22px + 4px gap, hidden on phones) and room for the 2.5px selection ring.
-  const thumbW = phone ? 112 : railInner ? Math.max(48, Math.floor(railInner - 26 - 3)) : 176; // a phone shows a strip of small thumbnails
+  const thumbW = stripRail ? 112 : railInner ? Math.max(48, Math.floor(railInner - 26 - 3)) : 176; // a phone shows a strip of small thumbnails
 
   return (
-    <div className={`pp-root wd-editor ${readOnly ? 'readonly' : ''}`} ref={rootRef}
+    <div className={`pp-root wd-editor ${readOnly ? 'readonly' : ''}${phone && kb ? ' pp-kb' : ''}`} ref={rootRef} style={phone && kb ? { '--pp-kb': `${kb}px` } : undefined}
       onKeyDown={(e) => { if (e.key === 'Escape' && e.target.closest?.('.pp-main > aside')) { e.preventDefault(); e.stopPropagation(); if (e.target.closest('.pp-anim-pane')) setAnimPane(false); else setPane(null); focusCanvas(); } }} onPaste={onPaste} onCopy={(e) => copyShapes(e, false)} onCut={(e) => { if (!readOnly) copyShapes(e, true); }}>
       {!readOnly && (
         <>
+          {phone && mobileBar}
+          {phone && <div className="pp-msheet-back" hidden={!moreOpen} onClick={() => setMoreOpen(false)} />}
+          {(() => { const ribbonUi = (<>
           <div className="wd-tabs">
             <div className="wd-drop" data-menu="file">
               <button type="button" className={`wd-tab wd-file pp-file ${menu === 'file' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMenu(menu === 'file' ? null : 'file')} aria-haspopup="true" aria-expanded={menu === 'file'}>File</button>
@@ -4047,6 +4125,16 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
             {tabNow === 'chartdesign' && chartDesignTab}
             {tabNow === 'smartdesign' && smartArtDesignTab}
           </div>
+          </>);
+          // Phones: the whole ribbon (its tabs and groups) is a bottom sheet opened from the toolbar's More button.
+          return phone ? (
+            <div className="pp-msheet" hidden={!moreOpen} role="dialog" aria-label={t('More tools')}
+              onKeyDown={(e) => { if (e.key === 'Escape' && !menu) { e.stopPropagation(); setMoreOpen(false); } }}
+              onClick={(e) => { if (e.target.closest('.wd-pop .wd-menu-item, .wd-pop button:not(.wd-drop-btn), .pp-ribbon button.wd-btn:not(.wd-drop-btn):not(.pp-fold-btn)')) setTimeout(() => setMoreOpen(false), 0); }}>
+              <div className="pp-msheet-head"><strong>{t('More tools')}</strong><button type="button" className="icon-btn pp-msheet-close" onClick={() => setMoreOpen(false)} aria-label={t('Close more tools')}><X size={20} /></button></div>
+              {ribbonUi}
+            </div>
+          ) : ribbonUi; })()}
         </>
       )}
       <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) insertPicture(f); }} />
@@ -4217,12 +4305,19 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
                 </div>
               </div>
             )}
-            {notesOpen && viewMode !== 'notes' && !masterView && (
+            {notesOpen && viewMode !== 'notes' && !masterView && (() => { const notesBox = (
               <textarea ref={notesRef} className="pp-notes" placeholder={readOnly || deck.final ? '' : 'Click to add notes'} aria-label="Speaker notes" readOnly={readOnly || !!deck.final}
                 key={slide.id} data-slide={slide.id} defaultValue={slide.notes} onFocus={commitText}
                 onInput={onNotesTyping} onBlur={(e) => syncNotes(e.target)}
                 onKeyDown={(e) => { if (e.key === 'Escape') { e.target.blur(); focusCanvas(); } }} />
-            )}
+            );
+            // Phones: the notes are a bottom sheet with a close button.
+            return phone ? (
+              <div className="pp-mnotes" role="region" aria-label={t('Speaker notes')}>
+                <div className="pp-mnotes-head"><strong>{t('Speaker notes')} · {t('Slide {n}', { n: cur + 1 })}</strong><button type="button" className="icon-btn" onClick={() => setNotesOpen(false)} aria-label={t('Close speaker notes')}><X size={20} /></button></div>
+                {notesBox}
+              </div>
+            ) : notesBox; })()}
           </div>
           {pane === 'spell' && <SpellingPane key={proof.issue ? `${proof.issue.slide}:${proof.issue.shapeId}:${proof.issue.text}` : 'done'} issue={proof.issue} checked={proof.checked} onClose={() => setPane(null)}
             onChange={(w) => proofChange(w, false)} onChangeAll={(w) => proofChange(w, true)} onIgnore={() => proofIgnore(false)} onIgnoreAll={() => proofIgnore(true)} onAdd={() => proofIgnore(true, true)} />}
