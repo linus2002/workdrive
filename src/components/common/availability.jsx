@@ -22,15 +22,20 @@ const SERVER_UNAVAILABLE = new Set(['fileRequests', 'signatures', 'embed', 'reco
 export const featureAvailable = (feature) => !isServerMode() || !SERVER_UNAVAILABLE.has(feature);
 
 /** A full page for a route whose feature isn't available on this server (also for signed-out visitors). */
-export function NotAvailablePage({ signedIn = false }) {
+export function NotAvailablePage({ signedIn = false, feature = '' }) {
   const t = useT();
   const Wrap = signedIn ? 'div' : 'main'; // signed out there's no app frame around it, so it is the main landmark
+  // E-signatures: signing pages need outside signers to open and sign a file without an account, which the
+  // server doesn't support yet (see server/README.md → Known limits).
+  const sign = feature === 'signatures';
   return (
     <Wrap className={`page not-available-page ${signedIn ? '' : 'public'}`}>
       <div className="empty-state">
         <div className="empty-icon"><Construction size={40} strokeWidth={1.4} /></div>
-        <h1 className="h3-like">{t('Not available yet')}</h1>
-        <p>{t('This feature isn’t available on this WorkDrive server yet. Ask the person who sent you here to share the file another way.')}</p>
+        <h1 className="h3-like">{sign ? t('E-signatures aren’t set up on this server') : t('Not available yet')}</h1>
+        <p>{sign
+          ? t('This WorkDrive server can’t collect signatures. Ask the person who sent you this link to send the document another way.')
+          : t('This feature isn’t available on this WorkDrive server yet. Ask the person who sent you here to share the file another way.')}</p>
         {signedIn ? <Link to="/folders" className="btn btn-primary">{t('Go to My Folders')}</Link> : <Link to="/login" className="btn btn-secondary">{t('Sign in to WorkDrive')}</Link>}
       </div>
     </Wrap>

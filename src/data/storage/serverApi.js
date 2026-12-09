@@ -46,6 +46,16 @@ export const serverApi = {
   importUsers: (users) => call('POST', '/api/admin/users/import', { users }),
   backupStatus: () => call('GET', '/api/admin/backup'),
   backupNow: () => call('POST', '/api/admin/backup', {}),
+  /** Start a backup and return at once (follow it with backupStatus().progress). */
+  backupStart: () => call('POST', '/api/admin/backup', { wait: false }),
+  // Email (Admin Console → Email), "Forgot password" and set-password links, health details.
+  mailSettings: () => call('GET', '/api/admin/mail'),
+  saveMailSettings: (body) => call('PUT', '/api/admin/mail', body),
+  testMail: (to) => call('POST', '/api/admin/mail/test', { to }),
+  forgotPassword: (email) => call('POST', '/api/auth/forgot', { email }),
+  checkResetLink: (token) => call('POST', '/api/auth/reset/check', { token }),
+  resetWithLink: (token, password) => call('POST', '/api/auth/reset', { token, password }),
+  healthDetails: () => call('GET', '/api/admin/health'),
   twoFactor: (body) => call('POST', '/api/auth/2fa', body),
   resetPassword: (userId, password) => call('POST', `/api/admin/users/${encodeURIComponent(userId)}/password`, { password }),
   ops: (ops) => call('POST', '/api/ops', { ops }),

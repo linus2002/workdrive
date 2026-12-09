@@ -6,6 +6,7 @@ import { checkPassword, twoFactorOn, twoFactorMissing, securityOf } from '../sto
 import { verifyTotp } from '../utils/totp';
 import { isServerMode, bootInfo, serverApi, isDemoView, setDemoView } from '../data/storage';
 import { useT } from '../i18n';
+import { ForgotPasswordForm } from './PasswordResetView';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // The server's minimum (server/lib/auth.js MIN_PASSWORD); only new passwords are checked here.
@@ -172,7 +173,7 @@ export default function LoginView() {
   const pwRef = useRef(null);
   const phoneRef = useRef(null);
   // Second step when 2FA is on: the 6-digit code from the authenticator app.
-  const [step, setStep] = useState('password');
+  const [step, setStep] = useState(() => (server && params.get('forgot') ? 'forgot' : 'password'));
   const [code, setCode] = useState('');
   const [codeError, setCodeError] = useState('');
   const [codeFails, setCodeFails] = useState(0);
@@ -188,6 +189,7 @@ export default function LoginView() {
   const curRef = useRef(null);
 
   useEffect(() => {
+    if (step === 'forgot') return;
     if (server && bootInfo().mustChangePassword) { setStep('newpw'); setTimeout(() => curRef.current?.focus(), 0); return; }
     (setup ? nameRef : email ? pwRef : emailRef).current?.focus();
   }, []); // eslint-disable-line
@@ -369,6 +371,13 @@ export default function LoginView() {
 
   const sso = (name) => { setFormError(''); setNote(t('{name} sign-in isn’t connected for your organization yet. Use your email and password.', { name })); };
 
+  // Server mode: the reset-by-email step (it says to ask an admin when the server can't send email).
+  const forgot = () => {
+    setFormError(''); setNote('');
+    if (server) setStep('forgot');
+    else setNote(t('Passwords are managed by your organization. Ask your WorkDrive admin to reset yours.'));
+  };
+
   const invalid = (name) => ({
     'aria-invalid': !!errors[name] || undefined,
     'aria-describedby': errors[name] ? `${name}-err` : undefined,
@@ -391,10 +400,12 @@ export default function LoginView() {
       <main className="login-main">
         <div className="login-form-wrap">
           <div className="login-mobile-brand"><img src="/logo.png" alt="" /><span><strong>WorkDrive</strong></span></div>
-          <h1>{step === 'newpw' ? t('Choose a new password') : setup ? t('Set up WorkDrive') : t('Sign in to WorkDrive')}</h1>
+          <h1>{step === 'forgot' ? t('Reset your password') : step === 'newpw' ? t('Choose a new password') : setup ? t('Set up WorkDrive') : t('Sign in to WorkDrive')}</h1>
           {setup && step !== 'newpw' && <p className="login-code-help">{t('No accounts exist yet. Create the first administrator account; you can add everyone else in Admin Console → Users.')}</p>}
 
-          {step === 'newpw' ? (
+          {step === 'forgot' ? (
+            <ForgotPasswordForm initialEmail={email.trim()} onBack={() => { setStep('password'); setTimeout(() => (email ? pwRef : emailRef).current?.focus(), 0); }} />
+          ) : step === 'newpw' ? (
             <form onSubmit={submitNewPassword} noValidate className="login-code-step">
               <p className="login-code-help">{t('Your administrator gave you a temporary password. Choose your own password to continue.')}</p>
               {formError && <div className="login-alert" role="alert"><AlertCircle size={16} /><span>{formError}</span></div>}
@@ -527,7 +538,7 @@ export default function LoginView() {
             {moreOpen && !setup && (
               <div className="login-more-body">
                 <label className="check-row"><input type="checkbox" className="cb" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> {t('Keep me signed in')}</label>
-                <button type="button" className="login-link" onClick={() => setNote(t('Passwords are managed by your organization. Ask your WorkDrive admin to reset yours.'))}>{t('Forgot password?')}</button>
+                <button type="button" className="login-link" onClick={forgot}>{t('Forgot password?')}</button>
               </div>
             )}
 
@@ -547,7 +558,10 @@ export default function LoginView() {
           </form>
 
           {server ? (
-            !setup && <p className="login-alt">{t('New to WorkDrive? Ask your administrator to create your account.')}</p>
+            !setup && <>
+              <p className="login-alt"><button type="button" className="login-link" onClick={forgot}>{t('Forgot password?')}</button></p>
+              <p className="login-alt">{t('New to WorkDrive? Ask your administrator to create your account.')}</p>
+            </>
           ) : (<>
           <p className="login-alt">
             {t('New to WorkDrive?')} <button type="button" className="login-link" onClick={fillDemo}>{t('Use demo account')}</button>

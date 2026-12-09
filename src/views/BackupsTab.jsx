@@ -1,44 +1,95 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { DatabaseBackup, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { serverApi } from '../data/storage';
 import { useUI } from '../store/UIContext';
 import { formatSize, formatDateTime } from '../utils/format';
-import { EmptyState } from '../components/common';
+import { EmptyState, ProgressBar } from '../components/common';
 import { Section, SettingRow } from './SettingsView';
 import { useT } from '../i18n';
 
-/** Admin Console → Backups (server only): the nightly snapshots the server makes, and "Back up now". */
+const PHASES = { starting: 'Starting…', database: 'Copying the database…', files: 'Copying files…', checking: 'Checking the backup…', 'second copy': 'Making the second copy…' };
+
+/**
+ * Admin Console → Backups (server only): the nightly snapshots the server makes, and "Back up now". The backup
+ * runs in the background on the server (people keep working); this page follows its progress.
+ */
 export default function BackupsTab() {
   const t = useT();
   const { toast } = useUI();
   const [s, setS] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => { serverApi.backupStatus().then(setS, (e) => setError(e.message)); }, []);
+  const watching = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+
+  /** Ask for the status every second while a backup runs; say how it ended when this page started it. */
+  const follow = async (announce) => {
+    if (watching.current) return;
+    watching.current = true;
+    try {
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 1000)); // eslint-disable-line no-await-in-loop
+        if (!alive.current) return;
+        const r = await serverApi.backupStatus(); // eslint-disable-line no-await-in-loop
+        if (!alive.current) return;
+        setS(r);
+        if (!r.running) {
+          if (announce) {
+            if (r.last?.ok) toast(t('Backup made'), { type: 'success' });
+            else toast(t('Backup failed: {error}', { error: r.last?.error || '' }), { type: 'error', duration: 9000 });
+          }
+          return;
+        }
+      }
+    } catch (e) { if (alive.current) setError(e.message); } finally { watching.current = false; setBusy(false); }
+  };
+  useEffect(() => {
+    serverApi.backupStatus().then((r) => { setS(r); if (r.running) follow(false); }, (e) => setError(e.message));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const now = async () => {
     setBusy(true);
-    try { const r = await serverApi.backupNow(); setS(r); toast(t('Backup made'), { type: 'success' }); }
-    catch (e) { if (e.data?.last) setS(e.data); toast(t('Backup failed: {error}', { error: e.data?.last?.error || e.message }), { type: 'error', duration: 9000 }); }
-    setBusy(false);
+    try { setS(await serverApi.backupStart()); follow(true); }
+    catch (e) { setBusy(false); toast(t('Backup failed: {error}', { error: e.message }), { type: 'error', duration: 9000 }); }
   };
   if (error) return <Section title={t('Backups')}><EmptyState compact icon={AlertTriangle} title={t('Couldn’t load backup status')} text={error} /></Section>;
   if (!s) return <Section title={t('Backups')}><p className="muted">{t('Loading…')}</p></Section>;
   const last = s.last || {};
-  const stale = !last.ok || !last.at || Date.now() - last.at > 36 * 3600000;
+  const lastGood = s.lastSuccessAt || (last.ok ? last.at : null);
+  const stale = !lastGood || Date.now() - lastGood > 36 * 3600000;
+  const p = s.progress;
+  const pct = p?.total ? (p.done / p.total) * 100 : 0;
   return (
     <>
-      <Section title={t('Backups')} desc={t('The server copies the database and every stored file each night. Unchanged files are shared between nights, so each backup is complete but only new files take space.')}
+      <Section title={t('Backups')} desc={t('The server copies the database and every stored file each night, in the background: people can keep working. Unchanged files are shared between nights, so each backup is complete but only new files take space.')}
         actions={<button className="btn btn-primary" onClick={now} disabled={busy || s.running}><DatabaseBackup size={16} /> {busy || s.running ? t('Backing up…') : t('Back up now')}</button>}>
-        <SettingRow title={t('Last backup')} desc={last.ok === false ? t('Failed: {error}', { error: last.error }) : null}>
+        {s.sameDisk && (
+          <div className="field-error" role="alert" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', margin: '4px 0 10px' }}>
+            <AlertTriangle size={18} style={{ flex: 'none' }} />
+            <span>{t('Backups are on the same disk as the data. If that disk fails, the backups are lost too. Set BACKUP_DIR on the server to a folder on another disk, and restart it.')}</span>
+          </div>
+        )}
+        {s.running && (
+          <SettingRow title={t(PHASES[p?.phase] || 'Backing up…')} desc={p?.total ? t('{done} of {total} files', { done: p.done, total: p.total }) : null}>
+            <div style={{ width: 220 }}><ProgressBar value={p?.phase === 'files' ? pct : p?.phase === 'checking' ? 100 : 5} label={t('Backup progress')} /></div>
+          </SettingRow>
+        )}
+        <SettingRow title={t('Last backup')} desc={last.ok === false ? t('Failed: {error}', { error: last.error }) : last.info?.warnings?.length ? last.info.warnings.join(' · ') : null}>
           {last.at
-            ? <span className={stale ? 'field-error' : ''} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>{stale ? <AlertTriangle size={16} /> : <CheckCircle2 size={16} />}{formatDateTime(last.at)}</span>
+            ? <span className={last.ok === false || stale ? 'field-error' : ''} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>{last.ok === false || stale ? <AlertTriangle size={16} /> : <CheckCircle2 size={16} />}{formatDateTime(last.at)}</span>
             : <span className="field-error">{t('No backup yet')}</span>}
         </SettingRow>
+        {last.ok === false && lastGood && <SettingRow title={t('Last successful backup')}><span>{formatDateTime(lastGood)}</span></SettingRow>}
         <SettingRow title={t('Schedule')} desc={t('Set with BACKUP_HOUR and BACKUP_KEEP on the server.')}>
           <span>{s.enabled ? t('Every night at {hour}:00, keeping the last {n}', { hour: String(s.hour).padStart(2, '0'), n: s.keep }) : t('Off: only when you press Back up now')}</span>
         </SettingRow>
-        <SettingRow title={t('Location')} desc={s.sameDisk ? t('This is on the same disk as the data, so a disk failure would lose both. Set BACKUP_DIR to a second disk, and copy backups off-site (see SELF-HOSTING.md).') : t('Copy this folder off-site regularly (see SELF-HOSTING.md).')}>
+        <SettingRow title={t('Location')} desc={s.sameDisk ? null : t('Copy this folder off-site regularly (see SELF-HOSTING.md).')}>
           <span className={`mono small ${s.sameDisk ? 'field-error' : ''}`}>{s.dir}</span>
+        </SettingRow>
+        <SettingRow title={t('Second copy')} desc={s.copyDir
+          ? (last.copy && !last.copy.ok ? t('The last copy failed: {error}', { error: last.copy.error }) : s.copySameDisk ? t('This is on the same disk as the data.') : t('Each backup is also copied here.'))
+          : t('Optional: set BACKUP_COPY_DIR to copy each backup to another disk or a network share.')}>
+          <span className={`mono small ${(last.copy && !last.copy.ok) || s.copySameDisk ? 'field-error' : ''}`}>{s.copyDir || t('Not set')}</span>
         </SettingRow>
       </Section>
       <Section title={t('Snapshots')} desc={t('To restore one, stop the server and run: npm run server:backups -- --restore <name>')}>

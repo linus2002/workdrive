@@ -13,7 +13,7 @@ import { lazyNamed } from '../utils/lazy';
 import LanguagePicker from '../i18n/LanguagePicker';
 import { useT } from '../i18n';
 import { checkPassword, changeOwnPassword, twoFactorOn } from '../store/account';
-import { isServerMode, serverApi } from '../data/storage';
+import { isServerMode, serverApi, serverMail } from '../data/storage';
 import { newTotpSecret, verifyTotp, totpUri, groupSecret } from '../utils/totp';
 import { qrSvg } from '../sharing/qr';
 import { useUnsavedGuard } from '../utils/useUnsavedGuard';
@@ -146,8 +146,8 @@ function Notifications() {
   return (
     <>
       <Section title={t('Delivery')} desc={email ? t('Choose where you receive notifications.') : t('Notifications appear in WorkDrive (the bell at the top). Choose how you’re alerted while it’s open.')}>
-        {/* No email is sent by the WorkDrive server (notifications are in the app only), so email options are left out there. */}
-        {email && <SettingRow title={t('Email notifications')} desc={t('Get a message in your inbox.')}><Switch checked={n.email} onChange={set('email')} label={t('Email notifications')} /></SettingRow>}
+        {/* The server emails shares, mentions and approvals only when an admin has set up email (Admin Console → Email). */}
+        {(email || serverMail()) && <SettingRow title={t('Email notifications')} desc={t('Get a message in your inbox.')}><Switch checked={n.email} onChange={set('email')} label={t('Email notifications')} /></SettingRow>}
         <SettingRow title={t('Desktop notifications')} desc={t('Show browser notifications while the app is open.')}>
           <Switch checked={n.desktop && typeof Notification !== 'undefined' && Notification.permission === 'granted'} onChange={async (v) => {
             if (v) {

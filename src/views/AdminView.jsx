@@ -1,6 +1,6 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { NavLink, useParams, Navigate, useNavigate } from 'react-router-dom';
-import { DatabaseBackup } from 'lucide-react';
+import { DatabaseBackup, Activity } from 'lucide-react';
 import { Users, FolderKanban, HardDrive, Building2, ShieldCheck, ScrollText, UserPlus, Search, MoreVertical, Download, Ban, CheckCircle2, Trash2, PenLine, Mail, Tag, ListPlus, Plus, Archive, MonitorSmartphone, ScanText, ShieldAlert, UserMinus, Palette, UserRoundSearch } from 'lucide-react';
 import GuestsTab from '../sharing/GuestsTab';
 import BrandingTab from '../sharing/BrandingTab';
@@ -26,6 +26,8 @@ import { featureAvailable } from '../components/common/availability';
 
 const ImportUsersDialog = lazy(() => import('../users/ImportUsersDialog'));
 const BackupsTab = lazy(() => import('./BackupsTab'));
+const MailTab = lazy(() => import('./MailTab'));
+const MonitoringTab = lazy(() => import('./MonitoringTab'));
 
 /** Users → Excel or CSV download (the layout Import reads back). */
 function exportUsers(users, format, orgName) {
@@ -50,6 +52,8 @@ const TABS = [
   { id: 'sessions', label: 'Sessions & devices', icon: MonitorSmartphone },
   { id: 'audit', label: 'Audit logs', icon: ScrollText },
   { id: 'backups', label: 'Backups', icon: DatabaseBackup, server: true },
+  { id: 'mail', label: 'Email', icon: Mail, server: true },
+  { id: 'monitoring', label: 'Monitoring', icon: Activity, server: true },
 ];
 
 const userUsage = (state, id) => itemList(state).filter((i) => i.type === 'file' && i.ownerId === id).reduce((s, i) => s + i.size, 0);
@@ -578,7 +582,7 @@ export default function AdminView() {
   if (me?.role !== 'Admin') return <div className="page"><EmptyState icon={ShieldCheck} title={t('Admins only')} text={t('You need administrator access to manage the organization.')} /></div>;
   const tabs = TABS.filter((x) => !x.server || isServerMode());
   if (!tabs.find((x) => x.id === tab)) return <Navigate to="/admin/users" replace />;
-  const Panel = { backups: BackupsTab, users: UsersTab, teams: TeamsTab, storage: StorageTab, organization: OrgTab, organize: OrganizeTab, policies: PoliciesTab, retention: RetentionTab, sessions: SessionsTab, search: SearchTab, dlp: DataProtectionTab, guests: GuestsTab, branding: BrandingTab, audit: AuditTab }[tab];
+  const Panel = { backups: BackupsTab, mail: MailTab, monitoring: MonitoringTab, users: UsersTab, teams: TeamsTab, storage: StorageTab, organization: OrgTab, organize: OrganizeTab, policies: PoliciesTab, retention: RetentionTab, sessions: SessionsTab, search: SearchTab, dlp: DataProtectionTab, guests: GuestsTab, branding: BrandingTab, audit: AuditTab }[tab];
   return (
     <div className="page admin-console">
       <PageHeader title={t('Admin Console')} subtitle={t('Manage users, teams, storage and security for your organization.')} />
