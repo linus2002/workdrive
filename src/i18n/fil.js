@@ -3457,4 +3457,16 @@ export default {
   "More tools": "Iba pang tool",
   "More": "Iba pa",
   "Close more tools": "Isara ang iba pang tool",
+  // mobile-sheets
+  "Quick tools": "Mabilisang tool",
+  "Edit cell": "I-edit ang cell",
+  "Bold": "Bold",
+  "Italic": "Italic",
+  "Fill Color": "Kulay ng fill",
+  "Font Color": "Kulay ng font",
+  "Number Format": "Format ng numero",
+  "Alignment": "Alignment",
+  "Fill Down": "I-fill pababa",
+  "Fill Right": "I-fill pakanan",
+  "Functions": "Mga function",
 };

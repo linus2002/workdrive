@@ -1,0 +1,117 @@
+/* Spreadsheet editor on phones. Every rule is inside the phone query: wider windows (desktop, tablet) are unchanged.
+   The editor renders its phone-only parts (compact toolbar .sx-mtool, the More sheet .sx-msheet, the selection
+   handles .sx-mhandle) only at this width too: see usePhone() in src/sheet/SheetEditor.jsx. */
+@media (max-width: 720px) {
+  /* ---- Compact toolbar: one row of the most-used tools, scrolling sideways when it doesn't fit ---- */
+  .sx-editor-root .sx-mtool {
+    flex: none; display: flex; align-items: center; gap: 2px; height: 48px; padding: 0 6px; overflow-x: auto; overflow-y: hidden;
+    overscroll-behavior-x: contain; scrollbar-width: none; background: var(--wd-ribbon); border-bottom: 1px solid var(--border); position: relative; z-index: 6;
+  }
+  .sx-editor-root .sx-mtool::-webkit-scrollbar { display: none; }
+  .sx-mtool > .wd-btn, .sx-mtool .wd-drop > .wd-btn { flex: none; min-width: 40px; height: 40px; border-radius: 8px; }
+  .sx-mtool .wd-drop { flex: none; align-items: center; }
+  .sx-mtool .wd-drop:not(.split) > .wd-drop-btn { gap: 1px; padding: 0 4px; }
+  .sx-mtool .wd-drop.split .split-main { min-width: 34px; border-radius: 8px 0 0 8px; }
+  .sx-mtool .wd-drop.split .arrow-only { min-width: 18px; border-radius: 0 8px 8px 0; }
+  .sx-mtool .wd-swatch { width: 18px; height: 4px; margin-top: 1px; }
+  .sx-mtool-sep { flex: none; width: 1px; height: 26px; margin: 0 4px; background: var(--border); }
+  /* No hover tips on touch (a tap would leave them showing). */
+  .sx-editor-root .sx-mtool [data-tip]::after, .sx-editor-root .sx-mtool [data-tip]::before,
+  .sx-editor-root .sx-msheet [data-tip]::after, .sx-editor-root .sx-msheet [data-tip]::before { display: none !important; }
+
+  /* ---- Menus from the toolbar (and the ribbon in the More sheet): a sheet from the bottom of the screen ---- */
+  .sx-editor-root .wd-pop {
+    position: fixed !important; left: 0 !important; right: 0 !important; top: auto !important; bottom: 0 !important; z-index: 44;
+    width: auto !important; min-width: 0; max-height: min(70vh, 560px) !important; padding: 8px 8px calc(10px + env(safe-area-inset-bottom));
+    border-radius: 14px 14px 0 0; border-width: 1px 0 0; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.32), var(--shadow-lg); overscroll-behavior: contain;
+  }
+  .sx-editor-root .wd-pop .wd-menu-item { min-height: 44px; font-size: 15px; padding: 8px 12px; }
+  .sx-editor-root .wd-pop .wd-menu-item small { font-size: 12.5px; }
+  .sx-editor-root .wd-pop .wd-palette { width: auto; max-width: 340px; margin: 0 auto; }
+  .sx-editor-root .wd-pop .sx-menu-head { font-size: 12.5px; }
+
+  /* ---- More: the whole ribbon (tabs, then every group, wrapping) in a sheet from the bottom ---- */
+  .sx-msheet-back { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, 0.32); display: flex; align-items: flex-end; }
+  .sx-msheet {
+    width: 100%; max-height: 78vh; display: flex; flex-direction: column; background: var(--wd-ribbon, var(--bg)); color: var(--text);
+    border-radius: 14px 14px 0 0; box-shadow: var(--shadow-lg); overflow: hidden; padding-bottom: env(safe-area-inset-bottom);
+  }
+  .sx-msheet-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 10px 6px 16px; font-size: 15px; }
+  .sx-msheet-head .icon-btn { width: 40px; height: 40px; }
+  .sx-msheet > .wd-tabs { flex: none; padding: 0 6px; background: transparent; }
+  .sx-msheet > .wd-tabs .wd-tab { height: 40px; font-size: 14.5px; }
+  .sx-msheet > .wd-tabs .wd-tabs-right { display: none; } /* Undo / Redo are on the compact toolbar */
+  .sx-msheet > .sx-ribbon {
+    flex: 1 1 auto; min-height: 0; flex-wrap: wrap !important; align-content: flex-start; row-gap: 10px; overflow-x: hidden !important; overflow-y: auto !important;
+    padding: 10px 6px 16px; box-shadow: none; border-bottom: 0; overscroll-behavior: contain;
+  }
+  .sx-msheet > .sx-ribbon .wd-group { min-height: 0; padding: 0 8px 8px; border-right: 0; border-bottom: 1px solid var(--border); flex: 1 0 100%; max-width: 100%; align-items: flex-start; }
+  .sx-msheet > .sx-ribbon .wd-group > :first-child { flex-wrap: wrap; }
+  .sx-msheet > .sx-ribbon .wd-group-label { display: block; text-align: left; font-size: 12px; }
+  .sx-msheet > .sx-ribbon .wd-btn { min-width: 36px; height: 36px; }
+  .sx-msheet > .sx-ribbon .wd-btn.big { height: 60px; min-width: 56px; }
+  .sx-msheet > .sx-ribbon .sx-ribbon-edge { display: none; }
+
+  /* ---- Formula bar: 16px text (iOS doesn't zoom), Cancel / Enter while editing, room for a thumb ---- */
+  .sx-editor-root .sx-fbar { padding: 5px 6px; gap: 4px; align-items: center; }
+  .sx-editor-root .sx-namebox { width: 64px; height: 34px; font-size: 16px; padding: 0 4px; }
+  .sx-editor-root .sx-formula { height: 34px; min-height: 34px; max-height: 96px; font-size: 16px; line-height: 1.3; padding: 6px 8px; }
+  .sx-editor-root:not(.readonly) .sx-fbar-btns { display: flex; height: 34px; padding-right: 2px; }
+  .sx-editor-root .sx-fbar-btns .sx-fx-btn { width: 32px; height: 34px; }
+  .sx-editor-root .sx-fbar-btns .sx-fx-btn:disabled { display: none; }
+  /* Every other box typed into: 16px as well. */
+  .sx-editor-root :is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='color']), select, textarea) { font-size: 16px; }
+  .sx-editor-root .sx-sink { font-size: 16px; }
+  .sx-editor-root .sx-editor { font-size: 16px !important; }
+
+  /* ---- Grid: one finger scrolls, two pinch the grid's zoom (handled by the editor, not the page) ---- */
+  .sx-editor-root .sx-scroll { touch-action: pan-x pan-y; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  /* Selection handles (instead of the fill handle): round, a finger wide. */
+  .sx-mhandle {
+    position: absolute; z-index: 5; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: var(--sx-accent); border: 2px solid #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); touch-action: none; box-sizing: border-box;
+  }
+  .sx-mhandle::after { content: ''; position: absolute; inset: -13px; border-radius: 50%; } /* a 40px target */
+  .sx-filter-btn::after { content: ''; position: absolute; inset: -8px; }
+  .sx-dv-list button { padding: 10px 14px; font-size: 16px; }
+
+  /* ---- Cell menu, sheet-tab menu, filter: sheets from the bottom ---- */
+  .sx-ctx {
+    left: 0 !important; right: 0 !important; top: auto !important; bottom: 0 !important; width: auto !important; min-width: 0; max-height: 70vh !important;
+    border-radius: 14px 14px 0 0; border-width: 1px 0 0; padding: 8px 8px calc(10px + env(safe-area-inset-bottom)); overscroll-behavior: contain;
+  }
+  .sx-ctx .wd-menu-item { min-height: 44px; font-size: 15px; }
+  .sx-ctx-back { background: rgba(0, 0, 0, 0.32); }
+  .sx-mini { display: none !important; } /* the compact toolbar has the same tools */
+  .sx-filter-pop {
+    left: 0 !important; right: 0; top: auto !important; bottom: 0; width: auto; max-height: 80vh; overflow: auto; border-radius: 14px 14px 0 0; border-width: 1px 0 0;
+    padding: 10px 10px calc(12px + env(safe-area-inset-bottom)); gap: 6px; overscroll-behavior: contain;
+  }
+  .sx-filter-pop .wd-menu-item, .sx-filter-pop label { min-height: 40px; font-size: 15px; }
+  .sx-filter-pop .btn { min-height: 40px; }
+
+  /* ---- Dialogs: sheets from the bottom, as wide as the screen, scrolling inside ---- */
+  .sx-dialog-back { align-items: flex-end; padding: 0; }
+  .sx-dialog-back > .sx-dialog, .sx-dialog-back > form, .sx-dialog-back > div[role='dialog'] {
+    width: 100% !important; max-width: none !important; max-height: 90vh; overflow: auto; border-radius: 14px 14px 0 0; overscroll-behavior: contain;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+  .sx-dialog-actions .btn { min-height: 40px; min-width: 80px; }
+
+  /* ---- Sheet tabs and status bar: tabs get the room, swipe sideways; zoom buttons stay ---- */
+  .sx-editor-root .sx-bottom { height: 44px; }
+  .sx-editor-root .sx-tabs { flex: 1 1 auto; padding-left: 2px; }
+  .sx-editor-root .sx-tab { padding: 0 16px; font-size: 14px; }
+  .sx-editor-root .sx-tab-rename { font-size: 16px; width: 140px; }
+  .sx-editor-root .sx-tabs-scroll { display: none !important; }
+  .sx-editor-root .sx-tab-add { width: 44px; flex: none; }
+  .sx-editor-root .sx-status { flex: none; gap: 0; padding: 0 2px 0 4px; }
+  .sx-editor-root .sx-status .sx-viewbtns, .sx-editor-root .sx-status > .sx-ro:not(.sx-myview) { display: none; }
+  .sx-editor-root .sx-status .wd-status-btn { min-width: 34px; height: 40px; font-size: 16px; }
+  .sx-editor-root .sx-status .wd-zoom-val { min-width: 46px; font-size: 12.5px; }
+
+  /* ---- Charts and other objects: no hover-only chrome; comment cards and notes stay on screen ---- */
+  .sx-ccard { width: min(280px, calc(100vw - 24px)); }
+  .sx-note-pop { max-width: calc(100vw - 24px); }
+  .sx-editor-root .sx-selpane, .sx-editor-root .sx-rpane { width: min(320px, 88vw); }
+}

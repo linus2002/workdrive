@@ -3457,4 +3457,16 @@ export default {
   "More tools": "Más herramientas",
   "More": "Más",
   "Close more tools": "Cerrar más herramientas",
+  // mobile-sheets
+  "Quick tools": "Herramientas rápidas",
+  "Edit cell": "Editar celda",
+  "Bold": "Negrita",
+  "Italic": "Cursiva",
+  "Fill Color": "Color de relleno",
+  "Font Color": "Color de fuente",
+  "Number Format": "Formato de número",
+  "Alignment": "Alineación",
+  "Fill Down": "Rellenar hacia abajo",
+  "Fill Right": "Rellenar hacia la derecha",
+  "Functions": "Funciones",
 };

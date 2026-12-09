@@ -59,6 +59,7 @@ function opsSize(ops) {
 const HISTORY_STEPS = 100;
 const HISTORY_BYTES = 64 * 1024 * 1024;
 import './sheet-extra.css';
+import '../styles/mobile-sheets.css';
 import { saveBlob } from '../utils/exporters';
 import { hashSecret, verifySecret } from '../data/storage/secrets';
 import {
@@ -176,6 +177,37 @@ function formulaSnapshot(book) {
   return snap;
 }
 
+/* ---------------- Phones (the width src/styles/mobile-sheets.css styles) ---------------- */
+const PHONE_QUERY = '(max-width: 720px)';
+/** True on a phone-sized window: a compact toolbar and touch gestures instead of the ribbon (wider windows are unchanged). */
+function usePhone() {
+  const [phone, setPhone] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.(PHONE_QUERY).matches);
+  useEffect(() => {
+    const mq = window.matchMedia?.(PHONE_QUERY);
+    if (!mq) return undefined;
+    const on = () => setPhone(mq.matches);
+    on();
+    mq.addEventListener?.('change', on);
+    return () => mq.removeEventListener?.('change', on);
+  }, []);
+  return phone;
+}
+/** Phones: the full ribbon opens from the compact toolbar's More button as a sheet from the bottom. Elsewhere it's the ribbon as is. */
+function MoreSheet({ phone, onClose, children }) {
+  if (!phone) return children;
+  return (
+    <div className="sx-msheet-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="sx-msheet" role="dialog" aria-label={tr('More tools')} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}>
+        <div className="sx-msheet-head">
+          <strong>{tr('More tools')}</strong>
+          <button type="button" className="icon-btn sm" onClick={onClose} aria-label={tr('Close')}><X size={18} /></button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 /* ---------------- Small dialog used for widths, heights, names and rule values ---------------- */
 function MiniDialog({ title, fields, onOk, onCancel, okLabel = 'OK', children }) {
   const [vals, setVals] = useState(() => Object.fromEntries(fields.map((f) => [f.name, f.value ?? ''])));
@@ -257,6 +289,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const [filterPop, setFilterPop] = useState(null);
   const [renaming, setRenaming] = useState(null);
   const [tabMenu, setTabMenu] = useState(null);
+  const phone = usePhone();
+  const [mMore, setMMore] = useState(false); // phones: the full ribbon, opened from the compact toolbar
   const [acIdx, setAcIdx] = useState(0);
   const [find, setFind] = useState({ open: false, replace: false, text: '', repl: '', matchCase: false, whole: false, idx: 0 });
   const [hist, setHist] = useState({ undo: false, redo: false });
@@ -742,7 +776,16 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   // event, for the cases where the grid only appears with the next render.
   const focusGrid = () => {
     (sink.current || plRef.current)?.focus({ preventScroll: true });
-    setTimeout(() => { if (!cellInput.current || document.activeElement !== cellInput.current) (sink.current || plRef.current)?.focus({ preventScroll: true }); }, 0);
+    setTimeout(() => {
+      if (phone && document.activeElement === barInput.current) return; // a phone's double tap went on to edit in the formula bar
+      if (!cellInput.current || document.activeElement !== cellInput.current) (sink.current || plRef.current)?.focus({ preventScroll: true });
+    }, 0);
+  };
+  /** Phones edit in the formula bar (16px text, above the keyboard): it starts the edit as it takes the focus. */
+  const editInBar = () => {
+    if (readOnly) return;
+    setMenu(null);
+    if (barInput.current) barInput.current.focus(); else startEdit(undefined, 'edit');
   };
   useEffect(() => { focusGrid(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1564,10 +1607,11 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
    * the finger lifts). Taps select as clicks do (the browser's mouse events).
    */
   const longPress = useRef(null);
+  const lpMenuAt = useRef(0); // phones: when a long press opened the cell menu (the mouse events some browsers send after it are ignored)
   const onPointerDown = (e) => {
     if (e.pointerType !== 'touch' || drawTool !== null || e.isPrimary === false) return;
     if (e.target.closest('.sx-filter-btn, .sx-editor, .sx-ac')) return;
-    if (e.target.closest('.sx-fill, .sx-colhead, .sx-rowhead')) { e.preventDefault(); onMouseDown(e, true); return; }
+    if (e.target.closest('.sx-fill, .sx-mhandle, .sx-colhead, .sx-rowhead')) { e.preventDefault(); onMouseDown(e, true); return; }
     const x0 = e.clientX; const y0 = e.clientY; const target = e.target;
     const off = () => { clearTimeout(longPress.current); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', off); window.removeEventListener('pointercancel', off); };
     const move = (ev) => { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 10) off(); };
@@ -1576,6 +1620,21 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       off();
       navigator.vibrate?.(10);
       onMouseDown({ button: 0, clientX: x0, clientY: y0, target, shiftKey: false, ctrlKey: false, metaKey: false, preventDefault() {}, stopPropagation() {} }, true);
+      // Phones: a long press that lifts on the same cell opens the cell menu (a drag still selects a range).
+      if (phone) {
+        const at = hit(x0, y0);
+        const last = { x: x0, y: y0 };
+        const track = (ev) => { last.x = ev.clientX; last.y = ev.clientY; };
+        // The browser's own long-press gesture may end the touch with pointercancel: that counts as lifting too.
+        const up = () => {
+          window.removeEventListener('pointermove', track); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+          const p = hit(last.x, last.y);
+          if (at.zone === 'cell' && p.r === at.r && p.c === at.c) { lpMenuAt.current = Date.now(); setCtxSearch(''); setCtxMenu({ x: x0, y: y0, zone: 'cell', at: Date.now() }); }
+        };
+        window.addEventListener('pointermove', track); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+        // No tap (mousedown / click) is made of this touch afterwards: it would land on the menu that just opened.
+        window.addEventListener('touchend', (ev) => { if (ev.cancelable) ev.preventDefault(); }, { once: true, passive: false });
+      }
     }, 450);
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', off);
@@ -1583,6 +1642,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   };
   const onMouseDown = (e, touch = false) => {
     if (e.button !== 0 && e.button !== 2) return;
+    if (phone && Date.now() - lpMenuAt.current < 800) return;
     if (e.target.closest('.sx-filter-btn, .sx-editor, .sx-ac')) return;
     const h = hit(e.clientX, e.clientY);
     setCtxMenu(null);
@@ -1610,7 +1670,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       drag.current = { type: 'point', start: { r: h.r, c: h.c } };
     } else {
       if (edit) commitEdit();
-      if (e.target.closest('.sx-fill')) {
+      if (phone && e.target.closest('.sx-mhandle')) {
+        // Phones: a selection handle drags the corner it's on; the opposite corner stays put.
+        const g = clampRange(s, sel); const tl = e.target.closest('.sx-mhandle').dataset.h === 'tl';
+        setAct(tl ? { r: g.r2, c: g.c2 } : { r: g.r1, c: g.c1 });
+        setFoc(tl ? { r: g.r1, c: g.c1 } : { r: g.r2, c: g.c2 });
+        drag.current = { type: 'cells' };
+      } else if (e.target.closest('.sx-fill')) {
         drag.current = { type: 'fill', src: clampRange(s, sel) };
       } else if (h.zone === 'corner') {
         select({ r: 0, c: 0 }, { r: MAX_ROWS - 1, c: MAX_COLS - 1 }, { scrollTo: false });
@@ -1723,8 +1789,37 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       return;
     }
     if (h.zone === 'row') { mutate((sh) => { delete sh.rowH[h.r]; }); return; }
-    if (h.zone === 'cell') startEdit(undefined, 'edit');
+    if (h.zone === 'cell') { if (phone) editInBar(); else startEdit(undefined, 'edit'); }
   };
+  /** Phones: a second tap on the same cell edits it (not every phone browser sends a double-click for a double tap). */
+  const lastTap = useRef(null);
+  const onPhoneTap = (e) => {
+    if (readOnly || e.target.closest('.sx-editor, .sx-filter-btn, .sx-ac, .sx-mhandle, .sx-obj, .sx-ccard, .sx-dv-btn')) return;
+    const h = hit(e.clientX, e.clientY);
+    const prev = lastTap.current;
+    lastTap.current = h.zone === 'cell' ? { r: h.r, c: h.c, at: Date.now() } : null;
+    if (prev && lastTap.current && prev.r === h.r && prev.c === h.c && Date.now() - prev.at < 450) { lastTap.current = null; editInBar(); }
+  };
+  // Phones: two fingers pinch the grid's zoom (the browser leaves pinches on the grid to the page: see mobile-sheets.css).
+  useEffect(() => {
+    const el = scroller.current;
+    if (!phone || !el) return undefined;
+    let pinch = null;
+    const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const start = (e) => { if (e.touches.length === 2) { clearTimeout(longPress.current); pinch = { d: dist(e.touches) || 1, z: live.current.zoom }; } };
+    const pmove = (e) => {
+      if (!pinch || e.touches.length !== 2) return;
+      if (e.cancelable) e.preventDefault();
+      const z = Math.max(0.5, Math.min(2, Math.round((pinch.z * dist(e.touches)) / pinch.d * 20) / 20));
+      if (z !== live.current.zoom) setZoom(z);
+    };
+    const end = (e) => { if (e.touches.length < 2) pinch = null; };
+    el.addEventListener('touchstart', start, { passive: true });
+    el.addEventListener('touchmove', pmove, { passive: false });
+    el.addEventListener('touchend', end);
+    el.addEventListener('touchcancel', end);
+    return () => { el.removeEventListener('touchstart', start); el.removeEventListener('touchmove', pmove); el.removeEventListener('touchend', end); el.removeEventListener('touchcancel', end); };
+  }, [phone, viewMode]);
   const autofitCols = (cols) => mutate((sh) => {
     for (const c of cols) {
       let w = 0;
@@ -1858,7 +1953,11 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     out.push(<div key="act" className={`sx-act ${multi ? 'in-range' : ''}`} style={rect(am || { r1: act.r, c1: act.c, r2: act.r, c2: act.c })} />);
     if (!readOnly && !edit && !isFullCol(sel) && !isFullRow(sel)) {
       const rr = rect(g);
-      out.push(<div key="fill" className="sx-fill" style={{ left: rr.left + rr.width - 4, top: rr.top + rr.height - 4 }} title="Drag to fill" />);
+      if (phone) {
+        // Phones: round handles on two corners drag the selection out (Fill is in the toolbar's Insert menu).
+        out.push(<div key="hs" className="sx-mhandle tl" data-h="tl" style={{ left: rr.left, top: rr.top }} aria-hidden="true" />);
+        out.push(<div key="he" className="sx-mhandle br" data-h="br" style={{ left: rr.left + rr.width, top: rr.top + rr.height }} aria-hidden="true" />);
+      } else out.push(<div key="fill" className="sx-fill" style={{ left: rr.left + rr.width - 4, top: rr.top + rr.height - 4 }} title="Drag to fill" />);
     }
     if (fp?.fill) out.push(<div key="fp" className="sx-fill-preview" style={rect(fp.fill)} />);
     // Where the others who have this file open are (co-editing), in their colour with their name.
@@ -3402,6 +3501,67 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     </>
   );
 
+  /** Phones: one row of the most-used tools instead of the ribbon; More opens the whole ribbon from the bottom. */
+  const phoneBar = () => (
+    <div className="sx-mtool" role="toolbar" aria-label={tr('Quick tools')}>
+      <Btn icon={Undo2} label={tr('Undo')} onClick={undo} disabled={!hist.undo} />
+      <Btn icon={Redo2} label={tr('Redo')} onClick={redo} disabled={!hist.redo} />
+      <span className="sx-mtool-sep" aria-hidden="true" />
+      <Btn icon={SquarePen} label={tr('Edit cell')} onClick={editInBar} />
+      <Btn icon={Bold} label={tr('Bold')} active={!!af.b} onClick={() => toggle('b')} />
+      <Btn icon={Italic} label={tr('Italic')} active={!!af.i} onClick={() => toggle('i')} />
+      <Drop id="m-fill" {...P} icon={PaintBucket} label={tr('Fill Color')} swatch={fillColor} main={() => fmtSel({ fill: fillColor })}>
+        <Palette none noneLabel="No Fill" onPick={(c) => { setMenu(null); if (c) setFillColor(c); fmtSel({ fill: c || undefined }); }} />
+      </Drop>
+      <Drop id="m-fcolor" {...P} icon={Baseline} label={tr('Font Color')} swatch={fontColor} main={() => fmtSel({ color: fontColor })}>
+        <Palette automatic="#000000" onPick={(c) => { setMenu(null); if (c !== '#000000') setFontColor(c); fmtSel({ color: c === '#000000' ? undefined : c }); }} />
+      </Drop>
+      <Drop id="m-nf" {...P} icon={Hash} label={tr('Number Format')}>
+        {NUMBER_FORMATS.map((x) => (
+          <MenuItem key={x.key} label={x.label} active={nf.key === x.key} detail={typeof actVal === 'number' && x.key !== 'general' ? display(actVal, { nf: x.key }).text : x.sample} onClick={() => { setMenu(null); setNumber(x.key, x.dp); }} />
+        ))}
+      </Drop>
+      <Drop id="m-align" {...P} icon={af.ha === 'center' ? AlignCenter : af.ha === 'right' ? AlignRight : AlignLeft} label={tr('Alignment')}>
+        <MenuItem icon={AlignLeft} label="Align Left" active={af.ha === 'left'} onClick={() => { setMenu(null); fmtSel({ ha: af.ha === 'left' ? undefined : 'left' }); }} />
+        <MenuItem icon={AlignCenter} label="Center" active={af.ha === 'center'} onClick={() => { setMenu(null); fmtSel({ ha: af.ha === 'center' ? undefined : 'center' }); }} />
+        <MenuItem icon={AlignRight} label="Align Right" active={af.ha === 'right'} onClick={() => { setMenu(null); fmtSel({ ha: af.ha === 'right' ? undefined : 'right' }); }} />
+        <div className="wd-sep" />
+        <MenuItem icon={AlignVerticalJustifyStart} label="Top Align" active={af.va === 'top'} onClick={() => { setMenu(null); fmtSel({ va: 'top' }); }} />
+        <MenuItem icon={AlignVerticalJustifyCenter} label="Middle Align" active={af.va === 'middle'} onClick={() => { setMenu(null); fmtSel({ va: 'middle' }); }} />
+        <MenuItem icon={AlignVerticalJustifyEnd} label="Bottom Align" active={!af.va} onClick={() => { setMenu(null); fmtSel({ va: undefined }); }} />
+        <div className="wd-sep" />
+        <MenuItem icon={WrapText} label="Wrap Text" active={!!af.wrap} onClick={() => { setMenu(null); toggle('wrap'); }} />
+        <MenuItem icon={TableCellsMerge} label={mergeAt(act.r, act.c) ? 'Unmerge Cells' : 'Merge & Center'} onClick={() => { setMenu(null); merge(mergeAt(act.r, act.c) ? 'unmerge' : 'center'); }} />
+      </Drop>
+      <Drop id="m-sort" {...P} icon={ArrowDownAZ} label="Sort & Filter">
+        <MenuItem icon={ArrowDownAZ} label="Sort A to Z" onClick={() => { setMenu(null); sort(false); }} />
+        <MenuItem icon={ArrowUpAZ} label="Sort Z to A" onClick={() => { setMenu(null); sort(true); }} />
+        <div className="wd-sep" />
+        <MenuItem icon={Filter} label="Filter" active={!!s.filter} onClick={() => { setMenu(null); toggleFilter(); }} />
+        <MenuItem icon={FilterX} label="Clear" onClick={() => { setMenu(null); if (s.filter) mutate((sh) => { sh.filter.hide = {}; }); }} />
+      </Drop>
+      <Drop id="m-ins" {...P} icon={Plus} label="Insert">
+        <MenuItem icon={Rows3} label="Insert Sheet Rows" onClick={() => { setMenu(null); insertAxis('row'); }} />
+        <MenuItem icon={Columns3} label="Insert Sheet Columns" onClick={() => { setMenu(null); insertAxis('col'); }} />
+        <MenuItem icon={Plus} label="Insert Sheet" onClick={() => { setMenu(null); addSheet(); }} />
+        <div className="wd-sep" />
+        <MenuItem icon={ArrowDown} label={tr('Fill Down')} onClick={() => { setMenu(null); fillDir('down'); }} />
+        <MenuItem icon={ArrowRight} label={tr('Fill Right')} onClick={() => { setMenu(null); fillDir('right'); }} />
+      </Drop>
+      <Drop id="m-del" {...P} icon={Trash2} label="Delete">
+        <MenuItem icon={Rows3} label="Delete Sheet Rows" onClick={() => { setMenu(null); deleteAxis('row'); }} />
+        <MenuItem icon={Columns3} label="Delete Sheet Columns" onClick={() => { setMenu(null); deleteAxis('col'); }} />
+        <MenuItem icon={Eraser} label="Clear Contents" onClick={() => { setMenu(null); clearSel('contents'); }} />
+      </Drop>
+      <Drop id="m-fx" {...P} icon={Sigma} label={tr('Functions')}>
+        {[['SUM', 'Sum'], ['AVERAGE', 'Average'], ['COUNT', 'Count Numbers'], ['MAX', 'Max'], ['MIN', 'Min']].map(([fn, l]) => <MenuItem key={fn} icon={Sigma} label={l} onClick={() => { setMenu(null); autoSum(fn); }} />)}
+        <div className="wd-sep" />
+        <MenuItem icon={FunctionSquare} label="Insert Function…" onClick={() => { setMenu(null); setXd({ type: 'insertFn' }); }} />
+      </Drop>
+      <Btn icon={Ellipsis} label={tr('More tools')} active={mMore} onClick={() => { setMenu(null); setMMore(true); }} />
+    </div>
+  );
+
   const shapeGroups = [...new Set(SHAPES.map((x) => x.group))];
   const insertTab = (
     <>
@@ -4389,7 +4549,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       setMyHide((m) => { const h = { ...(m[s.id] || s.filter.hide || {}) }; if (hiddenVals.length) h[filterPop.c] = hiddenVals; else delete h[filterPop.c]; return { ...m, [s.id]: h }; });
       focusGrid();
     };
-    return <FilterPopover key={`${filterPop.c}`} pop={filterPop} sheet={fs} engine={engine} si={si} onClose={() => { setFilterPop(null); focusGrid(); }}
+    return <FilterPopover key={`${filterPop.c}`} phone={phone} pop={filterPop} sheet={fs} engine={engine} si={si} onClose={() => { setFilterPop(null); focusGrid(); }}
       personal={!!mine} together={together} onApplyMine={applyMine}
       onSort={(desc) => { setFilterPop(null); if (protectBlocks('sort')) return; const g = { ...s.filter, r1: s.filter.r1 + 1, r2: Math.max(s.filter.r2, used.rows - 1) }; mutate((sh) => sortRows(sh, engine, si, g, filterPop.c, desc)); focusGrid(); }}
       onApply={(hiddenVals) => { if (mine) { applyMine(hiddenVals); return; } setFilterPop(null); mutate((sh) => { const h = { ...(sh.filter.hide || {}) }; if (hiddenVals.length) h[filterPop.c] = hiddenVals; else delete h[filterPop.c]; sh.filter = { ...sh.filter, hide: h }; }); focusGrid(); }} />;
@@ -4716,8 +4876,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
 
   return (
     <div className={`sx-editor-root wd-editor ${readOnly ? 'readonly' : ''}`} ref={rootRef} style={{ '--sx-font': `'${theme.font}'` }} onContextMenu={(e) => { if (e.target.closest('.sx-view')) e.preventDefault(); }}>
-      {!readOnly && (
-        <>
+      {!readOnly && phone && phoneBar()}
+      {!readOnly && (!phone || mMore) && (
+        <MoreSheet phone={phone} onClose={() => { setMenu(null); setMMore(false); }}>
           <div className="wd-tabs">
             <div className="wd-drop" data-menu="file">
               <button type="button" className={`wd-tab wd-file sx-file ${menu === 'file' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMenu(menu === 'file' ? null : 'file')} aria-haspopup="true" aria-expanded={menu === 'file'} aria-keyshortcuts="Alt+F">File{keyTips && <span className="sx-keytip" aria-hidden="true">F</span>}</button>
@@ -4750,7 +4911,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
             {tab === 'view' && viewTab}
             {ribbonMore.r && <span className="sx-ribbon-edge r"><button type="button" className="sx-ribbon-more" tabIndex={-1} aria-label="Scroll the ribbon right" onMouseDown={keep} onClick={() => ribbonRef.current?.scrollBy({ left: 200, behavior: 'smooth' })}><ChevronRight size={16} /></button></span>}
           </div>
-        </>
+        </MoreSheet>
       )}
 
       {formulaBar && (
@@ -4801,7 +4962,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         )}
         {viewMode === 'pagelayout' ? plNode() : (
         <div className={`sx-scroll ${viewMode === 'pbreak' ? 'pbreak' : ''} ${painter ? 'painting' : ''} ${drawTool === 'eraser' ? 'erasing' : drawTool === 'lasso' ? 'lassoing' : drawTool ? 'inking' : ''}`} ref={scroller} onScroll={onScroll}>
-          <div className="sx-view" ref={viewRef} style={{ width: view.w, height: view.h }} onMouseDown={(e) => onMouseDown(e)} onPointerDown={onPointerDown} onDoubleClick={onDoubleClick}
+          <div className="sx-view" ref={viewRef} style={{ width: view.w, height: view.h }} onMouseDown={(e) => onMouseDown(e)} onPointerDown={onPointerDown} onDoubleClick={onDoubleClick} onClick={phone ? onPhoneTap : undefined}
             role="grid" aria-label={`${s.name} sheet`} aria-rowcount={MAX_ROWS} aria-colcount={MAX_COLS} aria-multiselectable="true" aria-readonly={readOnly || undefined}
             onMouseMove={onViewMove} onMouseLeave={() => { if (noteHover) setNoteHover(null); if (cHover) setCHover(null); }}>
             <div className={`sx-zoom ${s.grid === false ? 'nogrid' : ''} fx-${theme.effects}`} style={{ zoom, width: vw, height: vh }}>
@@ -4868,7 +5029,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
                 );
               })()}
             </div>
-            <textarea ref={sink} className="sx-sink" readOnly={readOnly} aria-roledescription="cell" aria-describedby={announceId}
+            <textarea ref={sink} className="sx-sink" readOnly={readOnly} inputMode={phone ? 'none' : undefined} aria-roledescription="cell" aria-describedby={announceId}
               aria-label={selObj ? `${objects.find((o) => o.id === selObj)?.type || 'Object'} selected. Delete removes it, arrow keys move it.` : `Cell ${cellName(act.r, act.c)}${getRaw(s, act.r, act.c) ? `: ${textOf(engine, s, si, act.r, act.c)}` : ''}${s.links?.[key(act.r, act.c)] ? ', link' : ''}${s.notes?.[key(act.r, act.c)] ? `, note: ${s.notes[key(act.r, act.c)]}` : ''}${comments[actKey] ? `, comment thread with ${comments[actKey].thread.length} post${comments[actKey].thread.length === 1 ? '' : 's'}` : ''}`}
               value="" onChange={() => {}} onKeyDown={onGridKey} onCopy={(e) => onCopy(e)} onCut={(e) => { if (!readOnly) onCopy(e, true); }} onPaste={onPaste} />
           </div>
@@ -4980,7 +5141,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
             // Roving tabindex: the active sheet's tab is the one Tab stops on; arrow keys / Home / End move between
             // sheets, F2 or Enter renames; double-click renames too.
             <button key={i} type="button" role="tab" data-si={i} aria-selected={i === si} tabIndex={i === si ? 0 : -1} className={`sx-tab ${i === si ? 'on' : ''}`}
-              onClick={() => { if (i !== si) switchSheet(i); }}
+              onClick={(e) => { if (i !== si) switchSheet(i); else if (phone && !readOnly) { const r = e.currentTarget.getBoundingClientRect(); setTabMenu({ i, x: r.left, y: r.top }); } }}
               onDoubleClick={(e) => { e.preventDefault(); if (!readOnly && !book.protect) setRenaming(i); }}
               onKeyDown={(e) => onTabKey(e, i)}
               onContextMenu={(e) => { e.preventDefault(); if (!readOnly) setTabMenu({ i, x: e.clientX, y: e.clientY }); }}>{sh.name}</button>
@@ -5021,7 +5182,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
 
       {renderCtx()}
       {/* On Windows the right-click's own contextmenu event arrives after mouseup — on this backdrop — so ignore it. */}
-      {ctxMenu && <div className="sx-ctx-back" onMouseDown={() => setCtxMenu(null)} onContextMenu={(e) => { e.preventDefault(); if (Date.now() - (ctxMenu.at || 0) > 500) setCtxMenu(null); }} />}
+      {ctxMenu && <div className="sx-ctx-back" onMouseDown={() => { if (!(phone && Date.now() - lpMenuAt.current < 800)) setCtxMenu(null); }} onContextMenu={(e) => { e.preventDefault(); if (Date.now() - (ctxMenu.at || 0) > 500) setCtxMenu(null); }} />}
 
       {tabMenu && (
         <>
@@ -5118,7 +5279,7 @@ function uniqueCopyName(book, base) {
 }
 
 /** Excel's filter dropdown: sort, and tick the values to show. */
-function FilterPopover({ pop, sheet, engine, si, onClose, onApply, onSort, together, personal, onApplyMine }) {
+function FilterPopover({ pop, sheet, engine, si, onClose, onApply, onSort, together, personal, onApplyMine, phone = false }) {
   const f = sheet.filter;
   const values = useMemo(() => {
     const set = new Map();
@@ -5139,7 +5300,7 @@ function FilterPopover({ pop, sheet, engine, si, onClose, onApply, onSort, toget
         <MenuItem icon={ArrowDownAZ} label="Sort A to Z" onClick={() => onSort(false)} />
         <MenuItem icon={ArrowUpAZ} label="Sort Z to A" onClick={() => onSort(true)} />
         <div className="wd-sep" />
-        <input className="input sx-filter-search" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search values" autoFocus />
+        <input className="input sx-filter-search" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search values" autoFocus={!phone} />
         <div className="sx-filter-list">
           <label><input type="checkbox" checked={all} onChange={() => { const n = new Set(hiddenSet); shown.forEach((v) => (all ? n.add(v) : n.delete(v))); setHidden(n); }} /> (Select All)</label>
           {shown.slice(0, 1000).map((v) => (
