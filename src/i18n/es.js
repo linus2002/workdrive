@@ -3469,4 +3469,16 @@ export default {
   "Fill Down": "Rellenar hacia abajo",
   "Fill Right": "Rellenar hacia la derecha",
   "Functions": "Funciones",
+  // mobile-slides
+  "Arrange": "Organizar",
+  "Bring to Front": "Traer al frente",
+  "Bring Forward": "Traer adelante",
+  "Send Backward": "Enviar atrás",
+  "Send to Back": "Enviar al fondo",
+  "New Slide": "Nueva diapositiva",
+  "Text Box": "Cuadro de texto",
+  "Picture": "Imagen",
+  "Start Slide Show": "Iniciar presentación",
+  "Speaker notes": "Notas del orador",
+  "Close speaker notes": "Cerrar notas del orador",
 };

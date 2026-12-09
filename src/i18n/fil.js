@@ -3469,4 +3469,16 @@ export default {
   "Fill Down": "I-fill pababa",
   "Fill Right": "I-fill pakanan",
   "Functions": "Mga function",
+  // mobile-slides
+  "Arrange": "Ayusin",
+  "Bring to Front": "Dalhin sa harap",
+  "Bring Forward": "Iusog pasulong",
+  "Send Backward": "Iusog paatras",
+  "Send to Back": "Ipadala sa likod",
+  "New Slide": "Bagong slide",
+  "Text Box": "Text box",
+  "Picture": "Larawan",
+  "Start Slide Show": "Simulan ang slide show",
+  "Speaker notes": "Mga tala ng tagapagsalita",
+  "Close speaker notes": "Isara ang mga tala ng tagapagsalita",
 };

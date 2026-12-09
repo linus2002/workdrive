@@ -1,0 +1,112 @@
+/*
+ * Presentations on a phone. Every rule here is inside a phone-only media query: portrait phones (max-width: 720px)
+ * and phones turned sideways (max-height: 500px with a touch screen). Desktop and tablet layouts are untouched.
+ * The JSX parts these rules style (.pp-mbar, .pp-msheet, .pp-mnotes) are only rendered on phones (usePhone()).
+ */
+@media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
+  /* ---------- Compact toolbar (replaces the ribbon; the ribbon lives in the "More" sheet) ---------- */
+  .pp-root .pp-mbar { display: flex; align-items: center; gap: 1px; flex: none; padding: 2px 4px; background: var(--wd-tabs); border-bottom: 1px solid var(--border); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .pp-root .pp-mbar::-webkit-scrollbar { display: none; }
+  .pp-root .pp-mbar .wd-btn, .pp-root .pp-mbar .wd-drop > .wd-btn { min-width: 40px; width: 40px; height: 42px; padding: 0; justify-content: center; flex: none; border-radius: 8px; }
+  .pp-root .pp-mbar .wd-btn svg { width: 20px; height: 20px; }
+  .pp-root .pp-mbar .wd-drop { flex: none; }
+  .pp-root .pp-mbar .wd-caret, .pp-root .pp-mbar .wd-btn-label { display: none; }
+  .pp-root .pp-mbar .pp-mbar-sep { width: 1px; height: 24px; background: var(--border); flex: none; margin: 0 2px; }
+  .pp-root .pp-mbar .grow { flex: 1; min-width: 0; }
+  .pp-root .pp-mbar .wd-btn.on { background: var(--wd-on); }
+  .pp-root .pp-mbar .pp-mswatch { position: absolute; left: 10px; right: 10px; bottom: 7px; height: 3px; border-radius: 1px; }
+  .pp-root .pp-mbar .wd-btn { position: relative; }
+  /* no hover tooltips on touch */
+  .pp-root .pp-mbar [data-tip]::after, .pp-root .pp-mbar [data-tip]::before { display: none !important; }
+
+  /* ---------- "More" sheet: the full ribbon (tabs and groups) as a bottom sheet ---------- */
+  .pp-root .pp-msheet-back { position: fixed; inset: 0; z-index: 69; background: rgba(0, 0, 0, 0.32); }
+  .pp-root .pp-msheet { position: fixed; left: 0; right: 0; bottom: var(--pp-kb, 0px); z-index: 70; display: flex; flex-direction: column; max-height: min(66vh, 560px); background: var(--bg); border-radius: 14px 14px 0 0; box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.28); padding-bottom: env(safe-area-inset-bottom); overflow: hidden; }
+  .pp-root .pp-msheet[hidden] { display: none; }
+  .pp-root .pp-msheet-back[hidden] { display: none; }
+  .pp-root .pp-msheet-head { display: flex; align-items: center; gap: 8px; padding: 4px 4px 0 16px; flex: none; }
+  .pp-root .pp-msheet-head strong { flex: 1; font-size: 15px; }
+  .pp-root .pp-msheet .wd-tabs { position: static; padding: 0 6px; background: transparent; }
+  .pp-root .pp-msheet .wd-tabs-right { display: none; }
+  .pp-root .pp-msheet .wd-tab { min-height: 40px; }
+  .pp-root .pp-msheet .pp-ribbon { flex: 1 1 auto; min-height: 0; flex-wrap: wrap; align-content: flex-start; overflow-x: hidden; overflow-y: auto; box-shadow: none; background: var(--bg); padding: 6px 6px 12px; gap: 6px 0; overscroll-behavior: contain; }
+  .pp-root .pp-msheet .pp-ribbon > .wd-group { flex: none; max-width: 100%; }
+  .pp-root .pp-msheet .pp-ribbon .wd-group-body { flex-wrap: wrap; }
+  .pp-root .pp-msheet .pp-ribbon .wd-btn { min-height: 36px; min-width: 36px; }
+  .pp-root .pp-msheet .pp-ribbon .wd-btn.big { min-height: 60px; }
+  .pp-root .pp-msheet [data-tip]::after, .pp-root .pp-msheet [data-tip]::before { display: none !important; }
+  /* Presenter View needs a second screen: not offered on a phone */
+  .pp-root .pp-msheet button[aria-label='Presenter View'] { display: none; }
+
+  /* Close buttons in sheets and panes: a fingertip-sized target */
+  .pp-root .pp-msheet-close, .pp-root .pp-main > aside .wd-comments-head .icon-btn, .pp-root .pp-main > aside > .pp-anim-tools .icon-btn, .pp-root .pp-mnotes-head .icon-btn { width: 44px; height: 44px; min-width: 44px; }
+
+  /* ---------- Menus: bottom sheets that fit on the screen ---------- */
+  .pp-root .wd-pop { position: fixed !important; left: 0 !important; right: 0 !important; top: auto !important; bottom: var(--pp-kb, 0px) !important; width: auto !important; min-width: 0 !important; max-width: none !important; max-height: 62vh !important; overflow: auto; z-index: 90; border-radius: 14px 14px 0 0; padding: 8px 8px max(10px, env(safe-area-inset-bottom)); box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.3); }
+  .pp-root .pp-ribbon .wd-group[data-fold].open > .wd-group-body { position: fixed !important; left: 0 !important; right: 0 !important; top: auto !important; bottom: var(--pp-kb, 0px) !important; max-width: none !important; max-height: 62vh; overflow: auto; z-index: 85; border-radius: 14px 14px 0 0; padding: 12px 8px max(12px, env(safe-area-inset-bottom)); gap: 6px; box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.3); }
+  .pp-root .wd-pop .wd-menu-item { min-height: 44px; font-size: 15px; white-space: normal; }
+  .pp-root .wd-pop .wd-pop { position: static !important; box-shadow: none; max-height: none !important; }
+  .pp-root .wd-pop .pp-layout-grid, .pp-root .wd-pop .pp-shape-grid { max-width: 100%; }
+  .pp-root .sx-ctx { position: fixed !important; left: 0 !important; right: 0 !important; top: auto !important; bottom: 0 !important; width: auto !important; max-height: 62vh; overflow: auto; z-index: 90; border-radius: 14px 14px 0 0; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+  .pp-root .sx-ctx .wd-menu-item { min-height: 44px; font-size: 15px; }
+  .pp-root .sx-ctx-back { background: rgba(0, 0, 0, 0.32); }
+
+  /* ---------- Side panes (comments, animation pane, designer, format, selection, background, spelling …) ---------- */
+  .pp-root .pp-main > aside, .pp-root .pp-main > .wd-comments, .pp-root .pp-main > .pp-anim-pane { position: fixed !important; left: 0 !important; right: 0 !important; top: auto !important; bottom: var(--pp-kb, 0px) !important; width: auto !important; max-width: none !important; height: min(62vh, 560px) !important; z-index: 75; border-left: 0; border-radius: 14px 14px 0 0; box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.28); padding-bottom: env(safe-area-inset-bottom); }
+  .pp-root .pp-main > aside textarea, .pp-root .pp-main > aside input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']), .pp-root .pp-main > aside select { font-size: 16px; }
+  .pp-root .pp-main > aside .btn { min-height: 40px; }
+
+  /* ---------- Speaker notes: a bottom sheet with a close button ---------- */
+  .pp-root .pp-mnotes { position: fixed; left: 0; right: 0; bottom: var(--pp-kb, 0px); z-index: 72; display: flex; flex-direction: column; height: min(40vh, 320px); background: var(--bg); border-radius: 14px 14px 0 0; box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.28); padding-bottom: env(safe-area-inset-bottom); }
+  .pp-root .pp-mnotes-head { display: flex; align-items: center; padding: 2px 4px 0 16px; flex: none; }
+  .pp-root .pp-mnotes-head strong { flex: 1; font-size: 15px; }
+  .pp-root .pp-mnotes .pp-notes { flex: 1; height: auto; min-height: 0; border: 0; border-top: 1px solid var(--border); font-size: 16px; line-height: 1.45; padding: 10px 16px; resize: none; }
+
+  /* ---------- Slide area, filmstrip and status bar ---------- */
+  .pp-root .pp-canvas { touch-action: pan-y pinch-zoom; }
+  /* corner and rotate handles: a fingertip-sized touch area around the visible dot (the middle of a small shape
+     stays free for moving it) */
+  .pp-root :is(.pp-h.h-nw, .pp-h.h-ne, .pp-h.h-sw, .pp-h.h-se, .pp-h-rot)::after { content: ''; position: absolute; inset: -45%; }
+  .pp-root .pp-rail-item { min-height: 44px; }
+  .pp-root .pp-rail-add { min-width: 44px; }
+  .pp-root .pp-status { min-height: 44px; padding-top: 0; padding-bottom: env(safe-area-inset-bottom); gap: 2px; }
+  .pp-root .pp-status .wd-status-btn { min-width: 38px; height: 40px; justify-content: center; }
+  .pp-root .pp-status .sx-ro { display: none; } /* the header already says View only */
+  /* A deck in the file preview: the previous / next file buttons sit above the slide, clear of the status bar */
+  .preview-stage:has(> .slides-view-wrap) > .stage-arrow { top: 10px; bottom: auto; }
+  .pp-root .wd-pop .pp-shape-pick { width: 44px; height: 44px; }
+  .pp-root .pp-status [data-tip]::after, .pp-root .pp-status [data-tip]::before { display: none !important; }
+  .pp-root .pp-find input { font-size: 16px; }
+  .pp-root .pp-hint { white-space: normal; max-width: calc(100% - 24px); text-align: center; }
+  /* While the on-screen keyboard is up: keep the slide (and the text being typed) above it */
+  .pp-root.pp-kb .pp-rail, .pp-root.pp-kb .pp-status { display: none; }
+  .pp-root.pp-kb { padding-bottom: var(--pp-kb, 0px); box-sizing: border-box; }
+
+  /* ---------- Dialogs: fit the screen, scroll inside ---------- */
+  .pp-root .sx-dialog-back { padding: 8px; align-items: center; }
+  .pp-root .sx-dialog { width: 100% !important; max-width: 100% !important; max-height: calc(100dvh - 16px); overflow: auto; box-sizing: border-box; }
+  .pp-root .sx-dialog input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']), .pp-root .sx-dialog select, .pp-root .sx-dialog textarea { font-size: 16px; }
+  .pp-root .sx-dialog-actions .btn { min-height: 40px; min-width: 72px; }
+
+  /* ---------- Slide show ---------- */
+  .pp-show-bar { left: 50%; transform: translateX(-50%); bottom: max(12px, env(safe-area-inset-bottom)); padding: 4px; gap: 2px; border-radius: 12px; }
+  .pp-show-bar button { width: 44px; height: 44px; }
+  .pp-show-bar span { min-width: 44px; padding: 0 2px; }
+  .pp-show-menu button { height: 44px !important; }
+  .pp-show-grid-head button { width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; }
+  .pp-show-grid-list { gap: 12px; padding: 8px 12px 20px; justify-content: center; }
+  .pp-show-stage { touch-action: pan-y pinch-zoom; }
+}
+
+/* Phone turned sideways: the slide list goes back to the left, narrow, so the slide gets the height */
+@media (max-height: 500px) and (pointer: coarse) and (min-width: 721px) {
+  .pp-root .pp-rail { width: 116px; padding: 6px 4px; }
+  .pp-root .pp-rail-n { display: none; }
+  .pp-root .pp-rail-add { margin-left: 0; font-size: 0; gap: 0; }
+  .pp-root .pp-status .wd-zoom { display: none; }
+  .pp-root .pp-status { min-height: 36px; }
+  .pp-root .pp-status .wd-status-btn { height: 34px; }
+  .pp-root .pp-msheet { max-height: 80vh; }
+  .pp-root .pp-mnotes { height: 55vh; }
+  .pp-root .pp-main > aside, .pp-root .pp-main > .wd-comments, .pp-root .pp-main > .pp-anim-pane { left: auto !important; width: min(380px, 60vw) !important; height: auto !important; top: 0 !important; border-radius: 0; }
+}
