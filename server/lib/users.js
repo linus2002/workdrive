@@ -34,10 +34,18 @@ export async function createUser(db, { name, email, password, role = 'Member', t
   if (emp.length > 60) throw new InputError('Employee ID is too long');
   if (employeeIdOwner(db, emp)) throw new InputError('Another user already has this employee ID', 409);
   const id = newId('u');
+  const passwordHash = await hashPassword(password);
+  // Hashing takes a moment: the same email may have been added meanwhile (two admins, or a double click).
+  if (db.userByEmail(e)) throw new InputError('A user with this email already exists', 409);
   const now = Date.now();
-  db.insertUser({
-    id, email: e, name: n, role, status: 'active', passwordHash: await hashPassword(password), createdAt: now, mustChangePassword,
-    profile: { ...(emp ? { employeeId: emp } : {}), title: String(title || '').slice(0, 120), dept: String(dept || '').slice(0, 120), color: COLORS[db.userCount() % COLORS.length], joined: now },
-  });
+  try {
+    db.insertUser({
+      id, email: e, name: n, role, status: 'active', passwordHash, createdAt: now, mustChangePassword,
+      profile: { ...(emp ? { employeeId: emp } : {}), title: String(title || '').slice(0, 120), dept: String(dept || '').slice(0, 120), color: COLORS[db.userCount() % COLORS.length], joined: now },
+    });
+  } catch (err) {
+    if (/UNIQUE/i.test(String(err?.message)) && /email/i.test(String(err?.message))) throw new InputError('A user with this email already exists', 409);
+    throw err;
+  }
   return id;
 }

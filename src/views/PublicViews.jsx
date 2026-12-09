@@ -455,7 +455,189 @@ export function PublicLinkView() {
 /* ------------------------------------------------------------------ */
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/** On a server, the request lives there (the visitor has no account); in this browser alone, in the local data. */
 export function FileRequestView() {
+  return isServerMode() ? <ServerFileRequestView /> : <LocalFileRequestView />;
+}
+
+/** A call to the file request routes (no account needed). Failed calls throw with .status, .code and the server's message. */
+async function requestCall(method, url, body, headers = {}) {
+  let r;
+  try { r = await fetch(url, { method, credentials: 'same-origin', headers: { 'x-workdrive': '1', ...headers }, body }); } catch {
+    const e = new Error('offline'); e.status = 0; throw e;
+  }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(data.error || `Request failed (${r.status})`); e.status = r.status; e.code = data.code || ''; throw e; }
+  return data;
+}
+
+function ServerFileRequestView() {
+  const t = useT();
+  const { id } = useParams();
+  const ui = useUI();
+  const [info, setInfo] = useState(null); // what the server tells a visitor about the request
+  const [reload, setReload] = useState(0);
+  const [pwdError, setPwdError] = useState('');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [files, setFiles] = useState([]);
+  const [over, setOver] = useState(false);
+  const [busy, setBusy] = useState(0);
+  const [done, setDone] = useState(null);
+  const [touched, setTouched] = useState(false);
+  const [failed, setFailed] = useState([]);
+  const inputRef = useRef(null);
+  const base = `/api/requests/${encodeURIComponent(id)}`;
+
+  useEffect(() => {
+    let live = true;
+    requestCall('GET', base).then((d) => { if (live) setInfo(d); }).catch(() => { if (live) setInfo({ status: 'error' }); });
+    return () => { live = false; };
+  }, [base, reload]);
+
+  const brand = info?.org ? brandingOf({ org: info.org }) : undefined;
+  if (!info) return <PublicShell brand={brand}><Gate icon={Loader2} title={t('Checking…')} /></PublicShell>;
+  if (info.status === 'error') {
+    return <PublicShell brand={brand}><Gate icon={AlertTriangle} title={t('This page couldn’t be loaded')} text={t('Check your connection and try again.')}>
+      <button className="btn btn-secondary" onClick={() => { setInfo(null); setReload((n) => n + 1); }}>{t('Try again')}</button>
+    </Gate></PublicShell>;
+  }
+  if (info.status !== 'active' && info.status !== 'expired') {
+    return <PublicShell brand={brand}><Gate icon={Inbox} title={t('This request is closed')} text={t('The person who asked for files is no longer accepting uploads.')} /></PublicShell>;
+  }
+  const requesterName = info.requester?.name || '';
+  if (info.status === 'expired') {
+    return <PublicShell brand={brand}><Gate icon={Clock} title={t('This request has expired')} text={requesterName
+      ? t('Uploads closed on {date}. Contact {name} if you still need to send files.', { date: formatDate(info.expires), name: requesterName })
+      : t('Uploads closed on {date}. Contact the requester if you still need to send files.', { date: formatDate(info.expires) })} /></PublicShell>;
+  }
+  if (info.locked) {
+    const check = async (p) => {
+      try {
+        await requestCall('POST', `${base}/unlock`, JSON.stringify({ password: p }), { 'content-type': 'application/json' });
+        setPwdError('');
+        setReload((n) => n + 1);
+      } catch (e) {
+        setPwdError(e.status === 401 ? t('That password is not correct.') : e.status === 429 ? t('Too many wrong passwords. Try again later.') : t('Check your connection and try again.'));
+      }
+    };
+    return <PublicShell brand={brand}><PasswordGate what="upload page" error={pwdError} onSubmit={check} /></PublicShell>;
+  }
+
+  const req = info.request || {};
+  const maxSize = Math.min(MAX_FILE_SIZE, info.maxFileSize || MAX_FILE_SIZE);
+  const add = (list) => {
+    const incoming = [...list].filter((f) => f.size > 0 || splitName(f.name)[1]);
+    const tooBig = incoming.filter((f) => f.size > maxSize);
+    setFiles((cur) => [...cur, ...incoming.filter((f) => f.size <= maxSize && !cur.some((c) => c.name === f.name && c.size === f.size))]);
+    if (tooBig.length) ui.toast(t('{n, plural, one {{names} is larger than {size}} other {{names} are larger than {size}}}', { n: tooBig.length, names: tooBig.map((f) => f.name).join(', '), size: formatSize(maxSize) }), { type: 'error' });
+  };
+  const idErr = req.requireIdentity && (!name.trim() ? t('Enter your name') : !EMAIL.test(email.trim()) ? t('Enter a valid email address') : null);
+  const send = async () => {
+    setTouched(true);
+    if (idErr || !files.length) return;
+    if (email.trim() && !EMAIL.test(email.trim())) { ui.toast(t('Enter a valid email address'), { type: 'error' }); return; }
+    setBusy(5);
+    setFailed([]);
+    const batch = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+    const names = [];
+    const bad = [];
+    let stop = null;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (stop) { bad.push(f); continue; }
+      const q = new URLSearchParams({ name: f.name, uploader: name.trim(), email: email.trim(), batch });
+      try {
+        const r = await requestCall('POST', `${base}/files?${q}`, f, { 'content-type': f.type || 'application/octet-stream' });
+        names.push(r.name || f.name);
+      } catch (e) {
+        bad.push(f);
+        if (e.code === 'request_closed' || e.code === 'request_locked' || e.status === 429) stop = e;
+      }
+      setBusy(Math.max(5, Math.round(((i + 1) / files.length) * 100)));
+    }
+    setBusy(0);
+    if (stop?.code === 'request_closed') ui.toast(t('This request is no longer accepting uploads.'), { type: 'error' });
+    else if (stop?.status === 429) ui.toast(t('Too many uploads from your connection. Try again later.'), { type: 'error' });
+    if (stop?.code === 'request_locked') { setReload((n) => n + 1); return; }
+    if (bad.length) {
+      setFiles(bad);
+      setFailed(bad.map((f) => f.name));
+      if (!stop) ui.toast(t('{n, plural, one {# file couldn’t be uploaded. Try again.} other {# files couldn’t be uploaded. Try again.}}', { n: bad.length }), { type: 'error' });
+      if (!names.length) return;
+    } else setFiles([]);
+    setDone(names);
+  };
+
+  if (done) {
+    return (
+      <PublicShell brand={brand}>
+        <Gate icon={CheckCircle2} tone="ok" title={t('{n, plural, one {# file sent} other {# files sent}}', { n: done.length })} text={requesterName
+          ? t('{name} has been notified. You can close this page.', { name: requesterName }) : t('The requester has been notified. You can close this page.')}>
+          <ul className="sent-list">{done.map((n, i) => <li key={`${n}-${i}`}><CheckCircle2 size={14} /> {n}</li>)}</ul>
+          {failed.length > 0 && <p className="field-error"><AlertTriangle size={13} /> {t('Not sent: {names}', { names: failed.join(', ') })}</p>}
+          <button className="btn btn-secondary" onClick={() => setDone(null)}><FileUp size={15} /> {failed.length ? t('Retry the files that failed') : t('Send more files')}</button>
+        </Gate>
+      </PublicShell>
+    );
+  }
+
+  return (
+    <PublicShell brand={brand}>
+      <div className="request-card">
+        <span className="gate-icon"><Inbox size={26} /></span>
+        <h1>{req.title}</h1>
+        <p className="muted">{t('{name} from {org} is requesting files.', { name: requesterName || t('Someone'), org: info.org?.name || '' })}{info.expires ? ` ${t('Open until {date}.', { date: formatDateTime(info.expires) })}` : ''}</p>
+        <Welcome kind="request" sender={requesterName} file={req.folderName} brand={brand} />
+        {req.message && <blockquote className="request-msg">{req.message}</blockquote>}
+
+        {req.requireIdentity && (
+          <div className="form-grid">
+            <label className="field"><span className="field-label">{t('Your name')}</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" /></label>
+            <label className="field"><span className="field-label">{t('Your email')}</span><input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></label>
+          </div>
+        )}
+
+        <div
+          className={`request-drop ${over ? 'over' : ''}`}
+          onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+          onDragLeave={() => setOver(false)}
+          onDrop={(e) => { e.preventDefault(); setOver(false); add(e.dataTransfer.files); }}
+          onClick={() => inputRef.current?.click()}
+          role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inputRef.current?.click(); } }}
+        >
+          <UploadCloud size={30} />
+          <strong>{t('Drop files here or click to choose')}</strong>
+          <span className="muted small">{t("Up to {size} per file. You won't see what others have uploaded.", { size: formatSize(maxSize) })}</span>
+          <input ref={inputRef} type="file" multiple hidden onChange={(e) => { add(e.target.files); e.target.value = ''; }} aria-label={t('Choose files')} />
+        </div>
+
+        {files.length > 0 && (
+          <ul className="request-files">
+            {files.map((f, i) => (
+              <li key={`${f.name}-${i}`}>
+                <FileIcon item={{ type: 'file', ext: splitName(f.name)[1], name: f.name }} size={22} />
+                <span className="grow truncate">{f.name}</span>
+                <span className="muted small">{formatSize(f.size)}</span>
+                {failed.includes(f.name) && <span className="pill pill-red">{t('Failed')}</span>}
+                {!busy && <button className="icon-btn sm" onClick={() => setFiles(files.filter((_, j) => j !== i))} aria-label={t('Remove {name}', { name: f.name })} data-tip={t('Remove')}><X size={15} /></button>}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {touched && (idErr || !files.length) && <span className="field-error">{idErr || t('Choose at least one file')}</span>}
+        {busy > 0 ? (
+          <div className="request-progress"><ProgressBar value={busy} /><span className="muted small">{t('Uploading… {pct}%', { pct: busy })}</span></div>
+        ) : (
+          <button className="btn btn-primary btn-block" onClick={send}><UploadCloud size={16} /> {files.length ? t('{n, plural, one {Upload # file} other {Upload # files}}', { n: files.length }) : t('Upload')}</button>
+        )}
+      </div>
+    </PublicShell>
+  );
+}
+
+function LocalFileRequestView() {
   const t = useT();
   const { id } = useParams();
   const { state, api } = useDrive();

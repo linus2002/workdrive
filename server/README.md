@@ -199,7 +199,7 @@ Server memory stays around 250 MB. A typical sign-in downloads about 0.1 MB (com
   could push older ones out in a few hours. Export it regularly if you need a longer history.
 - An installation set up before this version keeps the sample organization's name, domain and branding until an
   admin changes them in Admin Console.
-- Not yet on the server: public file-request uploads (`/request/…`), public signing pages (`/sign/…`) and embeds
+- Not yet on the server: public signing pages (`/sign/…`) and embeds
   (`/embed/…`) — they work only in the browser-only demo; restoring a backup zip into the server (back up the
   data folder instead); server-side DLP checks for public links (the browser check still runs); offboarding
   only transfers items the admin can see.
