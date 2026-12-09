@@ -186,7 +186,11 @@ export class RoomClient {
     this.onRe = () => { if (!this.closed && this.confirmed !== null) this.rejoin(); };
     roomBus.reconnect.add(this.onRe);
     // Leaving the page with changes still on their way (or only in this browser): ask first.
-    this.onUnload = (e) => { if (!this.closed && this.busy() && this.canEdit) { this.persist(true); e.preventDefault(); e.returnValue = ''; } };
+    this.onUnload = (e) => {
+      // Typing the editor hasn't turned into changes yet (it waits for a pause): taken now, so it's kept too.
+      if (!this.closed && this.canEdit) { try { this.flushFn?.(); } catch { /* the page is going anyway */ } }
+      if (!this.closed && this.busy() && this.canEdit) { this.persist(true); e.preventDefault(); e.returnValue = ''; }
+    };
     if (typeof window !== 'undefined') window.addEventListener('beforeunload', this.onUnload);
   }
 
@@ -271,6 +275,9 @@ export class RoomClient {
     this.seq = d.seq; this.confirmed = d.content; this.epoch = d.epoch; this.rev = d.rev ?? null;
     let content = d.content;
     let rec = kept && kept.kind === this.kind && d.canEdit ? kept : null;
+    // The page closed just after this browser's own conversion reached the server, before the changes made on it
+    // did: the room holds exactly that conversion (nobody has changed it since), so the changes still fit on top.
+    if (rec && rec.seed && content !== null && JSON.stringify(content) === JSON.stringify(rec.seed)) rec = { ...rec, seed: null, inflight: null, queued: [...(rec.inflight?.orig || []), ...(rec.queued || [])] };
     // They were made on this browser's own conversion of the file, but someone else has given the server theirs
     // since, or the file was saved since: they can't be placed in it. Say so rather than apply them in the wrong places.
     if (rec && rec.seed && (content !== null || (rec.rev && d.rev && rec.rev !== d.rev))) {
@@ -429,6 +436,8 @@ export class RoomClient {
   }
   /** fn() -> values the server can't compute (formula results, plain text…), sent after edits settle. */
   setDerive(fn) { this.deriveFn = fn; }
+  /** fn(): turn what the editor has on screen but not reported yet into changes (called when the page closes). */
+  setFlush(fn) { this.flushFn = fn; }
   async sendDerived() {
     if (!this.needDerive || !this.deriveFn || this.closed || !this.canEdit) return;
     if (this.joining || this.busy()) { this.deriveTimer = setTimeout(() => this.sendDerived(), 1000); return; }

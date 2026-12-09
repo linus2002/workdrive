@@ -61,6 +61,7 @@ export function useCoEdit({ itemId, kind, loadModel, seed, enabled }) {
     sendCursor: (cursor) => rc.current?.sendCursor(cursor),
     view: () => rc.current?.view(),
     setDerive: (fn) => rc.current?.setDerive(fn),
+    setFlush: (fn) => rc.current?.setFlush(fn),
     onRemote: (fn) => { listeners.current.add(fn); return () => listeners.current.delete(fn); },
   }), []);
 

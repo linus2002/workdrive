@@ -78,6 +78,38 @@ export function parseDocHtml(html) {
   return blocks.length ? { head, blocks } : null;
 }
 
+const ENTITIES = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+/** The distinct words of a document's text (tags, scripts and styles left out, entities read). */
+function wordsOf(html) {
+  const text = String(html)
+    .replace(/<(script|style|title|textarea|xmp|noscript)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+      if (e[0] !== '#') return ENTITIES[e.toLowerCase()] ?? ' ';
+      const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1));
+      try { return String.fromCodePoint(n); } catch { return ' '; }
+    });
+  return new Set((text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).filter((w) => w.length > 1));
+}
+/**
+ * Does a document's first live copy (made in a browser from the stored HTML) still say what the stored document
+ * says? Made from it, it holds the same words (the browser only tidies the markup); a copy made from something else
+ * (a browser's copy without the text, placeholder text, an older version) doesn't. A little slack for what tidying
+ * may drop. A stored document without words (empty, or pictures only) takes any copy. Exported for tests.
+ */
+export function sameWords(storedHtml, seedHtml) {
+  if (typeof storedHtml !== 'string' || !storedHtml) return true;
+  const was = wordsOf(storedHtml);
+  if (!was.size) return true;
+  const now = wordsOf(seedHtml);
+  let kept = 0;
+  for (const w of was) if (now.has(w)) kept += 1;
+  let added = 0;
+  for (const w of now) if (!was.has(w)) added += 1;
+  return kept >= was.size * 0.9 && added <= Math.max(2, now.size * 0.1);
+}
+
 // Each kind: how its content is read from the file (load: null = the first editor provides it), written back
 // (save), and changed (apply, transform). snapshot: a cheap copy to go back to if changes fail half-way (never a
 // copy of the whole content per change). size: the saved size, worked out cheaply (null: estimated, see ops()).
@@ -419,6 +451,13 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
       if (rev !== revOf(ws.items[itemId])) throw new RoomError('This file was saved since you opened it: open it again', 409, { code: 'stale' });
       const prepared = room.k.prepare(content);
       if (!prepared) throw new RoomError('Invalid content', 400);
+      // A document's first live copy is made in a browser from the stored HTML: it must still say what the file says.
+      // One that doesn't (a browser's copy without the text, or placeholder text) would replace the document for
+      // everyone. Refused as out of date: the browser opens the file again from what is stored.
+      if (room.kind === 'doc' && !sameWords(ws.items[itemId]?.html, docHtml(prepared))) {
+        log.warn?.(`A live copy of ${itemId} that doesn't match the stored document was refused`);
+        throw new RoomError('This file was saved since you opened it: open it again', 409, { code: 'stale' });
+      }
       const size = room.k.size ? room.k.size(prepared) : JSON.stringify(prepared).length;
       if (size > MAX_CONTENT_BYTES) throw new RoomError('This file is too large to save', 413, { code: 'too_large' });
       room.content = prepared;

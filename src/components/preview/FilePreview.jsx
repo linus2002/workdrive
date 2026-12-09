@@ -19,6 +19,7 @@ import { signWaitingForMe } from '../../signatures/signing';
 import { FindContext } from '../../viewing/PdfPages';
 import { saveDraft, loadDraft, deleteDraft } from '../../utils/drafts';
 import { isServerMode } from '../../data/storage';
+import { serverApi } from '../../data/storage/serverApi';
 import { useCoEdit } from './coedit';
 import { featureAvailable } from '../common/availability';
 import { canShareItem } from '../../sharing/canShare';
@@ -338,10 +339,15 @@ function FilePreviewInner() {
       const item = await api.ensureContent(itemIdRef.current);
       if (!item || needsContent(item)) throw new Error(t('Couldn’t load this file’s contents. Close it and open it again.'));
       if (liveKind === 'doc') {
+        // The document as the server stores it now, read straight from the server: this browser's copy of the file
+        // may lack its text or be older, and the live document made from it would replace the stored one for everyone.
+        const stored = await serverApi.itemContent(item.id).catch(() => null);
+        if (!stored) throw new Error(t('Couldn’t load this file’s contents. Close it and open it again.'));
         const rich = await loadRich();
-        let html = item.html;
+        let html = typeof stored.html === 'string' ? stored.html : '';
         if (!html && isLegacyBinary && item.ext === 'docx') html = await rich.docxToHtml(await fileBlob(item));
-        if (!html) html = rich.docHtmlOf(item, sampleText(item));
+        // Never the sample text of the offline prototype: a shared file without a body starts from its plain text.
+        if (!html) html = rich.docHtmlOf({ content: typeof stored.content === 'string' ? stored.content : '' });
         return (await import('../../editor/docLive')).htmlToDocContent(html);
       }
       if (liveKind === 'deck') {

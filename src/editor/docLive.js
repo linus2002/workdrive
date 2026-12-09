@@ -200,6 +200,9 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
     setTick((t) => t + 1);
   }, [collab, readOnly, read]);
 
+  const syncRef = useRef(sync);
+  syncRef.current = sync;
+
   /**
    * Show `content` on the page. Only blocks that differ are replaced; `onlyChanged`: compare with the room's
    * previous view instead of the page (others' changes), so the paragraph being typed in isn't redrawn unless
@@ -254,6 +257,7 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
   // the next change). The search text goes along once edits settle.
   useEffect(() => {
     if (!collab) return;
+    collab.setFlush?.(() => syncRef.current?.());
     collab.setDerive?.(() => { const c = read(); if (!c) return null; const html = docHtml(c); return { content: htmlToText(html).slice(0, 500000), size: docSize(html) }; });
     const view = collab.view?.();
     const startHead = startHtml != null ? /^<div[^>]*>/.exec(String(startHtml))?.[0] ?? null : null;

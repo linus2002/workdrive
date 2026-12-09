@@ -1144,7 +1144,15 @@ export class Workspace {
     delete set[BYTES_FIELD];
     for (const [f, x] of Object.entries(set)) { const why = itemFieldProblem(f, x); if (why) throw new Reject(why, 400); }
     delete set[LAZY_FIELD]; delete set._loaded;
-    const unset = Array.isArray(op.unset) ? op.unset.filter((f) => typeof f === 'string' && f !== BYTES_FIELD && f !== LAZY_FIELD && f !== '_loaded') : [];
+    let unset = Array.isArray(op.unset) ? op.unset.filter((f) => typeof f === 'string' && f !== BYTES_FIELD && f !== LAZY_FIELD && f !== '_loaded') : [];
+    // A file's contents only ever change together with contents: an edit or a restored version sets them (a restore
+    // sets the old version's, null where it had none). Removing them while setting none is a browser that let go
+    // of a large file's contents (they're sent on demand) mistaking that for a change: the contents stay.
+    const dropped = unset.filter((f) => CONTENT_FIELDS.includes(f) && cur[f] != null);
+    if (dropped.length && !CONTENT_FIELDS.some((f) => f in set)) {
+      unset = unset.filter((f) => !dropped.includes(f));
+      console.warn(`[workspace] kept the contents (${dropped.join(', ')}) of ${cur.id}: a change from ${userId} removed them without setting any`);
+    }
     // Contents are compared in full: a browser that never loaded a file's contents can't write over them.
     const view = { ...this.viewItem(cur, S, userId) };
     delete view[LAZY_FIELD];

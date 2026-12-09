@@ -96,6 +96,50 @@ describe('live rooms and the saved file', () => {
     assert.match(s.app.ws.items[id].html, /newer/);
   });
 
+  test('a first live copy that doesn’t say what the stored document says never replaces it', async () => {
+    const id = 'f_wrongseed';
+    const text = 'Quarterly plan for the pilot. Hiring, budget and the product roadmap are reviewed every month by finance.';
+    await newDoc(id, { html: `<h1>Plan</h1><p>${text}</p><p>Risks &amp; owners: Ada, Bo &#8212; reviewed monthly.</p>` });
+    const j = await r(ann, annLive, id, 'join', { kind: 'doc' });
+    assert.equal(j.data.content, null);
+    // Placeholder text, an empty page, or only part of the document: refused, and the browser opens the file again.
+    for (const blocks of [
+      [{ id: 'a', html: `<p data-bid="a">${id}</p>` }, { id: 'b', html: '<p data-bid="b">This is sample content generated for the prototype file.</p>' }],
+      [{ id: 'a', html: '<p data-bid="a"><br></p>' }],
+      [{ id: 'a', html: '<h1 data-bid="a">Plan</h1>' }],
+    ]) {
+      const bad = await r(ann, annLive, id, 'seed', { content: { head: HEAD, blocks }, rev: j.data.rev });
+      assert.equal(bad.status, 409, JSON.stringify(blocks));
+      assert.equal(bad.data.code, 'stale');
+    }
+    assert.equal(s.app.rooms._rooms.get(id).content, null);
+    // The browser's own tidy conversion of it (markup rewritten, entities read) is taken.
+    const good = await r(ann, annLive, id, 'seed', { content: { head: HEAD, blocks: [
+      { id: 'a', html: '<h1 data-bid="a">Plan</h1>' },
+      { id: 'b', html: `<p data-bid="b">${text}</p>` },
+      { id: 'c', html: '<p data-bid="c">Risks &amp; owners: Ada, Bo — reviewed monthly.</p>' },
+    ] }, rev: j.data.rev });
+    assert.equal(good.status, 200);
+    s.app.rooms.flushAll();
+    assert.match(s.app.ws.items[id].html, /Quarterly plan/);
+  });
+
+  test('a change that drops a file’s contents without setting any (a browser that let go of them) keeps them', async () => {
+    const id = 'f_keepdeck';
+    const deck = { slides: [{ id: 's1', shapes: [{ id: 'a', type: 'text', text: 'Keep me' }] }] };
+    await newDoc(id, { ext: 'pptx', name: `${id}.pptx`, deck, html: `${HEAD}<p>notes</p></div>` });
+    const it = s.app.ws.items[id];
+    // Opening the file (a field that isn't an edit) together with the contents removed, with the right bases.
+    const res = await ann.ops([{ c: 'items', id, op: 'patch', set: { lastOpened: Date.now() }, unset: ['deck', 'html'], base: { deck: hashValue(it.deck), html: hashValue(it.html) } }]);
+    assert.equal(res.status, 200);
+    assert.deepEqual(s.app.ws.items[id].deck, deck, 'the deck stays');
+    assert.match(s.app.ws.items[id].html, /notes/);
+    // A real change of contents (a restore: the old version's, null where it had none) still clears them.
+    const cur = s.app.ws.items[id];
+    assert.equal((await ann.ops([{ c: 'items', id, op: 'patch', set: { html: null }, unset: ['deck'], base: { deck: hashValue(cur.deck), html: hashValue(cur.html) } }])).status, 200);
+    assert.equal(s.app.ws.items[id].deck, undefined);
+  });
+
   test('a document too large to save refuses only changes that make it larger; nothing is half-applied', async () => {
     const id = 'f_big';
     await newDoc(id, { html: `${HEAD}<p data-bid="a">start</p></div>` });
