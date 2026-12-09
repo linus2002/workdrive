@@ -3447,4 +3447,14 @@ export default {
   "You’re offline. Your changes will be saved when you’re back online.": "Está sin conexión. Sus cambios se guardarán cuando vuelva a conectarse.",
   // account page (phones)
   "Account": "Cuenta",
+  // mobile-docs
+  "Editing tools": "Herramientas de edición",
+  "Align": "Alinear",
+  "Insert picture": "Insertar imagen",
+  "Insert link": "Insertar vínculo",
+  "Insert table": "Insertar tabla",
+  "Add comment": "Agregar comentario",
+  "More tools": "Más herramientas",
+  "More": "Más",
+  "Close more tools": "Cerrar más herramientas",
 };

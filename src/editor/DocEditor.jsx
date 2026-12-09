@@ -55,6 +55,7 @@ import { SYMBOLS as SYMBOLS_ALL } from '../sheet/objects';
 import {
   COLOR_SETS, FONT_SETS, SPACING, EFFECTS, STYLE_SETS, THEMES, WATERMARKS, BORDERS, validDesign, isDefaultDesign, designVars, designClass, watermarkSize,
 } from './design';
+import '../styles/mobile-docs.css';
 
 /** Watermark and page border, drawn on every page (behind the text). */
 function PageDecor({ design, pages, pin }) {
@@ -293,6 +294,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   // unless the user asks for the page view anyway.
   const narrow = useNarrow();
   const [phonePrint, setPhonePrint] = useState(false);
+  // Phones: the ribbon opens as a bottom sheet from the compact toolbar ("More"); kbOpen while the on-screen keyboard is up.
+  const [msheet, setMsheet] = useState(false);
+  const [kbOpen, setKbOpen] = useState(false);
   const effMode = narrow && vw.mode === 'print' && !phonePrint ? 'web' : vw.mode;
   const narrowRef = useRef(false);
   narrowRef.current = effMode !== vw.mode;
@@ -871,6 +875,46 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     window.addEventListener('resize', close);
     return () => { ribbon?.removeEventListener('scroll', close); window.removeEventListener('resize', close); };
   }, [menu]);
+
+  // Phones: the editor keeps clear of the on-screen keyboard (visualViewport), so the compact toolbar sits just
+  // above it, and the line being typed is scrolled into view above the toolbar.
+  useEffect(() => {
+    const root = rootRef.current;
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!narrow || !root) return undefined;
+    const place = () => {
+      const kb = vv ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0;
+      root.style.setProperty('--wd-kb', `${kb > 60 ? kb : 0}px`);
+      setKbOpen(kb > 60);
+    };
+    const caretInView = () => {
+      const c = canvasRef.current;
+      const sel = document.getSelection();
+      if (!c || !sel?.rangeCount || !ed.current?.contains(sel.anchorNode)) return;
+      const r = sel.getRangeAt(0).getClientRects()[0] || elOf(sel.anchorNode)?.getBoundingClientRect();
+      if (!r) return;
+      const box = c.getBoundingClientRect();
+      if (r.bottom > box.bottom - 12) c.scrollTop += r.bottom - box.bottom + 48;
+      else if (r.top < box.top + 8) c.scrollTop -= box.top - r.top + 48;
+    };
+    let raf = 0;
+    const onSel = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(caretInView); };
+    place();
+    vv?.addEventListener('resize', place);
+    vv?.addEventListener('scroll', place);
+    vv?.addEventListener('resize', onSel);
+    document.addEventListener('selectionchange', onSel);
+    return () => {
+      cancelAnimationFrame(raf);
+      vv?.removeEventListener('resize', place); vv?.removeEventListener('scroll', place); vv?.removeEventListener('resize', onSel);
+      document.removeEventListener('selectionchange', onSel);
+      root.style.removeProperty('--wd-kb');
+      setKbOpen(false);
+    };
+  }, [narrow]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!narrow) setMsheet(false); }, [narrow]);
+  // A dialog, pane or Read Mode opened from the sheet takes its place.
+  useEffect(() => { if (dlg || showComments || pane || showSel || vw.nav || readMode || find.open) setMsheet(false); }, [dlg, showComments, pane, showSel, vw.nav, readMode, find.open]);
 
   /* ----- Commands ----- */
   const exec = (cmd, val = null) => {
@@ -1472,7 +1516,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   /* Comments */
-  const openComment = () => {
+  const openComment = (id) => { // id: the menu that shows the box (the phone toolbar has its own)
     let r = restoreSel();
     if (r && r.collapsed) {
       // Nothing selected: comment on the word at the cursor, as Word does.
@@ -1481,7 +1525,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     }
     if (!r || r.collapsed || !r.toString().trim()) { toast('Put the cursor in a word or select the text you want to comment on', { type: 'info' }); return; }
     setCommentDraft('');
-    setMenu('comment');
+    setMenu(typeof id === 'string' ? id : narrow ? 'mcomment' : 'comment');
   };
   const addComment = () => {
     const text = commentDraft.trim();
@@ -2488,12 +2532,12 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     saveRange();
     changed();
   };
-  const openLink = () => {
+  const openLink = (id) => {
     const r = restoreSel();
     const a = r && elOf(r.startContainer)?.closest('a');
     setLink({ text: a ? a.textContent : r ? r.toString() : '', url: a ? a.getAttribute('href') : '' });
     setTab('insert');
-    setMenu('link');
+    setMenu(typeof id === 'string' ? id : narrow ? 'mlink' : 'link');
   };
 
   /* Tables */
@@ -3583,7 +3627,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   );
 
   /** The box for typing a new comment (under Insert → Comment and Review → New Comment). */
-  const commentForm = menu === 'comment' && (
+  const commentForm = (id = 'comment') => menu === id && (
         <form className="wd-pop wd-form" onSubmit={(e) => { e.preventDefault(); addComment(); }}>
           <label>Comment<textarea className="input" rows={3} value={commentDraft} autoFocus placeholder="Add a comment…" onChange={(e) => setCommentDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); addComment(); } }} /></label>
@@ -3592,6 +3636,18 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
             <button type="submit" className="btn btn-primary btn-sm" disabled={!commentDraft.trim()}>Post</button>
           </div>
         </form>
+  );
+  /** The Insert Link box (Insert → Link, Ctrl+K, and the phone toolbar). */
+  const linkForm = (id = 'link') => menu === id && (
+              <form className="wd-pop wd-form" onSubmit={(e) => { e.preventDefault(); applyLink(); }}>
+                <label>Text to display<input className="input" value={link.text} onChange={(e) => setLink({ ...link, text: e.target.value })} /></label>
+                <label>Address<input className="input" value={link.url} placeholder="https://example.com" autoFocus onChange={(e) => setLink({ ...link, url: e.target.value })} /></label>
+                <div className="wd-form-actions">
+                  {fmt.link && <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setMenu(null); exec('unlink'); }}><Unlink size={14} /> Remove Link</button>}
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setMenu(null)}>Cancel</button>
+                  <button type="submit" className="btn btn-primary btn-sm">OK</button>
+                </div>
+              </form>
   );
   const insert = (
     <>
@@ -3685,17 +3741,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         <div className="wd-col wide">
           <div className="wd-drop" data-menu="link">
             <Btn icon={Link} label="Link" tip="Insert Link (Ctrl+K)" showLabel onClick={openLink} />
-            {menu === 'link' && (
-              <form className="wd-pop wd-form" onSubmit={(e) => { e.preventDefault(); applyLink(); }}>
-                <label>Text to display<input className="input" value={link.text} onChange={(e) => setLink({ ...link, text: e.target.value })} /></label>
-                <label>Address<input className="input" value={link.url} placeholder="https://example.com" autoFocus onChange={(e) => setLink({ ...link, url: e.target.value })} /></label>
-                <div className="wd-form-actions">
-                  {fmt.link && <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setMenu(null); exec('unlink'); }}><Unlink size={14} /> Remove Link</button>}
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setMenu(null)}>Cancel</button>
-                  <button type="submit" className="btn btn-primary btn-sm">OK</button>
-                </div>
-              </form>
-            )}
+            {linkForm()}
           </div>
           <Btn icon={Bookmark} label="Bookmark" showLabel onClick={() => { restoreSel(); setDlg({ kind: 'bookmark' }); }} />
           <Btn icon={Link2} label="Cross-reference" showLabel onClick={() => { restoreSel(); setDlg({ kind: 'xref' }); }} />
@@ -3704,7 +3750,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       <Group label="Comments">
         <div className="wd-drop" data-menu="comment">
           <Btn big icon={MessageSquarePlus} label="Comment" tip="New Comment on the selection (or the word at the cursor)" onClick={openComment} />
-          {commentForm}
+          {commentForm()}
         </div>
       </Group>
       <Group label="Header & Footer">
@@ -3952,7 +3998,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         <div className="wd-col wide">
           <div className="wd-drop" data-menu="comment">
             <Btn icon={MessageSquarePlus} label="New Comment" showLabel onClick={() => { if (!showComments) { setShowComments(true); setShowSel(false); setPane(null); } openComment(); }} />
-            {commentForm}
+            {commentForm()}
           </div>
           <Drop id="cdel" {...P} icon={MessageSquareX} label="Delete" showLabel disabled={!comments.length}>
             <MenuItem label="Delete" detail="The comment at the cursor" onClick={() => { setMenu(null); const id = currentCommentId(); if (id) deleteComment(id); else toast('Put the cursor in a comment’s text first', { type: 'info' }); }} />
@@ -4484,16 +4530,18 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const viewCls = `mode-${effMode}${narrowRef.current ? ' wd-narrow' : ''}${immersive ? ` wd-immersive im-${immersive.color}${immersive.spacing ? ' im-spacing' : ''}` : ''}${outline.plain ? ' ol-plain' : ''}${outline.firstLine ? ' ol-first' : ''}`;
 
   return (
-    <div className={`wd-editor${focusMode ? ' wd-focus' : ''}`} ref={rootRef}
+    <div className={`wd-editor${focusMode ? ' wd-focus' : ''}${narrow && msheet ? ' wd-msheet' : ''}${narrow && kbOpen ? ' wd-kb-open' : ''}`} ref={rootRef}
       onKeyDown={(e) => {
         if (e.key !== 'Escape') return;
         if (menu) { e.stopPropagation(); return; }
+        if (narrow && msheet && !dlg) { e.preventDefault(); e.stopPropagation(); setMsheet(false); return; }
         if (focusMode && !dlg && !find.open && !painter) { e.preventDefault(); e.stopPropagation(); setFocusMode(false); }
       }}>
       {focusMode && <button type="button" className="wd-focus-exit" onMouseDown={keep} onClick={() => setFocusMode(false)} aria-label="Leave Focus (Esc)" data-tip="Leave Focus (Esc)"><X size={18} /></button>}
       {readMode && <ReadMode html={readMode.html} name={docTitle || name} bodyClass={`${designClass(design)} mk-${markup.insdel ? markup.view : 'none'}${markup.comments ? '' : ' mk-nocomments'}`}
         bodyStyle={designVars(design, setup.text)} settings={readSet} onSettings={setRead}
         onExit={() => { setReadMode(null); requestAnimationFrame(() => { ed.current?.focus({ preventScroll: true }); restoreSel(); }); }} />}
+      {narrow && msheet && <button type="button" className="wd-msheet-back" onMouseDown={keep} onClick={() => setMsheet(false)} aria-label={t('Close more tools')} tabIndex={-1} />}
       <div className="wd-tabs">
         <div className="wd-drop" data-menu="file">
           <button type="button" className={`wd-tab wd-file ${menu === 'file' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMenu(menu === 'file' ? null : 'file')} aria-haspopup="true" aria-expanded={menu === 'file'}>File</button>
@@ -4517,6 +4565,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           <Btn icon={MessageSquare} label="Show Comments" tip="Comments in this document" showLabel active={showComments} onClick={() => { setShowComments((v) => !v); setShowSel(false); setPane(null); }} className="wd-comments-toggle" />
           <Btn icon={Undo2} label="Undo" tip="Undo (Ctrl+Z)" onClick={undo} disabled={!histState.undo} />
           <Btn icon={Redo2} label="Redo" tip="Redo (Ctrl+Y)" onClick={redo} disabled={!histState.redo} />
+          {narrow && <button type="button" className="wd-mtb-sheet-close" onMouseDown={keep} onClick={() => setMsheet(false)} aria-label={t('Close more tools')}><X size={20} /></button>}
         </div>
       </div>
       <div className="wd-ribbon" ref={ribbonRef} id="wd-ribbon-panel" role="tabpanel" aria-labelledby={`wd-tab-${activeTab}`}
@@ -4840,6 +4889,53 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         <button type="button" className="wd-status-btn" onMouseDown={keep} onClick={() => setZoom((z) => Math.min(3, Math.round((z + 0.1) * 10) / 10))} aria-label="Zoom in"><span aria-hidden="true">+</span></button>
         <button type="button" className="wd-status-btn wd-zoom-val" onMouseDown={keep} onClick={() => setDlg({ kind: 'zoom' })} aria-label={`Zoom ${Math.round(zoom * 100)}%, choose the zoom level`} data-tip="Zoom">{Math.round(zoom * 100)}%</button>
       </div>
+      {/* Phones: a compact toolbar along the bottom (above the keyboard) in place of the ribbon; "More" opens the ribbon as a sheet. */}
+      {narrow && !focusMode && (() => {
+        const lock = blockedEdit();
+        const AlignIcon = { center: AlignCenter, right: AlignRight, justify: AlignJustify }[align] || AlignLeft;
+        const styleKnown = STYLES.some((s) => s.key === fmt.style);
+        return (
+          <div className="wd-mtb" role="toolbar" aria-label={t('Editing tools')}>
+            <div className="wd-mtb-scroll">
+              <Btn icon={Undo2} label="Undo" onClick={undo} disabled={!histState.undo} />
+              <Btn icon={Redo2} label="Redo" onClick={redo} disabled={!histState.redo} />
+              <span className="wd-mtb-sep" />
+              <select className="wd-mtb-style" aria-label={t('Style')} value={styleKnown ? fmt.style : ''} disabled={lock}
+                onChange={(e) => { if (e.target.value) setStyle(e.target.value); }}>
+                {!styleKnown && <option value="">{t('Style')}</option>}
+                {STYLES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+              </select>
+              <Btn icon={Bold} label="Bold" active={fmt.bold} disabled={lock} onClick={() => exec('bold')} />
+              <Btn icon={Italic} label="Italic" active={fmt.italic} disabled={lock} onClick={() => exec('italic')} />
+              <Btn icon={Underline} label="Underline" active={fmt.underline} disabled={lock} onClick={() => exec('underline')} />
+              <span className="wd-mtb-sep" />
+              <Btn icon={List} label="Bullets" active={fmt.ul} disabled={lock} onClick={() => listCmd(false)} />
+              <Btn icon={ListOrdered} label="Numbering" active={fmt.ol} disabled={lock} onClick={() => listCmd(true)} />
+              <Drop id="malign" {...P} icon={AlignIcon} label={t('Align')} disabled={lock}>
+                <MenuItem icon={AlignLeft} label="Align Left" active={align === 'left'} onClick={() => { setMenu(null); exec('justifyLeft'); }} />
+                <MenuItem icon={AlignCenter} label="Center" active={align === 'center'} onClick={() => { setMenu(null); exec('justifyCenter'); }} />
+                <MenuItem icon={AlignRight} label="Align Right" active={align === 'right'} onClick={() => { setMenu(null); exec('justifyRight'); }} />
+                <MenuItem icon={AlignJustify} label="Justify" active={align === 'justify'} onClick={() => { setMenu(null); exec('justifyFull'); }} />
+              </Drop>
+              <span className="wd-mtb-sep" />
+              <Btn icon={ImageIcon} label={t('Insert picture')} disabled={lock} onClick={() => { setMenu(null); restoreSel(); fileInput.current?.click(); }} />
+              <div className="wd-drop" data-menu="mlink">
+                <Btn icon={Link} label={t('Insert link')} disabled={lock} onClick={() => openLink('mlink')} />
+                {linkForm('mlink')}
+              </div>
+              <Btn icon={Table} label={t('Insert table')} disabled={lock} onClick={() => { setMenu(null); restoreSel(); setDlg({ kind: 'table' }); }} />
+              <div className="wd-drop" data-menu="mcomment">
+                <Btn icon={MessageSquarePlus} label={t('Add comment')} onClick={() => openComment('mcomment')} />
+                {commentForm('mcomment')}
+              </div>
+              <Btn icon={MessageSquare} label="Show Comments" active={showComments} className="wd-mtb-comments" onClick={() => { setShowComments((v) => !v); setShowSel(false); setPane(null); setVw({ nav: false }); }} />
+              <Btn icon={Search} label={t('Find')} onClick={() => { setMenu(null); openFind(false); }} />
+            </div>
+            <button type="button" className={`wd-btn wd-mtb-more ${msheet ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); setMsheet((v) => !v); }}
+              aria-expanded={msheet} aria-label={t('More tools')}>{msheet ? <ChevronsDown size={18} /> : <ChevronsUp size={18} />}<span>{t('More')}</span></button>
+          </div>
+        );
+      })()}
     </div>
   );
 }
