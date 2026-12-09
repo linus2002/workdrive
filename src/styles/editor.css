@@ -285,7 +285,14 @@
 .wd-comments-head { display: flex; align-items: center; gap: 8px; }
 .wd-comments-head strong { flex: 1; font-size: 14px; }
 .wd-comments-empty { font-size: 12.5px; color: var(--text-2); margin: 4px 2px; }
-.wd-comment { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; cursor: pointer; background: var(--bg); }
+.wd-comment { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); }
+.wd-comment-body { all: unset; display: flex; flex-direction: column; gap: 6px; cursor: pointer; border-radius: 4px; color: inherit; }
+.wd-comment-body:focus-visible { outline: 2px solid var(--accent, #2563eb); outline-offset: 2px; }
+.wd-comment-body .wd-comment-quote, .wd-comment-body .wd-comment-text { display: block; }
+.wd-live-banner { padding: 6px 12px; font-size: 13px; background: #eef4ff; color: #1d3b72; border-bottom: 1px solid var(--border); }
+.wd-live-banner.error { background: #fdecec; color: #8a1c1c; }
+.wd-live-banner.warn { background: #fff4d6; color: #6b4a00; }
+.wd-editable .doc-conflict { background: #fff4d6; outline: 2px dashed #e0a526; outline-offset: 2px; }
 .wd-comment:hover, .wd-comment:focus-visible { border-color: var(--wd-accent); }
 .wd-comment-head { display: flex; align-items: center; gap: 8px; }
 .wd-comment-avatar { width: 26px; height: 26px; border-radius: 50%; background: var(--wd-accent); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; flex: none; }

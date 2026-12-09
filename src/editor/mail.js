@@ -89,6 +89,20 @@ export const parseOpt = (s) => Object.fromEntries(String(s || '').split(';').fil
 export const makeOpt = (o) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(v ?? '')}`).join(';');
 
 /** What a merge field shows when results aren't previewed. */
+/**
+ * Document HTML with every merge field showing its name («First_Name»), never a recipient's value: what is
+ * saved and shared while Preview Results shows someone's data on the page.
+ */
+export function mergeFieldNames(html) {
+  const h = String(html);
+  if (!h.includes('doc-mf')) return h;
+  const un = (v) => v.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const esc = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return h.replace(/(<span\b[^>]*\bclass="[^"]*\bdoc-mf\b[^"]*"[^>]*>)([^<]*)(<\/span>)/g, (m, open, txt, close) => {
+    const at = (k) => un(new RegExp(` ${k}="([^"]*)"`).exec(open)?.[1] || '');
+    return `${open}${esc(mfLabel(at('data-mf'), at('data-opt')))}${close}`;
+  });
+}
 export function mfLabel(mf, opt) {
   const o = parseOpt(opt);
   switch (mf) {
