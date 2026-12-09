@@ -2116,3 +2116,33 @@ main .tabs, main .settings-nav {
 .conflict-table thead th { border-top: 0; color: var(--text-2); font-weight: 500; }
 .conflict-table tbody th { width: 28%; font-weight: 500; color: var(--text-2); }
 .share-outside-title { padding: 10px 0 2px; }
+
+/* ---- Phones only (desktop unchanged) ---- */
+@media (max-width: 720px) {
+  /* Selection bar: count, "Select all" and the details button on the first row; the actions on a second row as
+     evenly spaced icons (each has its label for screen readers), so nothing wraps into a narrow column. */
+  .file-toolbar.selection-mode { flex-wrap: wrap; row-gap: 6px; padding: 8px 12px; }
+  .file-toolbar.selection-mode .toolbar-right { order: 2; margin-left: auto; }
+  .file-toolbar.selection-mode .sel-actions { order: 3; width: 100%; margin-left: 0; flex-wrap: nowrap; justify-content: space-between; overflow: visible; gap: 0; }
+  .file-toolbar.selection-mode .sel-actions .tool-label { display: none; }
+  .file-toolbar.selection-mode .sel-actions .tool-btn { width: 44px; height: 40px; padding: 0; justify-content: center; }
+  .file-toolbar.selection-mode .sel-actions .tool-btn svg { width: 20px; height: 20px; }
+  .file-toolbar.selection-mode .sel-actions .popover-anchor .popover { right: 0; left: auto; }
+
+  /* Account page (the avatar menu on phones) */
+  .account-page-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 4px; flex: none; }
+  .account-page-head .page-title { font-size: 20px; }
+  .account-card { margin: 4px 12px 24px; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--bg); overflow: hidden; }
+  .account-card .profile-head { padding: 18px 16px 14px; }
+  .account-card .profile-name { font-size: 17px; }
+  .account-card .profile-storage { padding: 0 16px 14px; font-size: 13px; }
+  .account-card .profile-theme, .account-card .profile-demo { padding: 14px 16px; }
+  .account-card .theme-mini { height: 38px; font-size: 14px; }
+  .account-links { display: flex; flex-direction: column; padding: 6px 0; }
+  .account-link { display: flex; align-items: center; gap: 14px; min-height: 52px; padding: 0 16px; font-size: 15px; color: var(--text); text-align: left; }
+  .account-link:active { background: var(--bg-hover); }
+  .account-link-label { flex: 1; }
+  .account-link-chevron { color: var(--text-3, var(--text-2)); }
+  .account-link.danger { color: var(--danger, #d92d20); }
+  .account-links-gap { height: 1px; background: var(--border); margin: 6px 16px; }
+}

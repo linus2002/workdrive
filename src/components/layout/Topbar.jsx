@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Menu as MenuIcon, Plus, Upload, Bell, HelpCircle, FolderPlus, FileUp, FolderUp, FileText, Sheet, Presentation,
   LayoutTemplate, ChevronDown, User, SlidersHorizontal, HardDrive, Building2, LogOut, CheckCheck, Share2,
-  MessageSquare, Users, UploadCloud, Info, CheckSquare, BadgeCheck, PenTool, Settings, Mail, MailOpen, X,
+  MessageSquare, Users, UploadCloud, Info, CheckSquare, BadgeCheck, PenTool, Settings, Mail, MailOpen, X, ChevronRight,
 } from 'lucide-react';
 import { useDrive, useMe } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
@@ -225,14 +225,21 @@ function DemoSwitch() {
   );
 }
 
-function UserProfileMenu() {
+/** Phones show the account menu as its own page (/account) instead of a dropdown over the files. */
+export const ACCOUNT_PAGE_QUERY = '(max-width: 720px)';
+const accountAsPage = () => typeof window !== 'undefined' && !!window.matchMedia?.(ACCOUNT_PAGE_QUERY).matches;
+
+/**
+ * Who is signed in, storage, theme, demo data and the account links: the dropdown on wider screens and the
+ * Account page on phones. `page`: links as a list of rows (no menu roles); `onClose`: closes the dropdown.
+ */
+export function AccountPanel({ page = false, onClose }) {
   const { state, api } = useDrive();
   const { openDialog } = useUI();
   const { queue } = useUploads();
   const me = useMe();
   const t = useT();
   const navigate = useNavigate();
-  const pop = usePopover();
   const used = myUsage(state);
   // No quota known yet (as in the sidebar): show what's used, without a bar that divides by nothing.
   const quota = state.org.userQuota;
@@ -254,29 +261,58 @@ function UserProfileMenu() {
     { label: t('Sign out'), icon: LogOut, danger: true, onClick: askSignOut },
   ].filter(Boolean);
   return (
+    <>
+      <div className="profile-head">
+        <Avatar user={me} size={page ? 56 : 44} />
+        <div className="min0">
+          <div className="profile-name truncate">{me.name}</div>
+          <div className="profile-email truncate">{me.email}</div>
+          <div className="profile-org">{state.org.name}</div>
+        </div>
+      </div>
+      <div className="profile-storage">
+        {hasQuota && <ProgressBar value={Math.min(100, (used / quota) * 100)} />}
+        <span>{hasQuota ? t('{used} of {quota} used', { used: formatSize(used), quota: formatSize(quota) }) : t('{used} used', { used: formatSize(used) })}</span>
+      </div>
+      <ThemePicker />
+      {serverReachable() && (isDemoView() || me?.role === 'Admin') && <DemoSwitch />}
+      {page ? (
+        <nav className="account-links" aria-label={t('Account')}>
+          {items.map((it, i) => it.divider ? <div key={i} className="account-links-gap" aria-hidden="true" /> : (
+            <button key={i} type="button" className={`account-link ${it.danger ? 'danger' : ''}`} onClick={it.onClick}>
+              <it.icon size={18} aria-hidden="true" />
+              <span className="account-link-label">{it.label}</span>
+              {!it.danger && <ChevronRight size={18} className="account-link-chevron" aria-hidden="true" />}
+            </button>
+          ))}
+        </nav>
+      ) : <MenuList items={items} onClose={onClose} />}
+    </>
+  );
+}
+
+function UserProfileMenu() {
+  const me = useMe();
+  const t = useT();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const pop = usePopover();
+  // Phones: the account menu is a page of its own (tapping the avatar there again goes back).
+  const open = () => {
+    if (!accountAsPage()) { pop.toggle(); return; }
+    if (location.pathname === '/account') navigate(-1);
+    else navigate('/account');
+  };
+  return (
     <div className="popover-anchor profile-anchor" ref={pop.ref}>
-      {isDemoView() && <button type="button" className="pill pill-amber demo-pill" onClick={pop.toggle}>{t('Demo data')}</button>}
-      <button className="avatar-btn" onClick={pop.toggle} aria-haspopup="menu" aria-expanded={pop.open} data-tip={t('Account menu')}>
+      {isDemoView() && <button type="button" className="pill pill-amber demo-pill" onClick={open}>{t('Demo data')}</button>}
+      <button className="avatar-btn" onClick={open} aria-haspopup={accountAsPage() ? undefined : 'menu'} aria-expanded={accountAsPage() ? undefined : pop.open} data-tip={t('Account menu')}>
         <span aria-hidden="true"><Avatar user={me} size={32} title="" /></span>
         <span className="sr-only">{t('Account menu')}</span>
       </button>
       {pop.open && (
         <div className="popover pop-in profile-pop">
-          <div className="profile-head">
-            <Avatar user={me} size={44} />
-            <div className="min0">
-              <div className="profile-name truncate">{me.name}</div>
-              <div className="profile-email truncate">{me.email}</div>
-              <div className="profile-org">{state.org.name}</div>
-            </div>
-          </div>
-          <div className="profile-storage">
-            {hasQuota && <ProgressBar value={Math.min(100, (used / quota) * 100)} />}
-            <span>{hasQuota ? t('{used} of {quota} used', { used: formatSize(used), quota: formatSize(quota) }) : t('{used} used', { used: formatSize(used) })}</span>
-          </div>
-          <ThemePicker />
-          {serverReachable() && (isDemoView() || me?.role === 'Admin') && <DemoSwitch />}
-          <MenuList items={items} onClose={() => pop.setOpen(false)} />
+          <AccountPanel onClose={() => pop.setOpen(false)} />
         </div>
       )}
     </div>

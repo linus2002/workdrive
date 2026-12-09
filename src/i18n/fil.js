@@ -3445,4 +3445,6 @@ export default {
   "Your changes couldn’t be saved: {msg}": "Hindi ma-save ang mga pagbabago mo: {msg}",
   "You can view this document, but not edit it.": "Makikita mo ang dokumentong ito, pero hindi mo ito mae-edit.",
   "You’re offline. Your changes will be saved when you’re back online.": "Offline ka. Mase-save ang mga pagbabago mo pagbalik mo online.",
+  // account page (phones)
+  "Account": "Account",
 };

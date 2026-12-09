@@ -3445,4 +3445,6 @@ export default {
   "Your changes couldn’t be saved: {msg}": "No se pudieron guardar sus cambios: {msg}",
   "You can view this document, but not edit it.": "Puede ver este documento, pero no editarlo.",
   "You’re offline. Your changes will be saved when you’re back online.": "Está sin conexión. Sus cambios se guardarán cuando vuelva a conectarse.",
+  // account page (phones)
+  "Account": "Cuenta",
 };

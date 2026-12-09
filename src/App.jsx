@@ -35,6 +35,7 @@ const SignaturesView = lazyNamed(() => import('./signatures/SignaturesView'));
 const PublicSignView = lazyNamed(() => import('./signatures/SignaturesView'), 'PublicSignView');
 const EmbedView = lazyNamed(() => import('./sharing/EmbedView'));
 const PasswordResetView = lazyNamed(() => import('./views/PasswordResetView'));
+const AccountView = lazyNamed(() => import('./views/AccountView'));
 
 /** Shown for the moment a screen's code is loading. */
 function ScreenLoading() {
@@ -124,6 +125,7 @@ function Shell() {
         <Route path="sheets" element={<EditorHomeView key="sheets" kind="sheets" />} />
         <Route path="slides" element={<EditorHomeView key="slides" kind="slides" />} />
         <Route path="search" element={<SearchView />} />
+        <Route path="account" element={<AccountView />} />
         <Route path="settings" element={<SettingsView />} />
         <Route path="settings/:tab" element={<SettingsView />} />
         <Route path="admin" element={<AdminView />} />
