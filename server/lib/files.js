@@ -48,8 +48,11 @@ export function createFileStore(dataDir) {
     const h = crypto.createHash('sha256').update(String(key)).digest('hex');
     return path.join(root, h.slice(0, 2), h);
   };
+  // Called with a stored file's path just before it is replaced or deleted (a running backup keeps the old bytes).
+  let guard = () => {};
   return {
     pathOf,
+    setGuard(fn) { guard = typeof fn === 'function' ? fn : () => {}; },
     /**
      * Stream `req` to disk under `key`. Resolves to { size, etag } (etag: the first 16 bytes of the SHA-256, in
      * hex); rejects with err.code 'TOO_LARGE' when more than `limit` bytes arrive (nothing is kept then).
@@ -92,6 +95,7 @@ export function createFileStore(dataDir) {
       const dest = pathOf(key);
       await fsp.mkdir(path.dirname(dest), { recursive: true });
       await syncFile(tmpFile);
+      guard(dest);
       await fsp.rename(tmpFile, dest);
       await syncDir(path.dirname(dest));
       return r;
@@ -169,6 +173,7 @@ export function createFileStore(dataDir) {
       const dest = pathOf(key);
       await fsp.mkdir(path.dirname(dest), { recursive: true });
       await syncFile(part.file);
+      guard(dest);
       await fsp.rename(part.file, dest);
       await syncDir(path.dirname(dest));
       return { size: part.size, etag: part.hash.digest('hex').slice(0, 32) };
@@ -177,16 +182,18 @@ export function createFileStore(dataDir) {
     async copy(fromKey, toKey) {
       const dest = pathOf(toKey);
       await fsp.mkdir(path.dirname(dest), { recursive: true });
+      guard(dest);
       await fsp.copyFile(pathOf(fromKey), dest);
     },
-    async remove(key) { await fsp.rm(pathOf(key), { force: true }); },
+    async remove(key) { guard(pathOf(key)); await fsp.rm(pathOf(key), { force: true }); },
     /** Give stored bytes a new key at once (a rename on disk: instant, whatever the size). */
     moveSync(fromKey, toKey) {
       const dest = pathOf(toKey);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
+      guard(dest); guard(pathOf(fromKey));
       fs.renameSync(pathOf(fromKey), dest);
     },
-    removeSync(key) { fs.rmSync(pathOf(key), { force: true }); },
+    removeSync(key) { guard(pathOf(key)); fs.rmSync(pathOf(key), { force: true }); },
     exists: (key) => fs.existsSync(pathOf(key)),
     /** Clear half-finished uploads left by a crash. */
     async cleanTmp() {

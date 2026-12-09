@@ -53,6 +53,8 @@ export function createProxyTrust(enabled, trusted) {
   const useCustom = custom.n > 0;
   const proxies = useCustom ? custom.list : parseList(DEFAULT_RANGES).list;
   return {
+    /** The request came from a proxy we trust (so its X-Forwarded-Proto can be believed too). */
+    isProxy: (socketIp) => !!enabled && inList(proxies, plain(socketIp)),
     clientIp(socketIp, header) {
       const peer = plain(socketIp);
       if (!enabled || !inList(proxies, peer)) return peer;

@@ -1,22 +1,44 @@
 /**
  * Start the WorkDrive server: `npm run server` (serves the built app from dist/ and the API on one port).
- * Settings (environment variables):
+ * Settings (environment variables; .env.example lists them all with notes):
  *   PORT=8787            port to listen on            HOST=0.0.0.0   address to listen on
  *   DATA_DIR=./data      database + uploaded files    MAX_UPLOAD_MB=1024  largest single upload
- *   COOKIE_SECURE=1      mark cookies Secure (set this when serving over HTTPS)
- *   TRUST_PROXY=1        take the client address from X-Forwarded-For (behind a reverse proxy)
+ *   PUBLIC_URL=...       the address people open (https://drive.example.com); used for links in emails
+ *   TRUST_PROXY=1        behind a reverse proxy: take the client address from X-Forwarded-For and HTTPS from
+ *                        X-Forwarded-Proto (without it every visitor shares the proxy's address for rate limits)
  *   TRUSTED_PROXIES=...  the proxies' addresses / CIDR ranges (default: loopback and private networks)
+ *   COOKIE_SECURE=1|0    force Secure cookies on or off (default: Secure whenever the request came over HTTPS)
  *   SETUP_TOKEN=...      the first-run setup token (default: a random one, printed below while there's no account)
  *   USER_QUOTA_MB=0      storage each person may fill with uploads (0 = no limit)
+ *   SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM, SMTP_SECURE   email (or set it in Admin Console → Email)
+ *   BACKUP_DIR, BACKUP_COPY_DIR, BACKUP_HOUR, BACKUP_KEEP                 backups (lib/backup.js)
+ *   METRICS_TOKEN=...    turns on GET /metrics (Prometheus) for requests that send this token
  */
 import { createApp } from './app.js';
 
 const port = Number(process.env.PORT || 8787);
 const host = process.env.HOST || '0.0.0.0';
 const app = createApp();
+
+/** Settings that are probably a mistake, said once at start. */
+function startupWarnings() {
+  const out = [];
+  const pub = String(process.env.PUBLIC_URL || '');
+  if (/^https:/i.test(pub) && process.env.TRUST_PROXY !== '1') {
+    out.push('PUBLIC_URL is https:// but TRUST_PROXY is not set. Behind a reverse proxy, set TRUST_PROXY=1: otherwise every visitor shares the proxy\'s address for sign-in limits, and cookies may not be marked Secure.');
+  }
+  if (process.env.COOKIE_SECURE === '0' && /^https:/i.test(pub)) out.push('COOKIE_SECURE=0 turns off Secure cookies although PUBLIC_URL is https://.');
+  const b = app.backups.status();
+  if (b.sameDisk) out.push(`Backups go to ${b.dir}, on the same disk as the data. Set BACKUP_DIR to another disk (a disk failure would lose both).`);
+  if (!app.mail.enabled()) out.push('Email is off (no SMTP_HOST / SMTP_FROM, and none set in Admin Console → Email): "Forgot password" and email notifications are unavailable.');
+  else if (!app.mail.linkBase()) out.push('Email is on but PUBLIC_URL is not set: emails can\'t include links, so "Forgot password" is unavailable. Set PUBLIC_URL (or the WorkDrive address in Admin Console → Email).');
+  return out;
+}
+
 app.server.listen(port, host, () => {
   const users = app.db.userCount();
   console.log(`WorkDrive server listening on http://localhost:${port} (data: ${process.env.DATA_DIR || './data'})`);
+  for (const w of startupWarnings()) console.warn(`Warning: ${w}`);
   if (!users) {
     console.log('No accounts yet: open the app to create the first admin, or run `npm run server:create-admin -- --email you@company.com --name "Your Name"`.');
     if (process.env.SETUP_TOKEN) console.log('First-run setup asks for the token you set in SETUP_TOKEN.');
