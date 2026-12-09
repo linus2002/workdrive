@@ -227,7 +227,11 @@ describe('shared workspace', () => {
     assert.equal((await anon.get(`/api/links/${token}/files/${it.id}`)).data.toString(), 'brochure bytes');
     assert.equal((await anon.get(`/api/files/${it.id}`)).status, 401, 'no access outside the link');
     assert.equal((await anon.post(`/api/links/${token}/log`, { event: 'downloaded', fileId: it.id })).status, 200);
-    assert.equal((await anon.post(`/api/links/${token}/log`, { event: 'downloaded', fileId: it.id })).status, 403, 'download limit');
+    // Reading the bytes used up the link's one download: another visitor is refused (this one already has them).
+    const late = client(s.base);
+    await late.get(`/api/links/${token}`);
+    assert.equal((await late.post(`/api/links/${token}/log`, { event: 'downloaded', fileId: it.id })).status, 403, 'download limit');
+    s.app.flushLinkLog();
     assert.ok((await A.state()).items[it.id].linkLog.some((e) => e.event === 'downloaded'));
 
     // Password: digest made like the browser does (PBKDF2), checked by the server.

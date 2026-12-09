@@ -196,7 +196,9 @@ describe('workspace permissions', () => {
   test('old Trash is emptied on the server after the retention period (never what a hold covers)', async () => {
     const old = newItem({ id: 'f_tr_old', name: 'old.txt' });
     const held = newItem({ id: 'f_tr_held', name: 'held.txt' });
-    await A.ops([{ c: 'items', id: old.id, op: 'put', v: { ...old, trashed: true, trashedAt: Date.now() - 90 * 86400000 } }, { c: 'items', id: held.id, op: 'put', v: { ...held, trashed: true, trashedAt: Date.now() - 90 * 86400000 } }]);
+    await A.ops([{ c: 'items', id: old.id, op: 'put', v: { ...old, trashed: true } }, { c: 'items', id: held.id, op: 'put', v: { ...held, trashed: true } }]);
+    // When they went to Trash is the server's to record: set it back 90 days here.
+    for (const id of [old.id, held.id]) s.app.ws.patchItem(id, (it) => ({ ...it, trashedAt: Date.now() - 90 * 86400000 }));
     await A.put(`/api/files/${old.id}`, bytes('gone soon'));
     s.app.ws.org = { ...s.app.ws.org, policies: { ...s.app.ws.org.policies, trashRetentionDays: 30 }, legalHolds: [{ id: 'lh2', active: true, itemIds: [held.id], spaces: [] }] };
     await s.app.purgeTrash();
@@ -233,12 +235,16 @@ describe('share-link downloads', () => {
 
   test('a download limit is counted on the server, once per download', async () => {
     const { id, token } = await share({ maxDownloads: 2, downloads: 0 });
-    const anon = client(s.base);
+    // Each visitor gets its own visitor cookie from the link page.
+    const visitor = async () => { const c = client(s.base); await c.get(`/api/links/${token}`); return c; };
+    const anon = await visitor();
     assert.equal((await anon.get(`/api/links/${token}/files/${id}?download=1`)).status, 200);
-    // Counted through /log first (as the app does): the bytes that follow aren't counted again.
+    // What the browser reports afterwards, and reading the same bytes again soon after, aren't counted again.
     assert.equal((await anon.post(`/api/links/${token}/log`, { event: 'downloaded', fileId: id })).status, 200);
     assert.equal((await anon.get(`/api/links/${token}/files/${id}?download=1`)).status, 200);
-    const third = await anon.get(`/api/links/${token}/files/${id}?download=1`);
+    const other = await visitor();
+    assert.equal((await other.get(`/api/links/${token}/files/${id}?download=1`)).status, 200);
+    const third = await (await visitor()).get(`/api/links/${token}/files/${id}?download=1`);
     assert.equal(third.status, 403);
     assert.equal(third.data.code, 'link_download_limit');
     s.app.flushLinkLog();

@@ -161,8 +161,13 @@ function diffMap(c, a = {}, b = {}, ops) {
     const d = diffFields(x, y);
     if (d) ops.push({ c, id, op: 'patch', ...d });
   }
-  for (const id of Object.keys(a)) if (!(id in b)) ops.push({ c, id, op: 'del', base: hashValue(a[id]) });
+  for (const id of Object.keys(a)) if (!(id in b)) ops.push({ c, id, op: 'del', base: hashValue(a[id]), ...(c === 'items' ? { meta: delMeta(a[id]) } : {}) });
 }
+/**
+ * What a permanent delete was decided on: whether the item was in Trash (and since when), its version, name and
+ * place. The server refuses the delete as a conflict when any of it changed since (e.g. someone restored it).
+ */
+export const delMeta = (it) => hashValue([!!it?.trashed, it?.trashedAt ?? null, it?.version || 1, it?.name ?? null, it?.parentId ?? null]);
 
 function diffList(c, a = [], b = [], ops) {
   if (a === b || !Array.isArray(a) || !Array.isArray(b)) return;

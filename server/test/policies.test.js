@@ -129,7 +129,10 @@ describe('policies', () => {
     assert.deepEqual((await a.ops([{ c: 'teams', id: team.id, op: 'put', v: team }])).data.rejected, []);
     const it = newItem({ id: 'f_pt', ownerId: annId, space: team.id });
     assert.deepEqual((await a.ops([{ c: 'items', id: it.id, op: 'put', v: it }])).data.rejected, []);
-    assert.deepEqual((await a.ops([{ c: 'teams', id: team.id, op: 'del' }])).data.rejected, []);
+    // A team folder with files in it isn't deleted; one deleted before that rule (its files left behind) is simulated.
+    assert.equal((await a.ops([{ c: 'teams', id: team.id, op: 'del' }])).data.rejected[0]?.reason, 'Delete the files in this team folder first');
+    const teams = s.app.ws.lists.get('teams');
+    teams.map = new Map(teams.map); teams.map.delete(team.id); s.app.ws.arrays.delete('teams');
     const again = await a.ops([{ c: 'teams', id: team.id, op: 'put', v: { ...team, name: 'Taken over' } }]);
     assert.equal(again.data.rejected.length, 1);
     // An unused id is fine.

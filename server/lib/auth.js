@@ -156,7 +156,23 @@ export function createSessions(db) {
 export function createRateLimiter({ max = 8, windowMs = 15 * 60000 } = {}) {
   const fails = new Map(); // key -> [timestamps]
   const recent = (k) => (fails.get(k) || []).filter((t) => Date.now() - t < windowMs);
+  /**
+   * Keys whose attempts are all older than the window are forgotten, so the map can't grow with every address or
+   * email ever tried. Runs at most once a minute (or whenever the map gets large), from the calls themselves.
+   */
+  let prunedAt = Date.now();
+  const prune = (force = false) => {
+    const now = Date.now();
+    if (!force && now - prunedAt < 60000 && fails.size < 10000) return;
+    prunedAt = now;
+    for (const [k, ts] of fails) {
+      const live = ts.filter((t) => now - t < windowMs);
+      if (!live.length) fails.delete(k); else if (live.length !== ts.length) fails.set(k, live);
+    }
+  };
   return {
+    prune: () => prune(true),
+    get size() { return fails.size; },
     /** null when allowed, otherwise seconds until the next try. */
     check(...keys) {
       for (const k of keys) {
@@ -165,12 +181,13 @@ export function createRateLimiter({ max = 8, windowMs = 15 * 60000 } = {}) {
       }
       return null;
     },
-    fail(...keys) { for (const k of keys) { const r = recent(k); r.push(Date.now()); fails.set(k, r); } },
+    fail(...keys) { prune(); for (const k of keys) { const r = recent(k); r.push(Date.now()); fails.set(k, r); } },
     /**
      * Count an attempt before checking it (the check takes time, and requests sent all at once must not all slip
      * through before the first failure is counted). Returns a function that takes the attempt back (it succeeded).
      */
     reserve(...keys) {
+      prune();
       const at = Date.now();
       for (const k of keys) { const r = recent(k); r.push(at); fails.set(k, r); }
       return () => { for (const k of keys) { const r = fails.get(k); const i = r ? r.lastIndexOf(at) : -1; if (i >= 0) r.splice(i, 1); } };

@@ -8,12 +8,12 @@
  * checked against the user's permissions and against concurrent edits before it is applied.
  */
 import { accessOf, audienceOf, adoptChildIndex, shareActive, canEdit, canManage, canCommentAccess, isTrashedDeep, ancestors, teamRoleOf, blocksPermanentDelete, canForceUnlock, descendantIds, activeHolds } from '../../src/store/selectors.js';
-import { hashValue, entityKey, LIST_COLLECTIONS } from '../../src/data/sync/core.js';
+import { hashValue, entityKey, LIST_COLLECTIONS, delMeta } from '../../src/data/sync/core.js';
 import { ORG, LABELS, DATA_TEMPLATES, BRANDING } from '../../src/data/defaults.js';
 import { randomToken } from './auth.js';
 import { employeeIdOwner } from './users.js';
 import { scanText, SEVERITY } from '../../src/dlp/detect.js';
-import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem, labelsProblem, templatesProblem } from './validate.js';
+import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem, labelsProblem, templatesProblem, MAX_FIELD_BYTES, MAX_ITEM_BYTES } from './validate.js';
 
 export class Reject extends Error {
   /** extra.code / extra.fields go back to the browser with the refusal (e.g. code 'conflict'). */
@@ -55,6 +55,29 @@ const NOTES_PER_USER = 500;
 const AUDIT_PER_REQUEST = 1000;
 const AUDIT_PER_HOUR = 5000;
 const AUDIT_ENTRY_BYTES = 8 * 1024;
+/**
+ * Changes to one entity in one request. A browser sends one per entity (a few more when retrying); thousands of
+ * patches to one large item would make the server compare it over and over.
+ */
+const OPS_PER_ENTITY = 50;
+/** A new team folder's storage limit (as the app sets it): only admins choose another. */
+const TEAM_QUOTA = 50 * 1024 ** 3;
+/**
+ * Item ids: they are also the keys of the item's stored bytes, so the same characters as blob keys, and never a
+ * key of the server's own (presentation media are stored as media_<hash>, versions as <id>@v<no>).
+ */
+export const ITEM_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+export const itemIdProblem = (id) => (!ITEM_ID_RE.test(String(id)) || /^media_/i.test(String(id)) ? 'Invalid item id' : null);
+/**
+ * Free email providers: an address there says nothing about which organization someone belongs to, so the
+ * organization's domain is never taken from one (every Gmail user would count as a colleague).
+ */
+export const PUBLIC_EMAIL_DOMAINS = new Set(`gmail.com googlemail.com yahoo.com yahoo.co.uk yahoo.com.ph ymail.com rocketmail.com outlook.com
+hotmail.com hotmail.co.uk live.com msn.com icloud.com me.com mac.com aol.com proton.me protonmail.com pm.me zoho.com zohomail.com
+gmx.com gmx.net mail.com yandex.com yandex.ru tutanota.com tuta.io fastmail.com hey.com qq.com 163.com 126.com naver.com
+mail.ru web.de inbox.com`.split(/\s+/).filter(Boolean));
+/** Fields of a legal hold a guest's browser gets (enough to know what's held, nothing about the matter). */
+const GUEST_HOLD_FIELDS = ['id', 'active'];
 const USER_FIELDS_SELF = new Set(['name', 'title', 'dept', 'color', 'avatar', 'phone', 'timeZone', 'language', 'location']);
 const ROLES = ['Admin', 'Member', 'Guest'];
 const STATUSES = ['active', 'disabled', 'invited'];
@@ -66,6 +89,48 @@ function hashOf(o) {
   let h = hashCache.get(o);
   if (h === undefined) { h = hashValue(o); hashCache.set(o, h); }
   return h;
+}
+/**
+ * Hash and JSON length of a field's value, remembered for the value itself: a stored value is never changed in
+ * place, and an unchanged field keeps the same value from one version of an item to the next, so a large
+ * document's text is hashed and measured once, not on every change someone makes to the file. Objects are
+ * remembered by identity; long strings in a small cache of the most recent ones.
+ */
+const sizeCache = new WeakMap();
+const LONG_STRING = 64 * 1024;
+const longStrings = new Map(); // string -> { h, n } (most recent last)
+function longStringInfo(s) {
+  let e = longStrings.get(s);
+  if (e) { longStrings.delete(s); longStrings.set(s, e); return e; }
+  e = {};
+  longStrings.set(s, e);
+  if (longStrings.size > 64) longStrings.delete(longStrings.keys().next().value);
+  return e;
+}
+function valueHash(v) {
+  if (v !== null && typeof v === 'object') return hashOf(v);
+  if (typeof v === 'string' && v.length >= LONG_STRING) { const e = longStringInfo(v); return (e.h ??= hashValue(v)); }
+  return hashValue(v);
+}
+function valueSize(v) {
+  if (v === undefined) return 0;
+  if (v !== null && typeof v === 'object') { let n = sizeCache.get(v); if (n === undefined) { n = JSON.stringify(v).length; sizeCache.set(v, n); } return n; }
+  if (typeof v === 'string' && v.length >= LONG_STRING) { const e = longStringInfo(v); return (e.n ??= JSON.stringify(v).length); }
+  return JSON.stringify(v).length;
+}
+const fieldHash = (o, f) => valueHash(o[f]);
+/** Do two values of a field differ? (identical values are never hashed) */
+const fieldDiffers = (a, b, f) => a[f] !== b[f] && valueHash(a[f]) !== valueHash(b[f]);
+/** itemSizeProblem (lib/validate.js) without writing out the whole item for every change (see valueSize). */
+function changedItemSizeProblem(next, changed) {
+  let total = 2;
+  for (const f of Object.keys(next)) {
+    if (next[f] === undefined) continue;
+    const n = valueSize(next[f]);
+    if (changed.includes(f) && (typeof next[f] === 'string' ? next[f].length : n) > MAX_FIELD_BYTES) return `${f} is too large`;
+    total += n + JSON.stringify(f).length + 2;
+  }
+  return total > MAX_ITEM_BYTES ? 'This file’s details are too large' : null;
 }
 
 /**
@@ -215,10 +280,12 @@ export class Workspace {
     this.ownedBy = new Map(); // userId -> Set(ids)
     this.sharedTo = new Map(); // userId -> Set(ids shared with them directly)
     // Items saved before version contents were kept apart carry them inline: move them out once.
-    for (const [id, it] of Object.entries(this.items)) {
-      const x = this.externalize(it);
-      if (x !== it) { this.items[id] = x; this.db.putEntity('items', id, 0, x); }
-    }
+    this.db.tx(() => {
+      for (const [id, it] of Object.entries(this.items)) {
+        const x = this.externalize(it);
+        if (x !== it) { this.items[id] = x; this.db.putEntity('items', id, 0, x); }
+      }
+    });
     this.usage = new Map(); // usageKey -> bytes of files stored there (each person's My Folders, each team folder)
     this.counted = new Map(); // file id -> the bytes it counts for in `usage` (see sizeOf)
     for (const it of Object.values(this.items)) this.index(it);
@@ -360,10 +427,15 @@ export class Workspace {
     const users = [...this.userRows.values()];
     const domainOf = (e) => String(e || '').split('@')[1]?.toLowerCase() || '';
     const cur = String(this.org.domain || '').toLowerCase();
-    if (!users.length || users.some((u) => domainOf(u.email) === cur)) return;
-    const admin = users.filter((u) => u.role === 'Admin').sort((a, b) => (a.created_at || a.createdAt || 0) - (b.created_at || b.createdAt || 0))[0] || users[0];
-    const d = domainOf(admin.email);
-    if (!d || d === cur) return;
+    const publicDomain = PUBLIC_EMAIL_DOMAINS.has(cur);
+    if (!users.length || (!publicDomain && users.some((u) => domainOf(u.email) === cur))) return;
+    // The earliest admin whose address is at a company domain (never gmail.com and the like); else none at all.
+    const byAge = (a, b) => (a.created_at || a.createdAt || 0) - (b.created_at || b.createdAt || 0);
+    const admin = users.filter((u) => u.role === 'Admin' && !PUBLIC_EMAIL_DOMAINS.has(domainOf(u.email))).sort(byAge)[0]
+      || users.filter((u) => !PUBLIC_EMAIL_DOMAINS.has(domainOf(u.email))).sort(byAge)[0];
+    // A public domain taken before this rule existed is given up.
+    const d = admin ? domainOf(admin.email) : (publicDomain ? '' : cur);
+    if (d === cur || (!d && !cur)) return;
     this.org = { ...this.org, domain: d };
     this.db.putEntity('org', 'org', 0, this.org);
     if (this.pend) this.pend.org = true;
@@ -521,7 +593,9 @@ export class Workspace {
   listVisible(c, e, userId, admin, sees, S) {
     const has = (id) => !!id && sees(id);
     switch (c) {
-      case 'users': case 'teams': return true;
+      case 'users': return true;
+      // A guest (someone outside the organization) sees only the team folders they belong to.
+      case 'teams': return !this.isGuest(userId) || arr(e.members).some((m) => m.userId === userId && shareActive(m));
       case 'notifications': return e.userId === userId;
       case 'sessions': return admin || e.userId === userId;
       case 'audit': return admin || e.actorId === userId || has(e.itemId) || (!!e.teamId && !!teamRoleOf(S, e.teamId, userId));
@@ -540,7 +614,14 @@ export class Workspace {
    */
   listAudience(c, e, teams, aud) {
     if (!e) return EMPTY;
-    if (c === 'users' || c === 'teams') return ALL;
+    if (c === 'users') return ALL;
+    if (c === 'teams') {
+      // Everyone but guests, and the guests who are members (see listVisible).
+      const out = new Set();
+      for (const [id, u] of this.userRows) if (u.role !== 'Guest') out.add(id);
+      for (const m of arr(e.members)) if (shareActive(m) && this.userRows.has(m.userId)) out.add(m.userId);
+      return out;
+    }
     if (c === 'notifications') return new Set([e.userId]);
     const out = new Set(this.adminIds());
     const add = (u) => { if (u) out.add(u); };
@@ -563,6 +644,31 @@ export class Workspace {
     return out;
   }
   adminIds() { return [...this.userRows.values()].filter((u) => u.role === 'Admin').map((u) => u.id); }
+  isGuest(userId) { return this.userRows.get(userId)?.role === 'Guest'; }
+
+  /**
+   * The organization as userId's browser gets it. Members and admins: all of it. A guest: its name, look and the
+   * policies the app follows, with legal holds reduced to what covers things they can see (no matter names or
+   * notes) and nothing else an admin keeps there.
+   */
+  orgFor(userId, vis = null) {
+    const org = this.org || {};
+    if (!this.isGuest(userId)) return org;
+    const seen = vis || this.visibleItems(userId);
+    const myTeams = new Set(this.array('teams').filter((t) => arr(t.members).some((m) => m.userId === userId && shareActive(m))).map((t) => t.id));
+    const holds = [];
+    for (const h of arr(org.legalHolds)) {
+      const spaces = (Array.isArray(h.spaces) ? h.spaces : []).filter((x) => myTeams.has(x));
+      const itemIds = (Array.isArray(h.itemIds) ? h.itemIds : []).filter((x) => seen.has(x));
+      if (!spaces.length && !itemIds.length) continue;
+      const o = { spaces, itemIds };
+      for (const f of GUEST_HOLD_FIELDS) if (h[f] !== undefined) o[f] = h[f];
+      holds.push(o);
+    }
+    const out = { legalHolds: holds };
+    for (const f of ['name', 'domain', 'branding', 'policies', 'labels', 'dataTemplates', 'userQuota', 'quota', 'termsUrl', 'privacyUrl', 'supportEmail']) if (org[f] !== undefined) out[f] = org[f];
+    return out;
+  }
 
   /** The whole state userId may see, in the browser's state shape (see snapshotJson for the fast text form). */
   snapshot(userId) { return JSON.parse(this.snapshotJson(userId)); }
@@ -581,7 +687,7 @@ export class Workspace {
   snapshotRest(userId, S, vis) {
     const admin = this.isAdmin(userId);
     const sees = (id) => vis.has(id);
-    const state = { org: this.org, settings: {}, recentSearches: [] };
+    const state = { org: this.orgFor(userId, vis), settings: {}, recentSearches: [] };
     for (const c of LIST_COLLECTIONS) state[c] = [];
     for (const [c, l] of this.lists) {
       const rows = [];
@@ -725,7 +831,7 @@ export class Workspace {
       for (const [id, e] of prev) if (!next.has(id)) for (const u of new Set([...admins, e.userId])) push(u, { c: 'sessions', id, v: null });
       this.sessionsSent = next;
     }
-    if (p.org) toAll({ c: 'org', id: 'org', v: this.org });
+    if (p.org) for (const u of connected) push(u, { c: 'org', id: 'org', v: this.orgFor(u) });
     for (const u of p.prefs) push(u, { c: 'prefs', id: u, v: this.clientPrefsOf(u) });
     return { out, resync };
   }
@@ -774,39 +880,49 @@ export class Workspace {
     if (!actor || actor.status !== 'active') throw new Reject('Your account is not active', 403);
     // Lists are copied on write, so the maps as they are now stay as "before"; items record their old values in batch.
     const before = { lists: new Map([...this.lists].map(([c, l]) => [c, l.map])) };
-    const ctx = { userId, admin: actor.role === 'Admin', ip, dirty: new Set(), moved: new Set(), removedBlobs: [], superseded: [], droppedBlobs: [], usersChanged: false, prefs: null, sessionsChanged: false, notes: [], prev: new Map() };
+    const ctx = { userId, admin: actor.role === 'Admin', ip, dirty: new Set(), moved: new Set(), removedBlobs: [], superseded: [], droppedBlobs: [], usersChanged: false, prefs: null, sessionsChanged: false, notes: [], prev: new Map(), versionData: [] };
     this.batch = ctx.prev;
     const touched = [];
     const rejected = [];
-    for (const op of Array.isArray(ops) ? ops : []) {
-      if (!op || typeof op !== 'object' || typeof op.c !== 'string' || op.id == null || typeof op.id === 'object') continue;
-      const id = String(op.id).slice(0, 200);
-      touched.push([op.c, id]);
-      // What this one operation may change, so a failure part-way through undoes just this operation.
-      this.opPrev = new Map();
-      const listsBefore = new Map([...this.lists].map(([c, l]) => [c, l.map]));
-      const orgBefore = this.org;
-      try {
-        this.applyOne(ctx, { ...op, id });
-      } catch (e) {
-        if (!(e instanceof Reject)) {
-          // Malformed input that got past the checks (a bug): refuse this operation only, never take the whole
-          // workspace (or everyone's live updates) down with it.
-          console.error('Refused an operation that failed', op.c, id, e);
-          this.undoOp(listsBefore, orgBefore);
-          rejected.push({ c: op.c, id, reason: 'This change couldn’t be applied' });
-        } else rejected.push({ c: op.c, id, reason: e.message, ...(e.extra || {}) });
-      } finally { this.opPrev = null; }
-    }
+    const perEntity = new Map(); // entity key -> operations on it in this request
+    // Everything this request writes to the database (accounts, sessions, version contents, the entities) is one
+    // transaction: a failure part-way leaves nothing half-applied. Each operation is a savepoint inside it.
     try {
-      this.fixSpaces(ctx);
-      this.journalItems(ctx);
-      this.sideEffects(ctx, before);
-      this.trimLists(ctx);
-      this.persist(ctx);
+      this.db.tx(() => {
+        for (const op of Array.isArray(ops) ? ops : []) {
+          if (!op || typeof op !== 'object' || typeof op.c !== 'string' || op.id == null || typeof op.id === 'object') continue;
+          const id = String(op.id).slice(0, 200);
+          touched.push([op.c, id]);
+          const ek = entityKey(op.c, id);
+          perEntity.set(ek, (perEntity.get(ek) || 0) + 1);
+          if (perEntity.get(ek) > OPS_PER_ENTITY) { rejected.push({ c: op.c, id, reason: 'Too many changes to one item at once' }); continue; }
+          // What this one operation may change, so a failure part-way through undoes just this operation.
+          this.opPrev = new Map();
+          const listsBefore = new Map([...this.lists].map(([c, l]) => [c, l.map]));
+          const orgBefore = this.org;
+          const vdBefore = ctx.versionData.length;
+          try {
+            this.db.tx(() => this.applyOne(ctx, { ...op, id }));
+          } catch (e) {
+            ctx.versionData.length = vdBefore; // version contents of a refused change are never stored
+            if (!(e instanceof Reject)) {
+              // Malformed input that got past the checks (a bug): refuse this operation only, never take the whole
+              // workspace (or everyone's live updates) down with it.
+              console.error('Refused an operation that failed', op.c, id, e);
+              this.undoOp(listsBefore, orgBefore);
+              rejected.push({ c: op.c, id, reason: 'This change couldn’t be applied' });
+            } else rejected.push({ c: op.c, id, reason: e.message, ...(e.extra || {}) });
+          } finally { this.opPrev = null; }
+        }
+        this.fixSpaces(ctx);
+        this.journalItems(ctx);
+        this.sideEffects(ctx, before);
+        this.trimLists(ctx);
+        this.persist(ctx);
+      });
     } catch (e) {
       this.batch = null;
-      this.load(); // memory goes back to what the database has
+      this.load(); // memory goes back to what the database has (the transaction was undone)
       throw e;
     } finally {
       this.batch = null;
@@ -840,7 +956,7 @@ export class Workspace {
   entityFor(userId, c, id, S, sees) {
     const gone = { c, id, v: null };
     if (c === 'items') { const it = this.items[id]; return it && sees(id) ? { c, id, v: this.viewItem(it, S, userId) } : gone; }
-    if (c === 'org') return { c, id, v: this.org };
+    if (c === 'org') return { c, id, v: this.orgFor(userId) };
     if (c === 'prefs') return id === userId ? { c, id, v: this.clientPrefsOf(userId) } : gone;
     if (c === 'users') { const u = this.users().find((x) => x.id === id); return u ? { c, id, v: u, pos: 'back' } : gone; }
     if (c === 'sessions') {
@@ -869,11 +985,12 @@ export class Workspace {
    * Refuse a patch when a field it changes was changed by someone else since the client saw it. The refusal names
    * every such field (code 'conflict'), so the browser can show both versions. skip: fields not checked.
    */
-  checkBase(op, view, skip = null) {
+  checkBase(op, view, skip = null, stored = null) {
     const clash = [];
     for (const f of [...Object.keys(op.set || {}), ...(op.unset || [])]) {
       if (skip?.has(f)) continue;
-      const h = hashValue(view?.[f]);
+      // stored: the stored entity view was made from; a field it shares with it is hashed once (see fieldHash).
+      const h = stored && view?.[f] === stored[f] ? fieldHash(stored, f) : hashValue(view?.[f]);
       if (op.base && h === op.base[f]) continue;
       if (op.set && f in op.set && h === hashValue(op.set[f])) continue; // already applied (a retry)
       if ((op.unset || []).includes(f) && view?.[f] === undefined) continue;
@@ -963,9 +1080,11 @@ export class Workspace {
       if (!isObj(v) || v.id !== op.id || !['file', 'folder', 'shortcut'].includes(v.type)) throw new Reject('Invalid item', 400);
       for (const [f, x] of Object.entries(v)) { const why = itemFieldProblem(f, x); if (why) throw new Reject(why, 400); }
       if (cur) {
-        if (accessOf(S, cur) !== 'none' && hashValue(this.viewItem(cur, S, userId)) === hashValue(v)) return; // a retry
+        if (accessOf(S, cur) !== 'none' && this.sameAsView(cur, this.viewItem(cur, S, userId), v)) return; // a retry
         throw new Reject('An item with this id already exists');
       }
+      const badId = itemIdProblem(op.id);
+      if (badId) throw new Reject(badId, 400);
       const parentId = v.parentId || null;
       const space = parentId ? this.items[parentId]?.space : (v.space === 'user' || !v.space ? 'my' : v.space);
       if (!this.canWriteTo(S, parentId, space, userId)) throw new Reject('You can’t add items here', 403);
@@ -974,10 +1093,12 @@ export class Workspace {
       const it = { ...v, parentId, space, ownerId: userId, linkLog: [], favoriteBy: v.favorite ? { [userId]: true } : {}, openedBy: v.lastOpened ? { [userId]: v.lastOpened } : {} };
       delete it.favorite; delete it.lastOpened; delete it[BYTES_FIELD]; delete it[LAZY_FIELD]; delete it._loaded; // markers browsers keep, never stored
       for (const f of SERVER_FIELDS) if (!(f in it)) it[f] = {};
+      // When something went to Trash is the server's to say (Trash retention deletes by it).
+      it.trashed = !!it.trashed; it.trashedAt = it.trashed ? Date.now() : null; it.trashedBy = it.trashed ? userId : null;
       if (it.link) it.link = this.sanitizeLink(it.link, null, it.id);
       this.checkSharePolicy([], it.sharedWith);
       this.checkDlp(null, it);
-      Object.assign(it, this.externalize(it)); // version contents are stored apart (externalize)
+      Object.assign(it, this.externalize(it, ctx.versionData)); // version contents are stored apart (externalize)
       const big = itemSizeProblem(it, Object.keys(it));
       if (big) throw new Reject(big, 413);
       if (it.type === 'file') this.checkQuota(it, this.sizeOf(it)); // bytes that arrived first count, whatever it says
@@ -991,13 +1112,31 @@ export class Workspace {
     }
     const access = accessOf(S, cur);
     if (access === 'none') throw new Reject('You don’t have access to this item', 403);
-    const role = cur.space?.startsWith('t') ? teamRoleOf(S, cur.space, userId) : null;
     if (op.op === 'del') {
-      if (!(canManage(access) || cur.ownerId === userId || ['admin', 'organizer'].includes(role))) throw new Reject('Only the owner can delete this permanently', 403);
+      // Deleting for good what someone has changed since this browser saw it (restored it from Trash, edited it) is
+      // refused like a clashing edit: the browser gets the item back.
+      if (typeof op.meta === 'string' && op.meta !== delMeta(this.viewItem(cur, S, userId))) {
+        throw new Reject('Someone else changed this at the same time', 409, { code: 'conflict', fields: ['trashed'] });
+      }
       if (blocksPermanentDelete(S, op.id)) throw new Reject('This item is under a legal hold', 403);
-      this.removeItem(op.id);
-      ctx.dirty.add(entityKey('items', op.id));
-      ctx.removedBlobs.push(op.id);
+      // A folder goes with everything inside it: each of those must be the deleter's to delete, and not checked out.
+      const ids = [op.id, ...(cur.type === 'folder' ? descendantIds(this.items, op.id) : [])];
+      for (const id of ids) {
+        const it = this.items[id];
+        if (!it) continue;
+        const a = id === op.id ? access : accessOf(S, it);
+        const r = isTeamSpace(it.space) ? teamRoleOf(S, it.space, userId) : null;
+        if (!(canManage(a) || it.ownerId === userId || ['admin', 'organizer'].includes(r))) {
+          throw new Reject(id === op.id ? 'Only the owner can delete this permanently' : 'This folder holds items only their owner can delete', 403);
+        }
+        if (it.lock && it.lock.by !== userId) throw new Reject(id === op.id ? 'Someone else has checked this file out' : 'Someone else has checked out a file in this folder', 409, { code: 'locked' });
+      }
+      for (const id of ids.slice().reverse()) {
+        if (!this.items[id]) continue;
+        this.removeItem(id);
+        ctx.dirty.add(entityKey('items', id));
+        ctx.removedBlobs.push(id);
+      }
       return;
     }
     if (op.op !== 'patch') throw new Reject('Unknown operation', 400);
@@ -1010,7 +1149,7 @@ export class Workspace {
     const view = { ...this.viewItem(cur, S, userId) };
     delete view[LAZY_FIELD];
     for (const f of CONTENT_FIELDS) if (cur[f] !== undefined) view[f] = cur[f];
-    this.checkBase({ ...op, set, unset }, view, STAMP_FIELDS);
+    this.checkBase({ ...op, set, unset }, view, STAMP_FIELDS, cur);
     const locked = cur.lock && cur.lock.by !== userId;
     const manager = canManage(access) || cur.ownerId === userId;
     const held = blocksPermanentDelete(S, cur.id);
@@ -1035,10 +1174,8 @@ export class Workspace {
         continue;
       }
       if (f === 'versions' && !manager) {
-        // Editors don't delete history: older versions drop off only when the list is at the organization's limit.
-        const keep = new Set(arr(set.versions).map((v) => v.id));
-        const max = Number(this.org?.policies?.maxVersions) || 25;
-        if (arr(cur.versions).some((v) => !keep.has(v.id)) && arr(set.versions).length < max) throw new Reject('Only the owner can delete versions', 403);
+        const why = this.versionsProblem(cur.versions, set.versions);
+        if (why) throw new Reject(why, 403);
       }
       if (held && HELD_FIELDS.has(f)) {
         // A version list may grow (a new version keeps the old contents), but nothing held may be removed or rewritten.
@@ -1071,6 +1208,9 @@ export class Workspace {
     for (const f of unset) {
       if (PER_USER[f]) { const m = { ...(cur[PER_USER[f]] || {}) }; delete m[userId]; next[PER_USER[f]] = m; } else if (f !== 'space' && f !== 'parentId') delete next[f];
     }
+    // When something went to Trash (and who put it there) is set here, never taken from the browser: Trash retention
+    // deletes things for good by it.
+    if (!!next.trashed && !cur.trashed) { next.trashed = true; next.trashedAt = Date.now(); next.trashedBy = userId; } else if (!next.trashed && cur.trashed) { next.trashed = false; next.trashedAt = null; next.trashedBy = null; } else { next.trashedAt = cur.trashedAt; next.trashedBy = cur.trashedBy; }
     // Moves: the client sends parentId (and the space it shows). Space is always derived from the new parent.
     const target = 'parentId' in set ? (set.parentId || null) : view.parentId;
     const viewSpace = 'space' in set ? set.space : view.space;
@@ -1095,6 +1235,13 @@ export class Workspace {
       // to new owners: only someone who manages it may do that. Editors move things around within the same place.
       const ownerNow = isTeamSpace(cur.space) ? cur.space : `my:${this.driveOwner(cur)}`;
       if (owner !== ownerNow && !canManage(access)) throw new Reject('Only the owner can move this somewhere else', 403);
+      // ...and that goes for everything inside a moved folder: a folder of your own inside someone else's folders
+      // can't carry their files out of them.
+      if (owner !== ownerNow && cur.type === 'folder') {
+        for (const d of descendantIds(this.items, cur.id)) {
+          if (!canManage(accessOf(S, this.items[d]))) throw new Reject('This folder holds items only their owner can move somewhere else', 403);
+        }
+      }
       // Held data stays where the hold can see it: a move must not take it out from under any hold that covers it.
       const holdsBefore = this.holdsAt(cur.space, [cur.id, ...ancestors(this.items, cur.id).map((a) => a.id)]);
       if (holdsBefore.size) {
@@ -1103,10 +1250,13 @@ export class Workspace {
       }
       if (next.space !== cur.space || next.parentId !== cur.parentId) ctx.moved.add(cur.id);
     }
-    if (hashValue(next) === hashOf(cur)) return;
+    // Nothing changed? Compared field by field (a field hash is kept per stored item, see fieldHash).
+    let differs = false;
+    for (const k of new Set([...Object.keys(cur), ...Object.keys(next)])) if (fieldDiffers(cur, next, k)) { differs = true; break; }
+    if (!differs) return;
     next = Object.fromEntries(Object.entries(next).filter(([, v]) => v !== undefined));
-    next = this.externalize(next); // version contents are stored apart (externalize)
-    const big = itemSizeProblem(next, Object.keys(set));
+    next = this.externalize(next, ctx.versionData); // version contents are stored apart (externalize)
+    const big = changedItemSizeProblem(next, Object.keys(set));
     if (big) throw new Reject(big, 413);
     if ('link' in set || 'sharedWith' in set) this.checkDlp(cur, next);
     // Storage: a file growing, or anything moving to another person's My Folders or another team folder.
@@ -1123,6 +1273,54 @@ export class Workspace {
       const kept = new Set(arr(next.versions).map((v) => v.no));
       for (const v of arr(cur.versions)) if (Number.isInteger(v.no) && !kept.has(v.no) && v.no < (Number(next.version) || 1)) ctx.droppedBlobs.push(`${cur.id}@v${v.no}`);
     }
+  }
+
+  /**
+   * Why a new version list from someone who doesn't manage the file is refused (null when fine). History is only
+   * added to: the versions already there stay exactly as they are, new ones are new (their own id and number), and
+   * older ones drop off only when the list is at the organization's limit, and then only the oldest (the original
+   * upload, which the app keeps, may stay). Lists are newest first.
+   */
+  versionsProblem(oldList, newList) {
+    const old = arr(oldList); const next = arr(newList);
+    const strip = (v) => {
+      if (!VERSION_HEAVY.some((f) => v[f] !== undefined && v[f] !== null)) return v;
+      const o = { ...v, stored: true };
+      for (const f of VERSION_HEAVY) delete o[f];
+      return o;
+    };
+    const oldIdx = new Map(old.map((v, i) => [v.id, i]));
+    const oldNos = new Set(old.map((v) => v.no).filter((n) => n != null));
+    const seenIds = new Set(); const seenNos = new Set();
+    for (const v of next) {
+      if (typeof v.id !== 'string' || seenIds.has(v.id)) return 'Invalid version list';
+      seenIds.add(v.id);
+      if (v.no != null) { if (seenNos.has(v.no)) return 'Invalid version list'; seenNos.add(v.no); }
+      if (oldIdx.has(v.id)) {
+        if (hashValue(strip(v)) !== hashValue(strip(old[oldIdx.get(v.id)]))) return 'Only the owner can change earlier versions';
+      } else if (v.no != null && oldNos.has(v.no)) return 'Only the owner can change earlier versions';
+    }
+    const removed = old.filter((v) => !seenIds.has(v.id));
+    if (!removed.length) return null;
+    const max = Number(this.org?.policies?.maxVersions) || 25;
+    if (next.length < max) return 'Only the owner can delete versions';
+    // Every version taken off must be older than every one kept (the kept original upload aside).
+    const newestRemoved = Math.min(...removed.map((v) => oldIdx.get(v.id)));
+    if (old.some((v, i) => seenIds.has(v.id) && !v.hasBlob && i > newestRemoved)) return 'Only the owner can delete versions';
+    return null;
+  }
+
+  /** Is `v` (an item a browser sends again) the same as the stored item as this person sees it? (a retried create) */
+  sameAsView(cur, view, v) {
+    const skip = new Set([BYTES_FIELD, LAZY_FIELD, '_loaded', 'trashedAt', 'trashedBy']);
+    for (const k of new Set([...Object.keys(view), ...Object.keys(v)])) {
+      if (skip.has(k) || view[k] === v[k]) continue;
+      const mine = CONTENT_FIELDS.includes(k) && cur[k] !== undefined ? cur[k] : view[k]; // contents sent on demand count too
+      if ((mine ?? null) === null && (v[k] ?? null) === null) continue;
+      const h = mine === cur[k] ? fieldHash(cur, k) : hashValue(mine);
+      if (h !== hashValue(v[k])) return false;
+    }
+    return true;
   }
 
   /** The active legal holds that cover a place: a space, and a chain of item ids (an item and the folders above it). */
@@ -1545,6 +1743,8 @@ export class Workspace {
         const why = teamProblem(v); if (why) throw new Reject(why, 400);
         // A team folder id that still has files (e.g. a deleted team's) can't be taken by a new team.
         if (this.bySpace.get(op.id)?.size) throw new Reject('This team folder id is already in use', 409);
+        // Storage limits are the organization's admins' to set: a new team folder gets the usual one.
+        if (!ctx.admin) v.quota = TEAM_QUOTA;
       }
       if (c === 'fileRequests' && this.org?.policies?.fileRequests === false && !ctx.admin) throw new Reject('File requests are turned off by your administrator', 403);
       if (c === 'audit' && !ctx.admin) {
@@ -1569,6 +1769,15 @@ export class Workspace {
     const sees = (id) => !!this.items[id] && accessOf(S, this.items[id]) !== 'none';
     if (!this.listVisible(c, cur.v, userId, ctx.admin, sees, S)) throw new Reject('Not found', 404);
     if (!this.listAllowed(ctx, c, cur.v, S, op.op === 'del' ? 'del' : 'patch')) throw new Reject('You can’t change this', 403);
+    if (c === 'teams' && op.op === 'del') {
+      // A team folder goes only once it is empty (its files deleted first, which holds and permissions decide):
+      // otherwise they would stay behind where nobody could see them, and never be cleaned up.
+      if (activeHolds({ org: this.org }).some((h) => Array.isArray(h.spaces) && h.spaces.includes(op.id))) throw new Reject('This team folder is under a legal hold', 403);
+      if (this.bySpace.get(op.id)?.size) throw new Reject('Delete the files in this team folder first', 409);
+    }
+    if (c === 'teams' && op.op !== 'del' && !ctx.admin && ((isObj(op.set) && 'quota' in op.set) || (Array.isArray(op.unset) && op.unset.includes('quota')))) {
+      throw new Reject('Only admins can change a team folder’s storage limit', 403);
+    }
     if (op.op === 'del') {
       this.noteList(c, op.id, cur.v);
       l.map = new Map(l.map); l.map.delete(op.id);
@@ -1675,24 +1884,21 @@ export class Workspace {
     }
   }
 
+  /** Write what a request changed (inside its transaction, see apply: a failure there undoes it all). */
   persist(ctx) {
+    for (const [itemId, vid, heavy] of ctx.versionData || []) if (this.items[itemId] && !this.db.versionData(itemId, vid)) this.db.putVersionData(itemId, vid, heavy);
     if (!ctx.dirty.size && !ctx.prefs) return;
-    try {
-      this.db.tx(() => {
-        for (const k of ctx.dirty) {
-          const i = k.indexOf('|'); const c = k.slice(0, i); const id = k.slice(i + 1);
-          if (c === 'items') { const it = this.items[id]; if (it) this.db.putEntity('items', id, 0, it); else this.db.deleteEntity('items', id); } else if (c === 'org') this.db.putEntity('org', 'org', 0, this.org);
-          else {
-            const e = this.lists.get(c)?.map.get(id);
-            if (e) this.db.putEntity(c, id, e.ord, e.v); else this.db.deleteEntity(c, id);
-          }
+    this.db.tx(() => {
+      for (const k of ctx.dirty) {
+        const i = k.indexOf('|'); const c = k.slice(0, i); const id = k.slice(i + 1);
+        if (c === 'items') { const it = this.items[id]; if (it) this.db.putEntity('items', id, 0, it); else this.db.deleteEntity('items', id); } else if (c === 'org') this.db.putEntity('org', 'org', 0, this.org);
+        else {
+          const e = this.lists.get(c)?.map.get(id);
+          if (e) this.db.putEntity(c, id, e.ord, e.v); else this.db.deleteEntity(c, id);
         }
-        if (ctx.prefs) this.db.setPrefs(ctx.userId, ctx.prefs);
-      });
-    } catch (e) {
-      this.load(); // keep memory and database in step
-      throw e;
-    }
+      }
+      if (ctx.prefs) this.db.setPrefs(ctx.userId, ctx.prefs);
+    });
   }
 
   /**
@@ -1731,7 +1937,11 @@ export class Workspace {
    * the version keeps `stored: true`. Items then stay small however long their history, in memory, in every
    * snapshot sent to browsers, and against the item size limit. Returns the item (a new object if anything moved).
    */
-  externalize(it) {
+  /**
+   * sink: a list to collect [itemId, versionId, contents] in instead of writing them now (a request writes them with
+   * everything else it changed, in its one transaction: see persist).
+   */
+  externalize(it, sink = null) {
     if (!it || !Array.isArray(it.versions) || !it.versions.length) return it;
     let changed = false;
     const versions = it.versions.map((v) => {
@@ -1741,7 +1951,9 @@ export class Workspace {
       for (const f of VERSION_HEAVY) if (v[f] !== undefined && v[f] !== null) { heavy[f] = v[f]; any = true; }
       if (!any) return v;
       // A version's contents are written once: what's stored for an existing version is never replaced.
-      if (!this.db.versionData(it.id, v.id)) this.db.putVersionData(it.id, v.id, heavy);
+      if (sink) {
+        if (!this.db.versionData(it.id, v.id) && !sink.some((x) => x[0] === it.id && x[1] === v.id)) sink.push([it.id, v.id, heavy]);
+      } else if (!this.db.versionData(it.id, v.id)) this.db.putVersionData(it.id, v.id, heavy);
       changed = true;
       const light = { ...v, stored: true };
       for (const f of VERSION_HEAVY) delete light[f];
@@ -1763,14 +1975,43 @@ export class Workspace {
   }
 
   /** Change one stored item on the server's own behalf (share-link visits and download counts). */
+  /**
+   * Someone outside sent a file through a file request (the server stored it as the requester's): note it on the
+   * request and tell the requester, once per batch of files (unless they turned upload notifications off).
+   * sent: { batch, name, email, fileId, fileName }; note: { text, link }.
+   */
+  recordRequestUpload(reqId, sent, note) {
+    const l = this.lists.get('fileRequests');
+    const cur = l?.map.get(reqId);
+    if (!cur) return;
+    const ups = arr(cur.v.uploads);
+    const first = ups[0];
+    const same = !!(first && sent.batch && first.batch === sent.batch && Date.now() - (first.at || 0) < 3600000);
+    const upload = same
+      ? { ...first, fileIds: [...(Array.isArray(first.fileIds) ? first.fileIds : []), sent.fileId].slice(-1000), fileNames: [...(Array.isArray(first.fileNames) ? first.fileNames : []), sent.fileName].slice(-1000) }
+      : { id: `ru_${randomToken(9)}`, batch: sent.batch || null, name: sent.name || 'Anonymous', email: sent.email || '', at: Date.now(), fileIds: [sent.fileId], fileNames: [sent.fileName] };
+    const next = { ...cur.v, uploads: [upload, ...(same ? ups.slice(1) : ups)].slice(0, 500) };
+    const to = cur.v.createdBy;
+    const tell = !same && note && this.userRows.has(to) && this.prefsOf(to).settings?.notifications?.uploads !== false;
+    this.db.tx(() => {
+      this.db.putEntity('fileRequests', reqId, cur.ord, next);
+      this.noteList('fileRequests', reqId, cur.v);
+      l.map = new Map(l.map).set(reqId, { ord: cur.ord, v: next });
+      this.arrays.delete('fileRequests');
+      if (tell) this.record('notifications', { id: `n_${randomToken(9)}`, at: Date.now(), read: false, actorId: null, userId: to, type: 'upload', ...note });
+    });
+  }
+
   patchItem(id, fn) {
     const it = this.items[id];
     if (!it) return null;
     let next = fn(it);
     if (!next || next === it) return it;
-    next = this.externalize(next);
+    this.db.tx(() => {
+      next = this.externalize(next);
+      this.db.putEntity('items', id, 0, next);
+    });
     this.setItem(next);
-    this.db.putEntity('items', id, 0, next);
     return next;
   }
 }

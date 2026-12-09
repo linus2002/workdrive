@@ -8,7 +8,6 @@ import { useT } from '../../i18n';
  * Features that only work in the browser-only demo for now. On a WorkDrive server they would fail for the people
  * they're meant for (outside visitors can't upload, sign or view embeds yet), so they're hidden there instead of
  * offered (see server/README.md → Known limits).
- *   fileRequests   — upload-only links for people outside (/request/…)
  *   signatures     — signature requests and signing pages (/sign/…)
  *   embed          — embed code for websites (/embed/…)
  *   recoveryDrill  — the simulated ransomware drill on the sample data
@@ -16,7 +15,7 @@ import { useT } from '../../i18n';
  *   emailNotices   — anything sent by email (the server has no email)
  *   demoReset      — "Reset demo data"
  */
-const SERVER_UNAVAILABLE = new Set(['fileRequests', 'signatures', 'embed', 'recoveryDrill', 'backupRestore', 'emailNotices', 'demoReset']);
+const SERVER_UNAVAILABLE = new Set(['signatures', 'embed', 'recoveryDrill', 'backupRestore', 'emailNotices', 'demoReset']);
 
 /** Can this feature be used here? (Always in the demo; on a server only what the server supports.) */
 export const featureAvailable = (feature) => !isServerMode() || !SERVER_UNAVAILABLE.has(feature);

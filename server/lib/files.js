@@ -48,13 +48,43 @@ export function createFileStore(dataDir) {
     const h = crypto.createHash('sha256').update(String(key)).digest('hex');
     return path.join(root, h.slice(0, 2), h);
   };
+  /**
+   * Bytes reaching their place under a key happen one at a time per key: two uploads to the same key finishing
+   * together can't leave the file on disk from one and the size/etag recorded (onStored) from the other.
+   */
+  const keyLocks = new Map(); // key -> promise of the last step queued for it
+  const withKey = (key, fn) => {
+    const prev = keyLocks.get(key) || Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.catch(() => {});
+    keyLocks.set(key, tail);
+    tail.then(() => { if (keyLocks.get(key) === tail) keyLocks.delete(key); });
+    return run;
+  };
+  /**
+   * Move a finished temporary file into place under key and record it. opts.check() runs first (throwing leaves
+   * everything as it was), opts.onStored(r) right after the rename.
+   */
+  const place = (key, tmpFile, r, opts = {}) => withKey(key, async () => {
+    const dest = pathOf(key);
+    await fsp.mkdir(path.dirname(dest), { recursive: true });
+    // Checked, moved and recorded in one go (nothing else runs in between): a rename is instant.
+    opts.check?.();
+    fs.renameSync(tmpFile, dest);
+    const out = opts.onStored ? opts.onStored(r) : undefined;
+    await syncDir(path.dirname(dest));
+    return out;
+  });
   return {
     pathOf,
+    withKey,
     /**
      * Stream `req` to disk under `key`. Resolves to { size, etag } (etag: the first 16 bytes of the SHA-256, in
      * hex); rejects with err.code 'TOO_LARGE' when more than `limit` bytes arrive (nothing is kept then).
      * opts.fnv also works out the browser's fallback content id; opts.verify({ size, etag, fnv }) must return true
-     * for the bytes to be kept (otherwise err.code 'MISMATCH').
+     * for the bytes to be kept (otherwise err.code 'MISMATCH'). opts.onStored(r) records the bytes (in the
+     * database) the moment they are in place, before another write to the same key can land; opts.check() just
+     * before (it may still refuse them).
      */
     async write(key, req, limit, opts = {}) {
       const tmpFile = path.join(tmp, `${crypto.randomBytes(12).toString('hex')}.part`);
@@ -89,11 +119,8 @@ export function createFileStore(dataDir) {
         await fsp.rm(tmpFile, { force: true });
         const e = new Error('The bytes don’t match their id'); e.code = 'MISMATCH'; throw e;
       }
-      const dest = pathOf(key);
-      await fsp.mkdir(path.dirname(dest), { recursive: true });
       await syncFile(tmpFile);
-      await fsp.rename(tmpFile, dest);
-      await syncDir(path.dirname(dest));
+      try { await place(key, tmpFile, r, opts); } catch (e) { await fsp.rm(tmpFile, { force: true }); throw e; }
       return r;
     },
     /** Read `req` through without storing it: { size, etag, fnv } (to check bytes against a content id). */
@@ -165,13 +192,12 @@ export function createFileStore(dataDir) {
       part.size += len;
       return part.size;
     },
-    async finishPart(part, key) {
-      const dest = pathOf(key);
-      await fsp.mkdir(path.dirname(dest), { recursive: true });
+    /** opts.check(), opts.onStored(r): see write(). */
+    async finishPart(part, key, opts = {}) {
       await syncFile(part.file);
-      await fsp.rename(part.file, dest);
-      await syncDir(path.dirname(dest));
-      return { size: part.size, etag: part.hash.digest('hex').slice(0, 32) };
+      const r = { size: part.size, etag: part.hash.digest('hex').slice(0, 32) };
+      await place(key, part.file, r, opts);
+      return r;
     },
     async dropPart(part) { await fsp.rm(part.file, { force: true }); },
     /** Is `file` a part file of this store (under tmp/)? (A part's path is kept in the database across restarts.) */
@@ -190,12 +216,22 @@ export function createFileStore(dataDir) {
       });
       return { file, size, hash };
     },
-    async copy(fromKey, toKey) {
-      const dest = pathOf(toKey);
-      await fsp.mkdir(path.dirname(dest), { recursive: true });
-      await fsp.copyFile(pathOf(fromKey), dest);
+    /** opts.check(), opts.onStored(): see write(). The copy is made beside its place and moved in, like an upload. */
+    async copy(fromKey, toKey, opts = {}) {
+      const tmpFile = path.join(tmp, `${crypto.randomBytes(12).toString('hex')}.part`);
+      try {
+        await fsp.copyFile(pathOf(fromKey), tmpFile);
+        await place(toKey, tmpFile, null, opts);
+      } catch (e) { await fsp.rm(tmpFile, { force: true }); throw e; }
     },
-    async remove(key) { await fsp.rm(pathOf(key), { force: true }); },
+    /** onRemoved(): forget the bytes (in the database) in the same step, so a write to the key can't come between. */
+    remove(key, onRemoved) {
+      return withKey(key, async () => {
+        const out = onRemoved ? onRemoved() : undefined;
+        await fsp.rm(pathOf(key), { force: true });
+        return out;
+      });
+    },
     /** Give stored bytes a new key at once (a rename on disk: instant, whatever the size). */
     moveSync(fromKey, toKey) {
       const dest = pathOf(toKey);

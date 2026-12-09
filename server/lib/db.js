@@ -76,6 +76,7 @@ export function openDb(file) {
     sessionTouch: q('UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?'),
     sessionEnd: q('UPDATE sessions SET ended_at = ?, ended_by = ? WHERE id = ? AND ended_at IS NULL'),
     sessionEndUser: q('UPDATE sessions SET ended_at = ?, ended_by = ? WHERE user_id = ? AND ended_at IS NULL'),
+    sessionEndUserExcept: q('UPDATE sessions SET ended_at = ?, ended_by = ? WHERE user_id = ? AND id != ? AND ended_at IS NULL'),
     sessionRecent: q('SELECT * FROM sessions WHERE ended_at IS NULL OR ended_at > ? ORDER BY last_seen DESC LIMIT 500'),
     sessionPrune: q('DELETE FROM sessions WHERE (ended_at IS NOT NULL AND ended_at < ?) OR expires_at < ?'),
     sessionDeleteUser: q('DELETE FROM sessions WHERE user_id = ?'),
@@ -110,14 +111,28 @@ export function openDb(file) {
   };
 
   const userRow = (r) => (r ? { ...r, profile: json(r.profile, {}) } : null);
+  let txDepth = 0; // transactions in progress: an inner one is a savepoint of the outer one
 
   return {
     raw: db,
     close: () => db.close(),
-    /** Run fn inside one transaction (all or nothing). */
+    /**
+     * Run fn inside one transaction (all or nothing). Called inside another transaction, it becomes a savepoint: a
+     * failure undoes only what fn did, and everything is kept or undone with the outer transaction.
+     */
     tx(fn) {
+      if (txDepth > 0) {
+        const sp = `sp${txDepth}`;
+        db.exec(`SAVEPOINT ${sp}`);
+        txDepth++;
+        try { const r = fn(); db.exec(`RELEASE ${sp}`); return r; } catch (e) {
+          try { db.exec(`ROLLBACK TO ${sp}`); db.exec(`RELEASE ${sp}`); } catch { /* the outer transaction is gone */ }
+          throw e;
+        } finally { txDepth--; }
+      }
       db.exec('BEGIN IMMEDIATE');
-      try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
+      txDepth = 1;
+      try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; } finally { txDepth = 0; }
     },
 
     metaGet: (key) => st.metaGet.get(key)?.value ?? null,
@@ -139,6 +154,8 @@ export function openDb(file) {
     touchSession: (h, at, expiresAt) => st.sessionTouch.run(at, expiresAt, h),
     endSession: (id, by) => st.sessionEnd.run(Date.now(), by || null, id).changes,
     endUserSessions: (userId, by) => st.sessionEndUser.run(Date.now(), by || null, userId).changes,
+    /** End every session of userId except keepId (after a password change: other devices sign in again). */
+    endOtherSessions: (userId, keepId, by) => st.sessionEndUserExcept.run(Date.now(), by || null, userId, String(keepId || '')).changes,
     recentSessions: (since) => st.sessionRecent.all(since),
     pruneSessions: (before) => st.sessionPrune.run(before, Date.now()),
 
