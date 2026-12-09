@@ -30,7 +30,7 @@ describe('co-editing rooms', () => {
     assert.equal(a.status, 200);
     assert.equal(a.data.content, null, 'no workbook stored yet');
     assert.equal(a.data.canEdit, true);
-    const seeded = await room(ann, annLive, 'seed', { content: book('S1') });
+    const seeded = await room(ann, annLive, 'seed', { content: book('S1'), rev: a.data.rev });
     assert.equal(seeded.data.seq, 1);
     const b = await room(bo, boLive, 'join', { kind: 'book' });
     assert.equal(b.data.seq, 1);
@@ -88,15 +88,16 @@ describe('co-editing rooms', () => {
     ]);
     const r = (c, live, id, path, body) => c.post(`/api/rooms/${id}/${path}`, { conn: live.connId, ...body });
     // Document: Ann seeds the blocks, Ann and Bo edit different paragraphs at the same base.
-    assert.equal((await r(ann, annLive, docId, 'join', { kind: 'doc' })).data.content, null);
+    const dj = await r(ann, annLive, docId, 'join', { kind: 'doc' });
+    assert.equal(dj.data.content, null);
     const head = '<div class="wd-doc" data-size="letter" data-orient="portrait" data-margins="normal">';
-    await r(ann, annLive, docId, 'seed', { content: { head, blocks: [{ id: 'a', html: '<p data-bid="a">One</p>' }, { id: 'b', html: '<p data-bid="b">Two</p>' }] } });
+    await r(ann, annLive, docId, 'seed', { rev: dj.data.rev, content: { head, blocks: [{ id: 'a', html: '<p data-bid="a">One</p>' }, { id: 'b', html: '<p data-bid="b">Two</p>' }] } });
     await r(bo, boLive, docId, 'join', { kind: 'doc' });
     await r(ann, annLive, docId, 'ops', { base: 1, ops: [{ t: 'put', id: 'a', html: '<p data-bid="a">One (Ann)</p>' }], derived: { content: 'One (Ann) / Two' } });
     await r(bo, boLive, docId, 'ops', { base: 1, ops: [{ t: 'put', id: 'b', html: '<p data-bid="b">Two (Bo)</p>' }] });
     // Presentation: two people change different fields of the same shape.
-    await r(ann, annLive, deckId, 'join', { kind: 'deck' });
-    await r(ann, annLive, deckId, 'seed', { content: { size: '16:9', theme: 'office', slides: [{ id: 's1', shapes: [{ id: 't', kind: 'text', x: 10, y: 10, w: 100, h: 40, html: '<p>Title</p>' }] }] } });
+    const kj = await r(ann, annLive, deckId, 'join', { kind: 'deck' });
+    await r(ann, annLive, deckId, 'seed', { rev: kj.data.rev, content: { size: '16:9', theme: 'office', slides: [{ id: 's1', shapes: [{ id: 't', kind: 'text', x: 10, y: 10, w: 100, h: 40, html: '<p>Title</p>' }] }] } });
     await r(bo, boLive, deckId, 'join', { kind: 'deck' });
     await r(ann, annLive, deckId, 'ops', { base: 1, ops: [{ t: 'shf', sl: 's1', id: 't', f: 'x', v: 300 }] });
     await r(bo, boLive, deckId, 'ops', { base: 1, ops: [{ t: 'shf', sl: 's1', id: 't', f: 'html', v: '<p>New title</p>' }] });
@@ -108,15 +109,15 @@ describe('co-editing rooms', () => {
     // A malformed seed is refused.
     const other = 'f_doc2';
     await ann.ops([{ c: 'items', id: other, op: 'put', v: { ...newItem({ id: other, name: 'X.docx' }), ext: 'docx' } }]);
-    await r(ann, annLive, other, 'join', { kind: 'doc' });
-    assert.equal((await r(ann, annLive, other, 'seed', { content: { nope: 1 } })).status, 400);
+    const oj = await r(ann, annLive, other, 'join', { kind: 'doc' });
+    assert.equal((await r(ann, annLive, other, 'seed', { rev: oj.data.rev, content: { nope: 1 } })).status, 400);
   });
   test('a big edit (a sort of 600 rows x 10 columns) is taken, in one batch or several', async () => {
     const big = 'f_bigbook';
     await ann.ops([{ c: 'items', id: big, op: 'put', v: { ...newItem({ id: big, name: 'Ledger.xlsx' }), ext: 'xlsx' } }]);
     const r = (path, body) => ann.post(`/api/rooms/${big}/${path}`, { conn: annLive.connId, ...body });
-    await r('join', { kind: 'book' });
-    assert.equal((await r('seed', { content: book('S9') })).status, 200);
+    const bj = await r('join', { kind: 'book' });
+    assert.equal((await r('seed', { content: book('S9'), rev: bj.data.rev })).status, 200);
     const ops = [];
     for (let row = 0; row < 600; row++) for (let c = 0; c < 10; c++) ops.push({ t: 'cell', s: 'S9', r: row, c, v: `v${row}-${c}` });
     const res = await r('ops', { base: 1, bid: 'big1', ops });

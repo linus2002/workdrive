@@ -3193,4 +3193,13 @@ export default {
   "This download isn’t ready yet": "Hindi pa handa ang download na ito",
   "This download has already started": "Nagsimula na ang download na ito",
   "Kept own change after a conflict": "Pinanatili ang sariling pagbabago matapos ang conflict",
+  // sync
+  "Set up two-factor authentication to save your changes": "I-set up ang two-factor authentication para ma-save ang mga pagbabago mo",
+  "Choose a new password to save your changes": "Pumili ng bagong password para ma-save ang mga pagbabago mo",
+  "Sign in again to save your changes": "Mag-sign in ulit para ma-save ang mga pagbabago mo",
+  "This file is too large to save. Remove some pictures.": "Masyadong malaki ang file na ito para ma-save. Mag-alis ng ilang larawan.",
+  "Not enough storage space to save. Retrying…": "Kulang ang storage para mag-save. Sinusubukan ulit…",
+  "Couldn’t save. Retrying…": "Hindi ma-save. Sinusubukan ulit…",
+  "Set up two-factor authentication (Settings → Security) to save your changes. They are kept in this browser until then.": "I-set up ang two-factor authentication (Settings → Security) para ma-save ang mga pagbabago mo. Nakatago muna ang mga ito sa browser na ito.",
+  "Choose a new password to save your changes. They are kept in this browser until then.": "Pumili ng bagong password para ma-save ang mga pagbabago mo. Nakatago muna ang mga ito sa browser na ito.",
 };

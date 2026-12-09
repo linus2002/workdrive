@@ -3193,4 +3193,13 @@ export default {
   "This download isn’t ready yet": "Esta descarga aún no está lista",
   "This download has already started": "Esta descarga ya comenzó",
   "Kept own change after a conflict": "Conservó su cambio tras un conflicto",
+  // sync
+  "Set up two-factor authentication to save your changes": "Configura la autenticación en dos pasos para guardar tus cambios",
+  "Choose a new password to save your changes": "Elige una contraseña nueva para guardar tus cambios",
+  "Sign in again to save your changes": "Vuelve a iniciar sesión para guardar tus cambios",
+  "This file is too large to save. Remove some pictures.": "Este archivo es demasiado grande para guardarlo. Quita algunas imágenes.",
+  "Not enough storage space to save. Retrying…": "No hay espacio suficiente para guardar. Reintentando…",
+  "Couldn’t save. Retrying…": "No se pudo guardar. Reintentando…",
+  "Set up two-factor authentication (Settings → Security) to save your changes. They are kept in this browser until then.": "Configura la autenticación en dos pasos (Configuración → Seguridad) para guardar tus cambios. Se guardan en este navegador hasta entonces.",
+  "Choose a new password to save your changes. They are kept in this browser until then.": "Elige una contraseña nueva para guardar tus cambios. Se guardan en este navegador hasta entonces.",
 };

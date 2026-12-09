@@ -174,6 +174,22 @@ export function createFileStore(dataDir) {
       return { size: part.size, etag: part.hash.digest('hex').slice(0, 32) };
     },
     async dropPart(part) { await fsp.rm(part.file, { force: true }); },
+    /** Is `file` a part file of this store (under tmp/)? (A part's path is kept in the database across restarts.) */
+    ownsTmp: (file) => typeof file === 'string' && path.dirname(path.resolve(file)) === path.resolve(tmp) && /^[0-9a-f]{24}\.part$/.test(path.basename(file)),
+    /**
+     * A part kept across a restart: its file is cut back to the `size` last confirmed (a piece arriving when the
+     * server stopped is dropped, the browser sends it again) and the bytes so far are read once to go on hashing.
+     */
+    async restorePart(file, size) {
+      const st = await fsp.stat(file);
+      if (st.size < size) throw new Error('The upload’s bytes so far are missing');
+      if (st.size > size) await fsp.truncate(file, size);
+      const hash = crypto.createHash('sha256');
+      await new Promise((resolve, reject) => {
+        fs.createReadStream(file).on('data', (c) => hash.update(c)).on('end', resolve).on('error', reject);
+      });
+      return { file, size, hash };
+    },
     async copy(fromKey, toKey) {
       const dest = pathOf(toKey);
       await fsp.mkdir(path.dirname(dest), { recursive: true });
@@ -188,9 +204,16 @@ export function createFileStore(dataDir) {
     },
     removeSync(key) { fs.rmSync(pathOf(key), { force: true }); },
     exists: (key) => fs.existsSync(pathOf(key)),
-    /** Clear half-finished uploads left by a crash. */
-    async cleanTmp() {
-      for (const f of await fsp.readdir(tmp).catch(() => [])) await fsp.rm(path.join(tmp, f), { force: true });
+    /** Clear half-finished uploads left by a crash, except the parts of resumable uploads still going on (`keep`: their paths). */
+    async cleanTmp(keep = new Set()) {
+      const kept = new Set([...keep].map((f) => path.resolve(f)));
+      const started = Date.now() - 1000; // files made after this call are uploads that started meanwhile
+      for (const f of await fsp.readdir(tmp).catch(() => [])) {
+        const file = path.resolve(tmp, f);
+        if (kept.has(file)) continue;
+        const st = await fsp.stat(file).catch(() => null);
+        if (st && st.mtimeMs < started) await fsp.rm(file, { force: true });
+      }
     },
   };
 }
