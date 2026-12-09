@@ -43,7 +43,7 @@ describe('more Excel functions', () => {
     expect(arr('=TEXTSPLIT("a,b;c,d",",",";")')).toEqual([['a', 'b'], ['c', 'd']]);
     expect(calc('=FIXED(1234.567,1)')).toBe('1,234.6');
     expect(calc('=FIXED(1234.567,1,TRUE)')).toBe('1234.6');
-    expect(calc('=DOLLAR(-1234.5)')).toBe('($1,234.50)');
+    expect(calc('=DOLLAR(-1234.5)')).toBe('(₱1,234.50)'); // the workbook's currency: the peso unless book.currency says otherwise
     expect(calc('=TYPE("a")')).toBe(2);
     expect(calc('=TYPE({1,2})')).toBe(64);
   });

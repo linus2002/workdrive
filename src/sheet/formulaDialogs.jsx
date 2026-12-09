@@ -2,7 +2,8 @@
 // Evaluate Formula.
 import { useMemo, useState, useRef } from 'react';
 import { useDialogFocus } from '../utils/useDialogFocus';
-import { FUNCTION_GROUPS, FUNCTION_NAMES, parsed, isErr, formatGeneral } from './formula';
+import { FUNCTION_GROUPS, FUNCTION_NAMES, parsed, isErr, formatGeneral, scopedNameKey } from './formula';
+import { t } from '../i18n/core.js';
 import { FUNCTION_INFO, ERROR_HELP } from './fninfo';
 
 function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', extra, closeLabel }) {
@@ -72,33 +73,38 @@ export function InsertFunctionDialog({ recent, onPick, onCancel }) {
 
 const CELLISH = /^[A-Za-z]{1,3}\d{1,7}$/;
 /** Excel's naming rules: starts with a letter, _ or \, then letters, digits, . or _; not a cell reference. */
-export function nameProblem(name, existing, editingKey) {
+export function nameProblem(name, existing, editingKey, scope = null) {
   const n = name.trim();
   if (!n) return 'Enter a name.';
   if (n.length > 255) return 'Names can be at most 255 characters.';
   if (!/^[A-Za-z_\\][A-Za-z0-9_.]*$/.test(n)) return 'Names start with a letter or underscore and can’t contain spaces or symbols other than . and _.';
   if (CELLISH.test(n) || /^[RrCc]$/.test(n) || /^(TRUE|FALSE)$/i.test(n)) return 'A name can’t look like a cell reference (such as A1) or be TRUE, FALSE, R or C.';
-  if (existing[n.toUpperCase()] && n.toUpperCase() !== editingKey) return 'That name already exists. Pick a different one.';
+  const key = scopedNameKey(n, scope || null);
+  if (existing[key] && key !== editingKey) return scope ? t('That name is already used on this sheet. Pick a different one.') : 'That name already exists. Pick a different one.';
   return null;
 }
 
 /** New Name / Edit Name. */
-export function DefineNameDialog({ initial, existing, editingKey, onOk, onCancel }) {
+export function DefineNameDialog({ initial, existing, editingKey, sheets = [], onOk, onCancel }) {
   const [name, setName] = useState(initial.name || '');
+  const [scope, setScope] = useState(initial.sheet || ''); // '' = the whole workbook, else a sheet's name
   const [ref, setRef] = useState(initial.ref ? `=${String(initial.ref).replace(/^=/, '')}` : '');
   const [comment, setComment] = useState(initial.comment || '');
   const [err, setErr] = useState('');
   const ok = () => {
-    const p = nameProblem(name, existing, editingKey);
+    const p = nameProblem(name, existing, editingKey, scope);
     if (p) { setErr(p); return; }
     const body = ref.trim().replace(/^=/, '');
     if (!body || !parsed(body)) { setErr('“Refers to” must be a reference or formula, like =Sheet1!$A$1:$A$10'); return; }
-    onOk({ name: name.trim(), ref: body, comment: comment.trim() || undefined });
+    onOk({ name: name.trim(), ref: body, comment: comment.trim() || undefined, ...(scope ? { sheet: scope } : {}) });
   };
   return (
     <Shell title={editingKey ? 'Edit Name' : 'New Name'} width={420} onCancel={onCancel} onOk={ok}>
       <label className="sx-field">Name<input className="input" value={name} autoFocus onChange={(e) => { setName(e.target.value); setErr(''); }} /></label>
-      <label className="sx-field">Scope<select className="select" value="Workbook" disabled><option>Workbook</option></select></label>
+      <label className="sx-field">Scope<select className="select" value={scope} onChange={(e) => { setScope(e.target.value); setErr(''); }}>
+        <option value="">{t('Workbook')}</option>
+        {sheets.map((n) => <option key={n} value={n}>{n}</option>)}
+      </select></label>
       <label className="sx-field">Comment<input className="input" value={comment} onChange={(e) => setComment(e.target.value)} /></label>
       <label className="sx-field">Refers to<input className="input mono" value={ref} onChange={(e) => { setRef(e.target.value); setErr(''); }} /></label>
       {err && <p className="sx-dialog-err" role="alert">{err}</p>}
@@ -115,9 +121,10 @@ const shownValue = (v) => {
   return `"${v}"`;
 };
 
-/** Name Manager: every defined name with its value and reference; New / Edit / Delete. */
+const NAME_COLS = { gridTemplateColumns: '1.1fr 1.1fr 1.5fr 0.8fr 1fr' };
+/** Name Manager: every defined name with its value, reference and scope (the workbook or one sheet); New / Edit / Delete. */
 export function NameManagerDialog({ names, valueOf, onNew, onEdit, onDelete, onClose }) {
-  const keys = Object.keys(names).sort((a, b) => a.localeCompare(b));
+  const keys = Object.keys(names).sort((a, b) => String(names[a].name).localeCompare(String(names[b].name)) || String(names[a].sheet ?? '').localeCompare(String(names[b].sheet ?? '')));
   const [sel, setSel] = useState(keys[0] || null);
   const cur = keys.includes(sel) ? sel : keys[0];
   return (
@@ -130,13 +137,14 @@ export function NameManagerDialog({ names, valueOf, onNew, onEdit, onDelete, onC
         </>
       )}>
       <div className="sx-names" role="table" aria-label="Defined names">
-        <div className="sx-names-row head" role="row"><span role="columnheader">Name</span><span role="columnheader">Value</span><span role="columnheader">Refers To</span><span role="columnheader">Comment</span></div>
+        <div className="sx-names-row head" role="row" style={NAME_COLS}><span role="columnheader">Name</span><span role="columnheader">Value</span><span role="columnheader">Refers To</span><span role="columnheader">{t('Scope')}</span><span role="columnheader">Comment</span></div>
         {keys.length === 0 && <div className="sx-names-empty">No names yet. Select cells and choose <strong>New…</strong> (or Define Name on the ribbon) to name them.</div>}
         {keys.map((k) => (
-          <button key={k} type="button" role="row" className={`sx-names-row ${k === cur ? 'on' : ''}`} onClick={() => setSel(k)} onDoubleClick={() => onEdit(k)} aria-selected={k === cur}>
+          <button key={k} type="button" role="row" style={NAME_COLS} className={`sx-names-row ${k === cur ? 'on' : ''}`} onClick={() => setSel(k)} onDoubleClick={() => onEdit(k)} aria-selected={k === cur}>
             <span role="cell" className="truncate">{names[k].name}</span>
             <span role="cell" className="truncate">{shownValue(valueOf(k))}</span>
             <span role="cell" className="truncate mono">={names[k].ref}</span>
+            <span role="cell" className="truncate">{names[k].sheet ?? t('Workbook')}</span>
             <span role="cell" className="truncate">{names[k].comment || ''}</span>
           </button>
         ))}

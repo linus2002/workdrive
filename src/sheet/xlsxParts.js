@@ -1,7 +1,7 @@
 // The parts of an .xlsx beyond cells and styles: hyperlinks, notes and threaded comments, conditional formatting,
 // data validation, page setup / print settings, sparklines, and drawings (charts as real DrawingML charts,
 // pictures, shapes and text boxes). Writers return XML strings; readers take parsed worksheet / part documents.
-import { cellName, colName, parseDateText, serialToDate, parseRangeName, quoteSheet } from './formula';
+import { cellName, colName, parseDateText, serialToDate, parseRangeName, quoteSheet, toFileFormula, fromFileFormula, scopedNameKey } from './formula';
 import { chartData } from './charts';
 import { CF_STYLES, SCALES } from './workbook';
 
@@ -87,53 +87,99 @@ export function makePeople() {
   };
 }
 
-const CF_OPS = { gt: 'greaterThan', lt: 'lessThan', between: 'between', eq: 'equal' };
-/** Conditional formatting rules; highlight styles go in the styles' dxfs list (`dxf(xml)` → its index). */
+const CF_OPS = { gt: 'greaterThan', lt: 'lessThan', ge: 'greaterThanOrEqual', le: 'lessThanOrEqual', eq: 'equal', ne: 'notEqual', between: 'between', notBetween: 'notBetween' };
+/** All the areas a rule covers, as an sqref ("A1:A9 C1:C9"). */
+const sqrefOf = (rule) => [rule.range, ...(rule.more || [])].filter(Boolean).map(rangeRef).join(' ');
+/** A rule's value as a formula: a number, text in quotes, or a formula (=$B$1 → $B$1). */
+export const cfOperand = (v) => {
+  const t = String(v ?? '').trim();
+  if (t.startsWith('=') && t.length > 1) return toFileFormula(t.slice(1));
+  return t !== '' && !Number.isNaN(Number(t)) ? String(Number(t)) : `"${String(v ?? '').replace(/"/g, '""')}"`;
+};
+/** The formula Excel writes with each "time period" rule (`a` is the top-left cell). */
+const PERIOD_FORMULA = {
+  today: (a) => `FLOOR(${a},1)=TODAY()`,
+  yesterday: (a) => `FLOOR(${a},1)=TODAY()-1`,
+  tomorrow: (a) => `FLOOR(${a},1)=TODAY()+1`,
+  last7Days: (a) => `AND(TODAY()-FLOOR(${a},1)<=6,FLOOR(${a},1)<=TODAY())`,
+  thisWeek: (a) => `AND(TODAY()-ROUNDDOWN(${a},0)<=WEEKDAY(TODAY())-1,ROUNDDOWN(${a},0)-TODAY()<=7-WEEKDAY(TODAY()))`,
+  lastWeek: (a) => `AND(TODAY()-ROUNDDOWN(${a},0)>=(WEEKDAY(TODAY())),TODAY()-ROUNDDOWN(${a},0)<(WEEKDAY(TODAY())+7))`,
+  nextWeek: (a) => `AND(ROUNDDOWN(${a},0)-TODAY()>(7-WEEKDAY(TODAY())),ROUNDDOWN(${a},0)-TODAY()<(15-WEEKDAY(TODAY())))`,
+  thisMonth: (a) => `AND(MONTH(${a})=MONTH(TODAY()),YEAR(${a})=YEAR(TODAY()))`,
+  lastMonth: (a) => `AND(MONTH(${a})=MONTH(EDATE(TODAY(),0-1)),YEAR(${a})=YEAR(EDATE(TODAY(),0-1)))`,
+  nextMonth: (a) => `AND(MONTH(${a})=MONTH(EDATE(TODAY(),0+1)),YEAR(${a})=YEAR(EDATE(TODAY(),0+1)))`,
+};
+export const CF_PERIODS = Object.keys(PERIOD_FORMULA);
+/**
+ * Conditional formatting rules; highlight styles go in the styles' dxfs list (`dxf(xml)` → its index). The last
+ * rule in the list is the newest and wins where rules overlap, so it gets Excel's top priority (1).
+ */
 export function conditionalXml(s, dxf) {
-  let priority = 0;
-  const num = (v) => (v !== '' && v != null && !Number.isNaN(Number(v)) ? String(Number(v)) : `"${String(v ?? '').replace(/"/g, '""')}"`);
-  return (s.cf || []).map((rule) => {
+  const list = s.cf || [];
+  let priority = list.length + 1;
+  return list.map((rule) => {
     const g = rule.range;
+    priority -= 1;
     if (!g) return '';
-    const ref = rangeRef(g);
-    const st = CF_STYLES[rule.style] || CF_STYLES.red;
-    const d = () => dxf(`<dxf>${st.color ? `<font><color rgb="${argb(st.color)}"/></font>` : ''}${st.fill ? `<fill><patternFill><bgColor rgb="${argb(st.fill)}"/></patternFill></fill>` : ''}</dxf>`);
-    priority += 1;
+    const sq = sqrefOf(rule);
+    const tl = cellName(g.r1, g.c1);
+    const st = rule.style === 'custom' ? rule : CF_STYLES[rule.style] || CF_STYLES.red;
+    const d = () => dxf(`<dxf>${st.color || st.b || st.i ? `<font>${st.b ? '<b/>' : ''}${st.i ? '<i/>' : ''}${st.color ? `<color rgb="${argb(st.color)}"/>` : ''}</font>` : ''}${st.fill ? `<fill><patternFill><bgColor rgb="${argb(st.fill)}"/></patternFill></fill>` : ''}</dxf>`);
+    const p = `priority="${priority}"`;
+    const f = (x) => `<formula>${xmlEsc(x)}</formula>`;
+    const text = String(rule.a ?? '');
+    const lit = `"${text.replace(/"/g, '""')}"`;
     let body;
     switch (rule.type) {
-      case 'gt': case 'lt': case 'eq': body = `<cfRule type="cellIs" dxfId="${d()}" priority="${priority}" operator="${CF_OPS[rule.type]}"><formula>${xmlEsc(num(rule.a))}</formula></cfRule>`; break;
-      case 'between': body = `<cfRule type="cellIs" dxfId="${d()}" priority="${priority}" operator="between"><formula>${xmlEsc(num(Math.min(Number(rule.a), Number(rule.b))))}</formula><formula>${xmlEsc(num(Math.max(Number(rule.a), Number(rule.b))))}</formula></cfRule>`; break;
-      case 'text': body = `<cfRule type="containsText" dxfId="${d()}" priority="${priority}" operator="containsText" text="${xmlEsc(rule.a ?? '')}"><formula>${xmlEsc(`NOT(ISERROR(SEARCH(${num(String(rule.a ?? ''))},${cellName(g.r1, g.c1)})))`)}</formula></cfRule>`; break;
-      case 'dup': body = `<cfRule type="duplicateValues" dxfId="${d()}" priority="${priority}"/>`; break;
-      case 'top': case 'bottom': body = `<cfRule type="top10" dxfId="${d()}" priority="${priority}" rank="${Math.max(1, Number(rule.a) || 10)}"${rule.type === 'bottom' ? ' bottom="1"' : ''}/>`; break;
-      case 'above': body = `<cfRule type="aboveAverage" dxfId="${d()}" priority="${priority}"/>`; break;
-      case 'bars': body = `<cfRule type="dataBar" priority="${priority}"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="${argb(rule.color || '#638EC6')}"/></dataBar></cfRule>`; break;
-      case 'scale': {
-        const stops = (SCALES[rule.scale] || SCALES.gyr).stops;
-        const cfvo = stops.length === 3 ? '<cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/>' : '<cfvo type="min"/><cfvo type="max"/>';
-        body = `<cfRule type="colorScale" priority="${priority}"><colorScale>${cfvo}${stops.map((x) => `<color rgb="${argb(x)}"/>`).join('')}</colorScale></cfRule>`;
+      case 'gt': case 'lt': case 'ge': case 'le': case 'eq': case 'ne': body = `<cfRule type="cellIs" dxfId="${d()}" ${p} operator="${CF_OPS[rule.type]}">${f(cfOperand(rule.a))}</cfRule>`; break;
+      case 'between': case 'notBetween': {
+        const both = [rule.a, rule.b].every((x) => x !== '' && x != null && !Number.isNaN(Number(x)));
+        const [lo, hi] = both ? [Math.min(Number(rule.a), Number(rule.b)), Math.max(Number(rule.a), Number(rule.b))] : [rule.a, rule.b];
+        body = `<cfRule type="cellIs" dxfId="${d()}" ${p} operator="${rule.type}">${f(cfOperand(lo))}${f(cfOperand(hi))}</cfRule>`;
         break;
       }
-      default: priority -= 1; return '';
+      case 'formula': body = `<cfRule type="expression" dxfId="${d()}" ${p}>${f(toFileFormula(String(rule.a ?? '').replace(/^=/, '')))}</cfRule>`; break;
+      case 'text': body = `<cfRule type="containsText" dxfId="${d()}" ${p} operator="containsText" text="${xmlEsc(text)}">${f(`NOT(ISERROR(SEARCH(${lit},${tl})))`)}</cfRule>`; break;
+      case 'notText': body = `<cfRule type="notContainsText" dxfId="${d()}" ${p} operator="notContains" text="${xmlEsc(text)}">${f(`ISERROR(SEARCH(${lit},${tl}))`)}</cfRule>`; break;
+      case 'begins': body = `<cfRule type="beginsWith" dxfId="${d()}" ${p} operator="beginsWith" text="${xmlEsc(text)}">${f(`LEFT(${tl},LEN(${lit}))=${lit}`)}</cfRule>`; break;
+      case 'ends': body = `<cfRule type="endsWith" dxfId="${d()}" ${p} operator="endsWith" text="${xmlEsc(text)}">${f(`RIGHT(${tl},LEN(${lit}))=${lit}`)}</cfRule>`; break;
+      case 'blank': body = `<cfRule type="containsBlanks" dxfId="${d()}" ${p}>${f(`LEN(TRIM(${tl}))=0`)}</cfRule>`; break;
+      case 'notBlank': body = `<cfRule type="notContainsBlanks" dxfId="${d()}" ${p}>${f(`LEN(TRIM(${tl}))>0`)}</cfRule>`; break;
+      case 'errors': body = `<cfRule type="containsErrors" dxfId="${d()}" ${p}>${f(`ISERROR(${tl})`)}</cfRule>`; break;
+      case 'noErrors': body = `<cfRule type="notContainsErrors" dxfId="${d()}" ${p}>${f(`NOT(ISERROR(${tl}))`)}</cfRule>`; break;
+      case 'period': { const pf = PERIOD_FORMULA[rule.a] || PERIOD_FORMULA.today; body = `<cfRule type="timePeriod" dxfId="${d()}" ${p} timePeriod="${PERIOD_FORMULA[rule.a] ? rule.a : 'today'}">${f(pf(tl))}</cfRule>`; break; }
+      case 'dup': body = `<cfRule type="duplicateValues" dxfId="${d()}" ${p}/>`; break;
+      case 'unique': body = `<cfRule type="uniqueValues" dxfId="${d()}" ${p}/>`; break;
+      case 'top': case 'bottom': body = `<cfRule type="top10" dxfId="${d()}" ${p} rank="${Math.max(1, Number(rule.a) || 10)}"${rule.pct ? ' percent="1"' : ''}${rule.type === 'bottom' ? ' bottom="1"' : ''}/>`; break;
+      case 'above': body = `<cfRule type="aboveAverage" dxfId="${d()}" ${p}/>`; break;
+      case 'below': body = `<cfRule type="aboveAverage" dxfId="${d()}" ${p} aboveAverage="0"/>`; break;
+      case 'bars': body = `<cfRule type="dataBar" ${p}><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="${argb(rule.color || '#638EC6')}"/></dataBar></cfRule>`; break;
+      case 'scale': {
+        const stops = rule.stops || (SCALES[rule.scale] || SCALES.gyr).stops;
+        const cfvo = stops.length === 3 ? '<cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/>' : '<cfvo type="min"/><cfvo type="max"/>';
+        body = `<cfRule type="colorScale" ${p}><colorScale>${cfvo}${stops.map((x) => `<color rgb="${argb(x)}"/>`).join('')}</colorScale></cfRule>`;
+        break;
+      }
+      default: return '';
     }
-    return `<conditionalFormatting sqref="${ref}">${body}</conditionalFormatting>`;
+    return `<conditionalFormatting sqref="${sq}">${body}</conditionalFormatting>`;
   }).join('');
 }
 
 const DV_OPS = { between: 'between', notBetween: 'notBetween', '=': 'equal', '<>': 'notEqual', '>': 'greaterThan', '<': 'lessThan', '>=': 'greaterThanOrEqual', '<=': 'lessThanOrEqual' };
-/** Data validation rules (list, whole, decimal, date, text length) with their input and error messages. */
+/** Data validation rules (list, whole, decimal, date, time, text length, custom) with their input and error messages. */
 export function validationXml(s) {
   const rules = (s.validation || []).filter((v) => v.range && v.type && v.type !== 'any');
   if (!rules.length) return '';
   const val = (v, type) => {
     const t = String(v ?? '').trim();
     if (t.startsWith('=')) return t.slice(1);
-    if (type === 'date') { const d = parseDateText(t); if (d != null && !Number.isNaN(d)) return String(d); }
+    if (type === 'date' || type === 'time') { const d = parseDateText(t); if (d != null && !Number.isNaN(d)) return String(d); }
     return t;
   };
   return `<dataValidations count="${rules.length}">${rules.map((v) => {
     const a = [`type="${v.type === 'textLength' ? 'textLength' : v.type}"`];
-    if (v.type !== 'list') a.push(`operator="${DV_OPS[v.op || 'between']}"`);
+    if (v.type !== 'list' && v.type !== 'custom') a.push(`operator="${DV_OPS[v.op || 'between']}"`);
     if (v.errorStyle && v.errorStyle !== 'stop') a.push(`errorStyle="${v.errorStyle === 'info' ? 'information' : 'warning'}"`);
     if (v.allowBlank !== false) a.push('allowBlank="1"');
     if (v.type === 'list' && v.dropdown === false) a.push('showDropDown="1"'); // the attribute hides the arrow
@@ -143,12 +189,13 @@ export function validationXml(s) {
     if (v.errorMsg) a.push(`error="${xmlEsc(v.errorMsg)}"`);
     if (v.inputTitle) a.push(`promptTitle="${xmlEsc(v.inputTitle)}"`);
     if (v.inputMsg) a.push(`prompt="${xmlEsc(v.inputMsg)}"`);
-    a.push(`sqref="${rangeRef(v.range)}"`);
+    a.push(`sqref="${sqrefOf(v)}"`);
     let f;
     if (v.type === 'list') {
       const src = String(v.list || '').trim();
       f = `<formula1>${xmlEsc(src.startsWith('=') ? src.slice(1) : `"${src.split(',').map((x) => x.trim()).join(',').replace(/"/g, '""')}"`)}</formula1>`;
-    } else {
+    } else if (v.type === 'custom') f = `<formula1>${xmlEsc(toFileFormula(String(v.a || '').replace(/^=/, '')))}</formula1>`;
+    else {
       const two = !v.op || v.op === 'between' || v.op === 'notBetween';
       f = `<formula1>${xmlEsc(val(v.a, v.type))}</formula1>${two ? `<formula2>${xmlEsc(val(v.b ?? v.a, v.type))}</formula2>` : ''}`;
     }
@@ -358,37 +405,65 @@ export function readComments(commentsDoc, threadedDoc, people, s) {
   }
 }
 
-const CF_BACK = { greaterThan: 'gt', lessThan: 'lt', between: 'between', equal: 'eq' };
-/** Conditional formatting rules; `dxfs` are the styles' differential formats ({ fill, color }). */
-export function readConditional(doc, s, dxfs) {
+const CF_BACK = { greaterThan: 'gt', lessThan: 'lt', greaterThanOrEqual: 'ge', lessThanOrEqual: 'le', between: 'between', notBetween: 'notBetween', equal: 'eq', notEqual: 'ne' };
+const CF_TEXT = { containsText: 'text', notContainsText: 'notText', beginsWith: 'begins', endsWith: 'ends' };
+const CF_FLAG = { containsBlanks: 'blank', notContainsBlanks: 'notBlank', containsErrors: 'errors', notContainsErrors: 'noErrors', duplicateValues: 'dup', uniqueValues: 'unique' };
+/** An sqref ("A1:A9 C1:C9", maybe with $) → its areas. */
+const areasOf = (sqref) => String(sqref || '').trim().split(/\s+/).map((x) => parseRangeName(x.replace(/\$/g, ''))).filter(Boolean);
+/** A rule's value read back: text in quotes → the text, a number → itself, anything else is a formula (=$B$1). */
+const fromOperand = (t0) => {
+  const t = String(t0 ?? '').trim();
+  if (/^".*"$/s.test(t)) return t.slice(1, -1).replace(/""/g, '"');
+  if (t === '' || /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(t)) return t;
+  return `=${fromFileFormula(t)}`;
+};
+/**
+ * Conditional formatting rules; `dxfs` are the styles' differential formats ({ fill, color, b, i }). Rules come in
+ * from the lowest priority to the highest (the last one wins, as in this editor). Rule kinds this editor can't
+ * show are left out and named in `notes` (a Set).
+ */
+export function readConditional(doc, s, dxfs, notes = null) {
   let n = 0;
-  const unq = (t) => { const x = String(t ?? '').trim(); return /^".*"$/.test(x) ? x.slice(1, -1).replace(/""/g, '"') : x; };
   const styleOf = (dxfId) => {
     const d = dxfs[Number(dxfId)] || {};
-    const hit = Object.entries(CF_STYLES).find(([, st]) => (st.fill || null) === (d.fill || null) && (st.color || null) === (d.color || null));
-    return hit ? hit[0] : d.fill ? (d.color ? 'red' : 'redFill') : d.color ? 'redText' : 'red';
+    const hit = !d.b && !d.i && Object.entries(CF_STYLES).find(([, st]) => (st.fill || null) === (d.fill || null) && (st.color || null) === (d.color || null));
+    if (hit) return { style: hit[0] };
+    return { style: 'custom', ...(d.fill ? { fill: d.fill } : {}), ...(d.color ? { color: d.color } : {}), ...(d.b ? { b: true } : {}), ...(d.i ? { i: true } : {}) };
   };
+  const found = [];
+  const skip = (what) => notes?.add(what);
   for (const cfEl of kids(doc.documentElement, 'conditionalFormatting')) {
-    const g = parseRangeName(String(attr(cfEl, 'sqref') || '').split(' ')[0]);
-    if (!g) continue;
+    const areas = areasOf(attr(cfEl, 'sqref'));
+    if (!areas.length) continue;
     for (const rule of kids(cfEl, 'cfRule')) {
       const type = attr(rule, 'type');
-      const f = kids(rule, 'formula').map((x) => unq(x.textContent));
-      const base = { id: `cf${Date.now().toString(36)}${n++}`, range: g };
+      const f = kids(rule, 'formula').map((x) => x.textContent ?? '');
+      const base = { id: `cf${Date.now().toString(36)}${n++}`, range: areas[0], ...(areas.length > 1 ? { more: areas.slice(1) } : {}) };
+      const st = () => styleOf(attr(rule, 'dxfId'));
       let r = null;
-      if (type === 'cellIs' && CF_BACK[attr(rule, 'operator')]) r = { type: CF_BACK[attr(rule, 'operator')], a: f[0] ?? '', ...(f[1] != null ? { b: f[1] } : {}), style: styleOf(attr(rule, 'dxfId')) };
-      else if (type === 'containsText') r = { type: 'text', a: attr(rule, 'text') || '', style: styleOf(attr(rule, 'dxfId')) };
-      else if (type === 'duplicateValues') r = { type: 'dup', style: styleOf(attr(rule, 'dxfId')) };
-      else if (type === 'top10') r = { type: attr(rule, 'bottom') === '1' ? 'bottom' : 'top', a: attr(rule, 'rank') || '10', style: styleOf(attr(rule, 'dxfId')) };
-      else if (type === 'aboveAverage' && attr(rule, 'aboveAverage') !== '0') r = { type: 'above', style: styleOf(attr(rule, 'dxfId')) };
-      else if (type === 'dataBar') { const c = desc(rule, 'color')[0]; r = { type: 'bars', color: c?.getAttribute('rgb') ? `#${c.getAttribute('rgb').slice(-6)}` : '#638EC6' }; } else if (type === 'colorScale') {
+      if (type === 'cellIs' && CF_BACK[attr(rule, 'operator')]) r = { type: CF_BACK[attr(rule, 'operator')], a: fromOperand(f[0]), ...(f[1] != null ? { b: fromOperand(f[1]) } : {}), ...st() };
+      else if (type === 'expression') r = { type: 'formula', a: `=${fromFileFormula(f[0] || 'FALSE')}`, ...st() };
+      else if (CF_TEXT[type]) r = { type: CF_TEXT[type], a: attr(rule, 'text') || '', ...st() };
+      else if (CF_FLAG[type]) r = { type: CF_FLAG[type], ...st() };
+      else if (type === 'timePeriod') {
+        if (CF_PERIODS.includes(attr(rule, 'timePeriod'))) r = { type: 'period', a: attr(rule, 'timePeriod'), ...st() };
+        else skip('conditional formatting for a time period');
+      } else if (type === 'top10') r = { type: attr(rule, 'bottom') === '1' ? 'bottom' : 'top', a: attr(rule, 'rank') || '10', ...(attr(rule, 'percent') === '1' ? { pct: true } : {}), ...st() };
+      else if (type === 'aboveAverage') {
+        if (attr(rule, 'stdDev') || attr(rule, 'equalAverage') === '1') skip('conditional formatting above or below the average by standard deviations');
+        else r = { type: attr(rule, 'aboveAverage') === '0' ? 'below' : 'above', ...st() };
+      } else if (type === 'dataBar') { const c = desc(rule, 'color')[0]; r = { type: 'bars', color: c?.getAttribute('rgb') ? `#${c.getAttribute('rgb').slice(-6)}` : '#638EC6' }; } else if (type === 'colorScale') {
         const stops = desc(rule, 'color').map((c) => `#${(c.getAttribute('rgb') || '').slice(-6)}`.toUpperCase());
         const hit = Object.entries(SCALES).find(([, sc]) => sc.stops.join() === stops.join());
-        r = { type: 'scale', scale: hit ? hit[0] : stops.length === 2 ? 'wg' : 'gyr' };
-      }
-      if (r) s.cf.push({ ...base, ...r });
+        r = hit ? { type: 'scale', scale: hit[0] } : { type: 'scale', scale: stops.length === 2 ? 'wg' : 'gyr', ...(stops.every((x) => /^#[0-9A-F]{6}$/.test(x)) && stops.length >= 2 ? { stops } : {}) };
+      } else if (type === 'iconSet') skip('conditional formatting icon sets');
+      else skip(`conditional formatting rules of type “${type || 'unknown'}”`);
+      if (r) found.push({ pr: Number(attr(rule, 'priority')) || 0, rule: { ...base, ...r } });
     }
   }
+  // Highest priority (1) last: in this editor the last rule wins where rules overlap.
+  found.sort((x, y) => y.pr - x.pr);
+  for (const x of found) s.cf.push(x.rule);
 }
 
 const DV_BACK = Object.fromEntries(Object.entries(DV_OPS).map(([k, v]) => [v, k]));
@@ -396,18 +471,21 @@ const DV_BACK = Object.fromEntries(Object.entries(DV_OPS).map(([k, v]) => [v, k]
 export function readValidation(doc, s) {
   for (const dv of desc(doc.documentElement, 'dataValidation')) {
     const type = attr(dv, 'type') || 'any';
-    if (!['list', 'whole', 'decimal', 'date', 'textLength'].includes(type)) continue;
-    const g = parseRangeName(String(attr(dv, 'sqref') || '').split(' ')[0]);
-    if (!g) continue;
+    if (!['list', 'whole', 'decimal', 'date', 'time', 'textLength', 'custom'].includes(type)) continue;
+    const areas = areasOf(attr(dv, 'sqref'));
+    if (!areas.length) continue;
+    const g = areas[0];
     const f1 = kid(dv, 'formula1')?.textContent ?? desc(dv, 'f')[0]?.textContent ?? '';
     const f2 = kid(dv, 'formula2')?.textContent ?? desc(dv, 'f')[1]?.textContent ?? null;
     const asText = (t) => {
       if (t == null) return undefined;
       if (type === 'date' && /^\d+(\.\d+)?$/.test(t)) { const d = serialToDate(Number(t)); return `${d.m}/${d.d}/${d.y}`; }
+      if (type === 'time' && /^\d*(\.\d+)?$/.test(t) && t !== '') { const d = serialToDate(Number(t)); return `${d.hh}:${String(d.mm).padStart(2, '0')}${d.ss ? `:${String(d.ss).padStart(2, '0')}` : ''}`; }
       return /^[-+]?\d/.test(t) ? t : `=${t}`;
     };
-    const rule = { type, range: g };
-    if (type === 'list') rule.list = /^".*"$/.test(f1.trim()) ? f1.trim().slice(1, -1).replace(/""/g, '"').split(',').map((x) => x.trim()).join(', ') : `=${f1}`;
+    const rule = { type, range: g, ...(areas.length > 1 ? { more: areas.slice(1) } : {}) };
+    if (type === 'custom') rule.a = `=${fromFileFormula(f1)}`;
+    else if (type === 'list') rule.list = /^".*"$/.test(f1.trim()) ? f1.trim().slice(1, -1).replace(/""/g, '"').split(',').map((x) => x.trim()).join(', ') : `=${f1}`;
     else { rule.op = DV_BACK[attr(dv, 'operator') || 'between'] || 'between'; rule.a = asText(f1); if (f2 != null && (rule.op === 'between' || rule.op === 'notBetween')) rule.b = asText(f2); }
     if (attr(dv, 'allowBlank') !== '1') rule.allowBlank = false;
     if (type === 'list' && attr(dv, 'showDropDown') === '1') rule.dropdown = false;
@@ -595,10 +673,14 @@ export function definedNamesXml(book) {
     if (p.area) out.push(`<definedName name="_xlnm.Print_Area" localSheetId="${i}">${xmlEsc(sheetRef(s.name, p.area))}</definedName>`);
     if (p.titles) out.push(`<definedName name="_xlnm.Print_Titles" localSheetId="${i}">${xmlEsc(`${quoteSheet(s.name)}!$${p.titles.r1 + 1}:$${p.titles.r2 + 1}`)}</definedName>`);
   });
+  const at = new Map(book.sheets.map((s, i) => [String(s.name).toUpperCase(), i]));
   for (const d of Object.values(book.names || {})) {
     if (!d?.name || !/^[A-Za-z_\\][\w.]*$/.test(d.name)) continue;
     const ref = String(d.ref || '').replace(/^=/, '');
-    if (ref) out.push(`<definedName name="${xmlEsc(d.name)}"${d.comment ? ` comment="${xmlEsc(d.comment)}"` : ''}>${xmlEsc(ref)}</definedName>`);
+    // A name kept to one sheet (d.sheet) is written with that sheet's position, as Excel does.
+    const local = d.sheet != null ? at.get(String(d.sheet).toUpperCase()) : null;
+    if (d.sheet != null && local == null) continue;
+    if (ref) out.push(`<definedName name="${xmlEsc(d.name)}"${local != null ? ` localSheetId="${local}"` : ''}${d.comment ? ` comment="${xmlEsc(d.comment)}"` : ''}>${xmlEsc(toFileFormula(ref))}</definedName>`);
   }
   return out.length ? `<definedNames>${out.join('')}</definedNames>` : '';
 }
@@ -619,6 +701,8 @@ export function readDefinedNames(wb, sheets, bookNames) {
       continue;
     }
     if (attr(d, 'hidden') === '1' || !ref || /^#REF!$/.test(ref)) continue;
-    bookNames[name.toUpperCase()] = { name, ref, ...(attr(d, 'comment') ? { comment: attr(d, 'comment') } : {}) };
+    if (local != null && !s) continue;
+    // A name kept to one sheet (localSheetId) is stored under "SHEET!NAME", so it can't overwrite the workbook's own.
+    bookNames[scopedNameKey(name, s ? s.name : null)] = { name, ref: fromFileFormula(ref), ...(s ? { sheet: s.name } : {}), ...(attr(d, 'comment') ? { comment: attr(d, 'comment') } : {}) };
   }
 }

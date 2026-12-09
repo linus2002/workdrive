@@ -1,6 +1,6 @@
 // Data tab logic (no React): importing delimited text and JSON, Flash Fill, data validation, Advanced Filter,
 // Consolidate, Goal Seek and Forecast Sheet.
-import { Engine, matcher, isErr, literal, parseRangeName, parseDateText, minOf, maxOf } from './formula';
+import { Engine, matcher, isErr, literal, parseDateText, minOf, maxOf, toBoolean } from './formula';
 
 /* ---------------- Get Data ---------------- */
 
@@ -114,48 +114,94 @@ export function flashFill(examples, targets) {
 
 /* ---------------- Data Validation ---------------- */
 
-export const VALIDATION_TYPES = { any: 'Any value', whole: 'Whole number', decimal: 'Decimal', list: 'List', date: 'Date', textLength: 'Text length' };
+export const VALIDATION_TYPES = { any: 'Any value', whole: 'Whole number', decimal: 'Decimal', list: 'List', date: 'Date', time: 'Time', textLength: 'Text length', custom: 'Custom' };
 export const VALIDATION_OPS = { between: 'between', notBetween: 'not between', '=': 'equal to', '<>': 'not equal to', '>': 'greater than', '<': 'less than', '>=': 'greater than or equal to', '<=': 'less than or equal to' };
 
-/** The items of a List rule: typed "a, b, c" or a range like =$A$1:$A$5 (on any sheet). */
-export function listItems(rule, book, si, engine = new Engine(book)) {
+/** How many items a list rule offers at most (the dropdown shows them in a scrolling list). */
+export const LIST_MAX = 100000;
+/** The areas a rule covers: its range and any more (an Excel rule can cover A1:A9 C1:C9). */
+export const ruleAreas = (rule) => [rule.range, ...(rule.more || [])].filter(Boolean);
+const inArea = (g, r, c) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2;
+/** The top-left cell of a rule: its formulas are written for it and move with each cell (relative references). */
+const originOf = (rule) => ({ r: rule.range?.r1 ?? 0, c: rule.range?.c1 ?? 0 });
+
+/**
+ * The items of a List rule: typed "a, b, c", or a source worked out like a formula — a range on any sheet
+ * (=$A$1:$A$500, =Lists!A:A), a defined name, INDIRECT / OFFSET… Blanks, errors and repeats are left out.
+ * `at` ({ r, c }): the cell the list is for (relative references in the source move with it).
+ */
+export function listItems(rule, book, si, engine = new Engine(book), at = null) {
   const src = String(rule.list || '').trim();
   if (src.startsWith('=')) {
-    const body = src.slice(1);
-    const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec(body);
-    const sheetIdx = m ? book.sheets.findIndex((s) => s.name.toUpperCase() === (m[1] || m[2]).replace(/''/g, "'").toUpperCase()) : si;
-    const g = parseRangeName((m ? m[3] : body).replace(/\$/g, ''));
-    if (!g || sheetIdx < 0) return [];
-    const out = [];
-    for (let r = g.r1; r <= Math.min(g.r2, g.r1 + 500); r++) for (let c = g.c1; c <= Math.min(g.c2, g.c1 + 50); c++) {
-      const v = engine.value(sheetIdx, r, c);
-      if (v != null && v !== '' && !isErr(v)) out.push(String(v));
-    }
-    return [...new Set(out)];
+    const o = originOf(rule);
+    const v = engine.formulaAt(src, si, at?.r ?? o.r, at?.c ?? o.c, o);
+    const out = new Set();
+    const add = (x) => { if (out.size < LIST_MAX && x != null && x !== '' && !isErr(x)) out.add(typeof x === 'number' ? numberText(x) : String(x)); };
+    if (v && typeof v === 'object' && 'rows' in v) { for (const row of v.rows) for (const x of row) add(x); } else add(v);
+    return [...out];
   }
   return [...new Set(src.split(',').map((x) => x.trim()).filter(Boolean))];
 }
+const numberText = (n) => String(Number(n.toPrecision(15)));
 const toNumber = (v) => {
   if (typeof v === 'number') return v;
-  const d = parseDateText(String(v ?? ''));
-  if (d != null) return d;
-  const n = Number(String(v ?? '').replace(/,/g, ''));
-  return Number.isNaN(n) ? null : n;
+  if (typeof v === 'boolean' || v == null || isErr(v)) return null;
+  const d = parseDateText(String(v));
+  if (d != null && !Number.isNaN(d)) return d;
+  const n = Number(String(v).replace(/,/g, ''));
+  return String(v).trim() === '' || Number.isNaN(n) ? null : n;
 };
-/** Does `value` (a cell's typed value) pass the rule? */
-export function validates(rule, value, book, si) {
+/**
+ * Does `value` (a cell's typed value) pass the rule? `at` ({ r, c }) is the cell, needed for limits and Custom rules
+ * that are formulas (=$B$1, =AND(A2>0, A2<=B2)); `engine` works them out (a Custom rule sees `value` in the cell).
+ */
+export function validates(rule, value, book, si, at = null, engine = null) {
   if (!rule || rule.type === 'any') return true;
   const blank = value == null || value === '';
   if (blank) return rule.allowBlank !== false;
-  if (rule.type === 'list') return listItems(rule, book, si).some((x) => x.toLowerCase() === String(value).toLowerCase());
+  const o = originOf(rule);
+  const pos = at || o;
+  const withValue = () => {
+    // The book as if the value were already in the cell, so the formula checks the new entry. With an `engine`
+    // the value is the cell's own (checking what's there), so that engine is used as it is.
+    if (!at || engine) return engine || new Engine(book);
+    const sh = book.sheets[si];
+    const row = [...(sh.data[at.r] || [])];
+    while (row.length <= at.c) row.push('');
+    row[at.c] = typeof value === 'string' ? value : value === true ? 'TRUE' : value === false ? 'FALSE' : String(value);
+    const data = sh.data.slice();
+    while (data.length <= at.r) data.push([]);
+    data[at.r] = row;
+    return new Engine({ ...book, sheets: book.sheets.map((x, i) => (i === si ? { ...x, data } : x)) });
+  };
+  if (rule.type === 'list') {
+    const items = listItems(rule, book, si, engine || new Engine(book), at);
+    const t = typeof value === 'number' ? numberText(value) : String(value);
+    return items.some((x) => x.toLowerCase() === t.toLowerCase());
+  }
+  if (rule.type === 'custom') {
+    const v = withValue().formulaAt(rule.a || '', si, pos.r, pos.c, o);
+    const x = v && typeof v === 'object' && 'rows' in v ? v.rows[0]?.[0] : v;
+    if (isErr(x)) return false;
+    try { return toBoolean(x); } catch { return false; }
+  }
   let n;
   if (rule.type === 'textLength') n = String(value).length;
   else {
     n = toNumber(value);
     if (n == null) return false;
     if (rule.type === 'whole' && !Number.isInteger(n)) return false;
+    if (rule.type === 'time') n -= Math.floor(n); // a time is the part of a day
   }
-  const a = toNumber(rule.a); const b = toNumber(rule.b);
+  const limit = (x) => {
+    if (typeof x === 'string' && x.trim().startsWith('=')) {
+      const eng = engine || new Engine(book);
+      const v = eng.formulaAt(x.trim(), si, pos.r, pos.c, o);
+      return toNumber(v && typeof v === 'object' && 'rows' in v ? v.rows[0]?.[0] : v);
+    }
+    return toNumber(x);
+  };
+  const a = limit(rule.a); const b = limit(rule.b);
   if (a == null) return true;
   switch (rule.op || 'between') {
     case 'between': return n >= a && n <= (b ?? a);
@@ -169,11 +215,12 @@ export function validates(rule, value, book, si) {
     default: return true;
   }
 }
-export const ruleAt = (s, r, c) => (s.validation || []).find((v) => r >= v.range.r1 && r <= v.range.r2 && c >= v.range.c1 && c <= v.range.c2) || null;
+export const ruleAt = (s, r, c) => (s.validation || []).find((v) => ruleAreas(v).some((g) => inArea(g, r, c))) || null;
 /** A plain-English description of a rule, for error messages. */
 export function describeRule(rule) {
   if (rule.type === 'list') return 'a value from the list';
-  const what = { whole: 'a whole number', decimal: 'a number', date: 'a date', textLength: 'text whose length is' }[rule.type] || 'a value';
+  if (rule.type === 'custom') return `a value for which ${rule.a} is TRUE`;
+  const what = { whole: 'a whole number', decimal: 'a number', date: 'a date', time: 'a time', textLength: 'text whose length is' }[rule.type] || 'a value';
   const op = VALIDATION_OPS[rule.op || 'between'];
   return rule.op === 'between' || rule.op === 'notBetween' || !rule.op ? `${what} ${op} ${rule.a} and ${rule.b ?? rule.a}` : `${what} ${op} ${rule.a}`;
 }

@@ -8,7 +8,7 @@
 //           notes: { "r,c": text }, links: { "r,c": url }, sparks: { "r,c": { kind, range } }, print: { header, footer } }
 // Fmt = { b, i, u, s, font, size, color, fill, ha, va, wrap, indent, rot, nf, dp, sep, bd: { t, r, b, l } }
 
-import { Engine, shiftFormula, colName, cellName, isErr, literal, dateToSerial, serialToDate, MAX_ROWS, MAX_COLS, setFilterHook, toFileFormula, fromFileFormula, parseDateText, maxOf, minOf } from './formula';
+import { Engine, shiftFormula, colName, cellName, isErr, literal, dateToSerial, serialToDate, MAX_ROWS, MAX_COLS, setFilterHook, toFileFormula, fromFileFormula, parseDateText, maxOf, minOf, compare } from './formula';
 import { display, toExcelFormat, fromExcelFormat, csvValue, DATE_FORMATS } from './format';
 import { parseDelimited } from './dataTools';
 import { makeZip } from '../utils/exporters';
@@ -392,6 +392,9 @@ export function filteredRows(s, engine, si) {
 }
 export const textOf = (engine, s, si, r, c) => display(engine.value(si, r, c), effFmt(s, r, c)).text;
 
+/** Excel 365's cell metadata that marks a formula (cm="1") as a dynamic array that spills. */
+const DYNAMIC_ARRAY_METADATA = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><metadata xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xda="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray"><metadataTypes count="1"><metadataType name="XLDAPR" minSupportedVersion="120000" copy="1" pasteAll="1" pasteValues="1" merge="1" splitFirst="1" rowColShift="1" clearFormats="1" clearComments="1" assign="1" coerce="1" cellMeta="1"/></metadataTypes><futureMetadata name="XLDAPR" count="1"><bk><extLst><ext uri="{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}"><xda:dynamicArrayProperties fDynamic="1" fCollapsed="0"/></ext></extLst></bk></futureMetadata><cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata></metadata>';
+
 /* ---------------- Conditional formatting ---------------- */
 
 export const CF_STYLES = {
@@ -401,6 +404,12 @@ export const CF_STYLES = {
   redFill: { label: 'Light Red Fill', fill: '#FFC7CE' },
   redText: { label: 'Red Text', color: '#FF0000' },
 };
+/** "A Date Occurring" choices, as in Excel. */
+export const CF_PERIOD_LABELS = [
+  ['yesterday', 'Yesterday'], ['today', 'Today'], ['tomorrow', 'Tomorrow'], ['last7Days', 'In the last 7 days'],
+  ['lastWeek', 'Last week'], ['thisWeek', 'This week'], ['nextWeek', 'Next week'],
+  ['lastMonth', 'Last month'], ['thisMonth', 'This month'], ['nextMonth', 'Next month'],
+];
 export const SCALES = {
   gyr: { label: 'Green - Yellow - Red', stops: ['#63BE7B', '#FFEB84', '#F8696B'] },
   ryg: { label: 'Red - Yellow - Green', stops: ['#F8696B', '#FFEB84', '#63BE7B'] },
@@ -413,56 +422,131 @@ const mixHex = (a, b, t) => {
   return `#${((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0')}`;
 };
 
+/** All the areas a conditional formatting / validation rule covers. */
+const cfAreas = (rule) => (rule?.range ? [rule.range, ...(rule.more || [])] : []);
+const inArea = (g, r, c) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2;
+const today = () => { const d = new Date(); return dateToSerial(d.getFullYear(), d.getMonth() + 1, d.getDate()); };
+/** Is the date serial x in the time period ('today', 'last7Days', 'thisMonth' …)? Weeks start on Sunday, as in Excel. */
+export function inPeriod(x, period, now = today()) {
+  if (typeof x !== 'number' || !Number.isFinite(x)) return false;
+  const d = Math.floor(x);
+  const ws = now - ((((now - 1) % 7) + 7) % 7); // Sunday of this week (serial 1 = Sunday 1 Jan 1900)
+  const month = (off) => { const t = serialToDate(now); const m = t.m - 1 + off; const y = t.y + Math.floor(m / 12); const v = serialToDate(d); return v.y === y && v.m === ((m % 12) + 12) % 12 + 1; };
+  switch (period) {
+    case 'today': return d === now;
+    case 'yesterday': return d === now - 1;
+    case 'tomorrow': return d === now + 1;
+    case 'last7Days': return d <= now && d >= now - 6;
+    case 'thisWeek': return d >= ws && d <= ws + 6;
+    case 'lastWeek': return d >= ws - 7 && d <= ws - 1;
+    case 'nextWeek': return d >= ws + 7 && d <= ws + 13;
+    case 'thisMonth': return month(0);
+    case 'lastMonth': return month(-1);
+    case 'nextMonth': return month(1);
+    default: return false;
+  }
+}
+const first = (v) => {
+  let x = v;
+  for (let k = 0; k < 4 && x && typeof x === 'object' && !isErr(x); k++) x = x.rows ? x.rows[0]?.[0] : typeof x.at === 'function' ? x.at(0) : x;
+  return x === undefined ? null : x;
+};
+/** A rule's value at (r, c): a formula ("=$B$1", relative parts follow the cell) is worked out, text that reads as a number is the number. */
+function operand(raw, engine, si, r, c, g) {
+  const t = raw == null ? '' : String(raw);
+  if (t.startsWith('=') && t.length > 1) return first(engine.formulaAt(t, si, r, c, { r: g.r1, c: g.c1 }));
+  const n = literal(t.trim());
+  return typeof n === 'number' ? n : t;
+}
+
 /**
- * Formatting that conditional rules add to (r, c): { fill, color, bar: { pct, color } } or null.
- * `memo` caches per-rule statistics for one render.
+ * Formatting that conditional rules add to (r, c): { fill, color, b, i, bar: { pct, color } } or null.
+ * Where rules overlap the later rule wins. `memo` caches per-rule statistics for one render.
  */
 export function cfFor(s, engine, si, r, c, memo) {
   if (!s.cf?.length) return null;
   let out = null;
   for (const rule of s.cf) {
     const g = rule.range;
-    if (r < g.r1 || r > g.r2 || c < g.c1 || c > g.c2) continue;
+    if (!g) continue;
+    const area = inArea(g, r, c) ? g : rule.more?.find((x) => inArea(x, r, c));
+    if (!area) continue;
     const v = engine.value(si, r, c);
     const stats = () => {
       let st = memo.get(rule.id);
       if (!st) {
-        const cg = clampRange(s, g);
         const vals = [];
         const counts = new Map();
-        for (let rr = cg.r1; rr <= cg.r2; rr++) for (let cc = cg.c1; cc <= cg.c2; cc++) {
-          const x = engine.value(si, rr, cc);
-          if (typeof x === 'number') vals.push(x);
-          if (x !== null && x !== '') { const k = typeof x === 'string' ? x.toLowerCase() : String(x); counts.set(k, (counts.get(k) || 0) + 1); }
+        for (const ar of cfAreas(rule)) {
+          const cg = clampRange(s, ar);
+          for (let rr = cg.r1; rr <= cg.r2; rr++) for (let cc = cg.c1; cc <= cg.c2; cc++) {
+            const x = engine.value(si, rr, cc);
+            if (typeof x === 'number') vals.push(x);
+            if (x !== null && x !== '' && !isErr(x)) { const k = typeof x === 'string' ? x.toLowerCase() : String(x); counts.set(k, (counts.get(k) || 0) + 1); }
+          }
         }
         const sorted = [...vals].sort((a, b) => b - a);
-        st = { min: minOf(vals), max: maxOf(vals), counts, sorted };
+        st = { min: minOf(vals), max: maxOf(vals), counts, sorted, avg: vals.reduce((p, x) => p + x, 0) / (vals.length || 1) };
         memo.set(rule.id, st);
       }
       return st;
     };
     const num = typeof v === 'number';
-    const a = Number(rule.a); const b = Number(rule.b);
+    const empty = v === null || v === '';
+    const val = (x) => operand(x, engine, si, r, c, g);
+    const cmp = (op) => { if (empty || isErr(v)) return false; const a = val(rule.a); return !isErr(a) && compare(v, a, op); };
+    const txt = () => String(val(rule.a) ?? '').toLowerCase();
+    const sv = () => (empty || isErr(v) ? '' : String(v).toLowerCase());
+    const nth = () => { const st = stats(); const n = Math.max(1, Number(rule.a) || 10); return Math.max(1, Math.min(st.sorted.length, rule.pct ? Math.floor((st.sorted.length * n) / 100) || 1 : n)); };
     let hit = false;
     switch (rule.type) {
-      case 'gt': hit = num && v > a; break;
-      case 'lt': hit = num && v < a; break;
-      case 'between': hit = num && v >= Math.min(a, b) && v <= Math.max(a, b); break;
-      case 'eq': hit = v !== null && (num ? v === a : String(v).toLowerCase() === String(rule.a).toLowerCase()); break;
-      case 'text': hit = v !== null && !isErr(v) && String(v).toLowerCase().includes(String(rule.a).toLowerCase()) && rule.a !== ''; break;
-      case 'dup': hit = v !== null && v !== '' && (stats().counts.get(typeof v === 'string' ? v.toLowerCase() : String(v)) || 0) > 1; break;
-      case 'top': hit = num && v >= (stats().sorted[Math.max(0, Math.min(stats().sorted.length, a || 10) - 1)] ?? Infinity); break;
-      case 'bottom': { const st = stats(); const asc = [...st.sorted].reverse(); hit = num && v <= (asc[Math.max(0, Math.min(asc.length, a || 10) - 1)] ?? -Infinity); break; }
-      case 'above': { const st = stats(); const avg = st.sorted.reduce((p, x) => p + x, 0) / (st.sorted.length || 1); hit = num && v > avg; break; }
+      case 'gt': hit = cmp('>'); break;
+      case 'lt': hit = cmp('<'); break;
+      case 'ge': hit = cmp('>='); break;
+      case 'le': hit = cmp('<='); break;
+      case 'eq': hit = cmp('='); break;
+      case 'ne': hit = cmp('<>'); break;
+      case 'between': case 'notBetween': {
+        if (empty || isErr(v)) break;
+        let a = val(rule.a); let b = val(rule.b);
+        if (isErr(a) || isErr(b)) break;
+        if (compare(a, b, '>')) [a, b] = [b, a];
+        const inside = compare(v, a, '>=') && compare(v, b, '<=');
+        hit = rule.type === 'between' ? inside : !inside;
+        break;
+      }
+      case 'text': { const q = txt(); hit = !isErr(v) && q !== '' && sv().includes(q); break; }
+      case 'notText': { const q = txt(); hit = !isErr(v) && !sv().includes(q); break; }
+      case 'begins': { const q = txt(); hit = !isErr(v) && q !== '' && sv().startsWith(q); break; }
+      case 'ends': { const q = txt(); hit = !isErr(v) && q !== '' && sv().endsWith(q); break; }
+      case 'blank': hit = v === null || (typeof v === 'string' && v.trim() === ''); break;
+      case 'notBlank': hit = !(v === null || (typeof v === 'string' && v.trim() === '')); break;
+      case 'errors': hit = isErr(v); break;
+      case 'noErrors': hit = !isErr(v); break;
+      case 'period': hit = inPeriod(v, rule.a); break;
+      case 'formula': {
+        const x = val(String(rule.a || '').startsWith('=') ? rule.a : `=${rule.a || 'FALSE'}`);
+        hit = !isErr(x) && (typeof x === 'number' ? x !== 0 : typeof x === 'boolean' ? x : typeof x === 'string' && /^(true|false)$/i.test(x) ? /^true$/i.test(x) : false);
+        break;
+      }
+      case 'dup': hit = !empty && !isErr(v) && (stats().counts.get(typeof v === 'string' ? v.toLowerCase() : String(v)) || 0) > 1; break;
+      case 'unique': hit = !empty && !isErr(v) && (stats().counts.get(typeof v === 'string' ? v.toLowerCase() : String(v)) || 0) === 1; break;
+      case 'top': hit = num && v >= (stats().sorted[nth() - 1] ?? Infinity); break;
+      case 'bottom': { const st = stats(); hit = num && v <= (st.sorted[st.sorted.length - nth()] ?? -Infinity); break; }
+      case 'above': hit = num && v > stats().avg; break;
+      case 'below': hit = num && v < stats().avg; break;
       case 'bars': if (num) { const st = stats(); const lo = Math.min(0, st.min); const span = st.max - lo || 1; out = { ...out, bar: { pct: Math.max(0, Math.min(1, (v - lo) / span)), color: rule.color || '#638EC6' } }; } continue;
       case 'scale': if (num) {
-        const st = stats(); const stops = (SCALES[rule.scale] || SCALES.gyr).stops; const t = st.max === st.min ? 0.5 : (v - st.min) / (st.max - st.min);
+        const st = stats(); const stops = rule.stops?.length >= 2 ? rule.stops : (SCALES[rule.scale] || SCALES.gyr).stops; const t = st.max === st.min ? 0.5 : (v - st.min) / (st.max - st.min);
         const fill = stops.length === 2 ? mixHex(stops[0], stops[1], t) : t < 0.5 ? mixHex(stops[0], stops[1], t * 2) : mixHex(stops[1], stops[2], (t - 0.5) * 2);
         out = { ...out, fill };
       } continue;
       default: break;
     }
-    if (hit) { const st = CF_STYLES[rule.style] || CF_STYLES.red; out = { ...out, ...(st.fill ? { fill: st.fill } : {}), ...(st.color ? { color: st.color } : {}) }; }
+    if (hit) {
+      const st = rule.style === 'custom' ? rule : CF_STYLES[rule.style] || CF_STYLES.red;
+      out = { ...out, ...(st.fill ? { fill: st.fill } : {}), ...(st.color ? { color: st.color } : {}), ...(st.b ? { b: true } : {}), ...(st.i ? { i: true } : {}) };
+    }
   }
   return out;
 }
@@ -483,7 +567,7 @@ export function valuesOf(book, si = 0, engine = new Engine(book)) {
 }
 
 /** A displayed number (-5, -$1,234.50, -12%, -1.2E+03, (500)): safe to leave as it is in a CSV file. */
-const NUMBER_TEXT = /^[-+]?\(?[$€£¥]?\s?[-+]?(\d{1,3}(,\d{3})+|\d*)(\.\d+)?(E[-+]?\d+)?%?\)?$/i;
+const NUMBER_TEXT = /^[-+]?\(?(?:[$€£¥₱]|PHP)?\s?[-+]?(\d{1,3}(,\d{3})+|\d*)(\.\d+)?(E[-+]?\d+)?%?\)?$/i;
 /**
  * Rows of displayed values → CSV text. Text that starts with = + - @ (or a tab / carriage return) would run as a
  * formula when the file is opened in Excel or Google Sheets, so it gets a leading apostrophe; numbers such as -5
@@ -550,12 +634,24 @@ export function bookToXlsx(bookIn) {
     return id;
   };
 
+  let dynamic = false; // any spilling formula: Excel then needs xl/metadata.xml to treat it as a dynamic array
   const sheetXml = book.sheets.map((s, si) => {
     const u = usedRange(s);
     // The last formatted column of each row, worked out once (not by scanning every format for every row).
     const fmtWidth = new Map();
     for (const k of Object.keys(s.fmt)) { const [r, c] = k.split(',').map(Number); if ((fmtWidth.get(r) || 0) < c + 1) fmtWidth.set(r, c + 1); }
-    const lastRow = maxOf([u.rows - 1, ...fmtWidth.keys(), ...Object.keys(s.rowH).map(Number), ...s.hiddenRows, -1]);
+    // Spilling formulas (UNIQUE, FILTER, SEQUENCE…): the anchor is written as a dynamic array formula over the
+    // spill range (t="array" ref="…" cm="1", as Excel 365 does) and the cells it fills get its results as values.
+    const spillRef = new Map(); const spillVal = new Map();
+    for (const a of engine.hasSpills(si) ? engine.anchors(si) : []) {
+      const sp = engine.spillOf(si, a.r, a.c);
+      const h = sp?.rows?.length || 0; const w = h ? Math.max(...sp.rows.map((row) => row.length)) : 0;
+      if (h * w <= 1) continue;
+      spillRef.set(key(a.r, a.c), `${cellName(a.r, a.c)}:${cellName(a.r + h - 1, a.c + w - 1)}`);
+      sp.rows.forEach((row, y) => row.forEach((v, x) => { if ((y || x) && getRaw(s, a.r + y, a.c + x) === '') spillVal.set(key(a.r + y, a.c + x), v); }));
+      for (let y = 0; y < h; y++) if ((fmtWidth.get(a.r + y) || 0) < a.c + w) fmtWidth.set(a.r + y, a.c + w);
+    }
+    const lastRow = maxOf([u.rows - 1, ...fmtWidth.keys(), ...Object.keys(s.rowH).map(Number), ...s.hiddenRows, -1]); // fmtWidth includes spill ranges
     const rows = [];
     for (let r = 0; r <= lastRow; r++) {
       const cells = [];
@@ -566,10 +662,25 @@ export function bookToXlsx(bookIn) {
         const st = styleId(f);
         const ref = cellName(r, c);
         const sAttr = st ? ` s="${st}"` : '';
-        if (raw === '') { if (st) cells.push(`<c r="${ref}"${sAttr}/>`); continue; }
+        if (raw === '') {
+          const sv = spillVal.get(key(r, c));
+          if (sv === undefined || sv === null || sv === '') { if (st) cells.push(`<c r="${ref}"${sAttr}/>`); continue; }
+          if (typeof sv === 'number') cells.push(`<c r="${ref}"${sAttr}><v>${sv}</v></c>`);
+          else if (typeof sv === 'boolean') cells.push(`<c r="${ref}"${sAttr} t="b"><v>${sv ? 1 : 0}</v></c>`);
+          else if (isErr(sv)) { if (EXCEL_ERRORS.has(sv.code)) cells.push(`<c r="${ref}"${sAttr} t="e"><v>${xmlEsc(sv.code)}</v></c>`); } else cells.push(`<c r="${ref}"${sAttr} t="str"><v>${xmlEsc(sv)}</v></c>`);
+          continue;
+        }
         if (raw[0] === '=' && raw.length > 1 && !s.fmt[key(r, c)]?.q) {
           const v = engine.value(si, r, c);
-          const formula = `<f>${xmlEsc(toFileFormula(raw.slice(1)))}</f>`;
+          const spill = spillRef.get(key(r, c));
+          if (spill) dynamic = true;
+          const formula = spill ? `<f t="array" ref="${spill}">${xmlEsc(toFileFormula(raw.slice(1)))}</f>` : `<f>${xmlEsc(toFileFormula(raw.slice(1)))}</f>`;
+          if (spill) { // cm="1": the dynamic-array cell metadata in xl/metadata.xml
+            const vv = isErr(v) ? (EXCEL_ERRORS.has(v.code) ? `<v>${xmlEsc(v.code)}</v>` : '') : typeof v === 'boolean' ? `<v>${v ? 1 : 0}</v>` : v == null ? '' : `<v>${xmlEsc(v)}</v>`;
+            const tt = isErr(v) && EXCEL_ERRORS.has(v.code) ? ' t="e"' : typeof v === 'boolean' ? ' t="b"' : typeof v === 'string' ? ' t="str"' : '';
+            cells.push(`<c r="${ref}"${sAttr}${tt} cm="1">${formula}${vv}</c>`);
+            continue;
+          }
           // #CIRC! is ours, not an Excel error value: leave the result out (Excel recalculates on opening).
           if (isErr(v) && !EXCEL_ERRORS.has(v.code)) cells.push(`<c r="${ref}"${sAttr}>${formula}</c>`);
           else if (isErr(v)) cells.push(`<c r="${ref}"${sAttr} t="e">${formula}<v>${xmlEsc(v.code)}</v></c>`);
@@ -638,8 +749,9 @@ export function bookToXlsx(bookIn) {
 
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${numFmts.length ? `<numFmts count="${numFmts.length}">${numFmts.map((n) => `<numFmt numFmtId="${n.id}" formatCode="${xmlEsc(n.code)}"/>`).join('')}</numFmts>` : ''}<fonts count="${fonts.length}">${fonts.join('')}</fonts><fills count="${fills.length}">${fills.join('')}</fills><borders count="${borders.length}">${borders.join('')}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>${dxfs.length ? `<dxfs count="${dxfs.length}">${dxfs.join('')}</dxfs>` : ''}</styleSheet>`;
   const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="${book.active}"/></bookViews><sheets>${book.sheets.map((s, i) => `<sheet name="${xmlEsc(s.name)}" sheetId="${i + 1}"${isSheetHidden(s) ? ` state="${s.hidden}"` : ''} r:id="rId${i + 1}"/>`).join('')}</sheets>${definedNamesXml(book)}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`;
-  const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${book.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${book.sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>${people.list.length ? `<Relationship Id="rId${book.sheets.length + 2}" Type="${NS.person}" Target="persons/person.xml"/>` : ''}</Relationships>`;
+  const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${book.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${book.sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>${people.list.length ? `<Relationship Id="rId${book.sheets.length + 2}" Type="${NS.person}" Target="persons/person.xml"/>` : ''}${dynamic ? `<Relationship Id="rId${book.sheets.length + 3}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata" Target="metadata.xml"/>` : ''}</Relationships>`;
   if (people.list.length) { extra.push({ path: 'xl/persons/person.xml', data: people.xml() }); overrides.push(['/xl/persons/person.xml', 'application/vnd.ms-excel.person+xml']); }
+  if (dynamic) { extra.push({ path: 'xl/metadata.xml', data: DYNAMIC_ARRAY_METADATA }); overrides.push(['/xl/metadata.xml', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml']); }
   const types = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="gif" ContentType="image/gif"/><Default Extension="bmp" ContentType="image/bmp"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${book.sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${overrides.map(([pn, ct]) => `<Override PartName="${pn}" ContentType="${ct}"/>`).join('')}</Types>`;
   const zip = makeZip([
     { path: '[Content_Types].xml', data: types },
@@ -663,6 +775,8 @@ const MAX_IMPORT_COLS = 300;
 const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 // SUBTOTAL leaves out the rows a sheet's AutoFilter hides (worked out here, where cells' displayed text is known).
+// Only the shared filter counts, never someone's "just for me" view: a formula's result is stored in the file and
+// must be the same for everyone (and for Excel), so a personal view changes what's shown, not the totals.
 setFilterHook((engine, si) => { const s = engine.book.sheets[si]; return s?.filter ? filteredRows(s, engine, si) : []; });
 const kids = (el, local) => [...(el?.childNodes || [])].filter((n) => n.nodeType === 1 && n.localName === local);
 const kid = (el, local) => kids(el, local)[0] || null;
@@ -758,6 +872,7 @@ export async function xlsxToBook(blob) {
   const st = xml(get('xl/styles.xml'));
   const xfFmt = [];
   const dxfs = [];
+  const cfNotes = new Set(); // conditional formatting rules the editor leaves out
   if (st) {
     const codes = {};
     for (const n of st.getElementsByTagNameNS(S, 'numFmt')) codes[n.getAttribute('numFmtId')] = n.getAttribute('formatCode');
@@ -806,7 +921,8 @@ export async function xlsxToBook(blob) {
       const font = kid(d, 'font'); const pf = kid(kid(d, 'fill'), 'patternFill');
       const fill = pf ? colorOf(kid(pf, 'bgColor')) || colorOf(kid(pf, 'fgColor')) : null;
       const color = colorOf(kid(font, 'color'));
-      dxfs.push({ ...(fill ? { fill: fill.toUpperCase() } : {}), ...(color ? { color: color.toUpperCase() } : {}) });
+      const on = (k) => { const e = kid(font, k); return !!e && e.getAttribute('val') !== '0' && e.getAttribute('val') !== 'false'; };
+      dxfs.push({ ...(fill ? { fill: fill.toUpperCase() } : {}), ...(color ? { color: color.toUpperCase() } : {}), ...(on('b') ? { b: true } : {}), ...(on('i') ? { i: true } : {}) });
     }
   }
 
@@ -927,7 +1043,7 @@ export async function xlsxToBook(blob) {
       readHyperlinks(doc, s, (id) => srels[id]?.target || null);
       const cmRel = byType('/comments'); const tcRel = byType('/threadedComment');
       if (cmRel || tcRel) readComments(cmRel ? xml(get(cmRel.target)) : null, tcRel ? xml(get(tcRel.target)) : null, people, s);
-      readConditional(doc, s, dxfs);
+      readConditional(doc, s, dxfs, cfNotes);
       readValidation(doc, s);
       readPrint(doc, s);
       readSparklines(doc, s);
@@ -951,7 +1067,7 @@ export async function xlsxToBook(blob) {
   // What this file has that the editor doesn't keep (a save here replaces the file without it): listed from the
   // package's table of contents, so nothing big has to be read. Not stored with the workbook (not enumerable).
   const types = get('[Content_Types].xml') ? new TextDecoder().decode(get('[Content_Types].xml').data) : '';
-  const notes = [];
+  const notes = [...cfNotes];
   const has = (re) => re.test(types);
   if (has(/PartName="\/xl\/tables\//i)) notes.push('Excel tables (their names, styles and structured references)');
   if (has(/PartName="\/xl\/pivotTables\//i)) notes.push('pivot tables');
@@ -999,7 +1115,7 @@ export function printSheet(bookIn, si, title = 'Sheet') {
     const cf = cfFor(s, engine, si, r, c, memo);
     const d = display(engine.value(si, r, c), f);
     const css = [
-      `width:${s.colW[c] ?? DEFAULT_COL_W}px`, `text-align:${f.ha || d.align}`, f.b && 'font-weight:bold', f.i && 'font-style:italic',
+      `width:${s.colW[c] ?? DEFAULT_COL_W}px`, `text-align:${f.ha || d.align}`, (f.b || cf?.b) && 'font-weight:bold', (f.i || cf?.i) && 'font-style:italic',
       (f.u || f.s) && `text-decoration:${[f.u && 'underline', f.s && 'line-through'].filter(Boolean).join(' ')}`,
       (cf?.color || f.color) && `color:${cf?.color || f.color}`, (cf?.fill || f.fill) && `background:${cf?.fill || f.fill}`,
       f.size && `font-size:${f.size}pt`, f.font && `font-family:'${f.font}'`, f.wrap ? 'white-space:pre-wrap' : 'white-space:nowrap',

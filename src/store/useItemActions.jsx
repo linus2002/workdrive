@@ -94,7 +94,7 @@ export async function fileBlob(item0) {
   if (item.ext === 'xlsx') return item.book ? (await import('../sheet/workbook')).bookToXlsx(item.book) : makeXlsx(sampleSheet(item));
   if (item.ext === 'csv') {
     const wb = await import('../sheet/workbook');
-    return new Blob([wb.toCsv(item.book ? wb.valuesOf(wb.normalizeBook(item.book), 0) : sampleSheet(item))], { type: mime });
+    return new Blob([`\uFEFF${wb.toCsv(item.book ? wb.valuesOf(wb.normalizeBook(item.book), 0) : sampleSheet(item))}`], { type: mime });
   }
   if (cat === 'image') {
     const svg = genThumb(item.thumb?.replace('gen:', '') || 1);

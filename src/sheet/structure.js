@@ -3,7 +3,7 @@
  * formatting, merges and ranges pointing at the same cells. No browser APIs and explicit import extensions, so the
  * server (live co-editing) can replay these exactly as the browser does.
  */
-import { adjustFormula, renameSheetInFormula, deleteSheetInFormula, shiftFormula, MAX_ROWS, MAX_COLS } from './formula.js';
+import { adjustFormula, renameSheetInFormula, deleteSheetInFormula, shiftFormula, scopedNameKey, MAX_ROWS, MAX_COLS } from './formula.js';
 
 /** Is `order` a reordering of the rows r1 … r1 + order.length - 1? */
 export function isRowOrder(r1, order) {
@@ -97,15 +97,25 @@ function remapRange(g, axis, at, count) {
 
 /** Formulas kept in a sheet's rules (data validation lists and limits, conditional formats) follow the cells too. */
 const RULE_FORMULA_KEYS = ['list', 'a', 'b', 'formula'];
-function adjustRules(list, shift) {
+/** Each rule with `fix(formula)` applied to the formulas in it. */
+function mapRuleFormulas(list, fix) {
   return (list || []).map((rule) => {
     let out = rule;
     for (const k of RULE_FORMULA_KEYS) {
       const v = rule?.[k];
-      if (typeof v === 'string' && v[0] === '=') { const nv = adjustFormula(v, shift); if (nv !== v) out = { ...out, [k]: nv }; }
+      if (typeof v === 'string' && v[0] === '=') { const nv = fix(v); if (nv !== v) out = { ...out, [k]: nv }; }
     }
     return out;
   });
+}
+const adjustRules = (list, shift) => mapRuleFormulas(list, (v) => adjustFormula(v, shift));
+/** A rule's areas (its range and any extra areas, `more`) after rows / columns move; null when all are gone. */
+function remapRule(rule, axis, at, count) {
+  const areas = [rule.range, ...(rule.more || [])].map((g) => (g ? remapRange(g, axis, at, count) : null)).filter(Boolean);
+  if (!areas.length) return null;
+  const out = { ...rule, range: areas[0] };
+  if (areas.length > 1) out.more = areas.slice(1); else delete out.more;
+  return out;
 }
 /** Frozen rows / columns (a count from the top / left) after rows / columns are inserted or deleted at `at`. */
 function remapCount(n, at, count) {
@@ -120,8 +130,8 @@ function remapCount(n, at, count) {
  * print area and titles, page breaks and frozen panes. `name` is the sheet's name (for formulas in its rules).
  * Also used to move a co-editor's whole-field change past someone else's insert / delete (see ./collab.js).
  */
-export function shiftSheetFields(s, axis, at, count, name = s.name) {
-  const shift = { formulaSheet: name, sheetName: name, axis, at, count };
+export function shiftSheetFields(s, axis, at, count, name = s.name, sheets = null) {
+  const shift = { formulaSheet: name, sheetName: name, axis, at, count, sheets };
   if (axis === 'row') {
     s.rowFmt = remapIndex(s.rowFmt, at, count);
     s.rowH = remapIndex(s.rowH, at, count);
@@ -141,7 +151,7 @@ export function shiftSheetFields(s, axis, at, count, name = s.name) {
   s.sparks = Object.fromEntries(Object.entries(remapKeys(s.sparks, axis, at, count))
     .map(([k, sp]) => [k, { ...sp, range: remapRange(sp.range, axis, at, count) }]).filter(([, sp]) => sp.range));
   for (const o of s.objects || []) if (o.range) o.range = remapRange(o.range, axis, at, count) || o.range;
-  s.validation = adjustRules((s.validation || []).map((v) => { const g = remapRange(v.range, axis, at, count); return g ? { ...v, range: g } : null; }).filter(Boolean), shift);
+  s.validation = adjustRules((s.validation || []).map((v) => (v.range ? remapRule(v, axis, at, count) : v)).filter(Boolean), shift);
   if (s.outline) {
     const k = axis === 'row' ? 'rows' : 'cols';
     const [a, b] = axis === 'row' ? ['r1', 'r2'] : ['c1', 'c2'];
@@ -152,7 +162,7 @@ export function shiftSheetFields(s, axis, at, count, name = s.name) {
   }
   s.merges = (s.merges || []).map((g) => remapRange(g, axis, at, count)).filter((g) => g && (g.r1 !== g.r2 || g.c1 !== g.c2));
   if (s.tables) s.tables = s.tables.map((t) => { const g = remapRange(t, axis, at, count); return g ? { ...t, ...g } : null; }).filter(Boolean);
-  s.cf = adjustRules((s.cf || []).map((rule) => { const g = remapRange(rule.range, axis, at, count); return g ? { ...rule, range: g } : null; }).filter(Boolean), shift);
+  s.cf = adjustRules((s.cf || []).map((rule) => (rule.range ? remapRule(rule, axis, at, count) : rule)).filter(Boolean), shift);
   if (s.filter) { const g = remapRange(s.filter, axis, at, count); s.filter = g ? { ...s.filter, ...g, hide: axis === 'col' ? {} : s.filter.hide } : null; }
   if (s.advFilter?.list) { const g = remapRange(s.advFilter.list, axis, at, count); s.advFilter = g ? { ...s.advFilter, list: g } : null; }
   // Frozen panes, print area, print titles and page breaks stay with their rows / columns, as in Excel.
@@ -168,8 +178,8 @@ export function shiftSheetFields(s, axis, at, count, name = s.name) {
 }
 
 /** Formulas in sheet `sh`'s rules after rows / columns of sheet `sheetName` moved (sh is another sheet). */
-export function shiftOtherSheetRules(sh, sheetName, axis, at, count) {
-  const shift = { formulaSheet: sh.name, sheetName, axis, at, count };
+export function shiftOtherSheetRules(sh, sheetName, axis, at, count, sheets = null) {
+  const shift = { formulaSheet: sh.name, sheetName, axis, at, count, sheets };
   if (sh.validation?.length) sh.validation = adjustRules(sh.validation, shift);
   if (sh.cf?.length) sh.cf = adjustRules(sh.cf, shift);
 }
@@ -190,33 +200,63 @@ export function shiftAxis(book, si, axis, at, count) {
     if (axis === 'row' && s.data.length > MAX_ROWS) s.data.length = MAX_ROWS;
     if (axis === 'col') for (const row of s.data) if (row.length > MAX_COLS) row.length = MAX_COLS;
   }
-  shiftSheetFields(s, axis, at, count);
+  // 3-D references (Sheet1:Sheet3!A1) that span this sheet move too: sheet order tells what they span.
+  const sheets = book.sheets.map((x) => x.name);
+  shiftSheetFields(s, axis, at, count, s.name, sheets);
   for (const sh of book.sheets) {
     for (const row of sh.data) for (let c = 0; c < row.length; c++) {
-      if (row[c][0] === '=') row[c] = adjustFormula(row[c], { formulaSheet: sh.name, sheetName: s.name, axis, at, count });
+      if (row[c][0] === '=') row[c] = adjustFormula(row[c], { formulaSheet: sh.name, sheetName: s.name, axis, at, count, sheets });
     }
-    if (sh !== s) shiftOtherSheetRules(sh, s.name, axis, at, count);
+    if (sh !== s) shiftOtherSheetRules(sh, s.name, axis, at, count, sheets);
   }
   // Defined names hold sheet-qualified references; move them with the cells too.
   for (const [k, d] of Object.entries(book.names || {})) {
-    const ref = adjustFormula(`=${String(d.ref).replace(/^=/, '')}`, { formulaSheet: '', sheetName: s.name, axis, at, count }).slice(1);
+    const ref = adjustFormula(`=${String(d.ref).replace(/^=/, '')}`, { formulaSheet: d.sheet || '', sheetName: s.name, axis, at, count, sheets }).slice(1);
     book.names[k] = { ...d, ref };
   }
   trim(s);
 }
 
+/**
+ * Rename sheet si: formulas in cells, validation lists and limits, conditional formats and defined names follow,
+ * and names kept to that sheet move with it. (Charts, print areas and filters name no sheet, so they need nothing.)
+ */
 export function renameSheet(book, si, name) {
   const old = book.sheets[si].name;
   book.sheets[si].name = name;
-  for (const sh of book.sheets) for (const row of sh.data) for (let c = 0; c < row.length; c++) if (row[c][0] === '=') row[c] = renameSheetInFormula(row[c], old, name);
-  for (const [k, d] of Object.entries(book.names || {})) book.names[k] = { ...d, ref: renameSheetInFormula(`=${String(d.ref).replace(/^=/, '')}`, old, name).slice(1) };
+  const fix = (v) => renameSheetInFormula(v, old, name);
+  for (const sh of book.sheets) {
+    for (const row of sh.data) for (let c = 0; c < row.length; c++) if (row[c][0] === '=') row[c] = fix(row[c]);
+    if (sh.validation?.length) sh.validation = mapRuleFormulas(sh.validation, fix);
+    if (sh.cf?.length) sh.cf = mapRuleFormulas(sh.cf, fix);
+  }
+  if (!book.names) return;
+  const up = String(old).toUpperCase();
+  const names = {};
+  for (const [k, d] of Object.entries(book.names)) {
+    const own = d?.sheet != null && String(d.sheet).toUpperCase() === up;
+    const nd = { ...d, ref: fix(`=${String(d.ref).replace(/^=/, '')}`).slice(1), ...(own ? { sheet: name } : {}) };
+    names[own ? scopedNameKey(d.name || k.split('!').pop(), name) : k] = nd;
+  }
+  book.names = names;
 }
 
 /** Delete sheet i: formulas (and defined names) that referred to it show #REF!, as in Excel. */
 export function deleteSheetAt(book, i) {
   const name = book.sheets[i].name;
+  // A 3-D reference (Sheet1:Sheet3!A1) that ends on the deleted sheet shrinks to the sheets left, as in Excel.
+  const sheets = book.sheets.map((x) => x.name);
+  const fix = (v) => deleteSheetInFormula(v, name, sheets);
   book.sheets.splice(i, 1);
-  for (const sh of book.sheets) for (const row of sh.data) for (let c = 0; c < row.length; c++) if (row[c][0] === '=') row[c] = deleteSheetInFormula(row[c], name);
-  for (const [k, d] of Object.entries(book.names || {})) book.names[k] = { ...d, ref: deleteSheetInFormula(`=${String(d.ref).replace(/^=/, '')}`, name).slice(1) };
+  for (const sh of book.sheets) {
+    for (const row of sh.data) for (let c = 0; c < row.length; c++) if (row[c][0] === '=') row[c] = fix(row[c]);
+    if (sh.validation?.length) sh.validation = mapRuleFormulas(sh.validation, fix);
+    if (sh.cf?.length) sh.cf = mapRuleFormulas(sh.cf, fix);
+  }
+  const up = String(name).toUpperCase();
+  for (const [k, d] of Object.entries(book.names || {})) {
+    if (d?.sheet != null && String(d.sheet).toUpperCase() === up) { delete book.names[k]; continue; } // its sheet's own names go with it
+    book.names[k] = { ...d, ref: fix(`=${String(d.ref).replace(/^=/, '')}`).slice(1) };
+  }
   book.active = Math.max(0, Math.min(book.active || 0, book.sheets.length - 1));
 }
