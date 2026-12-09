@@ -67,13 +67,29 @@ export function hfShapes(deck, slide, index, size, today = '') {
   const hf = validHf(slide.hf || deck.hf); // a slide's own settings (Header & Footer → Apply) win
   if (hf.skipTitle && slide.layout === 'title') return [];
   const y = size.h - 52; const h = 34;
-  const base = (id, x, w, align, html) => ({ id, kind: 'text', x, y, w, h, rot: 0, html, text: { size: 12, align, valign: 'middle', muted: true }, hf: true });
+  // an opened file's layout has its own date, footer and number boxes (and text styles); else the bottom of the slide
+  const own = (deck.pkg && slide.srcLayout && deck.layers?.[slide.srcLayout]?.hf) || {};
+  const base = (id, type, x, w, align, html) => {
+    const b = own[type];
+    return { id, kind: 'text', hfType: type, ...(b?.idx ? { hfIdx: b.idx } : {}), x: b ? b.x : x, y: b ? b.y : y, w: b ? b.w : w, h: b ? b.h : h, rot: 0, html,
+      text: { size: 12, align, valign: 'middle', muted: true, ...(b?.text || {}) }, hf: true };
+  };
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const out = [];
-  if (hf.date) out.push(base('hf-date', 60, 280, 'left', `<p>${esc(hf.dateText || today)}</p>`));
-  if (hf.footer) out.push(base('hf-foot', size.w / 2 - 300, 600, 'center', `<p>${esc(hf.footer)}</p>`));
-  if (hf.number) out.push(base('hf-num', size.w - 340, 280, 'right', `<p>${index + 1}</p>`));
+  // the date (when it updates) and the number are fields: they stay live in PowerPoint too
+  if (hf.date) out.push(base('hf-date', 'dt', 60, 280, 'left', hf.dateText ? `<p>${esc(hf.dateText)}</p>` : `<p><span class="pp-fld-dt">${esc(today)}</span></p>`));
+  if (hf.footer) out.push(base('hf-foot', 'ftr', size.w / 2 - 300, 600, 'center', `<p>${esc(hf.footer)}</p>`));
+  if (hf.number) out.push(base('hf-num', 'sldNum', size.w - 340, 280, 'right', `<p><span class="pp-fld-sn">${index + 1}</span></p>`));
   return out;
+}
+
+/** Slide number and date fields in a shape's text, showing slide `n`'s number and `date`. */
+export function liveFields(html, n, date) {
+  const h = String(html || '');
+  if (!h.includes('pp-fld-')) return h;
+  const esc = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return h.replace(/(<span class="pp-fld-sn"[^>]*>)[\s\S]*?(<\/span>)/g, (m, a, b) => `${a}${esc(n)}${b}`)
+    .replace(/(<span class="pp-fld-dt"[^>]*>)[\s\S]*?(<\/span>)/g, (m, a, b) => `${a}${esc(date)}${b}`);
 }
 
 /* ---------------- Sections ---------------- */

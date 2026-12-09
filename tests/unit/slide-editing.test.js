@@ -119,6 +119,6 @@ describe('header & footer per slide (L28)', () => {
     deck.slides[1].hf = { footer: 'Only here', number: true, skipTitle: false };
     const size = { w: 1280, h: 720 };
     expect(hfShapes(deck, deck.slides[0], 0, size).map((s) => s.id)).toEqual(['hf-foot']);
-    expect(hfShapes(deck, deck.slides[1], 1, size).map((s) => s.html)).toEqual(['<p>Only here</p>', '<p>2</p>']);
+    expect(hfShapes(deck, deck.slides[1], 1, size).map((s) => s.html)).toEqual(['<p>Only here</p>', '<p><span class="pp-fld-sn">2</span></p>']);
   });
 });

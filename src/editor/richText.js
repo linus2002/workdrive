@@ -164,6 +164,8 @@ const KEEP = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pr
   'br', 'hr', 'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'del', 'ins', 'sub', 'sup', 'span', 'a', 'img', 'div', 'code', 'mark', 'small', 'big']);
 const DROP = new Set(['script', 'style', 'iframe', 'object', 'embed', 'head', 'meta', 'link', 'title', 'svg', 'math', 'template', 'noscript', 'canvas', 'audio', 'video', 'form', 'input', 'button', 'select', 'textarea', 'xml']);
 const CLASSES = new Set(['no-spacing', 'doc-title', 'doc-subtitle', 'doc-quote', 'doc-intense', 'page-break', 'fx-shadow', 'fx-outline', 'fx-glow',
+  // Slides: slide number and date fields (kept live)
+  'pp-fld-sn', 'pp-fld-dt',
   // Insert tab: cover pages, text boxes, online videos, comments, bookmarks, equations, eSignature fields, signature
   // lines, drop caps and WordArt.
   'doc-cover', 'cover-classic', 'cover-banded', 'cover-bold', 'cover-kicker', 'cover-meta', 'doc-textbox', 'tb-sidebar', 'tb-quote', 'doc-video',

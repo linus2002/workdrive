@@ -3370,4 +3370,12 @@ export default {
   "Reset your password": "Restablece tu contraseña",
   "E-signatures aren’t set up on this server": "Las firmas electrónicas no están configuradas en este servidor",
   "This WorkDrive server can’t collect signatures. Ask the person who sent you this link to send the document another way.": "Este servidor de WorkDrive no puede recoger firmas. Pide a quien te envió este enlace que te mande el documento de otra forma.",
+  // slides
+  "No notes for this slide.": "No hay notas para esta diapositiva.",
+  "From this presentation": "De esta presentación",
+  "Built-in": "Integrados",
+  "Start Automatically": "Iniciar automáticamente",
+  "Start Automatically: the video or audio plays as soon as its slide is shown": "Iniciar automáticamente: el video o el audio se reproduce en cuanto se muestra su diapositiva",
+  "Selected: {what}, {n} of {total}": "Seleccionado: {what}, {n} de {total}",
+  "{n} objects selected": "{n} objetos seleccionados",
 };

@@ -67,6 +67,8 @@
 .pp-layout-mini i.title { border-color: #6b6b6b; background: linear-gradient(#bdbdbd, #bdbdbd) center / 60% 3px no-repeat; }
 .pp-layout-mini i.subtitle { background: linear-gradient(#d6d6d6, #d6d6d6) center / 45% 2px no-repeat; }
 .pp-layout-mini i.body { background: repeating-linear-gradient(#e3e3e3 0 1px, transparent 1px 5px); }
+.pp-layout-mini.file { overflow: hidden; }
+.pp-layouts-head { padding: 6px 10px 2px; font-size: 12px; font-weight: 600; opacity: 0.75; }
 .pp-shape-grid { display: grid; grid-template-columns: repeat(8, 34px); gap: 3px; padding: 6px; }
 .pp-shape-pick { width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--text); }
 .pp-shape-pick:hover { background: var(--wd-hover); outline: 1px solid var(--border-strong); }

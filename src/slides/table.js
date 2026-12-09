@@ -14,7 +14,31 @@ export const TABLE_STYLES = {
   dark1: 'Dark Style 1',
   themed: 'Themed Style 1 - Accent 1',
 };
-export const TABLE_OPTIONS = { 'tb-hdr': 'Header Row', 'tb-total': 'Total Row', 'tb-band': 'Banded Rows', 'tb-first': 'First Column', 'tb-last': 'Last Column', 'tb-bandc': 'Banded Columns' };
+/** PowerPoint's ids for the built-in table styles the editor draws (written as <a:tableStyleId>). */
+export const TABLE_STYLE_IDS = {
+  plain: '{5940675A-B579-460E-94D1-54222C63F5DA}', light1: '{3B4B98B0-60AC-42C2-AFA5-B58CD77FA1E5}', light2: '{69012ECD-51FC-41F1-AA8D-1B2483CD663E}',
+  medium2: '{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}', medium2b: '{21E4AEA4-8DFA-4A89-87EB-49C32662AFE8}', medium4: '{69CF1AB2-1976-4502-BF36-3FF5EA218861}',
+  dark1: '{E8034E78-7F5D-4C2E-B375-FC64B27BC917}', themed: '{3C2FFA5D-87B4-456A-9821-1D502468CF0F}',
+};
+// Other common built-in styles, shown as the nearest style here (the file's own id is written back unchanged).
+const NEAREST_STYLE = {
+  '{2D5ABB26-0587-4C30-8999-92F81FD0307C}': 'plain', // No Style, No Grid
+  '{073A0DAA-6AF3-43AB-8588-CEC1D06C72B9}': 'medium2', // Medium Style 2
+  '{F5AB1C69-6EDB-4FF4-983F-18BD219EF322}': 'medium2', '{00A15C55-8517-42AA-B614-E9B94910E393}': 'medium2', // Medium Style 2 - Accent 3, 4
+  '{7DF18680-E054-41AD-8BC1-D1AEF772440D}': 'medium2', '{93296810-A885-4BE3-A3E7-6D5BEEA58F35}': 'medium2', // Medium Style 2 - Accent 5, 6
+  '{9D7B26C5-4107-4FEC-AEDC-1716B250EE53}': 'light1', '{BC89EF96-8CEA-46FF-86C4-4CE0E7609802}': 'light1', // Light Style 1, Light Style 3 - Accent 1
+  '{7E9639D4-E3E2-4D34-9284-5A2195B3D0D7}': 'light2', // Light Style 2
+  '{B301B821-A1FF-4177-AEE7-76D212191A09}': 'medium4', '{6E25E649-3F16-4E02-A733-19D2CDBF48F0}': 'medium2', // Medium Style 1 / 3 - Accent 1
+  '{125E5076-3810-47DD-B79F-674D7AD40C01}': 'dark1', '{0660B408-B3CF-4A94-85FC-2B1E0A45F4A2}': 'dark1', // Dark Style 1 - Accent 1, Dark Style 2
+};
+/** The editor's table style for a PowerPoint table style id ('plain' when unknown). */
+export function tableStyleOf(id) {
+  const key = String(id || '').toUpperCase();
+  return Object.keys(TABLE_STYLE_IDS).find((k) => TABLE_STYLE_IDS[k] === key) || NEAREST_STYLE[key] || (key ? 'medium2' : 'plain');
+}
+/** Table Style Options from <a:tblPr> flags, as table classes. */
+export const TABLE_FLAGS = { firstRow: 'tb-hdr', lastRow: 'tb-total', bandRow: 'tb-band', firstCol: 'tb-first', lastCol: 'tb-last', bandCol: 'tb-bandc' };
+export const TABLE_OPTIONS ={ 'tb-hdr': 'Header Row', 'tb-total': 'Total Row', 'tb-band': 'Banded Rows', 'tb-first': 'First Column', 'tb-last': 'Last Column', 'tb-bandc': 'Banded Columns' };
 export const NEW_TABLE_CLASS = 'pp-tbl ts-medium2 tb-hdr tb-band';
 export const tableClasses = () => ['pp-tbl', ...Object.keys(TABLE_STYLES).map((k) => `ts-${k}`), ...Object.keys(TABLE_OPTIONS)];
 
@@ -373,6 +397,10 @@ export function tableFrameXml(table, s, theme, { sid, name, E, sizePt }) {
     }
     trs.push(`<a:tr h="${rowH}">${tcs}</a:tr>`);
   }
-  const flags = `${cls.includes('tb-hdr') ? ' firstRow="1"' : ''}${cls.includes('tb-band') ? ' bandRow="1"' : ''}${cls.includes('tb-first') ? ' firstCol="1"' : ''}${cls.includes('tb-last') ? ' lastCol="1"' : ''}${cls.includes('tb-total') ? ' lastRow="1"' : ''}${cls.includes('tb-bandc') ? ' bandCol="1"' : ''}`;
-  return `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${sid}" name="${xe(name)}"${s.hidden ? ' hidden="1"' : ''}/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${E(s.x)}" y="${E(s.y)}"/><a:ext cx="${E(s.w)}" cy="${E(s.h)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr${flags}/><a:tblGrid>${colWs.map((w) => `<a:gridCol w="${w}"/>`).join('')}</a:tblGrid>${trs.join('')}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+  const has = (c) => cls.split(/\s+/).includes(c);
+  const flags = Object.entries(TABLE_FLAGS).map(([attr, c]) => (has(c) ? ` ${attr}="1"` : '')).join('');
+  // The table style: the file's own style id while the table keeps the style it came with, else the one chosen here.
+  const style = Object.keys(TABLE_STYLES).find((k) => has(`ts-${k}`)) || 'plain';
+  const styleId = s.tblStyle && tableStyleOf(s.tblStyle) === style && /^\{[0-9A-F-]{36}\}$/i.test(s.tblStyle) ? s.tblStyle : TABLE_STYLE_IDS[style];
+  return `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${sid}" name="${xe(name)}"${s.hidden ? ' hidden="1"' : ''}/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${E(s.x)}" y="${E(s.y)}"/><a:ext cx="${E(s.w)}" cy="${E(s.h)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr${flags}><a:tableStyleId>${styleId}</a:tableStyleId></a:tblPr><a:tblGrid>${colWs.map((w) => `<a:gridCol w="${w}"/>`).join('')}</a:tblGrid>${trs.join('')}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
 }

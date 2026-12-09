@@ -77,6 +77,32 @@ export function scaleForSize(from, to, mode = 'fit') {
   };
 }
 
+/** The move and scale scaleForSize applies: x · k + ox, y · k + oy. */
+export function sizeScale(from, to, mode = 'fit') {
+  const kx = to.w / from.w; const ky = to.h / from.h;
+  const k = Math.abs(kx - ky) < 0.001 ? kx : mode === 'max' ? Math.max(kx, ky) : Math.min(kx, ky);
+  return { k, ox: (to.w - from.w * k) / 2, oy: (to.h - from.h * k) / 2 };
+}
+/**
+ * Design → Slide Size on a whole deck (`from` and `to` are { w, h }): the slides, the Slide Master, and an opened
+ * file's master and layout objects, placeholder boxes and footer boxes. deck.pkg.place records the move, so the
+ * file's own masters and layouts are moved the same way when it is saved.
+ */
+export function resizeDeck(d, from, to, mode = 'fit') {
+  const f = scaleForSize(from, to, mode);
+  const { k, ox, oy } = sizeScale(from, to, mode);
+  d.slides.forEach((s) => { s.shapes = s.shapes.map(f); });
+  if (d.master) d.master.shapes = (d.master.shapes || []).map(f);
+  const box = (b) => { const n = f({ kind: 'text', ...b, text: b.text || {} }); return { ...b, x: n.x, y: n.y, w: n.w, h: n.h, ...(b.text ? { text: n.text } : {}) }; };
+  Object.values(d.layers || {}).forEach((l) => {
+    l.master = (l.master || []).map(f); l.layout = (l.layout || []).map(f);
+    if (Array.isArray(l.phs)) l.phs = l.phs.map(box);
+    if (l.hf) Object.keys(l.hf).forEach((t) => { l.hf[t] = box(l.hf[t]); });
+  });
+  if (d.pkg) { const p = d.pkg.place || { k: 1, ox: 0, oy: 0 }; d.pkg.place = { k: p.k * k, ox: p.ox * k + ox, oy: p.oy * k + oy }; }
+  return d;
+}
+
 /** Resize a group as one box: `box` is the group's old bounds, `nb` the new one; members keep their places in it. */
 export function resizeGroup(members, box, nb) {
   const kx = box.w ? nb.w / box.w : 1; const ky = box.h ? nb.h / box.h : 1;

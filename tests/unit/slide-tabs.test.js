@@ -32,8 +32,8 @@ describe('Header & Footer', () => {
     const deck = { hf: { date: true, footer: 'Acme', number: true }, slides: [] };
     const out = hfShapes(deck, slide('a'), 4, size, 'May 1');
     expect(out.map((s) => s.id)).toEqual(['hf-date', 'hf-foot', 'hf-num']);
-    expect(out[2].html).toBe('<p>5</p>');
-    expect(out[0].html).toBe('<p>May 1</p>');
+    expect(out[2].html).toBe('<p><span class="pp-fld-sn">5</span></p>');
+    expect(out[0].html).toBe('<p><span class="pp-fld-dt">May 1</span></p>');
     expect(hfShapes(deck, slide('t', { layout: 'title' }), 0, size)).toEqual([]);
     expect(hfShapes({ hf: { footer: '<b>' } }, slide('a'), 0, size)[0].html).toBe('<p>&lt;b&gt;</p>');
     expect(validHf(null)).toEqual({ date: false, dateText: '', number: false, footer: '', skipTitle: true });

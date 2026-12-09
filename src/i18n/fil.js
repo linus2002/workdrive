@@ -3370,4 +3370,12 @@ export default {
   "Reset your password": "I-reset ang password mo",
   "E-signatures aren’t set up on this server": "Hindi naka-set up ang e-signature sa server na ito",
   "This WorkDrive server can’t collect signatures. Ask the person who sent you this link to send the document another way.": "Hindi makakolekta ng pirma ang WorkDrive server na ito. Hilingin sa nagpadala ng link na ipadala ang dokumento sa ibang paraan.",
+  // slides
+  "No notes for this slide.": "Walang notes para sa slide na ito.",
+  "From this presentation": "Mula sa presentation na ito",
+  "Built-in": "Built-in",
+  "Start Automatically": "Awtomatikong simulan",
+  "Start Automatically: the video or audio plays as soon as its slide is shown": "Awtomatikong simulan: magpe-play ang video o audio sa sandaling ipakita ang slide nito",
+  "Selected: {what}, {n} of {total}": "Napili: {what}, {n} sa {total}",
+  "{n} objects selected": "{n} object ang napili",
 };

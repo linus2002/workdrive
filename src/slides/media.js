@@ -24,9 +24,20 @@ async function upload(id, blob) {
   } catch { throw new Error('Can’t reach the WorkDrive server to store this media file.'); }
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `The media file could not be stored (${r.status}).`);
 }
+/** Waits (ms) between tries of a download: a file another person just added may still be uploading. */
+export const retryDelays = [500, 1000, 2000, 4000, 8000];
+/** After all tries failed, the file is asked for again only after this long (and then shown when it arrives). */
+const RETRY_LATER = 30000;
+const failedAt = new Map();
 async function download(id) {
-  const r = await fetch(serverUrl(id), { credentials: 'same-origin' }).catch(() => null);
-  return r && r.ok ? r.blob() : null;
+  for (let i = 0; ; i += 1) {
+    const r = await fetch(serverUrl(id), { credentials: 'same-origin' }).catch(() => null);
+    if (r && r.ok) return r.blob();
+    // not there yet (404), a network error or a busy server: try again; anything else (no access) won't change
+    const again = !r || r.status === 404 || r.status === 429 || r.status >= 500;
+    if (!again || i >= retryDelays.length) return null;
+    await new Promise((res) => { setTimeout(res, retryDelays[i]); });
+  }
 }
 const cacheLocally = (id, blob) => tx('readwrite', (s) => s.put(blob, id)).catch(() => {}); // best effort
 
@@ -165,12 +176,19 @@ export const isHeld = (ref) => !!(isMediaRef(ref) && mem.get(idOf(ref)) && !mem.
 
 async function load(id) {
   if (mem.has(id)) { const e = mem.get(id); touch(id, e); return e; }
+  if (!waiting.has(id) && failedAt.has(id) && Date.now() - failedAt.get(id) < RETRY_LATER) return null;
   if (!waiting.has(id)) {
     const local = tx('readonly', (s) => s.get(id)).catch(() => null);
     const fetched = isServerMode() ? local.then((b) => b || download(id).then((d) => { if (d) cacheLocally(id, d); return d; })) : local;
     waiting.set(id, fetched.then((blob) => {
       waiting.delete(id);
-      if (!blob) return null;
+      if (!blob) {
+        // asked for again a little later: what shows it then re-renders and loads it
+        failedAt.set(id, Date.now());
+        if (isServerMode()) setTimeout(() => { failedAt.delete(id); notify(); }, RETRY_LATER + 50);
+        return null;
+      }
+      failedAt.delete(id);
       const e = remember(id, blob, true);
       notify();
       return e;

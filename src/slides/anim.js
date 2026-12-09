@@ -386,8 +386,15 @@ export function timingXml(slide, { spidOf, isSp = () => true, size, media = [] }
     const cond = auto === 'trigger' ? '<p:cond delay="0"/>' : auto ? '<p:cond delay="indefinite"/><p:cond evt="onBegin" delay="0"><p:tn val="2"/></p:cond>' : '<p:cond delay="indefinite"/>';
     return `<p:par><p:cTn id="${outerId}" fill="hold"><p:stCondLst>${cond}</p:stCondLst><p:childTnLst>${clustersXml}</p:childTnLst></p:cTn></p:par>`;
   };
-  const main = groups.map((g, gi) => groupXml(g, gi === 0 && g.auto)).join('');
-  const mainSeq = groups.length ? `<p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>${main}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq>` : '';
+  // Videos and audio set to Start Automatically: played as the slide begins (a media call before the first click).
+  const auto = media.filter((m) => m.autoplay);
+  const autoXml = auto.length ? (() => {
+    const outer = cid(); const inner = cid();
+    const calls = auto.map((m, i) => `<p:par><p:cTn id="${cid()}" presetID="1" presetClass="mediacall" presetSubtype="0" fill="hold" nodeType="${i ? 'withEffect' : 'afterEffect'}"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:cmd type="call" cmd="playFrom(0.0)"><p:cBhvr><p:cTn id="${cid()}" dur="1" fill="hold"/><p:tgtEl><p:spTgt spid="${m.spid}"/></p:tgtEl></p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par>`).join('');
+    return `<p:par><p:cTn id="${outer}" fill="hold"><p:stCondLst><p:cond delay="indefinite"/><p:cond evt="onBegin" delay="0"><p:tn val="2"/></p:cond></p:stCondLst><p:childTnLst><p:par><p:cTn id="${inner}" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>${calls}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>`;
+  })() : '';
+  const main = autoXml + groups.map((g, gi) => groupXml(g, gi === 0 && g.auto)).join('');
+  const mainSeq = groups.length || auto.length ? `<p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>${main}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq>` : '';
   const click = (spid) => `<p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="${spid}"/></p:tgtEl></p:cond>`;
   const interactive = [...trig].map(([tid, list]) => {
     const tg = buildSequence({ ...slide, anims: list }, { only: list, allAfter: true })[0];
@@ -434,7 +441,10 @@ export function readTiming(timing, shapeOf, size) {
     const cls = c.getAttribute('presetClass');
     if (!EFFECTS[cls]) continue;
     const spTgt = [...c.getElementsByTagName('*')].find((el) => el.localName === 'spTgt');
-    const shapeId = spTgt && shapeOf(spTgt.getAttribute('spid'));
+    // a group's animation (`shapeOf` gives its members): the first member plays it, the others with it
+    const got = spTgt && shapeOf(spTgt.getAttribute('spid'));
+    const members = Array.isArray(got) ? got.filter(Boolean) : got ? [got] : [];
+    const shapeId = members[0];
     if (!shapeId) continue;
     const para = [...spTgt.getElementsByTagName('*')].some((el) => el.localName === 'pRg');
     const prev = out[out.length - 1];
@@ -469,10 +479,19 @@ export function readTiming(timing, shapeOf, size) {
     if (a.effect === 'float') a.dir = presetId === 47 ? 'down' : 'up';
     else if (e.dirs) a.dir = [subDir, fromFilter].find((d) => d && e.dirs.some(([x]) => x === d)) || e.dirs[0][0];
     const trigSpid = triggerSpid(c);
-    if (trigSpid) { const t = shapeOf(trigSpid); if (t && t !== shapeId) a.trigger = t; }
+    if (trigSpid) { const tt = shapeOf(trigSpid); const t = Array.isArray(tt) ? tt[0] : tt; if (t && t !== shapeId) a.trigger = t; }
     if (!end) a.dur = e.dur;
     if (para) a.seq = 'para';
     out.push(a);
+    members.slice(1).forEach((m) => out.push({ ...a, id: animId(), shapeId: m, start: 'with', delay: a.delay, ...(a.pts ? { pts: a.pts.map((p) => [...p]) } : {}) }));
   }
   return out;
+}
+
+/** File shape ids of videos and audio that start by themselves (a media call that isn't waiting for a click). */
+export function autoplaySpids(timing) {
+  if (!timing) return [];
+  return [...timing.getElementsByTagName('*')].filter((el) => el.localName === 'cTn' && el.getAttribute('presetClass') === 'mediacall' && el.getAttribute('nodeType') !== 'clickEffect'
+    && [...el.getElementsByTagName('*')].some((c) => c.localName === 'cmd' && /^play/.test(c.getAttribute('cmd') || '')))
+    .map((el) => [...el.getElementsByTagName('*')].find((c) => c.localName === 'spTgt')?.getAttribute('spid')).filter(Boolean);
 }
