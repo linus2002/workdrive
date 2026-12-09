@@ -54,10 +54,12 @@ a demo account, everything stored in that browser. It is for trying the interfac
 - **One server process** with SQLite. The load test (server/README.md) measured 500 people and 100,000 files, but
   with empty files: documents, sheets and decks edited in the app keep their contents and versions in the database
   and in memory, so real capacity is lower. Watch the server's memory as use grows.
-- **No email.** Notifications are in the app only; admins hand out temporary passwords themselves and reset
-  forgotten ones (Admin Console → Users → ⋮ → Reset password).
+- **Email is optional.** With an SMTP server set (SELF-HOSTING.md → Email) WorkDrive sends forgot-password and
+  welcome links, share / mention / approval emails and admin alerts. Without it, notifications are in the app only
+  and admins reset forgotten passwords (Admin Console → Users → ⋮ → Reset password).
 - **Not available on a server yet** (hidden there; they work only in the browser-only demo): file requests (upload
-  links for outsiders), signature requests, embed codes for websites, the recovery drill, and restoring a backup
+  links for outsiders), signature requests (a server shows "E-signatures aren't set up on this server"), embed
+  codes for websites, the recovery drill, and restoring a backup
   .zip into the workspace. The server makes its own nightly backups instead (Admin Console → Backups;
   DEPLOY.md → Backups).
 - Data protection with "block" is enforced by the server for content made or edited in the app (documents,

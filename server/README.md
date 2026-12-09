@@ -16,8 +16,10 @@ Instead of the command, you can open the app with no accounts yet: it shows a on
 screen that creates the first admin and names the organization. It asks for the **setup token** the server
 prints in its log at start-up (`First-run setup token: …`; set your own with `SETUP_TOKEN`), so whoever happens to
 open a new installation first can't make themselves its admin. Everyone else is added by an admin in
-**Admin Console → Users → Add user** (name, email, role, temporary password). There is no email server: the admin
-passes the password on (⋮ → *Copy sign-in details*), and resets forgotten passwords with ⋮ → *Reset password…*.
+**Admin Console → Users → Add user** (name, email, role, temporary password). With email set up (SMTP_*) the
+person also gets a link to choose a password, and "Forgot password?" on the sign-in page emails a one-hour reset
+link (lib/opsRoutes.js). Without email the admin passes the password on (⋮ → *Copy sign-in details*), and resets
+forgotten passwords with ⋮ → *Reset password…*.
 A password set by an admin is temporary: at the next sign-in the person must choose their own before they can do
 anything else. People change their own password in Settings → Security.
 
@@ -30,12 +32,19 @@ browser-only demo (sample data, demo account) — the app checks `GET /api/healt
 (`src/data/storage/mode.js`; force with `VITE_BACKEND=browser|server` at build time).
 
 Settings (environment variables): `PORT` (8787), `HOST` (0.0.0.0), `DATA_DIR` (./data), `MAX_UPLOAD_MB`
-(1024), `COOKIE_SECURE=1` when served over HTTPS (put a TLS reverse proxy in front for the pilot),
-`TRUST_PROXY=1` to take client addresses from `X-Forwarded-For` — believed only on requests that come from a
+(1024), `PUBLIC_URL` (the address people open; used for links in emails), `COOKIE_SECURE=1|0` to force Secure
+cookies and HSTS on or off (default: on whenever the request came over HTTPS, directly or via a trusted proxy's
+`X-Forwarded-Proto`), `TRUST_PROXY=1` to take client addresses and the protocol from `X-Forwarded-For` /
+`X-Forwarded-Proto` — believed only on requests that come from a
 proxy: `TRUSTED_PROXIES` (comma-separated addresses / CIDR ranges; listed proxies at the end of the header are
 skipped) or, when unset, any loopback or private-network address (then only the last entry is used). Use
 `TRUST_PROXY=0` whenever the port is reachable without the proxy. `SETUP_TOKEN` (first-run setup token, default: a
 random one in the log), `USER_QUOTA_MB` (bytes each person may upload in total, default 0 = no limit).
+Email: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `SMTP_SECURE` (tls | starttls | none),
+`SMTP_TLS_VERIFY=0` (lib/smtp.js, lib/mail.js; overridable in Admin Console → Email). Monitoring: `METRICS_TOKEN`
+(enables `/metrics`), `ALERT_DISK_FREE_MB` (2048), `APP_VERSION`. All of them are listed in `.env.example`.
+The server prints warnings at start for risky combinations (https `PUBLIC_URL` without `TRUST_PROXY`, backups on
+the data disk, email without `PUBLIC_URL`).
 
 ## Data and backups
 
@@ -44,8 +53,16 @@ Everything lives in `DATA_DIR` (gitignored):
 - `workdrive.db` (+ `-wal`, `-shm`) — SQLite: accounts, sessions, the workspace, settings.
 - `files/` — uploaded bytes, one file per blob, named by a hash of its key.
 
-The server backs itself up every night (lib/backup.js: `BACKUP_DIR`, `BACKUP_HOUR`, `BACKUP_KEEP`; Admin Console →
-Backups). List, check and restore backups with `npm run server:backups` (see restore-backup.js).
+The server backs itself up every night (lib/backup.js: `BACKUP_DIR`, `BACKUP_HOUR`, `BACKUP_KEEP`,
+`BACKUP_COPY_DIR`; Admin Console → Backups). The copying runs in a worker thread (lib/backupWorker.js): `VACUUM
+INTO` a snapshot, then copy exactly the blobs that snapshot lists, verified against their etags. While a run is
+going, lib/files.js hard-links any blob it is about to replace or delete into `DATA_DIR/backup-hold`, so the file
+set always matches the database copy. List, check and restore backups with `npm run server:backups` (see
+restore-backup.js).
+
+Monitoring: `GET /healthz` (200 / 503), `GET /api/health` (details for admins: disk, backups, email queue,
+warnings), optional `GET /metrics` with `Authorization: Bearer $METRICS_TOKEN`, and throttled alert emails to
+admins (lib/opsRoutes.js).
 
 ## Shared state without lost updates
 
@@ -137,8 +154,9 @@ save what they are shown. The download setting and limit stop the download butto
 copying what is displayed.
 
 When someone is shared with, mentioned, assigned a task, asked for an approval or added to a team folder, the
-server adds an in-app notification for them. Inviting an email address with no account says that an admin must create the account
-first (no email is sent).
+server adds an in-app notification for them, and (with email set up and the person's email notifications on)
+an email for shares, mentions and approvals. Inviting an email address with no account says that an admin must create the account
+first.
 
 ## Sign-in security
 
@@ -203,4 +221,5 @@ Server memory stays around 250 MB. A typical sign-in downloads about 0.1 MB (com
   (`/embed/…`) — they work only in the browser-only demo; restoring a backup zip into the server (back up the
   data folder instead); server-side DLP checks for public links (the browser check still runs); offboarding
   only transfers items the admin can see.
-- No email: notifications are in-app only.
+- Email is optional (SMTP_*); without it, notifications are in-app only. Signature requests show "E-signatures
+  aren't set up on this server".

@@ -34,6 +34,7 @@ const LoginView = lazyNamed(() => import('./views/LoginView'));
 const SignaturesView = lazyNamed(() => import('./signatures/SignaturesView'));
 const PublicSignView = lazyNamed(() => import('./signatures/SignaturesView'), 'PublicSignView');
 const EmbedView = lazyNamed(() => import('./sharing/EmbedView'));
+const PasswordResetView = lazyNamed(() => import('./views/PasswordResetView'));
 
 /** Shown for the moment a screen's code is loading. */
 function ScreenLoading() {
@@ -74,7 +75,7 @@ function Shell() {
   useEffect(() => { if (state.signedOut && takeDemoEntry()) api.signIn(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const onLogin = location.pathname === '/login';
   // Shared links and file requests are opened by people outside the app, so they work signed out too.
-  if (/^\/(link|request|embed)\/[^/]+\/?$/.test(location.pathname) || /^\/sign\/[^/]+\/[^/]+\/?$/.test(location.pathname)) {
+  if (/^\/(link|request|embed)\/[^/]+\/?$/.test(location.pathname) || /^\/sign\/[^/]+\/[^/]+\/?$/.test(location.pathname) || /^\/reset-password\/?$/.test(location.pathname)) {
     return (
       <ErrorBoundary variant="public" resetKey={location.pathname}>
       <Suspense fallback={<ScreenLoading />}>
@@ -83,7 +84,8 @@ function Shell() {
         {/* Not on the server yet (they'd fail for the outside visitors they're for): say so plainly. */}
         <Route path="request/:id" element={featureAvailable('fileRequests') ? <FileRequestView /> : <NotAvailablePage />} />
         <Route path="embed/:id" element={featureAvailable('embed') ? <EmbedView /> : <NotAvailablePage />} />
-        <Route path="sign/:requestId/:signerId" element={featureAvailable('signatures') ? <PublicSignView /> : <NotAvailablePage />} />
+        <Route path="sign/:requestId/:signerId" element={featureAvailable('signatures') ? <PublicSignView /> : <NotAvailablePage feature="signatures" />} />
+        <Route path="reset-password" element={<PasswordResetView />} />
       </Routes>
       </Suspense>
       </ErrorBoundary>
@@ -129,7 +131,7 @@ function Shell() {
         <Route path="file-requests" element={featureAvailable('fileRequests') ? <FileRequestsView /> : <NotAvailablePage signedIn />} />
         <Route path="tasks" element={<TasksView />} />
         <Route path="approvals" element={<ApprovalsView />} />
-        <Route path="signatures" element={featureAvailable('signatures') ? <SignaturesView /> : <NotAvailablePage signedIn />} />
+        <Route path="signatures" element={featureAvailable('signatures') ? <SignaturesView /> : <NotAvailablePage signedIn feature="signatures" />} />
         <Route path="activity" element={<ActivityView />} />
         <Route path="*" element={<NotFound />} />
       </Route>

@@ -32,7 +32,6 @@ ENV NODE_ENV=production \
     PORT=8080 \
     HOST=0.0.0.0 \
     DATA_DIR=/app/data \
-    COOKIE_SECURE=1 \
     TRUST_PROXY=1 \
     MAX_UPLOAD_MB=1024
 

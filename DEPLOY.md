@@ -39,13 +39,17 @@ Coolify's proxy (Traefik or Caddy) sits in front and handles the domain and HTTP
 
    | Variable | Default | Meaning |
    |---|---|---|
-   | `COOKIE_SECURE` | `1` | Sign-in cookies only travel over HTTPS. Keep it at `1` behind Coolify. |
-   | `TRUST_PROXY` | `1` | Take the visitor's address from the proxy (for sign-in limits and the activity log). Only believed on requests from a proxy address (`TRUSTED_PROXIES`, default: loopback and private networks such as Coolify's Docker network). Set `0` if the container's port is reachable without the proxy. |
+   | `PUBLIC_URL` | *(unset)* | Recommended: your address, e.g. `https://drive.example.com`. Links in emails point here; the server warns at start if it is https but `TRUST_PROXY` is off. |
+   | `TRUST_PROXY` | `1` | Take the visitor's address and HTTPS from the proxy (for sign-in limits, the activity log, Secure cookies and HSTS). Only believed on requests from a proxy address (`TRUSTED_PROXIES`, default: loopback and private networks such as Coolify's Docker network). Set `0` if the container's port is reachable without the proxy. Without it behind a proxy, everyone shares the proxy's address for sign-in limits. |
+   | `COOKIE_SECURE` | *(automatic)* | Sign-in cookies are marked Secure (HTTPS only) whenever the request came over HTTPS. `1` / `0` forces it on / off. |
    | `TRUSTED_PROXIES` | *(unset)* | Optional: the proxy addresses / CIDR ranges, comma-separated, if you want to name them. |
    | `SETUP_TOKEN` | *(random)* | Optional: the token the first-run setup screen asks for. Without it, one is printed in the log. |
    | `USER_QUOTA_MB` | `0` | Optional: most each person may upload in total (0 = no limit). |
    | `MAX_UPLOAD_MB` | `1024` | Largest single upload. |
    | `PORT`, `DATA_DIR` | `8080`, `/app/data` | Don't change these unless you change the port and volume too. |
+   | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `SMTP_SECURE` | *(unset)* | Email, see **Email** below. |
+   | `METRICS_TOKEN` | *(unset)* | Turns on `GET /metrics` (Prometheus) for requests with `Authorization: Bearer <token>`. |
+   | `ALERT_DISK_FREE_MB` | `2048` | Admins get an alert email when free space for data or backups drops below this. |
 
 8. *(Optional)* **Build Variable** `RUN_CHECKS=true` stops a deploy when lint or the tests fail. It adds a few
    minutes to each build.
@@ -57,8 +61,29 @@ Open your domain. With no accounts yet, WorkDrive shows a one-time **Set up Work
 admin and names your organization. It asks for the **setup token** from the container's log (Coolify → your app →
 **Logs**, the line `First-run setup token: …`; a new one is printed at each start until setup is done), or the value
 you put in `SETUP_TOKEN`. Without the token nobody can take over a fresh installation, but still do the setup straight
-after the first deploy. Everyone else is added by the admin in **Admin Console → Users → Add user**. There is no email:
-the admin passes the temporary password on, and the person must choose their own at their first sign-in.
+after the first deploy. Everyone else is added by the admin in **Admin Console → Users → Add user**. With email set up, each
+person gets a link to choose their password; otherwise the admin passes the temporary password on, and the person
+must choose their own at their first sign-in.
+
+## Email
+
+Optional but recommended: forgot-password links, a set-your-password email for new accounts, emails for shares,
+@mentions, approval requests and decisions, links about to expire, and alert emails to admins (failed backup, low
+disk space, email failing). Each person can turn email off in Settings → Notifications. Without email, "Forgot
+password?" tells people to ask an admin.
+
+| Variable | Example | |
+|---|---|---|
+| `SMTP_HOST` | `smtp.office365.com` | Your provider's SMTP server. Email is off while this or `SMTP_FROM` is empty. |
+| `SMTP_PORT` | `587` | 587 (STARTTLS) or 465 (TLS). Default: 465 with `SMTP_SECURE=tls`, else 587. |
+| `SMTP_SECURE` | *(automatic)* | `tls` (TLS from the start, port 465), `starttls` (required upgrade), `none` (trusted relay only). Default: TLS on 465, otherwise STARTTLS when offered. The password is never sent unencrypted except to localhost. |
+| `SMTP_USER`, `SMTP_PASS` | | Sign-in for the mail server (often an app password). Add `SMTP_PASS` as a secret. |
+| `SMTP_FROM` | `WorkDrive <drive@example.com>` | Sender (required: email stays off without it). |
+| `SMTP_TLS_VERIFY` | *(unset)* | `0` accepts a self-signed certificate (internal relays only). |
+
+Admins can also set or change these in **Admin Console → Email** (saved in the database; the password is never shown
+again) and send a test email there. Messages are queued in the database and retried with back-off for about a day
+if the mail server is unavailable.
 
 Alternatively, create the admin from Coolify's **Terminal** for the container before opening the site:
 
@@ -73,16 +98,19 @@ email it resets the password, makes the account an active admin and signs it out
 
 Everything is in the `/app/data` volume: `workdrive.db` (plus `-wal` and `-shm`) and the `files/` folder.
 
-**The server backs itself up every night** at 2:00 (server time), while it keeps running. Each backup is a complete,
-dated folder: a consistent copy of the database plus every stored file. Files that didn't change since the night
-before are hard-linked, so they take no extra space. The last 14 are kept. Admins see the status, and can run one
-straight away, in **Admin Console → Backups**.
+**The server backs itself up every night** at 2:00 (server time), in a background thread while it keeps serving.
+Each backup is a complete, dated folder: a consistent copy of the database plus exactly the files it lists, each
+checked against its recorded checksum (files replaced or deleted during the run are kept aside until copied).
+Files that didn't change since the night before are hard-linked, so they take no extra space. The last 14 are kept.
+Admins see the status and progress, and can run one straight away, in **Admin Console → Backups**; a failed
+backup emails the admins.
 
 | Variable | Default | |
 |---|---|---|
 | `BACKUP_DIR` | `/app/data/backups` | Where backups go. **Mount a second Coolify volume (ideally another disk) at `/app/backups` and set `BACKUP_DIR=/app/backups`.** The default is inside the data volume: it protects against mistakes and bad updates, not against losing the disk. |
 | `BACKUP_HOUR` | `2` | Hour of the nightly run (0-23), or `off`. |
 | `BACKUP_KEEP` | `14` | How many backups to keep. |
+| `BACKUP_COPY_DIR` | *(unset)* | Optional second copy after every backup, e.g. a network share mounted at `/app/backup-copy`. Same number kept. |
 
 Also copy the backup folder **off the server** regularly (for example `rclone sync` to a cloud bucket, see
 SELF-HOSTING.md → Off-site copy). Take a backup with **Back up now** before each deploy.
@@ -118,7 +146,8 @@ same server at http://localhost:8787.
 - **Caching:** `/assets/*` files have content hashes in their names and are cached for a year. `index.html`,
   `sw.js` and `manifest.webmanifest` are always re-checked, so a new deploy reaches people on their next visit.
 - **Security headers:** Content-Security-Policy, X-Frame-Options, X-Content-Type-Options, Referrer-Policy,
-  Permissions-Policy and Cross-Origin-Opener-Policy on every page; HSTS when `COOKIE_SECURE=1`. `/embed/…` may be
+  Permissions-Policy and Cross-Origin-Opener-Policy on every page; HSTS on requests that came over HTTPS
+  (directly, or through a trusted proxy with `TRUST_PROXY=1`), unless `COOKIE_SECURE=0`. `/embed/…` may be
   framed by any site; other pages only by WorkDrive itself. Uploaded files get a stricter, sandboxed policy.
 - **No silent fallback:** this build always uses its server. If the server can't be reached when someone opens the
   app, they see "Can't reach WorkDrive" with a retry button. The app never switches to the browser-only demo, where

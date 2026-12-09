@@ -21,6 +21,8 @@ import { createUser, InputError } from './lib/users.js';
 import { createRooms, RoomError } from './lib/rooms.js';
 import { createMediaIndex } from './lib/mediaIndex.js';
 import { createBackups } from './lib/backup.js';
+import { createMailer } from './lib/mail.js';
+import { addOpsRoutes } from './lib/opsRoutes.js';
 import { writeZip, safeZipPath } from './lib/zipStream.js';
 import { accessOf, isTrashedDeep, descendantIds, canEdit, canManage, canDownload, blocksPermanentDelete, teamRoleOf } from '../src/store/selectors.js';
 import { linkStatus } from '../src/utils/sharing.js';
@@ -69,7 +71,12 @@ export function createApp(config = {}) {
   fs.mkdirSync(dataDir, { recursive: true });
   const distDir = path.resolve(config.distDir || 'dist');
   const maxUpload = (config.maxUploadMb ?? Number(process.env.MAX_UPLOAD_MB || 1024)) * 1024 * 1024;
-  const secureCookies = config.secureCookies ?? process.env.COOKIE_SECURE === '1';
+  // Cookies are marked Secure (and HSTS is sent) when the request came over HTTPS: straight to this server, or through
+  // a trusted proxy (TRUST_PROXY=1) that says so in X-Forwarded-Proto. COOKIE_SECURE=1 / 0 forces it on / off.
+  const cookieSecureSetting = config.secureCookies ?? (process.env.COOKIE_SECURE === '1' ? true : process.env.COOKIE_SECURE === '0' ? false : null);
+  const isHttps = (req) => !!req?.socket?.encrypted
+    || (!!req && proxyTrust.isProxy(req.socket?.remoteAddress || '') && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https');
+  const secureCookies = (req) => cookieSecureSetting ?? isHttps(req);
   // Storage each person may fill with uploads (0 = no limit); and how much may wait for its item to arrive.
   const userQuota = (config.userQuotaMb ?? Number(process.env.USER_QUOTA_MB || 0)) * MB;
   const pendingMax = Math.max(4096 * MB, 2 * maxUpload);
@@ -321,15 +328,22 @@ export function createApp(config = {}) {
   const firstSweep = setTimeout(() => safely('Emptying expired trash', purgeTrash), 60000);
   firstSweep.unref?.();
 
-  // Nightly backups (lib/backup.js): BACKUP_DIR, BACKUP_HOUR (0-23 or "off"), BACKUP_KEEP.
+  // Email (lib/mail.js): SMTP_* settings or Admin Console -> Email; off (and nothing queued) until configured.
+  const mail = createMailer({ db, ws, env: config.mailEnv ?? process.env, send: config.mailSend, log: config.quiet ? {} : console, pollMs: config.mailPollMs });
+  if (config.mailStart !== false) mail.start();
+  // Nightly backups (lib/backup.js): BACKUP_DIR, BACKUP_COPY_DIR, BACKUP_HOUR (0-23 or "off"), BACKUP_KEEP.
   const backups = createBackups({
-    db, dataDir,
+    dataDir,
     dir: config.backupDir ?? process.env.BACKUP_DIR,
+    copyDir: config.backupCopyDir ?? process.env.BACKUP_COPY_DIR,
     hour: config.backupHour ?? process.env.BACKUP_HOUR ?? 2,
     keep: Number(config.backupKeep ?? process.env.BACKUP_KEEP ?? 14) || 14,
     beforeSnapshot: () => rooms.flushAll(),
+    onDone: () => ops?.checkAlerts(),
     log: config.quiet ? {} : console,
   });
+  files.setGuard(backups.guard); // a file replaced while a backup runs is kept until the backup has it
+  let ops = null; // health, alerts, password links (set up with the routes below)
 
   /**
    * Bytes uploaded for an item that never arrived (upload abandoned): removed after ORPHAN_KEEP_MS (15 days: a
@@ -546,7 +560,20 @@ export function createApp(config = {}) {
   route('GET', '/api/health', (req, res) => {
     const setup = db.userCount() === 0;
     // signedIn: whether this request carries a live session (so a signed-out page needn't ask /api/me and get a 401).
-    send(res, 200, { ok: true, mode: 'server', setup, setupTokenRequired: setup && !!setupToken, signedIn: !setup && !!sessionOf(req), maxUploadMb: Math.round(maxUpload / 1048576) });
+    const a = setup ? null : sessionOf(req);
+    // mail: "Forgot password" can email a link. Admins also get details (disk, backups, email queue, version).
+    send(res, 200, {
+      ok: true, mode: 'server', setup, setupTokenRequired: setup && !!setupToken, signedIn: !!a, maxUploadMb: Math.round(maxUpload / 1048576), mail: ops.resetAvailable(),
+      ...(a?.user.role === 'Admin' ? { details: ops.healthDetails() } : {}),
+    });
+  });
+  // Email settings, "Forgot password", health details, alerts and /metrics (lib/opsRoutes.js).
+  ops = addOpsRoutes({
+    route, db, ws, mail, backups, dataDir, send, readJson, HttpError, requireAdmin, ipOf, audit, broadcast,
+    minFreeBytes: Number(config.minFreeMb ?? process.env.MIN_FREE_MB ?? 500) * MB, forgotIpMax: config.forgotIpMax,
+    log: config.quiet ? {} : console, env: config.mailEnv ?? process.env,
+    endSessions: (userId) => { db.endUserSessions(userId, null); ws.touchSessions(); endSessionStreams((c) => c.userId === userId); },
+    liveCount: () => conns.size,
   });
 
   // First run: create the first admin from the browser (only while there are no users at all), with the setup
@@ -574,7 +601,7 @@ export function createApp(config = {}) {
     ws.setOrgName(body.orgName);
     const { token, session } = sessions.create(id, { remember: true, device: deviceOf(req.headers['user-agent']), ip: ipOf(req) });
     audit(id, 'Workspace set up', body.email, 'First admin account created', ipOf(req));
-    send(res, 200, { user: meOf(db.userById(id)), sessionId: session.id }, { 'Set-Cookie': cookieHeader(COOKIE, token, { maxAge: sessions.maxAge(true), secure: secureCookies }) });
+    send(res, 200, { user: meOf(db.userById(id)), sessionId: session.id }, { 'Set-Cookie': cookieHeader(COOKIE, token, { maxAge: sessions.maxAge(true), secure: secureCookies(req) }) });
     broadcast();
   });
 
@@ -611,7 +638,7 @@ export function createApp(config = {}) {
     const device = deviceOf(req.headers['user-agent']);
     const { token, session } = sessions.create(user.id, { remember, device, ip });
     audit(user.id, 'Signed in', user.email, `${device} · ${remember ? 'Kept signed in' : 'This session only'}`, ip);
-    send(res, 200, { user: meOf(user), sessionId: session.id, mustChangePassword: mustChange(user) }, { 'Set-Cookie': cookieHeader(COOKIE, token, { maxAge: sessions.maxAge(remember), secure: secureCookies }) });
+    send(res, 200, { user: meOf(user), sessionId: session.id, mustChangePassword: mustChange(user) }, { 'Set-Cookie': cookieHeader(COOKIE, token, { maxAge: sessions.maxAge(remember), secure: secureCookies(req) }) });
     broadcast();
   });
 
@@ -623,7 +650,7 @@ export function createApp(config = {}) {
       endSessionStreams((c) => c.sessionId === a.session.id);
       broadcast();
     }
-    send(res, 200, { ok: true }, { 'Set-Cookie': cookieHeader(COOKIE, '', { maxAge: 0, secure: secureCookies }) });
+    send(res, 200, { ok: true }, { 'Set-Cookie': cookieHeader(COOKIE, '', { maxAge: 0, secure: secureCookies(req) }) });
   });
 
   route('GET', '/api/me', (req, res) => {
@@ -708,8 +735,17 @@ export function createApp(config = {}) {
     requireAdmin(req);
     send(res, 200, backups.status());
   });
+  // Body { wait: false }: start it and answer at once (the console then follows the progress with GET).
   route('POST', '/api/admin/backup', async (req, res) => {
     const { user } = requireAdmin(req);
+    const body = await readJson(req, 1024);
+    if (body.wait === false) {
+      const started = !backups.running;
+      const run = backups.run();
+      if (started) run.then((r) => audit(user.id, r.ok ? 'Backup made' : 'Backup failed', r.name || '', r.ok ? '' : r.error, ipOf(req)));
+      send(res, 202, backups.status());
+      return;
+    }
     const r = await backups.run();
     audit(user.id, r.ok ? 'Backup made' : 'Backup failed', r.name || '', r.ok ? '' : r.error, ipOf(req));
     send(res, r.ok ? 200 : 500, backups.status());
@@ -723,7 +759,8 @@ export function createApp(config = {}) {
     const id = await createUser(db, body, { mustChangePassword: true });
     ws.reloadUsers();
     audit(user.id, 'User added', body.name, `${body.email} · Role: ${body.role || 'Member'}`, ipOf(req));
-    send(res, 200, { user: meOf(db.userById(id)) });
+    const welcomeEmail = ops.welcome(id, user.id); // a link to choose their password, when email is set up
+    send(res, 200, { user: meOf(db.userById(id)), welcomeEmail });
     broadcast();
   });
 
@@ -743,6 +780,7 @@ export function createApp(config = {}) {
     const added = results.filter((r) => r.ok).length;
     if (added) {
       ws.reloadUsers();
+      for (const r of results) if (r.ok) r.welcomeEmail = ops.welcome(r.id, user.id);
       audit(user.id, 'Users imported', `${added} ${added === 1 ? 'user' : 'users'}`, results.filter((r) => r.ok).map((r) => r.email).slice(0, 20).join(', ') + (added > 20 ? ', …' : ''), ipOf(req));
       broadcast();
     }
@@ -844,8 +882,10 @@ export function createApp(config = {}) {
     if (body.ops.length > MAX_OPS) throw new HttpError(413, 'Too many changes at once');
     if (needs2fa(user) && body.ops.some((o) => o?.c !== 'prefs' && o?.c !== 'sessions')) throw new HttpError(403, 'Set up two-factor authentication to continue (Settings → Security).', { needs2fa: true });
     let r;
+    const emailAfter = mail.watchOps(user.id, body.ops); // shares, mentions, approvals -> email (lib/mail.js)
     try {
       r = ws.apply(user.id, body.ops, { ip: ipOf(req) });
+      emailAfter();
     } catch (e) {
       if (e instanceof Reject) throw new HttpError(e.status, e.message);
       throw e;
@@ -1298,7 +1338,7 @@ export function createApp(config = {}) {
       throw new HttpError(401, 'That password is not correct.');
     }
     giveBack(); giveBackIp();
-    send(res, 200, { ok: true }, { 'Set-Cookie': cookieHeader(unlockCookieName(p.token), unlockValue(p.token, la.it), { secure: secureCookies }) });
+    send(res, 200, { ok: true }, { 'Set-Cookie': cookieHeader(unlockCookieName(p.token), unlockValue(p.token, la.it), { secure: secureCookies(req) }) });
   });
 
   // ---- file requests (/request/:id): people without an account send files into a folder ----
@@ -1693,7 +1733,7 @@ export function createApp(config = {}) {
   // ---- static app ----
   function serveStatic(req, res, pathname) {
     // Security headers on every page and file of the app (HSTS only when served over HTTPS).
-    const sec = { ...(pathname.startsWith('/embed/') ? EMBED_HEADERS : PAGE_HEADERS), ...(secureCookies ? HSTS : {}) };
+    const sec = { ...(pathname.startsWith('/embed/') ? EMBED_HEADERS : PAGE_HEADERS), ...(secureCookies(req) ? HSTS : {}) };
     // Health check for the hosting platform (Coolify, Docker): the database answers and the disk isn't full.
     // Anything else answers 503, so the platform shows the app as unhealthy instead of "running".
     if (pathname === '/healthz') {
@@ -1702,6 +1742,8 @@ export function createApp(config = {}) {
       res.end(problem || 'ok');
       return;
     }
+    // Prometheus-style metrics, only with METRICS_TOKEN set (lib/opsRoutes.js).
+    if (pathname === '/metrics' && ops.serveMetrics(req, res, new URL(req.url, 'http://localhost'))) return;
     if (!fs.existsSync(path.join(distDir, 'index.html'))) {
       res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('The app has not been built yet. Run `npm run build`, then restart the server (or use `npm run dev:full` for development).');
@@ -1784,7 +1826,8 @@ export function createApp(config = {}) {
   server.requestTimeout = Number.isFinite(requestTimeoutS) && requestTimeoutS >= 0 ? requestTimeoutS * 1000 : 3600000;
 
   return {
-    server, db, ws, sessions, rooms, backups,
+    server, db, ws, sessions, rooms, backups, mail,
+    get ops() { return ops; },
     /** The one-time first-run setup token (null once an account exists, or when not required): printed at start. */
     get setupToken() { return db.userCount() === 0 ? setupToken : null; },
     /** Write waiting share-link visits now (tests; shutdown). */
@@ -1795,7 +1838,8 @@ export function createApp(config = {}) {
     close() {
       rooms.flushAll();
       clearTimeout(linkLogTimer); flushLinkLog(true);
-      const backupDone = backups.stop(); // a backup still running finishes before the database closes
+      const backupDone = Promise.all([backups.stop(), mail.stop()]); // a backup or email still running finishes before the database closes
+      ops.stop();
       clearInterval(heartbeat); clearInterval(sweeper); clearTimeout(firstSweep); clearInterval(sessionTicker); clearInterval(uploadSweeper); clearInterval(zipSweeper);
       for (const c of conns) { try { c.res.end(); } catch { /* closed */ } }
       conns.clear();

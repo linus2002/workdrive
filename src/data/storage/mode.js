@@ -41,6 +41,8 @@ export function setDemoView(on) {
 /** What the server said at start-up: { setup (no accounts yet), me, sessionId, state }. */
 export const bootInfo = () => boot;
 export const clearBootState = () => { boot = { ...boot, state: null }; };
+/** The server can send email (SMTP is set up and it knows its own address for links). */
+export const serverMail = () => mode === 'server' && !!boot.mail;
 
 async function getJson(url, ms) {
   const r = await fetch(url, { cache: 'no-store', credentials: 'same-origin', signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined });
@@ -57,7 +59,7 @@ export async function detectMode() {
     serverAvailable = true;
     if (demoRequested()) return mode; // an admin switched this tab to the demo on purpose
     mode = 'server';
-    boot = { ...boot, setup: !!h.data.setup, setupTokenRequired: !!h.data.setupTokenRequired, maxUploadMb: Number(h.data.maxUploadMb) || 1024 };
+    boot = { ...boot, setup: !!h.data.setup, setupTokenRequired: !!h.data.setupTokenRequired, maxUploadMb: Number(h.data.maxUploadMb) || 1024, mail: !!h.data.mail };
     // The health check says whether this browser has a session; asking /api/me when it doesn't only logs a 401.
     if (h.data.signedIn === false) return mode;
     const me = await getJson('/api/me', 10000);

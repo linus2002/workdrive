@@ -52,6 +52,8 @@ export function createFileStore(dataDir) {
    * Bytes reaching their place under a key happen one at a time per key: two uploads to the same key finishing
    * together can't leave the file on disk from one and the size/etag recorded (onStored) from the other.
    */
+  // Called with a stored file's path just before it is replaced or deleted (a running backup keeps the old bytes).
+  let guard = () => {};
   const keyLocks = new Map(); // key -> promise of the last step queued for it
   const withKey = (key, fn) => {
     const prev = keyLocks.get(key) || Promise.resolve();
@@ -70,6 +72,7 @@ export function createFileStore(dataDir) {
     await fsp.mkdir(path.dirname(dest), { recursive: true });
     // Checked, moved and recorded in one go (nothing else runs in between): a rename is instant.
     opts.check?.();
+    guard(dest);
     fs.renameSync(tmpFile, dest);
     const out = opts.onStored ? opts.onStored(r) : undefined;
     await syncDir(path.dirname(dest));
@@ -78,6 +81,7 @@ export function createFileStore(dataDir) {
   return {
     pathOf,
     withKey,
+    setGuard(fn) { guard = typeof fn === 'function' ? fn : () => {}; },
     /**
      * Stream `req` to disk under `key`. Resolves to { size, etag } (etag: the first 16 bytes of the SHA-256, in
      * hex); rejects with err.code 'TOO_LARGE' when more than `limit` bytes arrive (nothing is kept then).
@@ -228,6 +232,7 @@ export function createFileStore(dataDir) {
     remove(key, onRemoved) {
       return withKey(key, async () => {
         const out = onRemoved ? onRemoved() : undefined;
+        guard(pathOf(key));
         await fsp.rm(pathOf(key), { force: true });
         return out;
       });
@@ -236,9 +241,10 @@ export function createFileStore(dataDir) {
     moveSync(fromKey, toKey) {
       const dest = pathOf(toKey);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
+      guard(dest); guard(pathOf(fromKey));
       fs.renameSync(pathOf(fromKey), dest);
     },
-    removeSync(key) { fs.rmSync(pathOf(key), { force: true }); },
+    removeSync(key) { guard(pathOf(key)); fs.rmSync(pathOf(key), { force: true }); },
     exists: (key) => fs.existsSync(pathOf(key)),
     /** Clear half-finished uploads left by a crash, except the parts of resumable uploads still going on (`keep`: their paths). */
     async cleanTmp(keep = new Set()) {

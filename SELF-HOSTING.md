@@ -98,9 +98,10 @@ and starts Docker only after someone signs in.)
        build: .
        restart: unless-stopped
        environment:
-         COOKIE_SECURE: "1"     # HTTPS only (Cloudflare provides it)
-         TRUST_PROXY: "1"       # real visitor addresses for sign-in limits and the activity log
-                                # (believed only from proxy addresses: private networks, or TRUSTED_PROXIES)
+         PUBLIC_URL: "https://drive.yourcompany.com"   # the address people open (links in emails)
+         TRUST_PROXY: "1"       # behind the tunnel: real visitor addresses for sign-in limits and the activity log,
+                                # and HTTPS-only cookies (believed only from proxy addresses: private networks, or
+                                # TRUSTED_PROXIES). Without it every visitor shares the tunnel's address for limits.
          MAX_UPLOAD_MB: "1024"  # largest single file
        volumes:
          - /srv/workdrive/data:/app/data
@@ -123,8 +124,8 @@ and starts Docker only after someone signs in.)
        build: .
        restart: unless-stopped
        environment:
-         COOKIE_SECURE: "0"     # plain HTTP inside the office
-         TRUST_PROXY: "0"
+         PUBLIC_URL: "http://workdrive.office.lan:8080"   # the address people open (links in emails)
+         TRUST_PROXY: "0"       # nothing in front of WorkDrive
        ports:
          - "8080:8080"
        volumes:
@@ -205,7 +206,7 @@ Uploads are sent in 16 MB pieces, so Cloudflare's 100 MB request limit on the fr
 
 If your internet line has a **static public IP**, you can put a reverse proxy such as Caddy in front of WorkDrive
 instead. Caddy gets the HTTPS certificate itself. You forward ports 80 and 443 on the router to the server, point
-your domain's A record at the public IP, and keep `COOKIE_SECURE=1` and `TRUST_PROXY=1`. This exposes your office
+your domain's A record at the public IP, and keep `TRUST_PROXY=1` (Caddy tells WorkDrive the visit was HTTPS). This exposes your office
 connection directly, so prefer option B unless you have a reason not to.
 
 ## 5. Check it is working
@@ -220,9 +221,48 @@ Then, in a browser:
 
 1. Sign in as the admin.
 2. Upload a file, then check it is on the data disk: `sudo ls /srv/workdrive/data/files`.
-3. Add your staff in **Admin Console → Users → Add user**. WorkDrive sends no email: give each person their
-   temporary password yourself.
+3. Add your staff in **Admin Console → Users → Add user**. With email set up (next section) each person gets a
+   link to choose their password; without it, give each person their temporary password yourself.
 4. Restart the server (`sudo reboot`) and check WorkDrive comes back on its own.
+
+## Email (recommended)
+
+WorkDrive can send email through any mail provider that offers SMTP (Microsoft 365, Google Workspace, Zoho Mail,
+Amazon SES, Mailgun, Brevo, your ISP's relay…). With email set up:
+
+- **Forgot password?** on the sign-in page emails a reset link (it works once, for one hour; using it signs the person
+  out everywhere). Without email, the page tells people to ask an admin.
+- A new account gets an email with a link to choose its password (seven days), instead of the admin handing out a
+  temporary one (the temporary password still works too).
+- People get emails when a file is shared with them, when they are @mentioned in a comment, when their approval is
+  requested, and when their own request is approved or rejected. Owners hear a day before a share link expires.
+  Each person can turn email off in **Settings → Notifications**.
+- Admins get alert emails when a backup fails, disk space runs low or email keeps failing.
+
+Set it in `docker-compose.yml` (or later in **Admin Console → Email**, which overrides these and has a **Send test
+email** button):
+
+```yaml
+    environment:
+      PUBLIC_URL: "https://drive.yourcompany.com"   # links in emails point here
+      SMTP_HOST: "smtp.office365.com"               # your provider's SMTP server
+      SMTP_PORT: "587"                              # 587 = STARTTLS, 465 = TLS from the start
+      SMTP_USER: "workdrive@yourcompany.com"
+      SMTP_PASS: "${SMTP_PASS}"                     # keep the password in a .env file next to docker-compose.yml
+      SMTP_FROM: "WorkDrive <workdrive@yourcompany.com>"
+      # SMTP_SECURE: "starttls"                     # optional: tls | starttls | none (default: TLS on 465, else STARTTLS)
+```
+
+Notes:
+
+- The password is never sent over an unencrypted connection (except to a relay on the same machine). Use
+  `SMTP_SECURE=none` only for a relay on a trusted network.
+- Many providers need an "app password" or SMTP to be enabled for the mailbox. Use a mailbox made for WorkDrive.
+- A password typed in the Admin Console is stored in the WorkDrive database (and so in its backups). If you'd rather
+  not, set it with `SMTP_PASS` only.
+- Messages wait in a queue in the database: if the mail server is down they are tried again (after 1, 5, 15 minutes,
+  then hourly, for about a day). **Admin Console → Email** shows what is waiting and the last error.
+- Set up SPF/DKIM for the sending domain at your provider, or emails may land in spam.
 
 ## 6. Backups (do this on day one)
 
@@ -235,10 +275,17 @@ Use the **3-2-1 rule**: 3 copies of the data, on 2 different devices, 1 of them 
 
 ### Nightly backups (built in)
 
-WorkDrive backs itself up every night at 2:00, without stopping. Each night is a complete, browsable snapshot (a
-consistent copy of the database plus every stored file). Files that didn't change are hard-linked to the previous
-night's copy, so they take no extra space. The last 14 nights are kept. **Admin Console → Backups** shows the last
-run, warns if backups are on the same disk as the data, and has a **Back up now** button.
+WorkDrive backs itself up every night at 2:00, without stopping: the copying runs in the background, so people
+keep working while it runs. Each night is a complete, browsable snapshot: a consistent copy of the database plus
+exactly the stored files that copy lists, each checked against its recorded checksum (a file someone replaces or
+deletes during the backup is kept aside until the backup has copied it). Files that didn't change are hard-linked
+to the previous night's copy, so they take no extra space. The last 14 nights are kept. **Admin Console → Backups**
+shows the last run and its progress, warns if backups are on the same disk as the data, and has a **Back up now**
+button. A failed backup emails the admins (with email set up).
+
+**Put the backups on a different disk from the data** (`BACKUP_DIR`). The default, inside the data folder, protects
+against mistakes and bad updates, not against losing the disk; the server warns about it at start and in the Admin
+Console.
 
 Point the backups at the external drive:
 
@@ -255,7 +302,10 @@ Point the backups at the external drive:
 
 3. `docker compose up -d`, then press **Back up now** in Admin Console → Backups and check the result:
    `ls /mnt/backup/workdrive`.
-4. Look at Admin Console → Backups every week. A backup nobody checks is a backup that stopped working months ago.
+4. Optional: a second copy after every run, for example to a network share mounted at `/mnt/nas`: mount it into the
+   container (`- /mnt/nas/workdrive:/app/backup-copy`) and set `BACKUP_COPY_DIR=/app/backup-copy`. It keeps the same
+   number of nights, with unchanged files hard-linked there too.
+5. Look at Admin Console → Backups every week. A backup nobody checks is a backup that stopped working months ago.
 
 ### Off-site copy
 
@@ -288,6 +338,21 @@ The restore first checks the backup (database integrity, every file present), an
 To move WorkDrive to a new server, do steps 2–3 on the new machine, copy a backup into its `/srv/workdrive/data`,
 then start it.
 
+## Monitoring
+
+- **Admin Console → Monitoring** shows free disk space, the last backup, the email queue, the server's version and
+  how long it has been running, and lists any problem. Admins also get an **alert email** (at most every 6 hours
+  for the same problem) when a backup fails, no backup succeeded for 36 hours, free space drops below
+  `ALERT_DISK_FREE_MB` (default 2048 MB), or email keeps failing.
+- `GET /healthz` answers `ok` (200) while the database works and the disk isn't full, `503` otherwise. Docker uses it
+  (`docker compose ps` shows "healthy"); point an uptime checker (UptimeRobot, Uptime Kuma…) at
+  `https://drive.yourcompany.com/healthz` too.
+- `GET /api/health` returns the same details as the Monitoring tab when an admin is signed in.
+- **Prometheus:** set `METRICS_TOKEN` to a long random value and scrape `GET /metrics` with the header
+  `Authorization: Bearer <token>`. Without `METRICS_TOKEN`, `/metrics` doesn't exist. Metrics include
+  `workdrive_up`, `workdrive_uptime_seconds`, `workdrive_disk_free_bytes`, `workdrive_backup_last_ok`,
+  `workdrive_backup_last_success_timestamp_seconds`, `workdrive_mail_queue_pending`, `workdrive_mail_failed_24h`.
+
 ## 7. Updating WorkDrive
 
 ```bash
@@ -305,7 +370,7 @@ shows "Update available — Reload".
 
 | When | What |
 |---|---|
-| Weekly | Read the backup log. Check free disk space (`df -h /srv/workdrive /mnt/backup`). Swap the off-site USB drive. |
+| Weekly | Look at Admin Console → Monitoring (backups, disk space, email). Swap the off-site USB drive. |
 | Monthly | Restore one file from a backup to prove backups work. Apply WorkDrive updates. Review users in the Admin Console and remove people who have left. |
 | Every 6 months | Do a full test restore on a spare PC. Check the UPS battery. Check disk health (`sudo smartctl -a /dev/sdX`, from the `smartmontools` package). |
 | When a disk reaches 80% | Plan a bigger disk before it fills. |
@@ -315,8 +380,10 @@ shows "Update available — Reload".
 | Problem | What to check |
 |---|---|
 | "Can't reach WorkDrive" in the browser | `docker compose ps`; `docker compose logs workdrive`. With option B, also `docker compose logs cloudflared` and the tunnel status in the Cloudflare dashboard. |
-| Sign-in does nothing or keeps returning to the sign-in page | `COOKIE_SECURE=1` needs HTTPS. With option A (plain HTTP) it must be `0`. |
-| Every visitor in the activity log shows the same address | `TRUST_PROXY` must be `1` behind Cloudflare or Caddy, and `0` without a proxy. If the proxy isn't on the same machine or a private network, list its address in `TRUSTED_PROXIES`. Never use `1` when the port is reachable without the proxy. |
+| Sign-in does nothing or keeps returning to the sign-in page | Cookies are marked Secure automatically when the request came over HTTPS. If you forced `COOKIE_SECURE=1`, the site must be opened over HTTPS; with option A (plain HTTP) remove it. |
+| Every visitor in the activity log shows the same address, or one person's wrong passwords lock out the whole office | `TRUST_PROXY` must be `1` behind Cloudflare or Caddy (otherwise everyone shares the proxy's address for sign-in limits), and `0` without a proxy. If the proxy isn't on the same machine or a private network, list its address in `TRUSTED_PROXIES`. Never use `1` when the port is reachable without the proxy. The server warns at start when `PUBLIC_URL` is https but `TRUST_PROXY` isn't set. |
+| Emails don't arrive | Admin Console → Email → **Send test email** shows the mail server's answer. Check the queue's last error there, the provider's SMTP settings (port 587 or 465), an app password, and SPF/DKIM for your domain. |
+| "Forgot password" says to ask an admin | Email isn't set up, or `PUBLIC_URL` (the WorkDrive address in Admin Console → Email) is missing. |
 | Container keeps restarting with a permission error | The data folder must belong to user 1000: `sudo chown -R 1000:1000 /srv/workdrive/data`. |
 | Every admin is locked out | Run the `create-admin.js` command from step 3 with the admin's email. It resets the password. |
 | Disk full | Uploads fail first. Free space or move to a bigger disk (copy the data folder, stopped, then point the volume at it). |
