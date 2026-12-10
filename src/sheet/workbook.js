@@ -597,12 +597,19 @@ export function valuesOf(book, si = 0, engine = new Engine(book)) {
  */
 export function csvValuesOf(book, si = 0, engine = new Engine(book)) {
   const s = book.sheets[si];
-  return valuesOf(book, si, engine).map((row, r) => row.map((text, c) => {
+  const rows = valuesOf(book, si, engine).map((row, r) => row.map((text, c) => {
     const v = engine.value(si, r, c);
     const f = effFmt(s, r, c);
     if (typeof v !== 'number' || !Number.isFinite(v) || (f.nf && f.nf !== 'general') || f.dp != null) return text;
     return String(getRaw(s, r, c))[0] === '=' ? String(Number(v.toPrecision(15))) : String(v);
   }));
+  // Like Excel: only up to the last row and column holding a value (rows can be padded with empty cells, and
+  // formatted-but-empty cells count as "used"), every row the same width.
+  let lastRow = -1; let width = 0;
+  rows.forEach((row, r) => {
+    for (let c = row.length - 1; c >= 0; c--) if (row[c] !== '' && row[c] != null) { lastRow = r; width = Math.max(width, c + 1); break; }
+  });
+  return rows.slice(0, lastRow + 1).map((row) => Array.from({ length: width }, (_, c) => row[c] ?? ''));
 }
 
 /** A displayed number (-5, -$1,234.50, -12%, -1.2E+03, (500)): safe to leave as it is in a CSV file. */

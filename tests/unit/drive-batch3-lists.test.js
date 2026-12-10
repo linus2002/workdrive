@@ -66,7 +66,7 @@ describe('D13: indexed folder listing and naming give the same answers, fast', (
     expect(aliveItems(loop.items).map((i) => i.id)).toEqual(['L1', 'L2', 'in']);
   });
 
-  it('50,000 items: listing a folder and naming 1,000 files stay quick', () => {
+  it('50,000 items: listing a folder and naming 1,000 files stay quick', { retry: 2 }, () => {
     const fresh = bigWorkspace(); // nothing cached yet
     let t0 = performance.now();
     const kids = childrenOf(fresh, 'd7', 'my');

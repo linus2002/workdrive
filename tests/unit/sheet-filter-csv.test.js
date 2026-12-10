@@ -85,6 +85,14 @@ describe('CSV export keeps every digit of General numbers', () => {
     expect(toCsv(csvValuesOf(book, 0))).toBe('100000000001,123456789012345,1.23e-10,-98765432109.5');
   });
 
+  it('stops at the last row and column holding a value, with every row the same width', () => {
+    const one = bookOf([['100000000001', '', '', ''], ['', '', '', ''], ['', '', '', '']]);
+    expect(toCsv(csvValuesOf(one, 0))).toBe('100000000001');
+    const ragged = bookOf([['a', '', ''], ['', '', 'c'], ['', '', '']]);
+    expect(toCsv(csvValuesOf(ragged, 0))).toBe('a,,\r\n,,c');
+    expect(csvValuesOf(bookOf([['', '']]), 0)).toEqual([]);
+  });
+
   it('typed numbers keep all their digits; formula results are rounded to 15 digits as in Excel', () => {
     const book = bookOf([['12345678901234567', '=0.1+0.2', '=A1*1']]);
     const row = csvValuesOf(book, 0)[0];

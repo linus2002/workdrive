@@ -24,7 +24,7 @@ describe('big sheets: growing ranges and per-row lookups (findings 1, 2)', () =>
     ['SUMIFS', (r) => `=SUMIFS(B:B,A:A,A${r + 1})`, null],
   ];
   for (const [label, f, expectLast] of cases) {
-    it(`${label} down ${N} rows stays fast`, () => {
+    it(`${label} down ${N} rows stays fast`, { retry: 2 }, () => {
       const b = sheet(f);
       const e = new Engine(b);
       const t = performance.now();

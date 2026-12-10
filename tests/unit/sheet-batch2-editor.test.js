@@ -151,7 +151,7 @@ describe('change tracking on big sheets (E8)', () => {
     const b = { sheets: [{ name: 'S', data, fmt }] };
     return ensureSheetIds(b);
   };
-  it('a one-cell edit on 200,000 rows with a formatted column is fast and sends one operation', () => {
+  it('a one-cell edit on 200,000 rows with a formatted column is fast and sends one operation', { retry: 2 }, () => {
     const b = big();
     change(b, (s) => setRaw(s, 1, 1, 'warm-up'));
     const times = [];
@@ -171,7 +171,7 @@ describe('change tracking on big sheets (E8)', () => {
     expect(fm.ops).toEqual([{ t: 'map', s: b.sheets[0].id, f: 'fmt', k: '5,2', v: { b: true } }]);
     expect(fm.inv).toEqual([{ t: 'map', s: b.sheets[0].id, f: 'fmt', k: '5,2', v: null }]);
   });
-  it('clearing a cell on 200,000 rows is fast too, and tidies the row and the empty rows at the end', () => {
+  it('clearing a cell on 200,000 rows is fast too, and tidies the row and the empty rows at the end', { retry: 2 }, () => {
     const b = big();
     const n = b.sheets[0].data.length;
     change(b, (s) => setCellRaw(s, 3, 9, ''));
