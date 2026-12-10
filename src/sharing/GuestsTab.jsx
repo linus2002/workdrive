@@ -11,7 +11,7 @@ import { formatDate, formatDateTime, toDateInput, fromDateInput, pastDateError }
 import { Avatar, Modal, EmptyState, FileIcon, FolderGlyph } from '../components/common';
 import { Section, SettingRow } from '../views/SettingsView';
 import { guestRows, guestsCsv, ACCESS_STATE, DAY, canChangeGrant, changeableGrants } from './guests';
-import { isServerMode } from '../data/storage/mode';
+import { isServerMode, serverMail } from '../data/storage/mode';
 import { useT } from '../i18n';
 
 const ITEM_ROLES = ['viewer', 'commenter', 'editor'];
@@ -230,7 +230,11 @@ export default function GuestsTab() {
           ui.toast(live.skipped.length ? `${t('{n, plural, one {Access to # resource ended} other {Access to # resources ended}}', { n: live.keys.length })}${skippedText(t, live.skipped.length)}` : t('{name} no longer has access', { name: r.user.name }), { type: live.skipped.length ? 'warning' : 'success' });
         },
       }) },
-      r.user.status === 'invited' && { label: t('Resend invitation'), icon: Mail, onClick: () => ui.toast(t('Invitation re-sent to {email}', { email: r.user.email }), { type: 'success' }) },
+      // WorkDrive has no way to re-send an invitation (the server emails new accounts once, when they're created),
+      // so this says why instead of pretending it was sent.
+      r.user.status === 'invited' && { label: t('Resend invitation'), icon: Mail, disabled: true,
+        hint: serverMail() ? t('WorkDrive can’t re-send invitations. Send {email} the sign-in address yourself.', { email: r.user.email })
+          : t('Email isn’t set up, so invitations can’t be sent. Send {email} the sign-in address yourself.', { email: r.user.email }) },
       { divider: true },
       r.user.status === 'disabled'
         ? { label: t('Reactivate account'), icon: CheckCircle2, onClick: () => { api.updateUser(r.user.id, { status: 'active' }); ui.toast(t('{name} reactivated', { name: r.user.name }), { type: 'success' }); } }

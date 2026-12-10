@@ -323,14 +323,26 @@ export function VersionsTab({ item }) {
     title: t('Restore version {n}?', { n: v.no }),
     message: t('Version {n} becomes the current version ({next}). The current version is kept in the history, so nothing is lost.', { n: v.no, next: current + 1 }),
     confirmLabel: t('Restore'),
-    onConfirm: () => { const ok = api.restoreVersion(item.id, v.id); ui.toast(ok ? t('Restored version {n}', { n: v.no }) : t('Could not restore — the file is locked'), { type: ok ? 'success' : 'error' }); },
+    // A version (or a large file's current contents) may have to be fetched first: say so, and report the result
+    // only once the restore really happened.
+    onConfirm: async () => {
+      const res = api.restoreVersion(item.id, v.id);
+      const progress = typeof res?.then === 'function' ? ui.toast(t('Restoring version {n}…', { n: v.no }), { type: 'info', duration: 60000 }) : null;
+      const ok = await res;
+      const msg = ok ? t('Restored version {n}', { n: v.no }) : t(api.restoreVersion.lastError || 'Could not restore this version');
+      if (progress) ui.updateToast(progress, msg, { type: ok ? 'success' : 'error', duration: ok ? 4000 : 6000 });
+      else ui.toast(msg, { type: ok ? 'success' : 'error' });
+    },
   });
 
   const remove = (v) => ui.openDialog('confirm', {
     title: t('Delete version {n}?', { n: v.no }), message: t('This version will be removed from the history permanently.'), confirmLabel: t('Delete'), danger: true,
     onConfirm: () => {
-      if (api.deleteVersion(item.id, v.id) === false) ui.toast(t('This file is on legal hold: its versions are preserved'), { type: 'warning' });
-      else ui.toast(t('Version {n} deleted', { n: v.no }), { type: 'success' });
+      const res = api.deleteVersion(item.id, v.id);
+      if (res === true) ui.toast(t('Version {n} deleted', { n: v.no }), { type: 'success' });
+      else if (res === false) ui.toast(t('This file is on legal hold: its versions are preserved'), { type: 'warning' });
+      else if (lockedByOther(api.get(), api.get().items[item.id])) ui.toast(t('{name} has this file checked out. Versions can’t be deleted until it’s checked in.', { name: nameOf(state, item.lock?.by) }), { type: 'error' });
+      else ui.toast(t('Version {n} wasn’t deleted: you don’t have permission, or it no longer exists.', { n: v.no }), { type: 'error' });
     },
   });
 

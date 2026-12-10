@@ -17,6 +17,7 @@ import { useT } from '../../i18n';
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const VIA = { qr: 'via QR code', embed: 'via embed' }; // translated where shown
 const domainOf = (email) => String(email || '').split('@')[1]?.toLowerCase() || '';
+const ACTIVE_ROW = { background: 'var(--bg-hover)' }; // the suggestion picked with the arrow keys looks hovered
 /** Fills {placeholders} in a translated sentence with React nodes. */
 const withNodes = (text, nodes) => text.split(/(\{\w+\})/).map((part, i) => {
   const k = part.match(/^\{(\w+)\}$/)?.[1];
@@ -35,6 +36,7 @@ export default function ShareDialog({ id, onClose }) {
   const [message, setMessage] = useState('');
   const [focus, setFocus] = useState(false);
   const [askedSug, setAskedSug] = useState(false); // suggestions open on click or typing, not on the automatic focus
+  const [activeSug, setActiveSug] = useState(-1); // suggestion row picked with the arrow keys (-1: none)
   const [pwd, setPwd] = useState('');
   const [showPwd, setShowPwd] = useState(false);
   const [savingPwd, setSavingPwd] = useState(false);
@@ -92,6 +94,18 @@ export default function ShareDialog({ id, onClose }) {
     if (blocked) { toast(blocked, { type: 'error' }); return; }
     setPending((p) => [...p, { email: v }]);
     setQuery('');
+  };
+
+  // The suggestion list under the people field: people, or "Invite <email>" for a typed address nobody has.
+  const inviteRow = query.includes('@') && !suggestions.length;
+  const sugRows = suggestions.length + (inviteRow ? 1 : 0);
+  const sugOpen = !!(focus && (askedSug || query.trim()) && sugRows);
+  const sugListId = `share-suggest-${item.id}`;
+  const pickSug = (i) => {
+    setActiveSug(-1);
+    const s = suggestions[i];
+    if (!s) { addEmail(); return; }
+    if (s.blocked) toast(s.blocked, { type: 'error' }); else addPending(s.user);
   };
 
   /**
@@ -220,14 +234,13 @@ export default function ShareDialog({ id, onClose }) {
       onConfirm: onClose,
     });
   };
-  const clearLog = () => {
-    const prev = item.linkLog || [];
-    api.clearLinkLog(item.id);
-    toast(t('Link activity cleared'), {
-      type: 'success',
-      action: { label: t('Undo'), onClick: () => { const cur = api.get().items[item.id]?.linkLog || []; api.updateItem(item.id, { linkLog: [...cur, ...prev].slice(0, 300) }, { touch: false }); } },
-    });
-  };
+  // No Undo: the server only keeps link activity it recorded itself, so cleared entries can't be written back. Ask first.
+  const clearLog = () => ui.openDialog('confirm', {
+    title: t('Clear link activity?'),
+    message: t('All recorded views, downloads and failed password attempts for this link are deleted. This can’t be undone.'),
+    confirmLabel: t('Clear activity'), danger: true,
+    onConfirm: () => { api.clearLinkLog(item.id); toast(t('Link activity cleared'), { type: 'success' }); },
+  });
   const teamManage = !!team && (canManage(access) || state.users.find((u) => u.id === state.meId)?.role === 'Admin');
 
   const limitHit = !!link.maxDownloads && (link.downloads || 0) >= link.maxDownloads;
@@ -285,7 +298,7 @@ export default function ShareDialog({ id, onClose }) {
           <span className="grow">{manage
             ? (item.type === 'folder' ? t('Team members get access through the team. To let someone outside the team into just this folder, add them below.') : t('Team members get access through the team. To let someone outside the team open just this file, add them below.'))
             : t('People get access to team folder files through team membership.')}</span>
-          <button className="btn btn-secondary btn-sm" onClick={() => ui.openDialog('teamMembers', { teamId: team.id })}>{teamManage ? t('Manage members') : t('View members')}</button>
+          <button className="btn btn-secondary btn-sm" onClick={() => ui.pushDialog('teamMembers', { teamId: team.id })}>{teamManage ? t('Manage members') : t('View members')}</button>
         </div>
       )}
       {manage && (
@@ -304,12 +317,28 @@ export default function ShareDialog({ id, onClose }) {
             <input
               value={query}
               placeholder={pending.length ? t('Add more…') : t('Add people or email addresses')}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => { setQuery(e.target.value); setActiveSug(-1); }}
               onFocus={() => setFocus(true)}
               // The dialog focuses this field when it opens: only show suggestions once the person uses it.
               onPointerDown={() => setAskedSug(true)}
               onBlur={() => setTimeout(() => setFocus(false), 150)}
+              role="combobox" aria-autocomplete="list" aria-expanded={sugOpen} aria-controls={sugListId}
+              aria-activedescendant={sugOpen && activeSug >= 0 && activeSug < sugRows ? `${sugListId}-${activeSug}` : undefined}
               onKeyDown={(e) => {
+                // Arrow keys move through the suggestions (opening them), Enter adds the highlighted one.
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setAskedSug(true);
+                  if (!sugRows) return;
+                  const cur = activeSug < sugRows ? activeSug : -1;
+                  setActiveSug(e.key === 'ArrowDown' ? Math.min(sugRows - 1, cur + 1) : Math.max(0, cur - 1));
+                  return;
+                }
+                if (e.key === 'Enter' && sugOpen && activeSug >= 0 && activeSug < sugRows) {
+                  e.preventDefault();
+                  pickSug(activeSug);
+                  return;
+                }
                 if (['Enter', ',', ';', 'Tab'].includes(e.key) && query.trim()) {
                   e.preventDefault();
                   const first = suggestions.find((x) => !x.blocked);
@@ -324,17 +353,19 @@ export default function ShareDialog({ id, onClose }) {
             />
             <RoleSelect value={role} onChange={setRole} small />
           </div>
-          {focus && (askedSug || query.trim()) && (suggestions.length > 0 || query.includes('@')) && (
-            <div className="people-suggest pop-in">
-              {suggestions.map(({ user: u, blocked }) => (
-                <button key={u.id} className={`suggest-row ${blocked ? 'is-blocked' : ''}`} aria-disabled={!!blocked} title={blocked || undefined}
-                  onMouseDown={(e) => { e.preventDefault(); if (blocked) toast(blocked, { type: 'error' }); else addPending(u); }}>
+          {sugOpen && (
+            <div className="people-suggest pop-in" role="listbox" id={sugListId} aria-label={t('Suggestions')}>
+              {suggestions.map(({ user: u, blocked }, i) => (
+                <button key={u.id} id={`${sugListId}-${i}`} role="option" aria-selected={activeSug === i} tabIndex={-1} style={activeSug === i ? ACTIVE_ROW : undefined}
+                  className={`suggest-row ${blocked ? 'is-blocked' : ''}`} aria-disabled={!!blocked} title={blocked || undefined}
+                  onMouseDown={(e) => { e.preventDefault(); pickSug(i); }}>
                   <Avatar user={u} size={28} />
                   <span className="min0"><span className="strong">{u.name}</span><span className="muted small block truncate">{blocked || u.email}</span></span>
                 </button>
               ))}
-              {query.includes('@') && !suggestions.length && (
-                <button className={`suggest-row ${policyBlock(query.trim()) ? 'is-blocked' : ''}`} aria-disabled={!!policyBlock(query.trim())} onMouseDown={(e) => { e.preventDefault(); addEmail(); }}>
+              {inviteRow && (
+                <button id={`${sugListId}-0`} role="option" aria-selected={activeSug === 0} tabIndex={-1} style={activeSug === 0 ? ACTIVE_ROW : undefined}
+                  className={`suggest-row ${policyBlock(query.trim()) ? 'is-blocked' : ''}`} aria-disabled={!!policyBlock(query.trim())} onMouseDown={(e) => { e.preventDefault(); pickSug(0); }}>
                   <span className="notif-sys"><UserPlus size={15} /></span>
                   <span className="min0"><span>{withNodes(t('Invite {email}'), { email: <strong>{query.trim()}</strong> })}</span>{policyBlock(query.trim()) && <span className="muted small block">{policyBlock(query.trim())}</span>}</span>
                 </button>
