@@ -44,6 +44,8 @@ export const serverApi = {
   changePassword: (current, next) => call('POST', '/api/auth/password', { current, next }),
   createUser: (body) => call('POST', '/api/admin/users', body),
   importUsers: (users) => call('POST', '/api/admin/users/import', { users }),
+  /** Email someone their invitation again (a new link to choose a password); refused when email isn't set up. */
+  resendWelcome: (userId) => call('POST', `/api/admin/users/${encodeURIComponent(userId)}/welcome`, {}),
   backupStatus: () => call('GET', '/api/admin/backup'),
   backupNow: () => call('POST', '/api/admin/backup', {}),
   /** Start a backup and return at once (follow it with backupStatus().progress). */

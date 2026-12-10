@@ -238,13 +238,11 @@ describe('same-named items arriving in one folder get distinct names (even with 
 });
 
 describe('“Resend invitation” (D11)', () => {
-  it('never claims an invitation was sent; it is disabled with the reason', () => {
+  it('only says an invitation was sent once the server sent it; disabled with the reason when email is off', () => {
+    // Batch 4 made it work (POST /api/admin/users/:id/welcome, see tests/unit/batch4-guests.test.js).
     const s = src('sharing/GuestsTab.jsx');
-    expect(s).not.toMatch(/Invitation re-sent to/);
-    const entry = s.match(/r\.user\.status === 'invited' && \{[^]*?\},\r?\n/)[0];
-    expect(entry).toMatch(/disabled: true/);
-    expect(entry).toMatch(/hint: serverMail\(\)/);
-    expect(entry).toMatch(/Email isn’t set up, so invitations can’t be sent/);
+    expect(s).toMatch(/await serverApi\.resendWelcome\(u\.id\);\s*ui\.toast\(t\('Invitation sent to/);
+    expect(s).toMatch(/disabled: true, hint: t\('Email isn’t set up, so invitations can’t be sent/);
   });
 });
 

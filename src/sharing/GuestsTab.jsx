@@ -10,8 +10,9 @@ import { folderRoute, parentRoute } from '../store/selectors';
 import { formatDate, formatDateTime, toDateInput, fromDateInput, pastDateError } from '../utils/format';
 import { Avatar, Modal, EmptyState, FileIcon, FolderGlyph } from '../components/common';
 import { Section, SettingRow } from '../views/SettingsView';
-import { guestRows, guestsCsv, ACCESS_STATE, DAY, canChangeGrant, changeableGrants } from './guests';
-import { isServerMode, serverMail } from '../data/storage/mode';
+import { guestRows, guestsCsv, ACCESS_STATE, DAY, canChangeGrant, changeableGrants, endOfDay, useMailOn } from './guests';
+import { isServerMode } from '../data/storage/mode';
+import { serverApi } from '../data/storage';
 import { useT } from '../i18n';
 
 const ITEM_ROLES = ['viewer', 'commenter', 'editor'];
@@ -30,7 +31,6 @@ const FILTERS = [
   { id: 'invited', label: 'Invite not accepted' },
   { id: 'none', label: 'No access left' },
 ];
-const endOfDay = (ts) => new Date(ts).setHours(23, 59, 59, 0);
 const RESOURCES = '{n, plural, one {# resource} other {# resources}}';
 const CANT_CHANGE = 'Only its owner or a manager can change this';
 /** " N resources were skipped…" after a bulk change that left out grants this person can't change ('' when none). */
@@ -170,6 +170,15 @@ export default function GuestsTab() {
   const [open, setOpen] = useState(() => new Set());
   const [bulk, setBulk] = useState(null); // { row, keys }
   const rows = useMemo(() => guestRows(state), [state]);
+  const server = isServerMode();
+  const mailOn = useMailOn();
+  // The same email a new account gets: a fresh link to choose a password (the server says whether it went out).
+  const resend = async (u) => {
+    try {
+      await serverApi.resendWelcome(u.id);
+      ui.toast(t('Invitation sent to {email}', { email: u.email }), { type: 'success' });
+    } catch (e) { ui.toast(e.message || t('The invitation couldn’t be sent. Try again later.'), { type: 'error' }); }
+  };
   const domains = useMemo(() => [...new Set(rows.map((r) => r.domain))].sort(), [rows]);
   const p = state.org.policies;
 
@@ -230,11 +239,11 @@ export default function GuestsTab() {
           ui.toast(live.skipped.length ? `${t('{n, plural, one {Access to # resource ended} other {Access to # resources ended}}', { n: live.keys.length })}${skippedText(t, live.skipped.length)}` : t('{name} no longer has access', { name: r.user.name }), { type: live.skipped.length ? 'warning' : 'success' });
         },
       }) },
-      // WorkDrive has no way to re-send an invitation (the server emails new accounts once, when they're created),
-      // so this says why instead of pretending it was sent.
-      r.user.status === 'invited' && { label: t('Resend invitation'), icon: Mail, disabled: true,
-        hint: serverMail() ? t('WorkDrive can’t re-send invitations. Send {email} the sign-in address yourself.', { email: r.user.email })
-          : t('Email isn’t set up, so invitations can’t be sent. Send {email} the sign-in address yourself.', { email: r.user.email }) },
+      // Someone who hasn't signed in yet can be sent the invitation again, when the server can email; otherwise this
+      // says why instead of pretending it was sent.
+      (r.user.status === 'invited' || (server && r.user.status === 'active' && !r.lastSeen)) && (server && mailOn
+        ? { label: t('Resend invitation'), icon: Mail, onClick: () => resend(r.user) }
+        : { label: t('Resend invitation'), icon: Mail, disabled: true, hint: t('Email isn’t set up, so invitations can’t be sent. Send {email} the sign-in address yourself.', { email: r.user.email }) }),
       { divider: true },
       r.user.status === 'disabled'
         ? { label: t('Reactivate account'), icon: CheckCircle2, onClick: () => { api.updateUser(r.user.id, { status: 'active' }); ui.toast(t('{name} reactivated', { name: r.user.name }), { type: 'success' }); } }
