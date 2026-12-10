@@ -1,6 +1,8 @@
 // External collaborators ("guests"): who they are, what they can reach, and when that access ends.
 import { isExternalUser } from '../dlp/dlp';
-import { isTrashedDeep, locationOf, shareActive } from '../store/selectors';
+import { isTrashedDeep, locationOf, shareActive, teamRoleOf } from '../store/selectors';
+import { canShareItem } from './canShare';
+import { isServerMode } from '../data/storage/mode';
 import { toDateInput } from '../utils/format';
 import { csvCell } from '../utils/csv';
 import { t } from '../i18n';
@@ -48,8 +50,7 @@ export function resourcesOf(state, userId, now = Date.now()) {
   for (const it of Object.values(state.items)) {
     const s = (it.sharedWith || []).find((x) => x.userId === userId);
     if (!s) continue;
-    // Shares on team-folder items don't grant access (team membership does), so only personal spaces count.
-    if (it.space && it.space.startsWith('t')) continue;
+    // Shares on team-folder items count too: they let someone outside the team open that file or folder (see accessOf).
     out.push({
       key: `i:${it.id}`, kind: 'item', id: it.id, name: it.name, item: it, role: s.role, sharedBy: s.sharedBy, sharedAt: s.sharedAt,
       expires: s.expires || null, state: accessState(s.expires, now), trashed: isTrashedDeep(state.items, it.id), location: locationOf(state, it),
@@ -64,6 +65,27 @@ export function resourcesOf(state, userId, now = Date.now()) {
     });
   }
   return out.sort((a, b) => (a.expires || Infinity) - (b.expires || Infinity) || a.name.localeCompare(b.name));
+}
+
+/**
+ * Can the signed-in person change (or remove) this grant? The server only takes sharing changes on an item from its
+ * owner or managers, and team membership changes from organization admins or that team's admins and organizers.
+ * Without a server (this browser only) nothing checks, so every grant can be changed.
+ */
+export function canChangeGrant(state, r, server = isServerMode()) {
+  if (!server) return true;
+  if (r.kind === 'team') {
+    if (state.users.find((u) => u.id === state.meId)?.role === 'Admin') return true;
+    return ['admin', 'organizer'].includes(teamRoleOf(state, r.id) || '');
+  }
+  return canShareItem(state, state.items[r.id] || r.item);
+}
+
+/** Split resources into the ones this person can change ({ keys, allowed }) and the ones they can't ({ skipped }). */
+export function changeableGrants(state, resources, server = isServerMode()) {
+  const allowed = []; const skipped = [];
+  for (const r of resources) (canChangeGrant(state, r, server) ? allowed : skipped).push(r);
+  return { allowed, skipped, keys: allowed.map((r) => r.key) };
 }
 
 /** Most recent thing we know a guest did (link visits by email, audit entries, sign-in). */

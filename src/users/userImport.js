@@ -153,11 +153,15 @@ export function composeName({ name, firstName, middleName, lastName, suffix }) {
   return parts.length ? `${parts.join(' ')}${sfx ? ` ${sfx}` : ''}` : full;
 }
 
+// Role values that mean an organization admin, compared whole (after norm): a job title that merely contains a word
+// like these ("Administrative Assistant", "Product Owner") must never make someone an Admin.
+const ADMIN_ROLES = new Set(['admin', 'admins', 'administrator', 'administrators', 'superadmin', 'superadministrator', 'superuser', 'systemadmin', 'systemadministrator', 'sysadmin', 'orgadmin', 'organizationadmin', 'organisationadmin']);
+
 /** Spreadsheet role text → Admin / Member / Guest (empty → fallback). */
 export function normalizeRole(v, fallback = 'Member') {
   const s = norm(v);
   if (!s) return fallback;
-  if (/admin|superuser|owner/.test(s)) return 'Admin';
+  if (ADMIN_ROLES.has(s)) return 'Admin';
   if (/guest|external|viewer|contractor|visitor|client/.test(s)) return 'Guest';
   return 'Member';
 }

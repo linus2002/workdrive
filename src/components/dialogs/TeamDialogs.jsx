@@ -25,13 +25,15 @@ function MemberPicker({ exclude, onAdd }) {
   return (
     <div className="member-picker">
       <div className="member-picker-row">
-        <div className="input-icon grow"><Search size={15} /><input className="input" placeholder={t('Search people in your organization')} value={q} onChange={(e) => setQ(e.target.value)} /></div>
+        {/* Enter picks the first person listed: the picker sits inside the Create form, which Enter would submit. */}
+        <div className="input-icon grow"><Search size={15} /><input className="input" placeholder={t('Search people in your organization')} aria-label={t('Search people in your organization')} value={q} onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => { if (e.key !== 'Enter') return; e.preventDefault(); if (q.trim() && options[0]) { onAdd(options[0].id, role); setQ(''); } }} /></div>
         <RoleSelect value={role} onChange={setRole} roles={TEAM_ROLES} />
       </div>
       <div className="member-options">
         {options.length === 0 && <div className="muted small pad">{t('No more people to add.')}</div>}
         {options.map((u) => (
-          <button key={u.id} className="suggest-row" onClick={() => onAdd(u.id, role)}>
+          <button key={u.id} type="button" className="suggest-row" onClick={() => onAdd(u.id, role)}>
             <Avatar user={u} size={28} />
             <span className="min0 grow"><span className="strong">{u.name}</span><span className="muted small block truncate">{u.email}</span></span>
             <UserPlus size={16} className="muted" />

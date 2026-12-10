@@ -33,9 +33,20 @@ export function requestStatus(req, now = Date.now(), state = null) {
 }
 
 export const requestUrl = (id) => `${window.location.origin}/request/${id}`;
-export const linkUrl = (id) => `${window.location.origin}/link/${id}`;
 /** Address of an item's share link: its random token (older demo links used the item id). */
 export const linkPath = (item) => `/link/${item?.link?.token || item?.id}`;
+/** Full URL of an item's share link (by its token: the server only opens links by token, never by item id). */
+export const linkUrl = (item) => `${window.location.origin}${linkPath(item)}`;
+
+/** Random, unguessable id for a share link's address (/link/<token>). */
+export function newLinkToken() {
+  const b = crypto.getRandomValues(new Uint8Array(18));
+  let bin = '';
+  for (const x of b) bin += String.fromCharCode(x);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+/** The link with its address token: the one it has, or a new one (made before the link is turned on, so the URL is known). */
+export const withLinkToken = (link, make = newLinkToken) => ({ ...link, token: link?.token || make() });
 
 /** "Chrome on Windows"-style label for the current browser. */
 export function deviceLabel(ua = navigator.userAgent) {
