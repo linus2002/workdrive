@@ -1432,7 +1432,9 @@ export function DriveStoreProvider({ children }) {
         if (contentLoads.has(id)) return contentLoads.get(id);
         const p = (async () => {
           for (let tries = 0; tries < 3; tries++) {
-            const d = await serverApi.itemContent(id); // eslint-disable-line no-await-in-loop
+            // A file seen through a share link (not otherwise visible): its contents come through the link.
+            const tok = linkTokens.current.get(id);
+            const d = await (tok ? serverApi.linkContent(tok, id) : serverApi.itemContent(id)); // eslint-disable-line no-await-in-loop
             const fields = {};
             for (const f of CONTENT_FIELDS) if (d[f] !== undefined) fields[f] = d[f];
             const adopt = (items) => {
@@ -1443,8 +1445,12 @@ export function DriveStoreProvider({ children }) {
               return { ...items, [id]: { ...x, ...add, _loaded: d.sig } };
             };
             const base = baseRef.current;
-            if (base?.items?.[id]?._lazy?.sig !== d.sig) { if (!base?.items?.[id]) return get().items[id]; continue; } // changed meanwhile: again
-            baseRef.current = { ...base, items: adopt(base.items) };
+            if (!base && tok) { // a visitor who isn't signed in: only the shown state
+              if (get().items[id]?._lazy?.sig !== d.sig) { if (!get().items[id]) return undefined; continue; }
+            } else {
+              if (base?.items?.[id]?._lazy?.sig !== d.sig) { if (!base?.items?.[id]) return get().items[id]; continue; } // changed meanwhile: again
+              baseRef.current = { ...base, items: adopt(base.items) };
+            }
             let out = null;
             setState((cur) => { const items = adopt(cur.items); out = items[id]; return items === cur.items ? cur : { ...cur, items }; });
             return out || { ...get().items[id], ...fields, _loaded: d.sig };
@@ -2914,7 +2920,7 @@ export function DriveStoreProvider({ children }) {
         baseRef.current = next;
         setState(next);
       },
-      /** Server mode: open a share link (token). Resolves to { itemId, allowed } or null when the link doesn't work. */
+      /** Server mode: open a share link (token). Resolves to { itemId, allowed, dlpBlocked } or null when the link doesn’t work. */
       async openLink(token) {
         // A brief network problem (or a server restarting) must not make a working link look broken: try again
         // a few times, waiting longer each time. A real "no" from the server (404, 403, ...) is final.
@@ -2923,7 +2929,7 @@ export function DriveStoreProvider({ children }) {
             const r = await serverApi.openLink(token); // eslint-disable-line no-await-in-loop
             lastLink.current = { ...r, token };
             mergeLink(lastLink.current);
-            return { itemId: r.itemId, allowed: r.allowed };
+            return { itemId: r.itemId, allowed: r.allowed, dlpBlocked: !!r.dlpBlocked };
           } catch (e) {
             const transient = !e?.status || e.status >= 500 || e.status === 429 || e.status === 408;
             if (!transient || attempt >= LINK_RETRIES.length) return null;

@@ -63,6 +63,8 @@ export const serverApi = {
   itemContent: (itemId) => call('GET', `/api/items/${encodeURIComponent(itemId)}/content`),
   versionContent: (itemId, versionId) => call('GET', `/api/items/${encodeURIComponent(itemId)}/versions/${encodeURIComponent(versionId)}`),
   openLink: (token) => call('GET', `/api/links/${encodeURIComponent(token)}`),
+  /** A file's contents through a share link (a shared folder's files come without them). */
+  linkContent: (token, itemId) => call('GET', `/api/links/${encodeURIComponent(token)}/content/${encodeURIComponent(itemId)}`),
   unlockLink: (token, password) => call('POST', `/api/links/${encodeURIComponent(token)}/unlock`, { password }),
   logLink: (token, body) => call('POST', `/api/links/${encodeURIComponent(token)}/log`, body),
   /** A .zip the server streams: { name, entries: [{ path, id, local? }], empty, link? } -> { id, need: [entry index] }. */
