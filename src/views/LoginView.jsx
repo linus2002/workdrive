@@ -26,6 +26,13 @@ function withNodes(text, nodes) {
 }
 
 /** Glass folder holding files, a cloud-upload badge and floating file-type tokens. */
+/** The sign-in heading with the organization's name (on a server, its public name), e.g. "Sign in to Acme WorkDrive". */
+export function signInTitle(t, orgName) {
+  const org = String(orgName || '').trim();
+  if (!org) return t('Sign in to WorkDrive');
+  return /workdrive$/i.test(org) ? t('Sign in to {org}', { org }) : t('Sign in to {org} WorkDrive', { org });
+}
+
 function DriveIllustration({ label }) {
   return (
     <svg className="login-illus" viewBox="0 0 420 340" role="img" aria-label={label}>
@@ -402,7 +409,7 @@ export default function LoginView() {
       <main className="login-main">
         <div className="login-form-wrap">
           <div className="login-mobile-brand"><img src="/logo.png" alt="" /><span><strong>WorkDrive</strong></span></div>
-          <h1>{step === 'forgot' ? t('Reset your password') : step === 'newpw' ? t('Choose a new password') : setup ? t('Set up WorkDrive') : t('Sign in to WorkDrive')}</h1>
+          <h1>{step === 'forgot' ? t('Reset your password') : step === 'newpw' ? t('Choose a new password') : setup ? t('Set up WorkDrive') : signInTitle(t, state.org?.name)}</h1>
           {setup && step !== 'newpw' && <p className="login-code-help">{t('No accounts exist yet. Create the first administrator account; you can add everyone else in Admin Console → Users.')}</p>}
 
           {step === 'forgot' ? (

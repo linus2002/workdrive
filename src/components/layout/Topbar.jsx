@@ -11,7 +11,7 @@ import { useUploads } from '../../store/UploadContext';
 import { myUsage } from '../../store/selectors';
 import { formatDate, formatDateTime, formatSize } from '../../utils/format';
 import { Avatar, MenuList, usePopover, ProgressBar, EmptyState, FileGlyph, Switch } from '../common';
-import { isDemoView, serverReachable, setDemoView } from '../../data/storage';
+import { isDemoView, setDemoView } from '../../data/storage';
 import SearchBar from './SearchBar';
 import { useT } from '../../i18n';
 import { notificationBody } from '../../notifications/text';
@@ -210,7 +210,7 @@ function ThemePicker() {
   );
 }
 
-/** Admins on a server install can flip to the sample-data demo and back (this browser only). */
+/** Inside the sample-data demo on a server install: the way back to the real workspace (this browser only). */
 function DemoSwitch() {
   const t = useT();
   const on = isDemoView();
@@ -275,7 +275,8 @@ export function AccountPanel({ page = false, onClose }) {
         <span>{hasQuota ? t('{used} of {quota} used', { used: formatSize(used), quota: formatSize(quota) }) : t('{used} used', { used: formatSize(used) })}</span>
       </div>
       <ThemePicker />
-      {serverReachable() && (isDemoView() || me?.role === 'Admin') && <DemoSwitch />}
+      {/* On the real server's workspace the sample-data switch isn't offered; inside the demo it's the way back. */}
+      {isDemoView() && <DemoSwitch />}
       {page ? (
         <nav className="account-links" aria-label={t('Account')}>
           {items.map((it, i) => it.divider ? <div key={i} className="account-links-gap" aria-hidden="true" /> : (

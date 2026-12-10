@@ -156,7 +156,7 @@ try {
     await page.goto(`${BASE}/login`);
     await page.locator('h1').first().waitFor({ timeout: 15000 });
     const h1 = (await page.locator('h1').first().innerText()).trim();
-    expect(/^(Set up WorkDrive|Sign in to WorkDrive)$/.test(h1), `heading is "${h1}"`);
+    expect(/^(Set up WorkDrive|Sign in to (.+ )?WorkDrive)$/.test(h1), `heading is "${h1}"`);
     for (const demo of ['Use demo account', 'Sign in with Apple', 'Sign in with Google']) {
       expect(!(await page.getByRole('button', { name: demo }).count()), `the demo's "${demo}" button is shown on a server`);
     }

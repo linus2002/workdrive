@@ -231,7 +231,7 @@ export default function AppLayout() {
   useIdleTimeout();
   useLiveNotifications();
   const { state, api, persistError } = useDrive();
-  const { setMobileNav, hideMenu, closeDialog, closePreview, toast, preview } = useUI();
+  const { setMobileNav, hideMenu, closeAllDialogs, closePreview, toast, preview } = useUI();
   const location = useLocation();
   const t = useT();
   useActiveTabInView(location);
@@ -268,8 +268,8 @@ export default function AppLayout() {
     target.focus();
   };
 
-  // Leaving a page closes anything floating over it (menus, mobile nav, dialogs).
-  useEffect(() => { setMobileNav(false); hideMenu(); closeDialog(); }, [location.pathname]); // eslint-disable-line
+  // Leaving a page closes anything floating over it (menus, mobile nav, every open dialog, not just the top one).
+  useEffect(() => { setMobileNav(false); hideMenu(); closeAllDialogs(); }, [location.pathname]); // eslint-disable-line
   useEffect(() => { if (persistError) toast(persistError, { type: 'warning' }); }, [persistError]); // eslint-disable-line
 
   return (

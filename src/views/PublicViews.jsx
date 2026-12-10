@@ -128,6 +128,15 @@ export function PasswordGate({ onSubmit, error, what = 'file' }) {
   );
 }
 
+/**
+ * The watermark line: the signed-in viewer's email, or for an anonymous visitor just that it was opened from the
+ * public link. The browser doesn't know its own IP address, so none is shown (rather than a made-up one).
+ */
+export function watermarkText(t, email, at) {
+  const when = formatDateTime(at);
+  return email ? `${email} · ${when}` : t('Viewed via public link · {when}', { when });
+}
+
 /** Repeating diagonal text drawn over a preview so screenshots carry the viewer's identity. */
 export function Watermark({ text }) {
   const bg = useMemo(() => {
@@ -245,6 +254,7 @@ export function PublicLinkView() {
   const [zipping, setZipping] = useState(null); // Download all: { done, total }
 
   const visitor = useMemo(() => ({ who: me ? { name: me.name, email: me.email } : null, device: deviceLabel(), ip: sessionIp() }), [me]);
+  const [openedAt] = useState(Date.now); // when the watermark says the link was opened
   const logged = useRef({});
   const logOnce = (key, entry) => {
     if (previewOnly || logged.current[key]) return;
@@ -445,7 +455,7 @@ export function PublicLinkView() {
     ? Object.values(state.items).filter((c) => c.parentId === folderId && !c.trashed && c.type !== 'shortcut').sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'folder' ? -1 : 1))
     : [];
   const viewing = isFolder ? (openId ? state.items[openId] : null) : item;
-  const wm = status.watermark ? `${me ? me.email : `${t('Shared link')} · ${visitor.ip}`} · ${new Date().toLocaleDateString()}` : null;
+  const wm = status.watermark ? watermarkText(t, me?.email, openedAt) : null;
   const protect = !status.canDownload ? { onContextMenu: (e) => e.preventDefault(), onCopy: (e) => e.preventDefault() } : {};
 
   const downloadInfo = status.link.allowDownload === false ? t('View only') : status.limitReached ? t('Download limit reached') : status.remaining != null ? t('{n, plural, one {# download left} other {# downloads left}}', { n: status.remaining }) : null;
@@ -507,7 +517,7 @@ export function PublicLinkView() {
           {wm && <Watermark text={wm} />}
         </div>
       )}
-      {wm && <p className="muted small center-text"><Lock size={12} /> {me ? t('This file is watermarked with your email address.') : t('This file is watermarked with your connection details.')}</p>}
+      {wm && <p className="muted small center-text"><Lock size={12} /> {me ? t('This file is watermarked with your email address.') : t('This file is watermarked with the time you opened it.')}</p>}
     </PublicShell>
   );
 }
