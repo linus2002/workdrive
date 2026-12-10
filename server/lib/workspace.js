@@ -82,6 +82,8 @@ const GUEST_HOLD_FIELDS = ['id', 'active'];
 const USER_FIELDS_SELF = new Set(['name', 'title', 'dept', 'color', 'avatar', 'phone', 'timeZone', 'language', 'location']);
 const ROLES = ['Admin', 'Member', 'Guest'];
 const STATUSES = ['active', 'disabled', 'invited'];
+/** An approval's approvers are reminded at most this often (same as the app's APPROVAL_REMIND_GAP). */
+export const APPROVAL_REMIND_GAP = 10 * 60000;
 
 // Hash of an object, cached by identity (stored entities are never mutated in place).
 const hashCache = new WeakMap();
@@ -1661,6 +1663,18 @@ export class Workspace {
     if (bad) throw new Reject(bad.replace('link', 'request'), 400);
   }
 
+  /**
+   * A reminder to an approval's approvers (remindedAt set by the requester): only while it's pending, with a sane
+   * time, and not more often than every APPROVAL_REMIND_GAP (each one notifies, and may email, everyone pending).
+   */
+  checkReminder(cur, next) {
+    const at = next.remindedAt; const now = Date.now();
+    if (at == null) throw new Reject('Invalid change', 400);
+    if (typeof at !== 'number' || !Number.isFinite(at) || at > now + 5 * 60000) throw new Reject('Invalid reminder', 400);
+    if (cur.status !== 'pending' || next.status !== 'pending') throw new Reject('This request is already decided', 409);
+    if (typeof cur.remindedAt === 'number' && now - cur.remindedAt < APPROVAL_REMIND_GAP) throw new Reject('A reminder was sent a few minutes ago. Try again later.', 429);
+  }
+
   /** The signer entry of a signature request that is userId (by account, or by their email address), or null. */
   signerOf(r, userId) {
     const email = String(this.userRows.get(userId)?.email || '').toLowerCase();
@@ -1704,6 +1718,7 @@ export class Workspace {
    */
   listPatch(ctx, c, cur, next, S) {
     const { userId, admin } = ctx;
+    if (c === 'approvals' && hashValue(cur.remindedAt) !== hashValue(next.remindedAt)) this.checkReminder(cur, next);
     if (admin) return next;
     const changed = [...new Set([...Object.keys(cur), ...Object.keys(next)])].filter((k) => hashValue(cur[k]) !== hashValue(next[k]));
     const only = (keys, why = 'You can’t change this') => { if (changed.some((k) => !keys.includes(k))) throw new Reject(why, 403); };
@@ -1724,8 +1739,8 @@ export class Workspace {
     if (c === 'approvals') {
       const mine = arr(cur.approvers).find((a) => a.userId === userId);
       if (cur.requestedBy === userId && !(mine && changed.includes('approvers'))) {
-        // The requester can cancel or reword their request; deciding is for the approvers.
-        only(['status', 'decidedAt', 'message', 'due']);
+        // The requester can cancel or reword their request, or remind the approvers; deciding is for the approvers.
+        only(['status', 'decidedAt', 'message', 'due', 'remindedAt']);
         if (changed.includes('status') && !(next.status === 'cancelled' && cur.status === 'pending')) throw new Reject('Only approvers can decide', 403);
         return next;
       }
@@ -1917,6 +1932,13 @@ export class Workspace {
           const a = this.lists.get('approvals').map.get(id)?.v;
           const it = a && this.items[a.itemId];
           for (const ap of arr(a?.approvers)) notify(ap.userId, { type: 'approval', text: `asked you to approve "${it?.name || 'a file'}"`, link: '/approvals' });
+        } else if (c === 'approvals') {
+          // The requester's reminder (a new remindedAt): everyone who hasn't answered yet hears about it again.
+          const a = this.lists.get('approvals').map.get(id)?.v;
+          const was = before.lists.get('approvals').get(id)?.v;
+          if (!a || a.status !== 'pending' || hashValue(a.remindedAt) === hashValue(was?.remindedAt) || a.remindedAt == null) continue;
+          const it = this.items[a.itemId];
+          for (const ap of arr(a.approvers)) if (ap.decision === 'pending') notify(ap.userId, { type: 'approval', text: `reminded you to approve "${it?.name || 'a file'}"`, link: '/approvals' });
         } else if (c === 'teams') {
           // Someone added to a team folder hears about it (the browser's own notification goes to whoever added them).
           const t = this.lists.get('teams').map.get(id)?.v;

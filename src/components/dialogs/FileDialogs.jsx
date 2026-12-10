@@ -254,7 +254,7 @@ export function RenameDialog({ id, onClose }) {
 
 export function MoveCopyDialog({ ids, mode = 'move', onClose }) {
   const { api, state } = useDrive();
-  const { toast } = useUI();
+  const { toast, dismissToast } = useUI();
   const navigate = useNavigate();
   const t = useT();
   const [m, setM] = useState(mode);
@@ -273,7 +273,8 @@ export function MoveCopyDialog({ ids, mode = 'move', onClose }) {
   const d = parseDest(dest);
   const sameAsCurrent = m === 'move' && items.every((i) => (i.parentId || null) === d.parentId && i.space === d.space);
   const label = items.length === 1 ? `"${items[0].name}"` : t('{n} items', { n: items.length });
-  const destName = options.find((o) => `${o.space}|${o.id || ''}` === dest)?.name;
+  const destOpt = options.find((o) => `${o.space}|${o.id || ''}` === dest);
+  const destName = destOpt && optName(destOpt); // "My Folders" shown translated, as in the picker
   const intoItself = blocked.has(d.parentId);
   // Roving focus: one row is tabbable (the selected one, else the first enabled), arrows move between rows.
   const enabledKeys = shown.filter((o) => !blocked.has(o.id)).map((o) => `${o.space}|${o.id || ''}`);
@@ -308,9 +309,18 @@ export function MoveCopyDialog({ ids, mode = 'move', onClose }) {
       const created = api.createShortcuts(ids, d.parentId, d.space);
       toast(t('{n, plural, one {Added # shortcut to "{dest}"} other {Added # shortcuts to "{dest}"}}', { n: created.length, dest: destName }), { type: 'success', action: { label: t('Open'), onClick: () => navigate(d.parentId ? folderRoute({ id: d.parentId, space: d.space }) : spaceRoute(d.space)) } });
     } else {
-      const n = api.copyItems(ids, d.parentId, d.space);
-      if (!n) toast(api.copyItems.lastError || t('Nothing was copied'), { type: 'error' });
-      else toast(n < ids.length ? t('Copied {what} to "{dest}" · the rest can’t be copied', { what: t('{n} of {total} items', { n, total: ids.length }), dest: destName }) : t('Copied {what} to "{dest}"', { what: label, dest: destName }), { type: 'success', action: { label: t('Open'), onClick: () => navigate(d.parentId ? folderRoute({ id: d.parentId, space: d.space }) : spaceRoute(d.space)) } });
+      const res = api.copyItems(ids, d.parentId, d.space);
+      // Large files' contents are loaded before the copy is made: show progress, and the result once it's known.
+      const progress = typeof res?.then === 'function' ? toast(t('Copying {what}…', { what: label }), { type: 'info', duration: 120000 }) : null;
+      const report = (n) => {
+        const ok = !!n;
+        const msg = !ok ? t(api.copyItems.lastError || 'Nothing was copied')
+          : n < ids.length ? t('Copied {what} to "{dest}" · the rest can’t be copied', { what: t('{n} of {total} items', { n, total: ids.length }), dest: destName })
+            : t('Copied {what} to "{dest}"', { what: label, dest: destName });
+        if (progress) dismissToast(progress);
+        toast(msg, ok ? { type: 'success', action: { label: t('Open'), onClick: () => navigate(d.parentId ? folderRoute({ id: d.parentId, space: d.space }) : spaceRoute(d.space)) } } : { type: 'error' });
+      };
+      if (progress) res.then(report); else report(res);
     }
     onClose();
   };

@@ -249,8 +249,9 @@ CREATE TABLE IF NOT EXISTS mail_marks (key TEXT PRIMARY KEY, at INTEGER NOT NULL
           }, 'mention');
         } else if (n.type === 'approval' && wantsEmail(n.userId)) {
           const what = /"(.*)"/.exec(n.text)?.[1] || 'a file';
-          sendTo(n.userId, `${actor} asked you to approve "${oneLine(what, 120)}"`, {
-            heading: 'Your approval is requested', paragraphs: [`${actor} ${oneLine(n.text, 600)}`],
+          const reminder = /^reminded you/.test(n.text);
+          sendTo(n.userId, `${actor} ${reminder ? 'reminded you to approve' : 'asked you to approve'} "${oneLine(what, 120)}"`, {
+            heading: reminder ? 'Reminder: your approval is requested' : 'Your approval is requested', paragraphs: [`${actor} ${oneLine(n.text, 600)}`],
             button: link ? { label: 'Review', url: link } : null, footer: footerFor(),
           }, 'approval');
         }

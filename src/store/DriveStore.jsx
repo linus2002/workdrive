@@ -1669,16 +1669,20 @@ export function DriveStoreProvider({ children }) {
       /**
        * Copy items (folders with everything inside). Returns the number of top-level items copied;
        * `copyItems.lastError` explains a refusal (no access to the destination, download restricted, over quota).
+       * When large files' contents must be loaded first it returns a promise of that number instead (it never
+       * rejects: a failure resolves to 0 with lastError set), so the copy is reported only once it was really made.
        */
-      copyItems(ids, targetParentId, targetSpace) {
+      copyItems(ids, targetParentId, targetSpace, loadedOnce = false) {
         const snap = get();
         o.copyItems.lastError = null;
         // Copies take the files' contents along: large files' contents are loaded first, then the copy is made.
         const all = ids.flatMap((id) => (snap.items[id] ? [id, ...descendantIds(snap.items, id)] : []));
         const missing = all.filter((id) => needsContent(snap.items[id]));
         if (missing.length) {
-          Promise.all(missing.map((id) => o.ensureContent(id))).then(() => o.copyItems(ids, targetParentId, targetSpace)).catch(() => {});
-          return ids.filter((id) => snap.items[id]).length;
+          if (loadedOnce) { o.copyItems.lastError = 'Some files’ contents couldn’t be loaded, so nothing was copied'; return 0; }
+          return Promise.all(missing.map((id) => o.ensureContent(id)))
+            .then(() => o.copyItems(ids, targetParentId, targetSpace, true))
+            .catch((e) => { o.copyItems.lastError = loadError(e); return 0; });
         }
         const valid = (id) => snap.items[id] && !(snap.items[id].type === 'folder' && targetParentId && (id === targetParentId || descendantIds(snap.items, id).includes(targetParentId)));
         if (!canWriteTo(snap, targetParentId, targetSpace)) { o.copyItems.lastError = 'You can’t add files to that folder'; return 0; }
@@ -1718,7 +1722,8 @@ export function DriveStoreProvider({ children }) {
               ...src, id: p.copyId, parentId: p.parentId, space: targetSpace, ownerId: s.meId,
               createdAt: Date.now(), modifiedAt: Date.now(), modifiedBy: s.meId, sharedWith: [], link: null, favorite: false, lastOpened: null,
               version: 1, versions: [], comments: [], lock: null, linkLog: [], uploadedBy: null, annotations: [], annotatedVersion: null,
-              name: p.isRoot ? uniqueName(ns, src.name, p.parentId, targetSpace) : src.name,
+              // A fresh items object each time: `items` grows in place here, and uniqueName may cache per object.
+              name: p.isRoot ? uniqueName({ ...ns, items: { ...items } }, src.name, p.parentId, targetSpace) : src.name,
             };
           }
           return log(ns, 'Copied', `${roots.length} item(s)`, '', idsOf(roots));
@@ -2119,19 +2124,26 @@ export function DriveStoreProvider({ children }) {
         return true;
       },
 
-      /** Make an older version current again. The current contents are kept as a version too. */
-      restoreVersion(id, versionId, loaded = null) {
-        if (!blobsLoaded) { blobsReady.then(() => o.restoreVersion(id, versionId)); return !lockedByOther(get(), get().items[id]); }
+      /**
+       * Make an older version current again. The current contents are kept as a version too. Returns true/false,
+       * or a promise of it when contents must be fetched first (it never rejects); `restoreVersion.lastError` says
+       * why nothing was restored.
+       */
+      restoreVersion(id, versionId, loaded = null, loadedOnce = false) {
+        o.restoreVersion.lastError = null;
+        const later = (p) => p.catch((e) => { o.restoreVersion.lastError = loadError(e); return false; });
+        if (!blobsLoaded) return later(blobsReady.then(() => o.restoreVersion(id, versionId)));
         const it = get().items[id];
         const v0 = it?.versions?.find((x) => x.id === versionId);
-        if (!it || !v0 || lockedByOther(get(), it)) return false;
+        if (!it || !v0) { o.restoreVersion.lastError = 'That version no longer exists'; return false; }
+        if (lockedByOther(get(), it)) { o.restoreVersion.lastError = 'Could not restore — the file is locked'; return false; }
         // The current contents become a version: a large file's are loaded first.
-        if (needsContent(it)) { o.ensureContent(id).then(() => o.restoreVersion(id, versionId, loaded)).catch(() => {}); return true; }
-        // On a server, a version's contents are fetched when needed (they aren't sent with the file): restore then.
-        if (v0.stored && !loaded) {
-          withVersionContent(id, v0).then((full) => o.restoreVersion(id, versionId, full)).catch(() => {});
-          return true;
+        if (needsContent(it)) {
+          if (loadedOnce) { o.restoreVersion.lastError = 'The file’s current contents couldn’t be loaded, so nothing was restored'; return false; }
+          return later(o.ensureContent(id).then(() => o.restoreVersion(id, versionId, loaded, true)));
         }
+        // On a server, a version's contents are fetched when needed (they aren't sent with the file): restore then.
+        if (v0.stored && !loaded) return later(withVersionContent(id, v0).then((full) => o.restoreVersion(id, versionId, full, loadedOnce)));
         const v = loaded || v0;
         const snap = snapshotVersion(it);
         const vkey = versionKey(id, v.no);
@@ -2154,12 +2166,15 @@ export function DriveStoreProvider({ children }) {
       deleteVersion(id, versionId) {
         const it = get().items[id];
         const v = it?.versions?.find((x) => x.id === versionId);
-        if (!v || holdOn(get(), id)) return false;
+        // true when deleted; false on a legal hold; null when it can't be (gone, not allowed, checked out by someone else).
+        if (!v) return null;
+        if (holdOn(get(), id)) return false;
         if (!canManage(accessOf(get(), it)) || lockedByOther(get(), it)) return null; // not allowed (the UI hides it)
         const vkey = versionKey(id, v.no);
         if (isServerMode()) dropServerBytes(id, blobRegistry.known(vkey) ? [vkey] : [], (sentItem) => !(sentItem.versions || []).some((x) => x.id === versionId));
         else unregisterBlob(vkey);
         update((s) => log(patchItems(s, { [id]: { versions: (s.items[id].versions || []).filter((x) => x.id !== versionId) } }), 'Version deleted', it.name, `Version ${v.no}`, { itemId: id }));
+        return true;
       },
 
       // ---- Check-out / check-in ----
@@ -2524,6 +2539,25 @@ export function DriveStoreProvider({ children }) {
           return log({ ...s, approvals: s.approvals.map((x) => (x.id === id ? { ...x, status: 'cancelled', decidedAt: Date.now() } : x)) }, 'Approval cancelled', it?.name || '', '', { itemId: a?.itemId });
         });
       },
+      /**
+       * The requester nudges the approvers who haven't answered. Recording when (remindedAt) is what makes the server
+       * notify them (in WorkDrive, and by email when it's set up). Returns { sent: [userId…] } or { wait: ms } when a
+       * reminder went out too recently.
+       */
+      remindApproval(id, now = Date.now()) {
+        const a = get().approvals.find((x) => x.id === id);
+        if (!a || a.status !== 'pending' || a.requestedBy !== get().meId) return { sent: [] };
+        const pending = a.approvers.filter((p) => p.decision === 'pending').map((p) => p.userId);
+        if (!pending.length) return { sent: [] };
+        if (a.remindedAt && now - a.remindedAt < APPROVAL_REMIND_GAP) return { sent: [], wait: APPROVAL_REMIND_GAP - (now - a.remindedAt) };
+        update((s) => {
+          const it = s.items[a.itemId];
+          const names = pending.map((u) => s.users.find((x) => x.id === u)?.name).filter(Boolean).join(', ');
+          const ns = { ...s, approvals: s.approvals.map((x) => (x.id === id ? { ...x, remindedAt: now } : x)) };
+          return log(ns, 'Approval reminder sent', it?.name || '', names, { itemId: a.itemId });
+        });
+        return { sent: pending };
+      },
 
       // ---- Markup (annotation layer on PDFs and images; kept separate from the file's contents) ----
       saveAnnotations(id, list) {
@@ -2772,7 +2806,8 @@ export function DriveStoreProvider({ children }) {
               items[folder.id] = folder;
               r.folderId = folder.id;
               for (const top of personalTop) {
-                patch(top.id, { parentId: folder.id, space: 'my', name: uniqueName({ ...s, items }, top.name, folder.id, 'my', top.id) });
+                // A fresh items object each time: `items` changes in place here, and uniqueName may cache per object.
+                patch(top.id, { parentId: folder.id, space: 'my', name: uniqueName({ ...s, items: { ...items } }, top.name, folder.id, 'my', top.id) });
                 for (const d of descendantIds(s.items, top.id)) patch(d, { space: 'my', ownerId: s.meId, sharedWith: (items[d].sharedWith || []).filter((x) => x.userId !== s.meId) });
                 r.movedToMe++;
               }
@@ -3038,6 +3073,10 @@ const contentLoads = new Map(); // id -> promise
 /** True when this file came without its contents and they haven't been loaded yet. */
 // (A version shown as a file — id "<file>@v<n>" — carries its own contents, whatever its file's marker says.)
 export const needsContent = (it) => !!(it && it._lazy && it._loaded !== it._lazy.sig && !String(it.id).includes('@'));
+/** Why loading contents failed, for a message (the server's own reason when there is one: already translated). */
+const loadError = (e) => e?.message || 'The file’s contents couldn’t be loaded';
+/** Approvers are reminded at most this often (the server refuses reminders closer together). */
+export const APPROVAL_REMIND_GAP = 10 * 60000;
 /**
  * The file as the server now describes it (next), keeping contents loaded earlier (prev) while the marker still
  * matches; dropping them when the contents changed (they'd be out of date).

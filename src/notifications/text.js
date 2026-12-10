@@ -17,6 +17,7 @@ const PATTERNS = [
   [/^assigned you a task on "(.+?)": "([\s\S]*)"$/, 'assigned you a task on "{name}": "{title}"', ['name', 'title']],
   [/^assigned you a task: "([\s\S]*)"$/, 'assigned you a task: "{title}"', ['title']],
   [/^asked you to approve "(.+)"$/, 'asked you to approve "{name}"', ['name']],
+  [/^reminded you to approve "(.+)"$/, 'reminded you to approve "{name}"', ['name']],
   [/^added you to the team folder "(.+)"$/, 'added you to the team folder "{name}"', ['name']],
   [/^added (.+) to "(.+)" as (\w+)$/, 'added {user} to "{team}" as {role}', ['user', 'team', 'role'], { role }],
   [/^(.+) uploaded (\d+) files? to your request "(.+)"$/, '{n, plural, one {{who} uploaded # file to your request "{title}"} other {{who} uploaded # files to your request "{title}"}}', ['who', 'n', 'title'], { n: Number }],

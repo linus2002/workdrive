@@ -17,6 +17,7 @@ import { Avatar, EmptyState, FileIcon, thumbUrl, FolderGlyph } from '../common';
 import { usePdfThumb } from './usePdfThumb';
 import { useT } from '../../i18n';
 import { canShareItem } from '../../sharing/canShare';
+import { linkStatus } from '../../utils/sharing';
 
 const ROLE = { viewer: 'Viewer', commenter: 'Commenter', editor: 'Editor' }; // shown with t()
 const ACCESS_LABEL = { ...ROLE, owner: 'Owner', admin: 'Admin', organizer: 'Organizer', none: 'None' }; // shown with t()
@@ -93,6 +94,14 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
   const editable = canEdit(access);
   const canShare = canShareItem(state, item);
   const modifiable = canModify(state, item);
+  const lockerName = item.lock ? state.users.find((u) => u.id === item.lock.by)?.name || t('Someone') : '';
+  const link = linkStatus(state, item);
+  const LINK_PROBLEM = {
+    expired: () => t('Not working: the link expired {date}', { date: formatDate(item.link.expires) }),
+    'public-off': () => t('Not working: public links are turned off by your administrator'),
+    'needs-password': () => t('Not working: it needs a password first'),
+  };
+  const linkNote = item.link?.enabled ? (link.ok ? (link.passwordProtected ? t('Password protected') : '') : LINK_PROBLEM[link.reason]?.() || '') : '';
   const comments = openCommentCount(item);
   const labels = labelsOf(state, item);
   const tpl = templateOf(state, item);
@@ -190,9 +199,13 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
                 </div>
               );
             })}
+            {/* The link as it really is: who it's for, and whether it works right now (as the Share dialog says). */}
             <div className="access-row link-row">
-              {item.link?.enabled ? (item.link.access === 'anyone' ? <Globe2 size={16} /> : <Building2 size={16} />) : <Lock size={16} />}
-              <span className="grow">{item.link?.enabled ? (item.link.access === 'anyone' ? t('Anyone with the link') : t('Anyone at {org}', { org: state.org.name })) : t('Link sharing off')}</span>
+              {item.link?.enabled ? (item.link.access === 'anyone' ? <Globe2 size={16} /> : item.link.access === 'org' ? <Building2 size={16} /> : <Lock size={16} />) : <Lock size={16} />}
+              <span className="grow min0">
+                {item.link?.enabled ? (item.link.access === 'anyone' ? t('Anyone with the link') : item.link.access === 'org' ? t('Anyone at {org}', { org: state.org.name }) : t('Restricted — only people added')) : t('Link sharing off')}
+                {linkNote && <span className={`small block ${link.ok ? 'muted' : 'warn-text'}`}>{linkNote}</span>}
+              </span>
               {item.link?.enabled && <span className="muted">{ROLE[item.link.role] ? t(ROLE[item.link.role]) : null}</span>}
             </div>
           </div>
@@ -200,16 +213,18 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
           <div className="details-section">
             <div className="details-section-head">
               <span>{t('Labels')}</span>
-              {editable && !item.trashed && <button className="link-btn" onClick={() => ui.openDialog('labels', { ids: [item.id] })}>{labels.length ? t('Edit') : t('Add')}</button>}
+              {modifiable && !item.trashed && <button className="link-btn" onClick={() => ui.openDialog('labels', { ids: [item.id] })}>{labels.length ? t('Edit') : t('Add')}</button>}
             </div>
             {labels.length ? (
               <div className="chip-row">
                 {labels.map((l) => (
                   <LabelChip key={l.id} label={l} onClick={(x) => navigate(`/search?label=${x.id}`)}
-                    onRemove={editable && !item.trashed ? (x) => api.setLabel([item.id], x.id, false) : undefined} />
+                    onRemove={modifiable && !item.trashed ? (x) => api.setLabel([item.id], x.id, false) : undefined} />
                 ))}
               </div>
             ) : <div className="muted small">{t('No labels')}</div>}
+            {/* Someone else checked it out: the server refuses label changes until it's checked in. */}
+            {editable && !modifiable && !item.trashed && <div className="muted small"><Lock size={12} /> {t('{name} has this checked out. Labels can be changed once it’s checked in.', { name: lockerName })}</div>}
           </div>
 
           {isFile && (tpl || modifiable) && (

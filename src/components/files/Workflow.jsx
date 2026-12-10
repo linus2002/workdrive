@@ -93,6 +93,13 @@ export function ApprovalCard({ approval: a, showItem = true }) {
     setDeciding(null);
     setComment('');
   };
+  // The approvers who haven't answered get a notification (and an email when the server's email is set up).
+  const remind = () => {
+    const r = api.remindApproval(a.id);
+    if (r.wait) { ui.toast(t('{n, plural, one {A reminder was sent a few minutes ago. You can send another in # minute.} other {A reminder was sent a few minutes ago. You can send another in # minutes.}}', { n: Math.ceil(r.wait / 60000) }), { type: 'info' }); return; }
+    if (!r.sent.length) { ui.toast(t('Nobody is waiting to respond'), { type: 'info' }); return; }
+    ui.toast(t('Reminder sent to {names}. They’ll get a notification in WorkDrive.', { names: r.sent.map((u) => nameOf(state, u)).join(', ') }), { type: 'success' });
+  };
 
   return (
     <div className={`approval-card tone-${st.tone}`}>
@@ -145,7 +152,7 @@ export function ApprovalCard({ approval: a, showItem = true }) {
       )}
       {myRequest && a.status === 'pending' && (
         <div className="btn-row">
-          <button className="btn btn-secondary btn-sm" onClick={() => { api.logEvent('Approval reminder sent', it?.name || '', a.approvers.filter((p) => p.decision === 'pending').map((p) => nameOf(state, p.userId)).join(', '), { itemId: a.itemId }); ui.toast(t('Reminder sent'), { type: 'success' }); }}><BellRing size={14} /> {t('Remind')}</button>
+          <button className="btn btn-secondary btn-sm" onClick={remind}><BellRing size={14} /> {t('Remind')}</button>
           <button className="btn btn-ghost btn-sm" onClick={() => ui.openDialog('confirm', { title: t('Cancel approval request?'), message: t('Approvers will no longer be able to respond.'), confirmLabel: t('Cancel request'), danger: true, onConfirm: () => { api.cancelApproval(a.id); ui.toast(t('Approval request cancelled'), { type: 'success' }); } })}>{t('Cancel request')}</button>
         </div>
       )}
