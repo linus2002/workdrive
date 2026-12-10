@@ -13,6 +13,7 @@ import { ORG, LABELS, DATA_TEMPLATES, BRANDING } from '../../src/data/defaults.j
 import { randomToken } from './auth.js';
 import { employeeIdOwner } from './users.js';
 import { scanText, SEVERITY } from '../../src/dlp/detect.js';
+import { computeStatus } from '../../src/signatures/status.js';
 import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem, labelsProblem, templatesProblem, MAX_FIELD_BYTES, MAX_ITEM_BYTES } from './validate.js';
 
 export class Reject extends Error {
@@ -213,6 +214,16 @@ const itemText = (it) => {
   if (typeof it.html === 'string') parts.push(it.html.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&'));
   if (Array.isArray(it.sheet)) for (const row of it.sheet) if (Array.isArray(row)) parts.push(row.join(' '));
   if (Array.isArray(it.slides)) parts.push(JSON.stringify(it.slides));
+  // Workbooks (book) and decks (deck): every piece of text in them (cell values, text boxes, notes), not pictures.
+  let room = 5_000_000;
+  const walk = (v, depth) => {
+    if (room <= 0 || depth > 40) return;
+    if (typeof v === 'string') { if (!v.startsWith('data:')) { parts.push(v); room -= v.length; } } else if (typeof v === 'number') parts.push(String(v));
+    else if (Array.isArray(v)) for (const x of v) walk(x, depth + 1);
+    else if (v && typeof v === 'object') for (const x of Object.values(v)) walk(x, depth + 1);
+  };
+  if (it.book && typeof it.book === 'object') walk(it.book, 0);
+  if (it.deck && typeof it.deck === 'object') walk(it.deck, 0);
   return parts.join('\n').slice(0, 5_000_000);
 };
 const newJournal = () => ({ items: new Map(), bytes: new Set(), lists: new Map(), teamsBefore: null, users: false, org: false, prefs: new Set(), sessions: false, resync: new Set(), resyncAll: false });
@@ -999,10 +1010,24 @@ export class Workspace {
     if (clash.length) throw new Reject(`Someone else changed this at the same time (${clash.join(', ')})`, 409, { code: 'conflict', fields: clash });
   }
 
-  /** Organization policy: with external sharing off, new shares only go to people at the allowed domains. */
+  /**
+   * Organization policy: with external sharing off, new shares only go to people at the allowed domains. With it
+   * on, an allowed-domains list (when there is one) still limits new shares to those domains and the organization's.
+   */
   checkSharePolicy(prev, next) {
     const p = this.org?.policies || {};
-    if (p.externalSharing !== false) return;
+    if (p.externalSharing !== false) {
+      const allowed = new Set(String(p.allowedDomains || '').toLowerCase().split(/[\s,;]+/).map((d) => d.replace(/^@/, '')).filter(Boolean));
+      if (!allowed.size) return;
+      if (this.org?.domain) allowed.add(String(this.org.domain).toLowerCase());
+      const had = new Set(arr(prev).map((x) => x.userId));
+      for (const x of arr(next)) {
+        if (had.has(x.userId)) continue;
+        const domain = String(this.userRows.get(x.userId)?.email || '').toLowerCase().split('@')[1] || '';
+        if (!allowed.has(domain)) throw new Reject(`Sharing with @${domain} is not allowed by policy`, 403);
+      }
+      return;
+    }
     const allowed = new Set(String(p.allowedDomains || this.org?.domain || '').toLowerCase().split(/[\s,;]+/).filter(Boolean));
     if (this.org?.domain) allowed.add(String(this.org.domain).toLowerCase());
     const had = new Set(arr(prev).map((x) => x.userId));
@@ -1018,8 +1043,10 @@ export class Workspace {
    * someone outside the organization, is refused when the file (or anything in the folder) holds sensitive data.
    * The server scans the text it has: documents, spreadsheets, presentations and text files made or edited here.
    * (Text the browser extracts from uploaded PDFs and pictures stays in the browser, which checks those itself.)
+   * arrived: the item is new, was moved, or its name or contents changed — it is then checked too if it is already
+   * out in the open (its own public link or outside shares, or a folder above it that has them).
    */
-  checkDlp(prev, next) {
+  checkDlp(prev, next, arrived = false) {
     const p = this.org?.policies?.dlp;
     if (!p?.enabled || p.action !== 'block') return;
     const linkOn = (l) => !!(l?.enabled && l.access === 'anyone' && !(l.expires && l.expires < Date.now()));
@@ -1028,12 +1055,19 @@ export class Workspace {
     const had = new Set(arr(prev?.sharedWith).map((x) => x.userId));
     const goingPublic = p.publicLinks !== false && linkOn(next.link) && !linkOn(prev?.link);
     const goingOut = p.external !== false && arr(next.sharedWith).some((x) => !had.has(x.userId) && external(x));
-    if (!goingPublic && !goingOut) return;
+    const exposed = (it) => (p.publicLinks !== false && linkOn(it.link)) || (p.external !== false && arr(it.sharedWith).some(external));
+    let open = false;
+    if (arrived) {
+      open = exposed(next);
+      for (let a = next.parentId ? this.items[next.parentId] : null, guard = 0; a && !open && guard++ < 100; a = a.parentId ? this.items[a.parentId] : null) open = exposed(a);
+    }
+    if (!goingPublic && !goingOut && !open) return;
     const min = SEVERITY[p.minSeverity || 'medium']?.rank ?? 2;
     const files = next.type === 'folder' ? descendantIds(this.items, next.id).map((d) => this.items[d]) : [next];
     for (const f of files) {
       if (!f || f.type !== 'file' || f.trashed) continue;
-      const ignore = (f.dlpIgnoreOf ?? 1) === (f.version || 1) ? arr(f.dlpIgnore) : [];
+      // Dismissed findings: detector ids (strings), for the version they were dismissed on.
+      const ignore = (f.dlpIgnoreOf ?? 1) === (f.version || 1) && Array.isArray(f.dlpIgnore) ? f.dlpIgnore : [];
       const found = scanText(itemText(f), p.detectors).filter((x) => !ignore.includes(x.id) && SEVERITY[x.severity].rank >= min);
       if (found.length) throw new Reject(`Blocked by the data protection policy: "${f.name}" contains ${found.map((x) => x.name.toLowerCase()).join(', ')}`, 403);
     }
@@ -1097,7 +1131,7 @@ export class Workspace {
       it.trashed = !!it.trashed; it.trashedAt = it.trashed ? Date.now() : null; it.trashedBy = it.trashed ? userId : null;
       if (it.link) it.link = this.sanitizeLink(it.link, null, it.id);
       this.checkSharePolicy([], it.sharedWith);
-      this.checkDlp(null, it);
+      this.checkDlp(null, it, true);
       Object.assign(it, this.externalize(it, ctx.versionData)); // version contents are stored apart (externalize)
       const big = itemSizeProblem(it, Object.keys(it));
       if (big) throw new Reject(big, 413);
@@ -1266,7 +1300,9 @@ export class Workspace {
     next = this.externalize(next, ctx.versionData); // version contents are stored apart (externalize)
     const big = changedItemSizeProblem(next, Object.keys(set));
     if (big) throw new Reject(big, 413);
-    if ('link' in set || 'sharedWith' in set) this.checkDlp(cur, next);
+    // A move, a rename or new contents while the item (or a folder above it) is public or shared outside is checked too.
+    const arrived = next.parentId !== cur.parentId || next.space !== cur.space || ['name', ...CONTENT_FIELDS].some((f) => f in set || unset.includes(f));
+    if ('link' in set || 'sharedWith' in set || arrived) this.checkDlp(cur, next, arrived);
     // Storage: a file growing, or anything moving to another person's My Folders or another team folder.
     if (usageKey(next) !== usageKey(cur)) {
       const bytes = cur.type === 'file' ? this.sizeOf(next) : descendantIds(this.items, cur.id).reduce((n, d) => n + (this.counted.get(d) || 0), 0);
@@ -1610,9 +1646,19 @@ export class Workspace {
         if (kind === 'put') return sees(e.itemId);
         if (kind === 'del') return e.createdBy === userId;
         return e.createdBy === userId || this.signerOf(e, userId) !== null;
-      case 'fileRequests': return e.createdBy === userId || (kind === 'put' && sees(e.folderId) && canEdit(accessOf(S, this.items[e.folderId])));
+      // File requests: only into a folder the person can add files to (uploads are stored there as theirs).
+      case 'fileRequests':
+        if (kind === 'put') return sees(e.folderId) && canEdit(accessOf(S, this.items[e.folderId]));
+        return e.createdBy === userId;
       default: return false;
     }
+  }
+
+  /** A file request's password digest: checked like a share link's (so checking a password can't be made to cost minutes). */
+  checkRequestSecret(v, prev) {
+    if (isObj(v.secretHash) && v.secretHash.alg === 'hidden') v.secretHash = prev?.secretHash ?? null;
+    const bad = linkSecretProblem(v.secretHash);
+    if (bad) throw new Reject(bad.replace('link', 'request'), 400);
   }
 
   /** The signer entry of a signature request that is userId (by account, or by their email address), or null. */
@@ -1656,11 +1702,19 @@ export class Workspace {
    * What each participant may change in a task, approval or signature request (admins may change anything).
    * Returns the entry to store: decisions are recomputed here, never taken from the browser.
    */
-  listPatch(ctx, c, cur, next) {
+  listPatch(ctx, c, cur, next, S) {
     const { userId, admin } = ctx;
     if (admin) return next;
     const changed = [...new Set([...Object.keys(cur), ...Object.keys(next)])].filter((k) => hashValue(cur[k]) !== hashValue(next[k]));
     const only = (keys, why = 'You can’t change this') => { if (changed.some((k) => !keys.includes(k))) throw new Reject(why, 403); };
+    if (c === 'fileRequests') {
+      // Who asked stays who asked (anonymous uploads are stored as theirs), and a request can only be pointed at
+      // another folder the person can add files to.
+      if (changed.includes('createdBy')) throw new Reject('You can’t change who made this request', 403);
+      const f = this.items[next.folderId];
+      if (changed.includes('folderId') && !(f && accessOf(S, f) !== 'none' && canEdit(accessOf(S, f)))) throw new Reject('You can’t add files to that folder', 403);
+      return next;
+    }
     if (c === 'tasks') {
       if (cur.createdBy === userId) { only(Object.keys(next).filter((k) => k !== 'createdBy')); return next; }
       only(['status', 'completedAt', 'completedBy']);
@@ -1710,18 +1764,35 @@ export class Workspace {
       if (!me) throw new Reject('You can’t change this', 403);
       only(['signers', 'fields', 'events', 'status', 'completedAt', 'signedFileId']);
       if (next.status === 'cancelled') throw new Reject('Only the sender can cancel', 403);
+      // Once signed, declined or cancelled, only the signed copy may still be attached.
+      if (!['sent', 'viewed'].includes(cur.status) && changed.some((k) => !['events', 'signedFileId'].includes(k))) throw new Reject('This request is already closed', 409);
       const was = arr(cur.signers); const now = arr(next.signers);
       if (now.length !== was.length) throw new Reject('Invalid change', 400);
       now.forEach((x, i) => {
         if (hashValue(x) === hashValue(was[i])) return;
-        if (was[i].id === me.id) { if (x.id !== me.id || x.userId !== was[i].userId || x.email !== was[i].email) throw new Reject('Invalid change', 400); return; }
+        if (was[i].id === me.id) {
+          if (x.id !== me.id || x.userId !== was[i].userId || x.email !== was[i].email) throw new Reject('Invalid change', 400);
+          // Their own step only: open it, then sign or decline (once).
+          const from = was[i].status; const to = x.status;
+          if (to !== from && !((from === 'sent' && to === 'viewed') || (['sent', 'viewed'].includes(from) && ['signed', 'declined'].includes(to)))) throw new Reject('Invalid change', 400);
+          return;
+        }
         // Signing in order hands over to the next signer.
         const keys = Object.keys({ ...x, ...was[i] }).filter((k) => hashValue(x[k]) !== hashValue(was[i][k]));
         if (!(was[i].status === 'waiting' && x.status === 'sent' && keys.every((k) => ['status', 'sentAt'].includes(k)))) throw new Reject('You can only sign for yourself', 403);
       });
       const wf = arr(cur.fields); const nf = arr(next.fields);
       if (nf.length !== wf.length || nf.some((f, i) => hashValue(f) !== hashValue(wf[i]) && (wf[i].signerId !== me.id || Object.keys({ ...f, ...wf[i] }).some((k) => k !== 'value' && hashValue(f[k]) !== hashValue(wf[i][k]))))) throw new Reject('You can only fill in your own fields', 403);
-      return next;
+      // The request's status follows from everyone's signatures (never taken from the browser), like approvals.
+      const open = ['sent', 'viewed'].includes(cur.status);
+      const status = open ? computeStatus(now, cur.status) : cur.status;
+      const completedAt = !open ? cur.completedAt ?? null : status === 'signed' ? Date.now() : null;
+      // The signed copy: attached once, after everyone has signed, as a file of the signer's own.
+      if (changed.includes('signedFileId')) {
+        const id = next.signedFileId; const f = this.items[id];
+        if (status !== 'signed' || cur.signedFileId || typeof id !== 'string' || !id || (f && f.ownerId !== userId)) throw new Reject('Invalid change', 400);
+      }
+      return { ...next, status, completedAt };
     }
     return next;
   }
@@ -1755,6 +1826,7 @@ export class Workspace {
         if (!ctx.admin) v.quota = TEAM_QUOTA;
       }
       if (c === 'fileRequests' && this.org?.policies?.fileRequests === false && !ctx.admin) throw new Reject('File requests are turned off by your administrator', 403);
+      if (c === 'fileRequests') this.checkRequestSecret(v, null);
       if (c === 'audit' && !ctx.admin) {
         ctx.auditPuts = (ctx.auditPuts || 0) + 1;
         const now = Date.now();
@@ -1801,7 +1873,8 @@ export class Workspace {
     let v = { ...cur.v, ...set };
     for (const f of unset) delete v[f];
     if (c === 'teams') { const why = teamProblem(v); if (why) throw new Reject(why, 400); }
-    v = this.listPatch(ctx, c, cur.v, v);
+    if (c === 'fileRequests') this.checkRequestSecret(v, cur.v);
+    v = this.listPatch(ctx, c, cur.v, v, S);
     this.noteList(c, op.id, cur.v);
     l.map = new Map(l.map).set(op.id, { ord: cur.ord, v });
     this.arrays.delete(c);

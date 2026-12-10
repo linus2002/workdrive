@@ -208,8 +208,12 @@ export async function verifyLinkSecret(plain, stored) {
   if (!stored) return false;
   if (typeof stored === 'string') return safeEqual(String(plain), stored);
   if (stored.alg !== 'pbkdf2-sha256' || !stored.salt || !stored.hash) return false;
-  const want = Buffer.from(stored.hash, 'base64');
+  // Only the parameters the browser uses (see linkSecretProblem): a stored digest can't make a check cost minutes.
+  const iter = stored.iter || 150000;
+  if (!Number.isInteger(iter) || iter < 10000 || iter > 1000000) return false;
+  const want = Buffer.from(String(stored.hash), 'base64');
+  if (!want.length || want.length > 64) return false;
   if (String(plain ?? '').length > 1000) return false;
-  const got = await hashSlot(() => promisify(crypto.pbkdf2)(String(plain), Buffer.from(stored.salt, 'base64'), stored.iter || 150000, want.length, 'sha256'));
+  const got = await hashSlot(() => promisify(crypto.pbkdf2)(String(plain), Buffer.from(String(stored.salt), 'base64'), iter, want.length, 'sha256'));
   return got.length === want.length && crypto.timingSafeEqual(got, want);
 }
