@@ -28,7 +28,9 @@ are described in [server/README.md](server/README.md).
 
 **Development:** `npm run dev:full` runs the server and Vite together (open http://localhost:5173; Vite proxies
 `/api`). Plain `npm run dev` with no server running opens the **browser-only demo**: sample people and files,
-a demo account, everything stored in that browser. It is for trying the interface, not for real data.
+a demo account, everything stored in that browser. It is for trying the interface, not for real data. A browser
+that has already used a WorkDrive server shows "Can't reach the WorkDrive server" instead; in development builds
+that screen has a link to forget the server and open the demo.
 
 ## What it does
 

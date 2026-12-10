@@ -131,6 +131,7 @@ export default function SearchView() {
       />
 
       <FileBrowser
+        sortScope="search"
         toolbarFilters={(
           <>
             <Filter size={14} className="muted hide-xs" aria-hidden="true" />
