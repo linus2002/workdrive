@@ -5,7 +5,7 @@ import {
   CheckCircle2, Inbox, Lock, FileUp, ArrowLeft, Mail, MessageSquareText, Loader2, AlertTriangle,
 } from 'lucide-react';
 import { brandingOf, brandVars, fillMessage, DEFAULT_LOGO } from '../sharing/branding';
-import { useDrive, useMe, registerBlob } from '../store/DriveStore';
+import { useDrive, useMe, registerBlob, needsContent } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
 import { readUploadExtras, MAX_FILE_SIZE } from '../store/UploadContext';
 import { fileBlob } from '../store/useItemActions';
@@ -249,10 +249,12 @@ export function PublicLinkView() {
   };
 
   // Data loss prevention: under a "block" policy, outsiders can't open sensitive files through a public link.
-  // The check reads the search index, which loads asynchronously, so it is "pending" until then.
+  // The check reads the search index, which loads asynchronously, so it is "pending" until then. The server checks
+  // too (the text it has) and says so (dlpBlocked): it then sends nothing of the files.
   const dlpApplies = status.ok && status.link.access === 'anyone' && !hasAccess;
-  const dlpPending = dlpApplies && (!indexReady || scanPending(state, item));
-  const dlpBlocked = dlpApplies && indexReady && checkShare(state, item, 'public').decision === 'block';
+  const serverBlocked = dlpApplies && server && !!linkInfo?.dlpBlocked;
+  const dlpPending = dlpApplies && !serverBlocked && (!indexReady || scanPending(state, item));
+  const dlpBlocked = serverBlocked || (dlpApplies && indexReady && checkShare(state, item, 'public').decision === 'block');
   const needsSignIn = status.ok && status.link.access !== 'anyone' && !me;
   // "Anyone at {org}" links: a signed-in outsider or Guest-role account is not "at" the organization.
   const notInOrg = status.ok && status.link.access === 'org' && !!me && !hasAccess && isGuest({ ...state, meId: null }, me);
@@ -263,6 +265,13 @@ export function PublicLinkView() {
   useEffect(() => { if (alive && status.reason === 'expired') logOnce('expired', { event: 'blocked-expired' }); }); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (dlpBlocked) logOnce('dlp', { event: 'blocked-dlp' }); }); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (canView) logOnce('viewed', { event: 'viewed' }); }); // eslint-disable-line react-hooks/exhaustive-deps
+  // A shared folder's files come without their contents: load the one being viewed.
+  const shown = canView ? (item?.type === 'folder' ? (openId ? state.items[openId] : null) : item) : null;
+  const [contentError, setContentError] = useState(null); // id of a file whose contents couldn't be loaded
+  useEffect(() => {
+    if (!shown || !needsContent(shown)) return;
+    api.ensureContent(shown.id).then((x) => { if (!x || needsContent(x)) setContentError(shown.id); }).catch(() => setContentError(shown.id));
+  }, [shown, api]);
 
   const tryPassword = async (pwd) => {
     if (server) {
@@ -488,7 +497,9 @@ export function PublicLinkView() {
 
       {viewing && (
         <div className={`public-stage ${!status.canDownload ? 'no-copy' : ''}`} {...protect}>
-          {viewerFor(viewing, status.canDownload ? () => download(viewing) : undefined)}
+          {needsContent(viewing)
+            ? <p className="muted pad center-text">{contentError === viewing.id ? t('This file’s contents aren’t available right now.') : t('Loading…')}</p>
+            : viewerFor(viewing, status.canDownload ? () => download(viewing) : undefined)}
           {wm && <Watermark text={wm} />}
         </div>
       )}

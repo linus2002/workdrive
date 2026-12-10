@@ -39,6 +39,36 @@ async function syncDir(dir) {
 }
 const tooLarge = () => { const e = new Error('File is too large'); e.code = 'TOO_LARGE'; return e; };
 
+/**
+ * Windows refuses to rename over (or delete) a file another program has open without delete sharing (an antivirus
+ * scan, a backup tool, an indexer, Explorer's preview): EPERM / EBUSY / EACCES, which pass after a moment. Renames
+ * and deletes are tried again with a short backoff before giving up (and then the error is thrown, never ignored).
+ */
+const RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY']);
+const RETRY_DELAYS = [10, 25, 50, 100, 200, 400];
+// Steps that must stay synchronous block the server while they wait: a shorter run (~1/3 s).
+const SYNC_DELAYS = [10, 25, 50, 100, 150];
+const transient = (e) => RETRY_CODES.has(e?.code);
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** fs.renameSync, tried again on a transient error (blocking: only for steps that must stay synchronous). */
+export function renameSyncRetry(from, to, delays = SYNC_DELAYS) {
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(from, to); return; } catch (e) {
+      if (!transient(e) || i >= delays.length) throw e;
+      sleepSync(delays[i]);
+    }
+  }
+}
+function rmSyncRetry(file, delays = SYNC_DELAYS) {
+  for (let i = 0; ; i++) {
+    try { fs.rmSync(file, { force: true }); return; } catch (e) {
+      if (!transient(e) || i >= delays.length) throw e;
+      sleepSync(delays[i]);
+    }
+  }
+}
+
 export function createFileStore(dataDir) {
   const root = path.join(dataDir, 'files');
   const tmp = path.join(dataDir, 'tmp');
@@ -66,18 +96,46 @@ export function createFileStore(dataDir) {
   /**
    * Move a finished temporary file into place under key and record it. opts.check() runs first (throwing leaves
    * everything as it was), opts.onStored(r) right after the rename.
+   * opts.keepAside(r): called (after check) when bytes are already stored under key; it returns a key to move them
+   * to first (kept as the previous bytes, see app.js) or nothing. If the new bytes then can't be moved in, the old
+   * ones are put back. A rename refused for a moment (Windows: the file is open elsewhere) is tried again after a
+   * short wait, checking again first; when it keeps failing the error is thrown (nothing is recorded).
    */
   const place = (key, tmpFile, r, opts = {}) => withKey(key, async () => {
     const dest = pathOf(key);
     await fsp.mkdir(path.dirname(dest), { recursive: true });
-    // Checked, moved and recorded in one go (nothing else runs in between): a rename is instant.
-    opts.check?.();
-    guard(dest);
-    fs.renameSync(tmpFile, dest);
-    const out = opts.onStored ? opts.onStored(r) : undefined;
-    await syncDir(path.dirname(dest));
-    return out;
+    for (let i = 0; ; i++) {
+      // Checked, moved and recorded in one go (nothing else runs in between): a rename is instant.
+      opts.check?.();
+      guard(dest);
+      const aside = opts.keepAside && fs.existsSync(dest) ? opts.keepAside(r) : null;
+      try {
+        if (aside) moveSyncNoRetry(key, aside);
+      } catch (e) {
+        opts.asideFailed?.();
+        if (!transient(e) || i >= RETRY_DELAYS.length) throw e;
+        await sleep(RETRY_DELAYS[i]); // eslint-disable-line no-await-in-loop
+        continue;
+      }
+      try {
+        fs.renameSync(tmpFile, dest);
+      } catch (e) {
+        if (aside) { opts.asideFailed?.(); try { renameSyncRetry(pathOf(aside), dest); } catch (e2) { console.error(`Couldn’t put back the previous bytes of ${key}`, e2); } }
+        if (!transient(e) || i >= RETRY_DELAYS.length) throw e;
+        await sleep(RETRY_DELAYS[i]); // eslint-disable-line no-await-in-loop
+        continue;
+      }
+      const out = opts.onStored ? opts.onStored(r) : undefined;
+      await syncDir(path.dirname(dest));
+      return out;
+    }
   });
+  const moveSyncNoRetry = (fromKey, toKey) => {
+    const dest = pathOf(toKey);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    guard(dest);
+    fs.renameSync(pathOf(fromKey), dest);
+  };
   return {
     pathOf,
     withKey,
@@ -233,18 +291,32 @@ export function createFileStore(dataDir) {
       return withKey(key, async () => {
         const out = onRemoved ? onRemoved() : undefined;
         guard(pathOf(key));
-        await fsp.rm(pathOf(key), { force: true });
+        for (let i = 0; ; i++) {
+          try { await fsp.rm(pathOf(key), { force: true }); break; } catch (e) { // eslint-disable-line no-await-in-loop
+            if (!transient(e) || i >= RETRY_DELAYS.length) throw e;
+            await sleep(RETRY_DELAYS[i]); // eslint-disable-line no-await-in-loop
+          }
+        }
         return out;
       });
     },
-    /** Give stored bytes a new key at once (a rename on disk: instant, whatever the size). */
+    /**
+     * Give stored bytes a new key at once (a rename on disk: instant, whatever the size). A rename Windows keeps
+     * refusing (the file is open in another program) falls back to copying the bytes, then removing the original;
+     * if the original can't be removed either, the copy stays and an error with e.copied = true is thrown (the
+     * caller decides what the original key's bytes are). Any other failure throws, with nothing changed.
+     */
     moveSync(fromKey, toKey) {
+      const src = pathOf(fromKey);
       const dest = pathOf(toKey);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
-      guard(dest); guard(pathOf(fromKey));
-      fs.renameSync(pathOf(fromKey), dest);
+      guard(dest); guard(src);
+      try { renameSyncRetry(src, dest); return; } catch (e) { if (!transient(e)) throw e; }
+      const part = path.join(tmp, `${crypto.randomBytes(12).toString('hex')}.part`);
+      try { fs.copyFileSync(src, part); renameSyncRetry(part, dest); } catch (e) { fs.rmSync(part, { force: true }); throw e; }
+      try { rmSyncRetry(src); } catch (e) { e.copied = true; throw e; }
     },
-    removeSync(key) { guard(pathOf(key)); fs.rmSync(pathOf(key), { force: true }); },
+    removeSync(key) { guard(pathOf(key)); rmSyncRetry(pathOf(key)); },
     exists: (key) => fs.existsSync(pathOf(key)),
     /** Clear half-finished uploads left by a crash, except the parts of resumable uploads still going on (`keep`: their paths). */
     async cleanTmp(keep = new Set()) {

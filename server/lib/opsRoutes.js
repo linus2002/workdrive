@@ -162,7 +162,11 @@ export function addOpsRoutes(ctx) {
     const bd = diskOf(b.dir);
     if (bd && !b.sameDisk && bd.free < lowDiskBytes) out.push({ key: 'disk-backups', text: `Low disk space: ${Math.round(bd.free / MB)} MB free for backups.` });
     if (b.last?.ok === false) out.push({ key: `backup-failed:${b.last.at}`, text: `The last backup failed: ${b.last.error}` });
-    else if (b.enabled && (b.lastSuccessAt ?? b.last?.at) && Date.now() - (b.lastSuccessAt ?? b.last.at) > 36 * 3600000) out.push({ key: 'backup-stale', text: 'No successful backup in the last 36 hours.' });
+    else if (b.last?.ok && b.last.info?.warnings?.length) {
+      // Made, but incomplete (stored files missing or changed on disk): not a backup to rely on.
+      out.push({ key: `backup-warnings:${b.last.at}`, text: `The last backup is incomplete: ${b.last.info.warnings.join('; ')}` });
+    } else if (b.enabled && (b.lastSuccessAt ?? b.last?.at) && Date.now() - (b.lastSuccessAt ?? b.last.at) > 36 * 3600000) out.push({ key: 'backup-stale', text: 'No successful backup in the last 36 hours.' });
+    if (b.last?.ok && b.last.copy?.ok === false) out.push({ key: `backup-copy-failed:${b.last.at}`, text: `The second copy of the last backup failed: ${b.last.copy.error}` });
     const m = mail.stats();
     if (m.enabled && (m.consecutiveFailures >= 5 || m.failed24h >= 5)) out.push({ key: 'mail-failing', text: `Email is failing: ${m.lastError?.message || 'messages can’t be sent'}` });
     if (b.sameDisk) out.push({ key: 'backup-same-disk', quiet: true, text: 'Backups are on the same disk as the data.' });
@@ -172,7 +176,7 @@ export function addOpsRoutes(ctx) {
   function checkAlerts() {
     for (const w of warnings()) {
       if (w.quiet) continue;
-      // A failed backup's key names that run, so each failure is reported once; the others repeat every 6 hours.
+      // A failed (or incomplete) backup's key names that run, so each is reported once; the others repeat every 6 hours.
       const n = mail.alertAdmins(w.key, w.text.replace(/:.*$/, '').replace(/\.$/, ''), [w.text, 'See Admin Console → Monitoring for details.']);
       if (n) log.warn?.(`Alert emailed to admins: ${w.text}`);
     }
