@@ -324,7 +324,7 @@ export function chartXml(o, s, si, engine, colors) {
   const catRef = data.catCol != null && n ? sheetRef(s.name, { r1: r0, r2: g.r2, c1: data.catCol, c2: data.catCol }) : null;
   const strCache = (vals) => `<c:strCache><c:ptCount val="${vals.length}"/>${vals.map((v, i) => `<c:pt idx="${i}"><c:v>${xmlEsc(v)}</c:v></c:pt>`).join('')}</c:strCache>`;
   const numCache = (vals) => `<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${vals.length}"/>${vals.map((v, i) => (v == null ? '' : `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`)).join('')}</c:numCache>`;
-  const catNums = data.categories.map((x) => Number(x));
+  const catNums = data.categories.map((x, i) => data.catValues?.[i] ?? Number(x));
   const radial = kind === 'pie' || kind === 'doughnut';
   const scatter = kind === 'scatter';
   const ser = data.series.slice(0, radial ? 1 : 12).map((sr, i) => {
