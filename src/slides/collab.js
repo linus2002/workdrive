@@ -161,3 +161,30 @@ export function applyDeckOps(deck, ops) {
 
 /** Nothing moves past anything in a deck (ids, not positions): operations stay as they are. */
 export const transformDeckOps = (ops) => ops;
+
+/** Pictures embedded in a deck as data: URLs of at least `min` characters (except those in `skip`), as [shape, field]. */
+export function bigDataUrls(deck, min, skip) {
+  const out = [];
+  for (const sl of [...(deck.slides || []), ...(deck.master ? [deck.master] : [])]) {
+    for (const x of sl.shapes || []) {
+      for (const k of ['src', 'poster', 'png']) { const v = x[k]; if (typeof v === 'string' && v.startsWith('data:') && v.length >= min && !skip?.has(v)) out.push([x, k]); }
+    }
+  }
+  return out;
+}
+
+/**
+ * Move a deck's big embedded pictures to the media store: store(dataUrl) resolves to its reference (or throws, or
+ * gives the data URL back, when it can't be stored). Pictures that can't be stored are added to `skip`, so they
+ * aren't tried again. Resolves to how many moved.
+ */
+export async function moveDataUrls(deck, store, min, skip) {
+  let moved = 0;
+  for (const [x, k] of bigDataUrls(deck, min, skip)) {
+    const old = x[k];
+    let ref = old;
+    try { ref = await store(old); } catch { /* stays embedded */ } // eslint-disable-line no-await-in-loop
+    if (ref && ref !== old) { x[k] = ref; moved += 1; } else skip?.add(old);
+  }
+  return moved;
+}

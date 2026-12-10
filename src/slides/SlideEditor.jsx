@@ -19,7 +19,7 @@ import { Group, useRibbonFold, ConfirmDialog, useScrollHints, useEditorCss, useP
 import { useMediaSrc, mediaUrl, putMedia, persistDeckMedia, releaseMedia, loadAll } from './media';
 import { setClip, getClip } from './clipboard';
 import { createHistory } from './history';
-import { diffDeck, applyDeckOps, MASTER } from './collab';
+import { diffDeck, applyDeckOps, MASTER, bigDataUrls, moveDataUrls } from './collab';
 import { smartArtShapes, resizeDeck, resizeGroup, dragBox, cropRotated, lineEnds, moveLineEnd } from './convert';
 import { checkPackage } from './pptxCheck';
 import { shiftListLevels } from './pptx';
@@ -173,7 +173,6 @@ const notesFormatted = (sl) => htmlToText(sl.notesHtml || '').replace(/\s+/g, ' 
 const BIG_DATA_URL = 20000;
 /** A co-editing change larger than this (characters) moves its embedded pictures to the media store first. */
 const BIG_OPS = 400000;
-const hasDataUrls = (d) => [...d.slides, ...(d.master ? [d.master] : [])].some((sl) => (sl.shapes || []).some((x) => /^data:/.test(x.src || '') || /^data:/.test(x.poster || '')));
 
 function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live, fld }) {
   const deckOf = useContext(DeckCtx);
@@ -1067,16 +1066,23 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const syncHist = () => { const h = history.current; setHist({ undo: h.canUndo(), redo: h.canRedo() }); };
   const record = () => { if (history.current.record(deckRef.current, { cur: live.current.cur, sel: live.current.sel })) syncHist(); };
   /** Send what changed since the last send (co-editing). `undoable`: keep it for this person's undo. */
-  const sendChanges = (undoable = true) => {
+  const sendChanges = (undoable = true, tryMove = true) => {
     const co = collabRef.current;
     if (!co || readOnly) return;
     const before = lastRef.current;
     const after = deckRef.current;
     const ops = diffDeck(before, after);
     if (!ops.length) return;
-    if (!movingRef.current && JSON.stringify(ops).length > BIG_OPS && hasDataUrls(after)) {
+    // A very large change: its embedded pictures go to the media store first (once; pictures that can't be stored
+    // aren't tried again), then the change is sent whatever happened. Others' changes arriving meanwhile wait (see
+    // onRemote), so this change isn't replaced by the room's deck before it is sent.
+    if (tryMove && !movingRef.current && JSON.stringify(ops).length > BIG_OPS && bigDataUrls(after, BIG_DATA_URL, unmovable.current).length) {
       movingRef.current = true;
-      moveDataUrls(after).finally(() => { movingRef.current = false; sendChanges(undoable); });
+      moveDataUrls(after, storeDataUrl, BIG_DATA_URL, unmovable.current).catch(() => 0).then(() => {
+        movingRef.current = false;
+        sendChanges(undoable, false);
+        if (heldRemote.current) { heldRemote.current = false; const v = collabRef.current?.view?.(); if (v) showRemote(v); }
+      });
       return;
     }
     if (undoable) {
@@ -1090,14 +1096,9 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     lastRef.current = cloneDeck(after);
     co.send(ops, { slides: deckToSlides(after), size: JSON.stringify(after).length + 8192 });
   };
-  const movingRef = useRef(false);
-  /** Pictures embedded in the deck (data: URLs) moved to the media store, so changes stay small enough to send. */
-  const moveDataUrls = async (d) => {
-    const all = [...d.slides, ...(d.master ? [d.master] : [])].flatMap((sl) => sl.shapes || []);
-    for (const x of all) {
-      for (const k of ['src', 'poster', 'png']) if (/^data:/.test(x[k] || '') && x[k].length > 2000) x[k] = await storeDataUrl(x[k]); // eslint-disable-line no-await-in-loop
-    }
-  };
+  const movingRef = useRef(false); // embedded pictures are being moved to the media store before a change is sent
+  const heldRemote = useRef(false); // others' changes arrived meanwhile (shown once this change is sent)
+  const unmovable = useRef(new Set()); // embedded pictures the media store refused (not tried again)
   const changed = () => {
     if (collabRef.current) sendChanges(); else record();
     setVer((v) => v + 1);
@@ -1153,28 +1154,31 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     restore(history.current.redo());
   };
   // Others' changes: show the room's deck (the text box being typed in keeps its text: it isn't drawn from the deck).
+  // While a change of this person's waits for its pictures to be stored, they wait too (the room's deck doesn't have
+  // that change yet); the room's deck is shown once it is sent.
   useEffect(() => {
     if (!collab) return undefined;
-    return collab.onRemote((view) => {
-      const keepPkg = deckRef.current;
-      const next = normalizeDeck(view);
-      if (keepPkg.pkg && !next.pkg) next.pkg = keepPkg.pkg;
-      if (keepPkg.layers && !next.layers) next.layers = keepPkg.layers;
-      // keep the pictures this browser already rendered for charts and SmartArt
-      const pngs = new Map();
-      for (const sl of keepPkg.slides) for (const sh of sl.shapes) if (sh.png) pngs.set(sh.id, sh);
-      for (const sl of next.slides) for (const sh of sl.shapes) { const o = pngs.get(sh.id); if (o && !sh.png) { sh.png = o.png; sh.pngSig = o.pngSig; } }
-      // Stay on the same slide (by id): others may have added or removed slides before it.
-      const curId = keepPkg.slides[live.current.cur]?.id;
-      deckRef.current = next;
-      lastRef.current = cloneDeck(next);
-      const at = next.slides.findIndex((x) => x.id === curId);
-      setCur((c) => (at >= 0 ? at : Math.min(c, next.slides.length - 1)));
-      setSel((cur) => cur.filter((id) => next.slides.some((sl) => sl.shapes.some((sh) => sh.id === id))));
-      setVer((v) => v + 1);
-      onChangeRef.current?.(next);
-    });
+    return collab.onRemote((view) => { if (movingRef.current) heldRemote.current = true; else showRemote(view); });
   }, [collab]); // eslint-disable-line react-hooks/exhaustive-deps
+  const showRemote = (view) => {
+    const keepPkg = deckRef.current;
+    const next = normalizeDeck(view);
+    if (keepPkg.pkg && !next.pkg) next.pkg = keepPkg.pkg;
+    if (keepPkg.layers && !next.layers) next.layers = keepPkg.layers;
+    // keep the pictures this browser already rendered for charts and SmartArt
+    const pngs = new Map();
+    for (const sl of keepPkg.slides) for (const sh of sl.shapes) if (sh.png) pngs.set(sh.id, sh);
+    for (const sl of next.slides) for (const sh of sl.shapes) { const o = pngs.get(sh.id); if (o && !sh.png) { sh.png = o.png; sh.pngSig = o.pngSig; } }
+    // Stay on the same slide (by id): others may have added or removed slides before it.
+    const curId = keepPkg.slides[live.current.cur]?.id;
+    deckRef.current = next;
+    lastRef.current = cloneDeck(next);
+    const at = next.slides.findIndex((x) => x.id === curId);
+    setCur((c) => (at >= 0 ? at : Math.min(c, next.slides.length - 1)));
+    setSel((cur) => cur.filter((id) => next.slides.some((sl) => sl.shapes.some((sh) => sh.id === id))));
+    setVer((v) => v + 1);
+    onChangeRef.current?.(next);
+  };
   // The slides' titles and text for previews and search, once edits settle.
   useEffect(() => {
     if (!collab) return;
@@ -1529,7 +1533,11 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
 
   /* ----- Slides ----- */
   const goSlide = (i) => { commitText(); setCur(Math.max(0, Math.min(i, deckRef.current.slides.length - 1))); setSel([]); };
+  // Slide Master view edits the master: commands for the slides (new, duplicate, delete, move, layout, reset, copy /
+  // paste slides) do nothing there, so they never reach the hidden current slide.
+  const inMaster = () => live.current.master;
   const addSlide = (layout) => {
+    if (inMaster()) return;
     commitText();
     const at = cur + 1;
     // a slide of the opened file's template: the new one uses the same layout (a cover is followed by content)
@@ -1540,16 +1548,17 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     mutate((d) => { d.slides.splice(at, 0, newSlide(d, lay === 'title' && d.slides.length ? 'content' : lay)); });
     setCur(at); setSel([]);
   };
-  const duplicateSlide = (i = cur) => { commitText(); mutate((d) => { d.slides.splice(i + 1, 0, copySlide(d.slides[i], animId)); }); setCur(i + 1); setSel([]); };
+  const duplicateSlide = (i = cur) => { if (inMaster()) return; commitText(); mutate((d) => { d.slides.splice(i + 1, 0, copySlide(d.slides[i], animId)); }); setCur(i + 1); setSel([]); };
   const deleteSlide = (i = cur) => {
+    if (inMaster()) return;
     commitText();
     if (deckRef.current.slides.length < 2) { mutate((d) => { d.slides = [newSlide(d, 'title')]; }); setCur(0); return; }
     mutate((d) => { d.slides.splice(i, 1); });
     setCur(Math.min(i, deckRef.current.slides.length - 1)); setSel([]);
   };
-  const moveSlide = (from, to) => { if (from === to || to < 0) return; mutate((d) => { const [x] = d.slides.splice(from, 1); d.slides.splice(to > from ? to - 1 : to, 0, x); }); setCur(to > from ? to - 1 : to); };
-  const setLayout = (layout) => { commitText(); mutate((d, sl) => { d.slides[cur] = applyLayout(sl, layout, d); }); setSel([]); };
-  const resetSlide = () => mutate((d, sl) => {
+  const moveSlide = (from, to) => { if (from === to || to < 0 || inMaster()) return; mutate((d) => { const [x] = d.slides.splice(from, 1); d.slides.splice(to > from ? to - 1 : to, 0, x); }); setCur(to > from ? to - 1 : to); };
+  const setLayout = (layout) => { if (inMaster()) return; commitText(); mutate((d, sl) => { d.slides[cur] = applyLayout(sl, layout, d); }); setSel([]); };
+  const resetSlide = () => !inMaster() && mutate((d, sl) => {
     const fresh = layoutShapes(sl.layout, d);
     let i = 0;
     sl.shapes = sl.shapes.map((s) => { if (!s.ph) return s; const f = fresh[i++]; return f ? { ...s, x: f.x, y: f.y, w: f.w, h: f.h, rot: 0, text: { ...f.text } } : s; });
@@ -1967,12 +1976,14 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   };
   /** Copy slides (with fresh ids when pasted). */
   const copySlides = (cut) => {
+    if (inMaster()) return;
     commitText();
     setClip('slide', cloneDeck(deckRef.current.slides[cur]));
     toast(cut ? 'Slide cut' : 'Slide copied', { type: 'info', duration: 1500 });
     if (cut) deleteSlide(cur);
   };
   const pasteSlides = () => {
+    if (inMaster()) return;
     const c = getClip('slide')?.data;
     if (!c) { toast('Copy or cut a slide first', { type: 'info' }); return; }
     const copy = copySlide(c, animId);
@@ -2747,7 +2758,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           <Btn icon={Paintbrush} label="Format Painter" tip="Format Painter: copy a shape's look, then click another shape" disabled={!one} onClick={() => { painter.current = { fill: one.fill, line: one.line, shadow: one.shadow, text: { ...one.text } }; toast('Click the shape to apply the formatting to', { type: 'info' }); }} />
         </div>
       </Group>
-      <Group label="Slides">
+      {!masterView && <Group label="Slides">
         <div className="wd-drop split big-split" data-menu="newslide">
           <button type="button" className="wd-btn big" onMouseDown={keep} onClick={() => addSlide()} aria-label="New Slide" data-tip="New Slide (Ctrl+M)"><Plus size={24} strokeWidth={1.6} /><span className="wd-btn-label">New Slide</span></button>
           <button type="button" className="wd-btn wd-drop-btn arrow-only under" onMouseDown={keep} onClick={() => setMenu(menu === 'newslide' ? null : 'newslide')} aria-label="New Slide layouts" aria-expanded={menu === 'newslide'}><ChevronDown size={12} /></button>
@@ -2768,7 +2779,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         <div className="wd-col wide">
           {sectionsGroup}
         </div>
-      </Group>
+      </Group>}
       <Group label="Font">
         <div className="wd-rows">
           <div className="wd-row">
@@ -4405,7 +4416,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
             ) : (
               <>
                 <MenuItem icon={ClipboardPaste} label="Paste" onClick={() => { setCtx(null); pasteShapes(); }} />
-                {layoutPicker(setLayout, 'ctxlayout', 'Layout', false, slide.layout)}
+                {!masterView && layoutPicker(setLayout, 'ctxlayout', 'Layout', false, slide.layout)}
                 <MenuItem icon={PaletteIcon} label="Format Background…" onClick={() => { setCtx(null); setTab('design'); setMenu('bg'); }} />
               </>
             )}
