@@ -199,12 +199,32 @@ export function CreateFolderDialog({ parentId, space = 'my', onClose }) {
   );
 }
 
+/**
+ * What stops (or should give pause to) renaming `item` to `name`: `error` (bad name, or another item here already
+ * has it: renaming never quietly picks "name (1)", which could also change the extension) and `extChanged`.
+ */
+export function renameCheck(state, item, name) {
+  const v = name.trim();
+  let error = validateName(name);
+  if (!error && v !== item.name && uniqueName(state, v, item.parentId, item.space, item.id) !== v) {
+    const lower = v.toLowerCase();
+    const other = Object.values(state.items).find((o) => o.id !== item.id && !o.trashed && o.parentId === (item.parentId || null)
+      && (item.parentId || o.space === item.space) && o.name.toLowerCase() === lower);
+    error = other?.type === 'folder' ? t('A folder named "{name}" already exists here', { name: other.name })
+      : t('A file named "{name}" already exists here', { name: other?.name || v });
+  }
+  const [, oldExt] = splitName(item.name);
+  const [, newExt] = splitName(v);
+  return { error, extChanged: item.type === 'file' && oldExt.toLowerCase() !== newExt.toLowerCase() };
+}
+
 export function RenameDialog({ id, onClose }) {
   const { api, state } = useDrive();
   const { toast } = useUI();
   const t = useT();
   const item = state.items[id];
   const [name, setName] = useState(item?.name || '');
+  const [extConfirmed, setExtConfirmed] = useState(false); // a changed extension needs a second click
   const ref = useRef(null);
   useEffect(() => {
     setTimeout(() => {
@@ -216,18 +236,16 @@ export function RenameDialog({ id, onClose }) {
     }, 40);
   }, []); // eslint-disable-line
   if (!item) return null;
-  const err = validateName(name);
-  const [, oldExt] = splitName(item.name);
-  const [, newExt] = splitName(name.trim());
-  const extChanged = item.type === 'file' && oldExt !== newExt;
+  const { error: err, extChanged } = renameCheck(state, item, name);
+  const askExt = extChanged && !extConfirmed;
   const submit = (e) => {
     e.preventDefault();
     if (err) return;
     if (name.trim() !== item.name) {
+      if (askExt) { setExtConfirmed(true); return; } // the warning is showing: the next click renames
       if (lockedByOther(state, item)) { toast(t('This item is locked by someone else and can’t be renamed'), { type: 'error' }); return; }
-      const finalName = uniqueName(state, name.trim(), item.parentId, item.space, id);
       api.renameItem(id, name.trim());
-      toast(finalName === name.trim() ? t('Renamed to "{name}"', { name: finalName }) : t('Renamed to "{name}": an item named "{original}" already exists here', { name: finalName, original: name.trim() }), { type: 'success' });
+      toast(t('Renamed to "{name}"', { name: name.trim() }), { type: 'success' });
     }
     onClose();
   };
@@ -235,17 +253,19 @@ export function RenameDialog({ id, onClose }) {
     <Modal title={item.type === 'folder' ? t('Rename folder') : t('Rename file')} onClose={onClose} width={440} icon={<PenLine size={20} />}
       footer={<>
         <button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button>
-        <button className="btn btn-primary" type="submit" form="rename-form" disabled={!!err}>{t('Rename')}</button>
+        <button className="btn btn-primary" type="submit" form="rename-form" disabled={!!err}>{extConfirmed && extChanged ? t('Change extension') : t('Rename')}</button>
       </>}>
       <form id="rename-form" onSubmit={submit} className="form">
         <label className="field">
           <span className="field-label">{t('Name')}</span>
-          <input ref={ref} className={`input ${err ? 'invalid' : ''}`} value={name} onChange={(e) => setName(e.target.value)} aria-invalid={!!err} />
-          {err && <span className="field-error">{err}</span>}
-          {!err && name.trim() !== item.name && uniqueName(state, name.trim(), item.parentId, item.space, id) !== name.trim() && (
-            <span className="field-warn">{t('An item with this name already exists here. It will be renamed to "{name}".', { name: uniqueName(state, name.trim(), item.parentId, item.space, id) })}</span>
+          <input ref={ref} className={`input ${err ? 'invalid' : ''}`} value={name} onChange={(e) => { setName(e.target.value); setExtConfirmed(false); }} aria-invalid={!!err} />
+          {err && <span className="field-error" role="alert">{err}</span>}
+          {!err && extChanged && (
+            <span className="field-warn" role={extConfirmed ? 'alert' : undefined}>
+              {t('Changing the file extension changes how WorkDrive opens this file, and may make it unusable.')}
+              {extConfirmed && ` ${t('Click “Change extension” to rename it anyway.')}`}
+            </span>
           )}
-          {!err && extChanged && <span className="field-warn">{t('Changing the file extension changes how WorkDrive opens this file, and may make it unusable.')}</span>}
         </label>
       </form>
     </Modal>

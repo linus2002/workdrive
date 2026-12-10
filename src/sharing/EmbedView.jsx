@@ -12,7 +12,7 @@ import { verifySecret, storedSecret } from '../data/storage/secrets';
 import { checkShare, scanPending } from '../dlp/dlp';
 import { useSearchIndex, indexStatus } from '../search/searchIndex';
 import { FileIcon } from '../components/common';
-import { viewerFor, Watermark, useIsDark } from '../views/PublicViews';
+import { viewerFor, Watermark, useIsDark, watermarkText } from '../views/PublicViews';
 import { brandingOf, brandVars, DEFAULT_LOGO } from './branding';
 import { useT } from '../i18n';
 
@@ -84,6 +84,7 @@ export default function EmbedView() {
   const linkHref = `/link/${id}`;
 
   const visitor = useMemo(() => ({ who: null, device: deviceLabel(), ip: sessionIp(), via: 'embed' }), []);
+  const [openedAt] = useState(Date.now);
   const logged = useRef(false);
   useEffect(() => {
     if (canView && !isPreview && !logged.current) { logged.current = true; api.logLinkAccess(id, { ...visitor, event: 'viewed' }); }
@@ -156,7 +157,7 @@ export default function EmbedView() {
   } else if (!embeddable(item)) body = <EmbedNote icon={ExternalLink} title={item.name} text={t('This type of file can’t be previewed here.')} href={linkHref} />;
   else body = viewerFor(item, status.canDownload ? download : undefined);
 
-  const wm = canView && status.watermark ? `${t('Shared link')} · ${visitor.ip} · ${new Date().toLocaleDateString()}` : null;
+  const wm = canView && status.watermark ? watermarkText(t, null, openedAt) : null;
   const protect = canView && !status.canDownload ? { onContextMenu: (e) => e.preventDefault(), onCopy: (e) => e.preventDefault() } : {};
 
   return (

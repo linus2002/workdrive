@@ -20,6 +20,16 @@ const SERVER_UNAVAILABLE = new Set(['signatures', 'embed', 'recoveryDrill', 'bac
 /** Can this feature be used here? (Always in the demo; on a server only what the server supports.) */
 export const featureAvailable = (feature) => !isServerMode() || !SERVER_UNAVAILABLE.has(feature);
 
+/** The explanation under the "not available" heading: a signed-in member asks their admin, not "whoever sent the link". */
+export function notAvailableText(t, feature, signedIn) {
+  if (feature === 'signatures') {
+    return signedIn ? t('This WorkDrive server can’t collect signatures. Ask your administrator if you need them.')
+      : t('This WorkDrive server can’t collect signatures. Ask the person who sent you this link to send the document another way.');
+  }
+  return signedIn ? t('This feature isn’t available on this WorkDrive server yet. Ask your administrator if you need it.')
+    : t('This feature isn’t available on this WorkDrive server yet. Ask the person who sent you here to share the file another way.');
+}
+
 /** A full page for a route whose feature isn't available on this server (also for signed-out visitors). */
 export function NotAvailablePage({ signedIn = false, feature = '' }) {
   const t = useT();
@@ -32,9 +42,7 @@ export function NotAvailablePage({ signedIn = false, feature = '' }) {
       <div className="empty-state">
         <div className="empty-icon"><Construction size={40} strokeWidth={1.4} /></div>
         <h1 className="h3-like">{sign ? t('E-signatures aren’t set up on this server') : t('Not available yet')}</h1>
-        <p>{sign
-          ? t('This WorkDrive server can’t collect signatures. Ask the person who sent you this link to send the document another way.')
-          : t('This feature isn’t available on this WorkDrive server yet. Ask the person who sent you here to share the file another way.')}</p>
+        <p>{notAvailableText(t, feature, signedIn)}</p>
         {signedIn ? <Link to="/folders" className="btn btn-primary">{t('Go to My Folders')}</Link> : <Link to="/login" className="btn btn-secondary">{t('Sign in to WorkDrive')}</Link>}
       </div>
     </Wrap>

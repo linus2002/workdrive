@@ -24,6 +24,23 @@ const withNodes = (text, nodes) => text.split(/(\{\w+\})/).map((part, i) => {
   return k && nodes[k] !== undefined ? <Fragment key={i}>{nodes[k]}</Fragment> : part;
 });
 
+/**
+ * The link settings in words, for people who can't change them: who can open it, what they can do, and until
+ * when. ({ state, who, until } are translated lines.)
+ */
+export function linkSummary(t, link, orgName, status) {
+  if (!link?.enabled) return { state: t('Link sharing is off'), who: '', until: '' };
+  const role = { viewer: t('Viewer'), commenter: t('Commenter'), editor: t('Editor') }[link.role] || t('Viewer');
+  const access = link.access === 'anyone' ? t('Anyone with the link')
+    : link.access === 'org' ? t('Anyone at {org}', { org: orgName }) : t('Restricted — only people added');
+  const who = `${access} · ${role}`;
+  return {
+    state: status && !status.ok ? t('Link sharing is on, but the link doesn’t work right now') : t('Link sharing is on'),
+    who,
+    until: link.expires ? t('Expires at the end of {date}', { date: formatDate(link.expires) }) : t('Never expires'),
+  };
+}
+
 export default function ShareDialog({ id, onClose }) {
   const { state, api } = useDrive();
   const ui = useUI();
@@ -437,6 +454,25 @@ export default function ShareDialog({ id, onClose }) {
         {!shares.length && !team && <div className="muted small pad-y">{t('Not shared with anyone yet.')}</div>}
       </div>
 
+      {!manage ? (
+        /* Someone who can't change sharing sees what the link does, not a panel of greyed-out controls. */
+        <div className="share-section link-section link-summary">
+          <div className="share-section-title"><span>{t('Link sharing')}</span></div>
+          {(() => {
+            const sum = linkSummary(t, link, state.org.name, status);
+            return (
+              <div className="link-row">
+                <span className="link-icon">{!link.enabled ? <Link2 size={18} /> : link.access === 'anyone' ? <Globe2 size={18} /> : link.access === 'org' ? <Building2 size={18} /> : <Lock size={18} />}</span>
+                <div className="grow min0">
+                  <div>{sum.state}</div>
+                  {link.enabled && <div className="muted small">{sum.who} · {sum.until}</div>}
+                </div>
+              </div>
+            );
+          })()}
+          {link.enabled && <div className="muted small">{t('Only people who can share this item can change the link.')}</div>}
+        </div>
+      ) : (
       <div className="share-section link-section">
         <div className="share-section-title">
           <span>{t('Link sharing')}</span>
@@ -517,6 +553,7 @@ export default function ShareDialog({ id, onClose }) {
           <div className="muted small">{item.type === 'folder' ? t('Turn on link sharing to let others open this folder with a link.') : t('Turn on link sharing to let others open this file with a link.')}</div>
         )}
       </div>
+      )}
 
       {log.length > 0 && (
         <div className="share-section">

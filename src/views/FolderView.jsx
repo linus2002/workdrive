@@ -78,8 +78,10 @@ export default function FolderView({ mode }) {
   if (missing || noAccess) {
     return (
       <div className="page">
+        {/* The browser can't tell a folder that doesn't exist from one not shared with you: going back to My Folders
+            comes first, and asking for access is worded so it fits either case. */}
         {missing
-          ? <EmptyState heading="h1" icon={FolderX} title={askable ? t('Folder not found, or not shared with you') : t('Folder not found')} text={askable ? t('It may have been moved or deleted, or you may not have access. You can ask its owner for access.') : t('It may have been moved or deleted.')} action={<>{askAction}<Link className={`btn ${askable ? 'btn-secondary' : 'btn-primary'}`} to="/folders">{t('Go to My Folders')}</Link></>} />
+          ? <EmptyState heading="h1" icon={FolderX} title={askable ? t('This folder doesn’t exist or isn’t shared with you') : t('Folder not found')} text={askable ? t('It may have been moved or deleted, the link may be wrong, or you may not have access.') : t('It may have been moved or deleted.')} action={<><Link className="btn btn-primary" to="/folders">{t('Go to My Folders')}</Link>{askable && <RequestAccess id={folderId} secondary />}</>} />
           : <EmptyState heading="h1" icon={Lock} title={t("You don't have access")} text={team && !folder ? (membershipExpired ? t('Your access to "{name}" has expired. Ask a team admin to extend it.', { name: team.name }) : t('You\'re not a member of "{name}". Ask a team admin to add you.', { name: team.name })) : t('Ask the owner to share this folder with you.')} action={<>{askAction}<Link className={`btn ${askable ? 'btn-secondary' : 'btn-primary'}`} to="/folders">{t('Go to My Folders')}</Link></>} />}
       </div>
     );
@@ -195,7 +197,7 @@ export default function FolderView({ mode }) {
 }
 
 /** "Request access": the owner (or the team folder's admins) get a notification with a link to its sharing. */
-function RequestAccess({ id }) {
+function RequestAccess({ id, secondary = false }) {
   const t = useT();
   const { toast } = useUI();
   const [state, setState] = useState('idle');
@@ -211,5 +213,5 @@ function RequestAccess({ id }) {
       toast(/no longer exists/.test(e.message) ? t('This folder doesn’t exist any more.') : t('Couldn’t send the request: {error}', { error: e.message }), { type: 'error' });
     }
   };
-  return <button className="btn btn-primary" onClick={ask} disabled={state !== 'idle'}>{state === 'sent' ? t('Request sent') : t('Request access')}</button>;
+  return <button className={`btn ${secondary ? 'btn-secondary' : 'btn-primary'}`} onClick={ask} disabled={state !== 'idle'}>{state === 'sent' ? t('Request sent') : secondary ? t('Ask the owner for access') : t('Request access')}</button>;
 }
