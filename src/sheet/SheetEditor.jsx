@@ -33,12 +33,14 @@ import { t as tr } from '../i18n/core.js';
 import { Engine, parsed, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal, formulaProblem, moveRefsInFormula, qualifyRefs, maxOf, staleFormulas, scopedNameKey, cycleRefAt } from './formula';
 import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat, csvValue, defaultCurrency } from './format';
 import {
-  normalizeBook, cloneBook, newSheet, getRaw, setRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis as shiftAxis0, renameSheet as renameSheet0, freshSheetName,
+  normalizeBook, cloneBook, newSheet, getRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis as shiftAxis0, renameSheet as renameSheet0, freshSheetName,
   copyBlock, pasteBlock, fillRange, sortRows as sortRows0, currentRegion, filteredRows, shownRuns, textOf, cfFor, CF_STYLES, CF_PERIOD_LABELS, SCALES, bookToXlsx, valuesOf, csvValuesOf, toCsv,
   printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt as deleteSheetAt0, xlsxExportGaps,
   isSheetHidden, visibleActive,
 } from './workbook';
-import { ensureSheetIds, diffBook, applyOps as applyBookOps, invertOps, transformOps as transformBookOps, MACROS as BOOK_MACROS, copyBook } from './collab';
+import { setCellRaw, textMatches, replaceText, removeDuplicateRows, clipText, clipAttr, readClip, clampFreeze } from './editorOps';
+import { permuteRows } from './structure';
+import { ensureSheetIds, diffBook, applyOps as applyBookOps, invertOps, transformOps as transformBookOps, MACROS as BOOK_MACROS, copyBook, trackBook, ownBook } from './collab';
 
 // Live co-editing: structural changes (rows / columns inserted or deleted, sheets renamed or deleted) are sent as
 // one operation each that every copy replays (see ./collab.js). These wrappers note them while a change runs.
@@ -49,7 +51,11 @@ const shiftAxis = (book, si, axis, at, count) => { macroLog.list?.push({ t: 'shi
 const renameSheet = (book, si, name) => { macroLog.list?.push({ t: 'rename', s: book.sheets[si]?.id, name, from: book.sheets[si]?.name }); return renameSheet0(book, si, name); };
 // A sort goes as one reordering of rows (see 'perm' in ./collab.js): edits others make meanwhile follow their rows.
 const sortRows = (sh, ...args) => { const order = sortRows0(sh, ...args); const g = args[2]; macroLog.list?.push({ t: 'perm', s: sh.id, r1: g.r1, c1: g.c1, c2: g.c2, order }); return order; };
+// Remove Duplicates moves the rows it keeps up as one reordering too.
+const permuteLogged = (sh, r1, c1, c2, order) => { macroLog.list?.push({ t: 'perm', s: sh.id, r1, c1, c2, order }); permuteRows(sh, r1, c1, c2, order); };
 const deleteSheetAt = (book, si) => { macroLog.list?.push({ t: 'delSheet', s: book.sheets[si]?.id, name: book.sheets[si]?.name }); return deleteSheetAt0(book, si); };
+// Clearing a cell tidies only its own row and the empty rows at the end (see ./editorOps.js).
+const setRaw = setCellRaw;
 /** Rough memory an undo step takes (to keep the history within a budget instead of a fixed count of copies). */
 function opsSize(ops) {
   let n = 0;
@@ -612,9 +618,11 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (readOnly) return false;
     const b = bookRef.current;
     const co = collabRef.current;
-    // A cheap copy of the workbook as it was (rows copied, cell maps one level deep): for undo and rollback.
-    const before = copyBook(b);
-    const rollback = () => { bookRef.current = before; setVer((v) => v + 1); };
+    // The workbook as it was, for undo and rollback: watched while fn runs, so only the rows and map entries it
+    // touches are copied (the rest is shared with the live workbook) and comparing the two skips everything else.
+    const track = trackBook(b);
+    let before = null;
+    const rollback = () => { bookRef.current = ownBook(before || track.finish()); setVer((v) => v + 1); };
     const guarded = !force && (b.protect || b.sheets.some((x) => x.protect));
     macroLog.list = [];
     let macros = [];
@@ -623,11 +631,12 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       macros = macroLog.list || [];
     } catch (err) {
       macroLog.list = null;
+      before = track.finish();
       rollback();
       console.error('Spreadsheet change failed', err); // eslint-disable-line no-console
       toast('That change couldn’t be made, so nothing was changed.', { type: 'error' });
       return false;
-    } finally { macroLog.list = null; }
+    } finally { macroLog.list = null; before = track.finish(); }
     if (guarded) {
       const why = protectionViolation(before, b, (sh, r, c) => cellEditable(sh, r, c, openRanges));
       if (why) { rollback(); setProtAlert(why); return false; }
@@ -640,9 +649,10 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       // Without structural changes the cells changed (for Show Changes) and the undo are read from the operations,
       // so the whole workbook is compared once, not three times.
       const mid = macros.length ? applyBookOps(copyBook(before), macros) : before;
-      if (macros.length) recordChanges(b, cellChanges(before.sheets, b), author);
       ops = [...macros, ...diffBook(mid, b)];
-      if (!macros.length) {
+      let changed;
+      if (macros.length) changed = cellChanges(before.sheets, b);
+      else {
         const groups = new Map();
         for (const op of ops) {
           if (op.t !== 'cell') continue;
@@ -651,9 +661,15 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           if (!groups.has(sh.name)) groups.set(sh.name, []);
           groups.get(sh.name).push({ r: op.r, c: op.c, old: old.data[op.r]?.[op.c] ?? '', new: op.v });
         }
-        const had = b.changes;
-        recordChanges(b, [...groups].map(([sheet, cells]) => ({ sheet, cells })), author);
-        if (b.changes !== had) ops.push({ t: 'bf', f: 'changes', v: JSON.parse(JSON.stringify(b.changes)) });
+        changed = [...groups].map(([sheet, cells]) => ({ sheet, cells }));
+      }
+      // Review → Show Changes: only the entries added go to co-editors (a whole list would overwrite theirs).
+      const had = b.changes;
+      recordChanges(b, changed, author);
+      if (b.changes !== had) {
+        const old = new Set((had || []).map((x) => x.id));
+        const add = b.changes.filter((x) => !old.has(x.id));
+        if (add.length) ops.push({ t: 'log', f: 'changes', add: JSON.parse(JSON.stringify(add)) });
       }
       inv = invertOps(before, b, ops);
     } catch (err) {
@@ -1183,7 +1199,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     });
   };
   const duplicateSheet = (i) => {
-    if (mutate((_, b) => { const c = cloneBook(b.sheets[i]); c.name = uniqueCopyName(b, b.sheets[i].name); b.sheets.splice(i + 1, 0, c); }) === false) return;
+    // (Copied before the change: while it runs, the sheet's rows and maps are watched for undo and can't be cloned.)
+    const c = cloneBook(bookRef.current.sheets[i]);
+    if (mutate((_, b) => { c.name = uniqueCopyName(b, b.sheets[i].name); b.sheets.splice(i + 1, 0, c); }) === false) return;
     switchSheet(i + 1);
   };
   const moveSheet = (i, d) => {
@@ -1268,17 +1286,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const { header } = sortTarget();
     const start = header ? g.r1 + 1 : g.r1;
     let removed = 0;
+    // The duplicate rows are taken out (the rows kept move up with their formulas, notes, comments and links).
     mutate((sh) => {
-      const seen = new Set();
-      const keepRows = [];
-      for (let r = start; r <= g.r2; r++) {
-        const k2 = Array.from({ length: g.c2 - g.c1 + 1 }, (_, i) => textOf(engine, sh, si, r, g.c1 + i).toLowerCase()).join('\u0001');
-        if (seen.has(k2)) { removed++; continue; }
-        seen.add(k2);
-        keepRows.push(copyBlock(sh, { r1: r, r2: r, c1: g.c1, c2: g.c2 })[0]);
-      }
-      for (let r = start; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) { setRaw(sh, r, c, ''); delete sh.fmt[key(r, c)]; }
-      keepRows.forEach((row, i) => pasteBlock(sh, start + i, g.c1, [row], { move: true }));
+      ({ removed } = removeDuplicateRows(sh, g, start, (r) => Array.from({ length: g.c2 - g.c1 + 1 }, (_, i) => textOf(engine, sh, si, r, g.c1 + i).toLowerCase()).join('\u0001'), permuteLogged));
     });
     toast(removed ? `${removed} duplicate value${removed === 1 ? '' : 's'} found and removed; ${g.r2 - start + 1 - removed} unique values remain.` : 'No duplicate values found.', { type: removed ? 'success' : 'info' });
   };
@@ -1302,40 +1312,44 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const matches = useMemo(() => {
     if (!find.open || !find.text) return [];
     const out = [];
-    const needle = find.matchCase ? find.text : find.text.toLowerCase();
+    // Find looks at what cells show; Replace (as in Excel) at what the formula bar shows — the formula, a date as
+    // typed (1/5/2024, not its serial number) — since that's what it changes.
     for (let r = 0; r < used.rows; r++) {
       const row = s.data[r];
       for (let c = 0; c < row.length; c++) {
         if (row[c] === '') continue;
-        let t = textOf(engine, s, si, r, c);
-        if (!find.matchCase) t = t.toLowerCase();
-        if (find.whole ? t === needle : t.includes(needle)) out.push({ r, c });
+        const bar = find.replace && !(s.protect && effFmt(s, r, c).hideFx); // (a hidden formula stays hidden)
+        if (textMatches(bar ? editText(row[c], effFmt(s, r, c)) : textOf(engine, s, si, r, c), find)) out.push({ r, c });
         if (out.length >= 10000) return out;
       }
     }
     return out;
-  }, [find.open, find.text, find.matchCase, find.whole, engine, s, si]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [find.open, find.replace, find.text, find.matchCase, find.whole, engine, s, si]); // eslint-disable-line react-hooks/exhaustive-deps
   const goMatch = (i) => {
     if (!matches.length) return;
     const k = ((i % matches.length) + matches.length) % matches.length;
     setFind((f) => ({ ...f, idx: k }));
     select(matches[k]);
   };
-  const replaceIn = (raw) => {
-    const flags = find.matchCase ? 'g' : 'gi';
-    if (find.whole) return find.repl;
-    return raw.replace(new RegExp(find.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags), () => find.repl);
+  // Replace works on what the formula bar shows and enters the result as if typed: "1/5/2024" with 5 -> 6 becomes
+  // the date 1/6/2024 (not its serial number edited); a formula's text is edited as a formula.
+  const replaceAt = (sh, r, c) => {
+    const raw = getRaw(sh, r, c); const f = sh.fmt[key(r, c)];
+    const next = replaceText(editText(raw, effFmt(sh, r, c)), find);
+    if (next == null) return false;
+    writeCell(sh, r, c, next);
+    return getRaw(sh, r, c) !== raw || sh.fmt[key(r, c)] !== f;
   };
   const replaceOne = () => {
     const m = matches[((find.idx % matches.length) + matches.length) % matches.length];
     if (!m) return;
-    const raw = getRaw(s, m.r, m.c);
-    if (raw[0] === '=') { toast('Cells with formulas are skipped by Replace', { type: 'info' }); goMatch(find.idx + 1); return; }
-    mutate((sh) => writeCell(sh, m.r, m.c, replaceIn(raw)));
+    if (replaceText(editText(getRaw(s, m.r, m.c), effFmt(s, m.r, m.c)), find) == null) { goMatch(find.idx + 1); return; }
+    mutate((sh) => { replaceAt(sh, m.r, m.c); });
   };
   const replaceAll = () => {
     let n = 0;
-    mutate((sh) => { for (const m of matches) { const raw = getRaw(sh, m.r, m.c); if (raw[0] === '=') continue; writeCell(sh, m.r, m.c, replaceIn(raw)); n++; } });
+    // (The count is of the cells that really changed.)
+    if (mutate((sh) => { for (const m of matches) if (replaceAt(sh, m.r, m.c)) n++; }) === false) return;
     toast(n ? `All done. We made ${n} replacement${n === 1 ? '' : 's'}.` : 'We couldn’t find anything to replace.', { type: n ? 'success' : 'info' });
   };
   const openFind = (replace) => { setFind((f) => ({ ...f, open: true, replace: replace && !readOnly, idx: 0 })); setTimeout(() => { findInput.current?.focus(); findInput.current?.select(); }, 0); };
@@ -1357,9 +1371,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       const row = [];
       html += '<tr>';
       for (let c = g.c1; c <= g.c2; c++) {
-        const t = textOf(engine, s, si, r, c);
-        row.push(t);
         const f = effFmt(s, r, c);
+        const t = clipText(engine.value(si, r, c), f, textOf(engine, s, si, r, c));
+        row.push(t);
         html += `<td style="${[f.b && 'font-weight:bold', f.i && 'font-style:italic', f.color && `color:${f.color}`, f.fill && `background:${f.fill}`].filter(Boolean).join(';')}">${escHtml(t)}</td>`;
       }
       html += '</tr>';
@@ -1367,12 +1381,18 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     }
     html += '</table>';
     const tsv = rows.map((r) => r.map(tsvCell).join('\t')).join('\n');
-    e.clipboardData.setData('text/plain', tsv);
-    e.clipboardData.setData('text/html', html);
-    e.preventDefault();
     const vals = [];
     for (const r of rowsFrom) { const row = []; for (let c = g.c1; c <= g.c2; c++) { const v = engine.value(si, r, c); row.push(v === null || isErr(v) ? (isErr(v) ? v.code : '') : typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : String(v)); } vals.push(row); }
     const block = rowsFrom.length === g.r2 - g.r1 + 1 ? copyBlock(s, g) : rowsFrom.map((r) => copyBlock(s, { ...g, r1: r, r2: r })[0]);
+    // The HTML also carries the cells themselves (formulas, stored values, formatting), so pasting into another
+    // workbook, tab or after a reload pastes those rather than the text shown; Excel and Sheets read the table.
+    const partial = rowsFrom.length !== g.r2 - g.r1 + 1;
+    // (Formulas hidden on a protected sheet go as their values.)
+    const shown = s.protect ? block.map((row, i) => row.map((x, j) => (x.raw[0] === '=' && effFmt(s, rowsFrom[i], g.c1 + j).hideFx ? { ...x, raw: vals[i][j] } : x))) : block;
+    html = html.replace('<table>', `<table${clipAttr(shown, { r: g.r1, c: g.c1 }, partial ? rowsFrom : null)}>`);
+    e.clipboardData.setData('text/plain', tsv);
+    e.clipboardData.setData('text/html', html);
+    e.preventDefault();
     clip.current = { block, vals, from: { r: g.r1, c: g.c1 }, fromRows: rowsFrom, si, sid: s.id, g, tsv, cut };
     setMarquee({ si, g });
   };
@@ -1422,10 +1442,26 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const text = e.clipboardData.getData('text/plain');
     const cp = clip.current;
     if (cp && text.replace(/\r/g, '').replace(/\n$/, '') === cp.tsv) { pasteInternal(); return; }
+    if (pasteCells(readClip(e.clipboardData.getData('text/html')))) return;
     if (!text) return;
     const rows = parseTsv(text);
     mutate((sh) => rows.forEach((row, i) => row.forEach((v, j) => writeCell(sh, act.r + i, act.c + j, v))));
     setFoc({ r: act.r + rows.length - 1, c: act.c + maxOf(rows.map((r) => r.length)) - 1 });
+  };
+  /** Paste cells copied from a workbook here (another one, tab or session): formulas' relative references follow. */
+  const pasteCells = (p) => {
+    if (!p) return false;
+    const h = p.cells.length; const w = maxOf(p.cells.map((row) => row.length));
+    mutate((sh) => pasteBlock(sh, act.r, act.c, p.cells, { from: p.from, fromRows: p.fromRows }));
+    setFoc({ r: act.r + h - 1, c: act.c + w - 1 });
+    return true;
+  };
+  /** The clipboard's HTML, where the browser lets the page read it (the Paste button; Ctrl+V gets it anyway). */
+  const clipHtml = async () => {
+    try {
+      for (const it of (await navigator.clipboard.read?.()) || []) if (it.types.includes('text/html')) return await (await it.getType('text/html')).text();
+    } catch { /* not allowed: the text only */ }
+    return '';
   };
   const pasteFromMenu = async (mode = 'all') => {
     setMenu(null); setCtxMenu(null);
@@ -1433,7 +1469,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     try {
       const text = await navigator.clipboard.readText();
       if (clip.current && text.replace(/\r/g, '').replace(/\n$/, '') === clip.current.tsv) pasteInternal(mode);
-      else if (text) {
+      else if (mode === 'all' && pasteCells(readClip(await clipHtml()))) { /* cells from another workbook */ } else if (text) {
         const rows = parseTsv(text);
         mutate((sh) => rows.forEach((row, i) => row.forEach((v, j) => writeCell(sh, act.r + i, act.c + j, v))));
       } else if (!pasteInternal(mode)) toast('There’s nothing to paste. Copy some cells or text first.', { type: 'info' });
@@ -2869,16 +2905,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     setXd(null);
     const start = header ? g.r1 + 1 : g.r1;
     let removed = 0; let kept = 0;
+    // The duplicate rows are taken out (the rows kept move up with their formulas, notes, comments and links).
     mutate((sh) => {
-      const seen = new Set(); const keepRows = [];
-      for (let r = start; r <= g.r2; r++) {
-        const k = cols.map((c) => textOf(engine, s, si, r, c).toLowerCase()).join('\u0001');
-        if (seen.has(k)) { removed++; continue; }
-        seen.add(k); keepRows.push(copyBlock(sh, { r1: r, r2: r, c1: g.c1, c2: g.c2 })[0]);
-      }
-      kept = keepRows.length;
-      for (let r = start; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) { setRaw(sh, r, c, ''); delete sh.fmt[key(r, c)]; }
-      keepRows.forEach((row, i) => row.forEach((cell, j) => { setRaw(sh, start + i, g.c1 + j, cell.raw); if (cell.fmt) sh.fmt[key(start + i, g.c1 + j)] = cell.fmt; }));
+      ({ removed, kept } = removeDuplicateRows(sh, g, start, (r) => cols.map((c) => textOf(engine, s, si, r, c).toLowerCase()).join('\u0001'), permuteLogged));
     });
     toast(removed ? `${removed} duplicate value${removed === 1 ? '' : 's'} found and removed; ${kept} unique values remain.` : 'No duplicate values found.', { type: removed ? 'success' : 'info' });
   };
@@ -3260,7 +3289,10 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     setMenu(null);
     if (scroller.current) { scroller.current.scrollTop = 0; scroller.current.scrollLeft = 0; }
     setSplit(null);
-    mutate((sh) => { sh.freeze = kind === 'none' ? { r: 0, c: 0 } : kind === 'row' ? { r: 1, c: 0 } : kind === 'col' ? { r: 0, c: 1 } : { r: act.r, c: act.c }; });
+    // The panes freeze from the top of the sheet (scrolled back there), but never so much that nothing is left to
+    // scroll: with the selection far down or right they stop a couple of rows / a column short of the window's edge.
+    const at = () => clampFreeze(act.r, act.c, rowTop, colLeft, vh - hh, vw - hw, 2 * DEFAULT_ROW_H, DEFAULT_COL_W);
+    mutate((sh) => { sh.freeze = kind === 'none' ? { r: 0, c: 0 } : kind === 'row' ? { r: 1, c: 0 } : kind === 'col' ? { r: 0, c: 1 } : at(); });
   };
   const frozen = (s.freeze?.r || 0) + (s.freeze?.c || 0) > 0;
 
