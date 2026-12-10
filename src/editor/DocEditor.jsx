@@ -25,9 +25,10 @@ import {
   AddressListDialog, RecipientsDialog, MatchFieldsDialog, AddressBlockDialog, GreetingDialog, RuleDialog, FinishDialog, EmailsDialog, EnvelopesDialog,
   LabelsDialog, CheckErrorsDialog,
 } from './mailUI';
-import { CITE_STYLES, CAPTION_LABELS, TA_CATEGORIES, BIBLIO_TITLES, citeText, biblioEntry, sortKey, toRoman, newId } from './refs';
+import { CITE_STYLES, CAPTION_LABELS, TA_CATEGORIES, BIBLIO_TITLES, citeText, biblioEntry, sortKey, newId } from './refs';
 import { SourcesDialog } from './references';
-import { MARKUP_VIEWS, PROTECT_MODES, revisionsIn, revEl, trackDelete, markInserted, settle as settleRev, revText, docAccessibility, grammarIn, compareTexts } from './docReview';
+import { MARKUP_VIEWS, PROTECT_MODES, allowEdit, revisionsIn, revEl, trackDelete, markInserted, trackedInsertBlocks, settle as settleRev, revText, docAccessibility, grammarIn, compareTexts } from './docReview';
+import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, likeCase } from './docEdit';
 import {
   SpellingPane, ThesaurusPane, AccessibilityPane, ReviewingPane, ReadAloudBar, WordCountDialog, LanguageDialog, RestrictDialog, LockTrackingDialog,
   CompareResultDialog,
@@ -272,6 +273,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const hist = useRef({ stack: [], i: -1 });
   const typingTimer = useRef(0);
   const syncTimer = useRef(0);
+  const noteOrphans = useRef(new Map()); // footnote id -> note whose reference is gone for now (cut, not yet pasted)
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const [setup, setSetupState] = useState(() => splitDoc(html).setup);
@@ -519,11 +521,11 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   // Co-editing: undo / redo reverse (or repeat) only this person's own changes.
   const liveStep = (r) => { if (r?.skipped) toast('Part of this couldn’t be undone: someone else has changed that paragraph since.', { type: 'warning' }); };
-  const undo = () => { if (collab) { clearTimeout(emitTimer.current); emit(); liveStep(liveRef.current?.undo()); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i > 0) { h.i -= 1; applySnap(h.stack[h.i]); } };
+  const undo = () => { if (!canEdit('history')) return; if (collab) { clearTimeout(emitTimer.current); emit(); liveStep(liveRef.current?.undo()); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i > 0) { h.i -= 1; applySnap(h.stack[h.i]); } };
   const undoRef = useRef(null);
   undoRef.current = undo;
   const altRef = useRef(null); // opens Alt Text for the picture last inserted
-  const redo = () => { if (collab) { liveStep(liveRef.current?.redo()); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i < h.stack.length - 1) { h.i += 1; applySnap(h.stack[h.i]); } };
+  const redo = () => { if (!canEdit('history')) return; if (collab) { liveStep(liveRef.current?.redo()); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i < h.stack.length - 1) { h.i += 1; applySnap(h.stack[h.i]); } };
   /** Call after any change made by a command. */
   const changed = () => { syncRefs(); pushHistory(); emit(); refresh(); };
 
@@ -810,7 +812,16 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   // Closing the editor (or the file): report the last keystrokes still waiting for the batched report, so the
   // final ~¼ s of typing is never lost. A layout-effect cleanup runs before the room (useCoEdit) closes.
   const unsentRef = useRef(() => false);
-  unsentRef.current = () => !!ed.current && (!!liveRef.current || pageHtml() !== lastEmitted.current);
+  // Live: only when something is really unsent (typed but not sent, or the room still sending / offline), so an
+  // open live document doesn't make the browser ask "Leave site?" every time.
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  unsentRef.current = () => {
+    if (!ed.current) return false;
+    if (!liveRef.current) return pageHtml() !== lastEmitted.current;
+    const st = statusRef.current || {};
+    return pendingOn.current || !!(st.saving || st.unsent || st.offline) || !!liveRef.current.pending?.();
+  };
   useLayoutEffect(() => () => {
     clearTimeout(emitTimer.current);
     try { if (unsentRef.current()) emit(); } catch { /* the page is already gone */ }
@@ -918,6 +929,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* ----- Commands ----- */
   const exec = (cmd, val = null) => {
+    if (!canEdit('format')) return;
     if (!restoreSel()) return;
     pushHistory();
     document.execCommand('styleWithCSS', false, !['bold', 'italic', 'underline', 'strikeThrough'].includes(cmd));
@@ -954,6 +966,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   const blockOp = (fn) => {
+    if (!canEdit('format')) return;
     const off = saveOffsets();
     pushHistory();
     const blocks = selectedBlocks();
@@ -965,6 +978,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /** Apply inline CSS (and/or a class) to the selection, like Word's character formatting. */
   const applyInline = (styles, { cls, clearCls } = {}) => {
+    if (!canEdit(cls === 'wd-new-comment' ? 'comment' : 'format')) return;
     const r = restoreSel();
     if (!r) return;
     pushHistory();
@@ -1038,10 +1052,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       if (b.tagName === 'LI') return; // list items keep their list
       let target = b;
       if (b.tagName.toLowerCase() !== st.tag) {
-        target = document.createElement(st.tag);
-        for (const a of ['style']) if (b.getAttribute(a)) target.setAttribute(a, b.getAttribute(a));
-        target.append(...b.childNodes);
-        b.replaceWith(target);
+        target = retagEl(b, st.tag); // keeps its id, block id, numbering and other classes
       }
       STYLES.forEach((s) => s.cls && target.classList.remove(s.cls));
       if (st.cls) target.classList.add(st.cls);
@@ -1057,6 +1068,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   const changeCase = (mode) => {
+    if (!canEdit('format')) return;
     const r = restoreSel();
     if (!r || r.collapsed) { toast('Select the text to change its case', { type: 'info' }); return; }
     pushHistory();
@@ -1128,17 +1140,15 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     rangeRef.current = nr.cloneRange();
   };
   const retag = (el, tag, swap) => {
-    const n = document.createElement(tag);
-    if (el.getAttribute('style')) n.setAttribute('style', el.getAttribute('style'));
-    n.append(...el.childNodes);
+    const n = retagEl(el, tag);
     if (!n.firstChild) n.innerHTML = '<br>';
-    el.replaceWith(n);
     swap(el, n);
     return n;
   };
 
   /** Bullets / Numbering: turn paragraphs into a list, switch a list's kind, or turn list items back into paragraphs. */
   const listCmd = (ordered, type) => {
+    if (!canEdit('format')) return;
     const want = ordered ? 'OL' : 'UL';
     const blocks = selectedBlocks().filter((b) => b.tagName !== 'DIV' || !b.closest('td,th'));
     if (!blocks.length) return;
@@ -1176,6 +1186,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         li.append(...b.childNodes);
         if (!li.firstChild) li.innerHTML = '<br>';
         if (align) li.style.textAlign = align;
+        if (b.id) li.id = b.id; // a cross-reference target stays one
         if (!list || list.nextSibling !== b) {
           const prev = b.previousElementSibling;
           if (prev && prev.tagName === want && !type) list = prev;
@@ -1193,6 +1204,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /** Tab / Shift+Tab in a list: move items one level in or out (out of the top level turns them into paragraphs). */
   const listLevel = (dir) => {
+    if (!canEdit('format')) return;
     const items = selectedBlocks().filter((b) => b.tagName === 'LI');
     if (!items.length) return;
     pushHistory();
@@ -1231,6 +1243,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   const sortParas = (desc) => {
+    if (!canEdit('format')) return;
     const blocks = selectedBlocks();
     if (blocks.length < 2) { toast('Select two or more paragraphs or list items to sort', { type: 'info' }); return; }
     const parent = blocks[0].parentElement;
@@ -1273,13 +1286,21 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   });
 
   /** Insert block content (tables, page breaks, lines) after the paragraph holding the caret. */
-  // Restrict Editing (read only / comments only): nothing may be inserted or pasted, whichever way it's asked for.
-  const protectedNow = () => {
-    const mode = setupRef.current.review.protect.mode;
-    if (!['readonly', 'comments'].includes(mode)) return false;
-    toast(`This document is protected (${PROTECT_MODES[mode]}). Review → Protect to stop protection.`, { type: 'info' });
-    return true;
+  // Restrict Editing: every change asks first, by kind (see allowEdit): read only allows nothing, comments only
+  // comments, tracked changes only what Track Changes marks (and comments), whichever way the change is asked for.
+  const protToast = useRef(0);
+  const canEdit = (kind = 'format') => {
+    const rvw = setupRef.current.review;
+    if (allowEdit(rvw, kind)) return true;
+    if (Date.now() - protToast.current > 1500) {
+      protToast.current = Date.now();
+      const mode = rvw.protect.mode;
+      toast(mode === 'tracked' ? t('This document is protected for tracked changes: only edits Track Changes can mark, and comments, are allowed.')
+        : t('This document is protected ({mode}). Review → Protect to stop protection.', { mode: PROTECT_MODES[mode] }), { type: 'info' });
+    }
+    return false;
   };
+  const protectedNow = () => !canEdit('text');
   const insertBlock = (html, focusSel) => {
     if (protectedNow()) return;
     const r = restoreSel();
@@ -1327,7 +1348,23 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (protectedNow()) return;
     const tpl = document.createElement('template');
     tpl.innerHTML = html;
-    if ([...tpl.content.children].some((n) => BLOCK_TAGS.test(n.tagName))) { insertBlock(html); return; }
+    if ([...tpl.content.children].some((n) => BLOCK_TAGS.test(n.tagName))) {
+      if (!setupRef.current.review.track) { insertBlock(html); return; }
+      // Track Changes: at the cursor, as Word does: the selection is marked deleted, one paragraph goes in as
+      // inline text, several split the paragraph at the cursor (see trackedInsertBlocks).
+      if (!restoreSel()) return;
+      pushHistory();
+      ensureParagraphs();
+      const sel = document.getSelection();
+      const at = sel.rangeCount && ed.current.contains(sel.getRangeAt(0).startContainer) ? sel.getRangeAt(0) : restoreSel();
+      if (!at) return;
+      const caret = trackedInsertBlocks(at, html, author, ed.current);
+      sel.removeAllRanges(); sel.addRange(caret);
+      rangeRef.current = caret.cloneRange();
+      elOf(caret.startContainer)?.scrollIntoView?.({ block: 'nearest' });
+      changed();
+      return;
+    }
     let r = restoreSel();
     if (!r) return;
     pushHistory();
@@ -1408,6 +1445,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     return true;
   };
   const insertCover = (id) => {
+    if (!canEdit('format')) return;
     setMenu(null);
     if (!restoreSel()) return;
     pushHistory();
@@ -1420,6 +1458,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     changed();
   };
   const removeCover = () => {
+    if (!canEdit('format')) return;
     setMenu(null);
     if (!restoreSel()) return;
     pushHistory();
@@ -1471,6 +1510,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   /* Links: bookmarks and cross-references */
   const bookmarkNames = () => [...(ed.current?.querySelectorAll('.doc-bookmark[id]') || [])].map((b) => b.id);
   const addBookmark = (nm) => {
+    if (!canEdit('format')) return;
     const r = restoreSel();
     if (!r) return;
     pushHistory();
@@ -1493,7 +1533,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r); rangeRef.current = r.cloneRange();
     t.scrollIntoView({ block: 'center' });
   };
-  const deleteBookmark = (nm) => { pushHistory(); ed.current.querySelector(`.doc-bookmark[id="${CSS.escape(nm)}"]`)?.remove(); changed(); setDlg({ kind: 'bookmark' }); };
+  const deleteBookmark = (nm) => { if (!canEdit('format')) return; pushHistory(); ed.current.querySelector(`.doc-bookmark[id="${CSS.escape(nm)}"]`)?.remove(); changed(); setDlg({ kind: 'bookmark' }); };
   const crossRefTargets = () => ({
     headings: [...ed.current.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter((h) => h.textContent.trim()).map((h) => ({ el: h, label: h.textContent.trim().slice(0, 80), level: Number(h.tagName[1]) })),
     bookmarks: bookmarkNames().map((n) => ({ id: n, label: n })),
@@ -1517,6 +1557,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Comments */
   const openComment = (id) => { // id: the menu that shows the box (the phone toolbar has its own)
+    if (!canEdit('comment')) return;
     let r = restoreSel();
     if (r && r.collapsed) {
       // Nothing selected: comment on the word at the cursor, as Word does.
@@ -1528,6 +1569,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     setMenu(typeof id === 'string' ? id : narrow ? 'mcomment' : 'comment');
   };
   const addComment = () => {
+    if (!canEdit('comment')) return;
     const text = commentDraft.trim();
     if (!text) return;
     const r = restoreSel();
@@ -1554,6 +1596,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   // Only the comment's author, or someone who manages the file, may delete it; it can be put back with Undo.
   const mayDeleteComment = (c) => canManage || !c.author || c.author === author;
   const deleteComment = (cid) => {
+    if (!canEdit('comment')) return;
     const c = comments.find((x) => x.cid === cid) || { author: ed.current.querySelector(`span.doc-comment[data-cid="${CSS.escape(cid)}"]`)?.dataset.author || '' };
     if (!mayDeleteComment(c)) { toast(t('Only the person who wrote this comment, or someone who manages the file, can delete it'), { type: 'info' }); return; }
     pushHistory();
@@ -1574,7 +1617,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Header & Footer */
   const setHF = (which, text, align) => setPage({ [which]: text, [`${which}Align`]: align || setupRef.current[`${which}Align`] || 'center' });
-  const openHF = (which) => { setMenu(null); setDlg({ kind: 'hf', which }); };
+  const openHF = (which) => { setMenu(null); if (!canEdit('format')) return; setDlg({ kind: 'hf', which }); };
   const removePageNumbers = () => {
     const strip = (t) => (t || '').replace(/Page \{PAGE\}( of \{NUMPAGES\})?/g, '').replace(/\{PAGE\}|\{NUMPAGES\}/g, '').replace(/^[\s|·–-]+|[\s|·–-]+$/g, '');
     setPage({ header: strip(setupRef.current.header), footer: strip(setupRef.current.footer) });
@@ -1607,6 +1650,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const wrapOf = (img) => WRAP.find((c) => img?.classList.contains(c))?.slice(5) || 'inline';
   const WRAP_LABEL = { inline: 'In line', left: 'Square, left', right: 'Square, right', tb: 'Top and bottom', behind: 'Behind text', front: 'In front of text' };
   const setWrap = (w) => {
+    if (!canEdit('format')) return;
     setMenu(null);
     const img = selImg;
     if (!img?.isConnected) return;
@@ -1626,6 +1670,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     setWrap(a === 'center' ? 'tb' : a);
   };
   const transformPicture = async (op) => {
+    if (!canEdit('format')) return;
     setMenu(null);
     const img = selImg;
     if (!img?.isConnected) return;
@@ -1661,7 +1706,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     setSelImg(img);
     img.scrollIntoView({ block: 'center' });
   };
-  const togglePictureHidden = (img) => { pushHistory(); img.classList.toggle('obj-hidden'); if (!img.getAttribute('class')) img.removeAttribute('class'); changed(); };
+  const togglePictureHidden = (img) => { if (!canEdit('format')) return; pushHistory(); img.classList.toggle('obj-hidden'); if (!img.getAttribute('class')) img.removeAttribute('class'); changed(); };
 
   /* References */
   const GEN = '.doc-toc,.doc-tof,.doc-index,.doc-toa,.doc-biblio,.doc-notes';
@@ -1752,6 +1797,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const settle = (kinds) => { regenBlocks(kinds); const h = hist.current; h.stack[h.i] = snapOf(); emit(); };
   const insertGenerated = (kind, cls, inner) => { setMenu(null); setDlg(null); insertBlock(`<div class="${cls}" contenteditable="false">${inner}</div>`); settle([kind]); };
   const updateTable = (kind, what) => {
+    if (!canEdit('format')) return;
     setMenu(null);
     if (!restoreSel()) return;
     pushHistory();
@@ -1770,35 +1816,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!el) return false;
     let dirty = false;
     const setText = (node, t) => { if (node && node.textContent !== t) { node.textContent = t; dirty = true; } };
-    for (const kind of ['fn', 'en']) {
-      const refs = [...el.querySelectorAll(`sup.${kind}-ref`)].filter((r) => !r.closest('.doc-notes'));
-      let box = el.querySelector(`:scope > div.doc-notes.${kind}-notes`);
-      if (!refs.length) { if (box) { box.remove(); dirty = true; } continue; }
-      if (!box) {
-        box = Object.assign(document.createElement('div'), { className: `doc-notes ${kind}-notes` });
-        const enBox = el.querySelector(':scope > div.doc-notes.en-notes');
-        if (kind === 'fn' && enBox) enBox.before(box); else el.append(box);
-        dirty = true;
-      }
-      const keep = new Set();
-      refs.forEach((r, i) => {
-        const label = kind === 'fn' ? String(i + 1) : toRoman(i + 1);
-        const a = r.querySelector('a');
-        setText(a, label);
-        const id = (a?.getAttribute('href') || '').slice(1);
-        if (!id) return;
-        let note = el.querySelector(`#${CSS.escape(id)}`);
-        if (!note) {
-          note = Object.assign(document.createElement('p'), { className: 'fn-note', id });
-          note.innerHTML = `<a class="fn-back" href="#${escHtml(r.id)}">${label}</a> `;
-          dirty = true;
-        }
-        setText(note.querySelector('a.fn-back'), label);
-        keep.add(note);
-        if (box.children[i] !== note) { box.insertBefore(note, box.children[i] || null); dirty = true; }
-      });
-      [...box.children].forEach((c) => { if (!keep.has(c)) { c.remove(); dirty = true; } });
-    }
+    // Notes whose reference was cut wait (out of the page) for it to be pasted back: see syncNotes.
+    if (syncNotes(el, noteOrphans.current)) dirty = true;
     const counts = {};
     el.querySelectorAll('p.doc-caption').forEach((c) => {
       const L = CAPTION_LABELS.find((x) => c.classList.contains(`cap-${x.toLowerCase()}`)) || 'Figure';
@@ -1824,6 +1843,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Footnotes */
   const insertNote = (kind) => {
+    if (!canEdit('format')) return;
     const r = restoreSel();
     if (!r) return;
     if (elOf(r.startContainer)?.closest(GEN)) { toast('Put the cursor in the text, outside the tables and notes', { type: 'info' }); return; }
@@ -1874,6 +1894,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Captions */
   const insertCaption = ({ label, text, where }) => {
+    if (!canEdit('format')) return;
     setDlg(null);
     const r = restoreSel();
     if (!r) return;
@@ -1891,6 +1912,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Index and table of authorities marks (hidden, like Word's XE / TA fields; shown with formatting marks) */
   const insertMark = (html) => {
+    if (!canEdit('format')) return;
     const r = restoreSel();
     if (!r) return;
     pushHistory();
@@ -1909,7 +1931,12 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const rv = setup.review;
   const protMode = rv.protect.mode;
   const blockedEdit = () => ['readonly', 'comments'].includes(setupRef.current.review.protect.mode);
-  const setReview = (patch) => setPage({ review: { ...setupRef.current.review, ...patch } });
+  const setReview = (patch) => {
+    const next = { ...setupRef.current.review, ...patch };
+    // Protected for tracked changes: Track Changes can't be turned off (only stopping protection can).
+    if (next.protect.mode === 'tracked' && !next.track) return;
+    setPage({ review: next });
+  };
   const collapseTo = (node, after = true) => {
     if (!node?.isConnected) return;
     const r = document.createRange();
@@ -1919,6 +1946,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   /** Put text in place of the selection; with Track Changes on, the old text is marked deleted and the new inserted. */
   const replaceSelection = (text, range) => {
+    if (!canEdit('text')) return;
     const r = range || restoreSel();
     if (!r) return;
     pushHistory();
@@ -1944,14 +1972,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     changed();
   };
   const toRange = (sr) => { const r = document.createRange(); try { r.setStart(sr.startContainer, sr.startOffset); r.setEnd(sr.endContainer, sr.endOffset); } catch { return null; } return r; };
-  const protToast = useRef(0);
   beforeInputRef.current = (e) => {
     const rvw = setupRef.current.review;
-    if (['readonly', 'comments'].includes(rvw.protect.mode)) {
-      e.preventDefault();
-      if (Date.now() - protToast.current > 4000) { protToast.current = Date.now(); toast(`This document is protected (${PROTECT_MODES[rvw.protect.mode]}). Review → Protect to stop protection.`, { type: 'info' }); }
-      return;
-    }
+    // Formatting from the keyboard (formatBold…) isn't tracked: not under tracked-changes protection either.
+    if (!allowEdit(rvw, e.inputType?.startsWith('format') ? 'format' : 'text')) { e.preventDefault(); canEdit(e.inputType?.startsWith('format') ? 'format' : 'text'); return; }
     if (!rvw.track) return;
     const t = e.inputType;
     const sel = document.getSelection();
@@ -2005,6 +2029,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   const visibleRev = (x) => !markup.hidden.includes(x.dataset.author || '');
   const settleRevs = (accept, scope) => {
+    if (!canEdit('review')) return;
     setMenu(null);
     const list = scope === 'this' ? revsInSelection() : revisionsIn(ed.current).filter(visibleRev);
     if (!list.length) {
@@ -2056,6 +2081,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   // Replies and "resolved" live in the page setup (merged reply by reply when people work at once); a comment from
   // an older document moves its thread there the first time it changes.
   const setThread = (cid, fn) => {
+    if (!canEdit('comment')) return;
     const spans = [...ed.current.querySelectorAll(`span.doc-comment[data-cid="${CSS.escape(cid)}"]`)];
     const th = commentThread(setupRef.current, cid, spans[0]);
     const next = fn({ r: Object.fromEntries(th.replies.map(({ id, ...x }) => [id, x])), done: th.resolved });
@@ -2072,6 +2098,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   const resolveComment = (cid, on) => setThread(cid, (th) => ({ ...th, done: !!on }));
   const deleteAllComments = () => {
+    if (!canEdit('comment')) return;
     setMenu(null);
     if (!comments.length) { toast('There are no comments', { type: 'info' }); return; }
     restoreSel(); pushHistory();
@@ -2157,8 +2184,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const b = issue.block.isConnected ? issue.block : null;
     showIssue(await nextIssue(b, b ? (skipPast ? issue.start + 1 : issue.start) : 0));
   };
-  const proofChange = async (word) => { const is = proof.issue; replaceSelection(word, is.range); await proofContinue({ ...is, start: is.start + word.length - 1 }); };
+  const proofChange = async (word) => { if (!canEdit('text')) return; const is = proof.issue; replaceSelection(word, is.range); await proofContinue({ ...is, start: is.start + word.length - 1 }); };
   const proofChangeAll = async (word) => {
+    if (!canEdit('text')) return;
     const is = proof.issue;
     const target = is.text.toLowerCase();
     const jobs = [];
@@ -2166,7 +2194,14 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const { text, segs } = blockText(b);
       for (const w of wordsIn(text)) if (w.word.toLowerCase() === target) jobs.push(rangeAt(segs, w.start, w.start + w.word.length));
     }
-    jobs.filter(Boolean).reverse().forEach((r) => replaceSelection(word, r));
+    // One change (one Undo step, one report to the others), however many words it replaces.
+    const todo = jobs.filter(Boolean);
+    if (todo.length) {
+      pushHistory();
+      todo.reverse().forEach((r) => replaceRange(r, word));
+      ed.current.normalize();
+      changed();
+    }
     toast(`Changed ${jobs.length} occurrence${jobs.length === 1 ? '' : 's'}`, { type: 'success' });
     await proofContinue(is, false);
   };
@@ -2252,6 +2287,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   /* Accessibility */
   const runA11y = (open = true) => { const issues = docAccessibility(ed.current); setA11y((a) => ({ ...a, issues })); if (open) { openPane('a11y'); setPane('a11y'); } };
   const fixA11y = (x) => {
+    if (!canEdit('format')) return;
     if (x.fix === 'alt') { selectNode(x.el); setDlg({ kind: 'alt', el: x.el }); return; }
     if (x.fix === 'header') {
       restoreSel(); pushHistory();
@@ -2345,6 +2381,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   /** Start Mail Merge → Labels / Envelopes turn this document into the label sheet or envelope. */
   const startLabels = (pk) => {
+    if (!canEdit('format')) return;
     setDlg(null);
     if (!restoreSel()) return;
     pushHistory();
@@ -2356,6 +2393,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     toast('Type or insert merge fields in the first label, then choose Update Labels', { type: 'info' });
   };
   const startEnvelopes = ({ size, ret, omit }) => {
+    if (!canEdit('format')) return;
     setDlg(null);
     if (!restoreSel()) return;
     pushHistory();
@@ -2364,6 +2402,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     changed();
   };
   const updateLabels = () => {
+    if (!canEdit('format')) return;
     const t = ed.current.querySelector('table.label-sheet');
     if (!t) { toast('Choose Start Mail Merge → Labels first', { type: 'info' }); return; }
     restoreSel();
@@ -2468,6 +2507,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     selectNodeText(span);
   };
   const dropCap = (kind) => {
+    if (!canEdit('format')) return;
     setMenu(null);
     const b = selectedBlocks()[0];
     if (!b || b.tagName !== 'P') { toast('Put the cursor in a paragraph to add a drop cap', { type: 'info' }); return; }
@@ -2511,6 +2551,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   const applyLink = () => {
+    if (!canEdit('format')) return;
     let url = link.url.trim();
     if (!url) { toast('Enter a web address', { type: 'warning' }); return; }
     if (/^[^\s@/]+@[^\s@]+\.[^\s@]+$/.test(url)) url = `mailto:${url}`;
@@ -2521,7 +2562,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!r) return;
     const existing = elOf(r.startContainer)?.closest('a');
     pushHistory();
-    if (existing) { existing.setAttribute('href', url); if (link.text.trim()) existing.textContent = link.text.trim(); }
+    // Only text the person changed replaces the link's (formatted) text.
+    if (existing) { existing.setAttribute('href', url); if (link.text.trim() && link.text.trim() !== existing.textContent.trim()) existing.textContent = link.text.trim(); }
     else if (r.collapsed) {
       const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
       document.execCommand('insertHTML', false, `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(link.text.trim() || url)}</a>&nbsp;`);
@@ -2542,30 +2584,21 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Tables */
   const tableOp = (op) => {
+    if (!canEdit('format')) return;
     const r = restoreSel();
     const cell = r && elOf(r.startContainer)?.closest('td,th');
     if (!cell) return;
     pushHistory();
-    const row = cell.parentElement;
     const table = cell.closest('table');
-    const idx = cell.cellIndex;
-    const blank = (tag = 'td') => Object.assign(document.createElement(tag), { innerHTML: '<br>' });
     let focus = null;
-    if (op === 'rowAbove' || op === 'rowBelow') {
-      const nr = document.createElement('tr');
-      [...row.cells].forEach((c) => { const n = blank(c.tagName === 'TH' ? 'td' : 'td'); if (c.colSpan > 1) n.colSpan = c.colSpan; nr.append(n); });
-      if (op === 'rowAbove') row.before(nr); else row.after(nr);
-      focus = nr.cells[Math.min(idx, nr.cells.length - 1)];
-    } else if (op === 'colLeft' || op === 'colRight') {
-      [...table.rows].forEach((tr) => { const c = tr.cells[Math.min(idx, tr.cells.length - 1)]; const n = blank(c?.tagName === 'TH' ? 'th' : 'td'); if (!c) tr.append(n); else if (op === 'colLeft') c.before(n); else c.after(n); if (tr === row) focus = n; });
-    } else if (op === 'delRow') {
-      const next = row.nextElementSibling || row.previousElementSibling;
-      row.remove();
-      if (!table.rows.length) { table.remove(); } else focus = next?.cells[Math.min(idx, next.cells.length - 1)];
-    } else if (op === 'delCol') {
-      [...table.rows].forEach((tr) => tr.cells[Math.min(idx, tr.cells.length - 1)]?.remove());
-      [...table.rows].forEach((tr) => { if (!tr.cells.length) tr.remove(); });
-      if (!table.rows.length) table.remove(); else focus = row.isConnected ? row.cells[Math.max(0, idx - 1)] : table.rows[0].cells[0];
+    if (['rowAbove', 'rowBelow', 'colLeft', 'colRight', 'delRow', 'delCol'].includes(op)) {
+      // On the grid (as merge / split): merged cells grow or shrink instead of being cut, every row stays as wide.
+      const s = selectedCells();
+      if (!s || s.table !== table) return;
+      const m = s.m;
+      const at = gridRowCol(m, op, s.rect);
+      if (!m.cells.length) table.remove();
+      else { writeTable(m); focus = at?.el; }
     } else if (op === 'delTable') {
       const p = Object.assign(document.createElement('p'), { innerHTML: '<br>' });
       table.replaceWith(p);
@@ -2586,35 +2619,6 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Table layout: merge / split cells, borders, widths, Table Properties. A table is handled as a grid of cells
      (row, column, row span, column span); changes are made on the grid and written back to the rows. */
-  const tableModel = (table) => {
-    const cells = [];
-    const occ = [];
-    const rows = [...table.rows];
-    rows.forEach((tr, r) => {
-      occ[r] ||= [];
-      let c = 0;
-      for (const td of tr.cells) {
-        while (occ[r][c]) c++;
-        const cell = { el: td, r, c, rs: Math.max(1, Math.min(td.rowSpan || 1, rows.length - r)), cs: Math.max(1, td.colSpan || 1) };
-        cells.push(cell);
-        for (let dr = 0; dr < cell.rs; dr++) for (let dc = 0; dc < cell.cs; dc++) (occ[r + dr] ||= [])[c + dc] = cell;
-        c += cell.cs;
-      }
-    });
-    return { cells, rows, n: rows.length };
-  };
-  const writeTable = (m) => {
-    const rows = [...m.rows];
-    for (let r = rows.length; r < m.n; r++) { const tr = document.createElement('tr'); rows[r - 1].after(tr); rows.push(tr); }
-    rows.forEach((tr, r) => {
-      const mine = m.cells.filter((x) => x.r === r).sort((a, b) => a.c - b.c);
-      tr.replaceChildren(...mine.map((x) => {
-        if (x.cs > 1) x.el.colSpan = x.cs; else x.el.removeAttribute('colspan');
-        if (x.rs > 1) x.el.rowSpan = x.rs; else x.el.removeAttribute('rowspan');
-        return x.el;
-      }));
-    });
-  };
   /** The selected cells (all cells the selection touches; the caret's cell when nothing is selected). */
   const selectedCells = () => {
     const r = restoreSel();
@@ -2645,6 +2649,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   const BORDER = '1px solid #000000';
   const tableCmd = (op, val) => {
+    if (!canEdit('format')) return;
     setMenu(null);
     const s = selectedCells();
     if (!s) { toast('Put the cursor in a table first', { type: 'info' }); return; }
@@ -2741,6 +2746,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   const openTableProps = () => { setMenu(null); const v = tableInfo(); if (!v) { toast('Put the cursor in a table first', { type: 'info' }); return; } setDlg({ kind: 'tableProps', v }); };
   const applyTableProps = (v) => {
+    if (!canEdit('format')) return;
     const s = selectedCells();
     if (!s) return;
     pushHistory();
@@ -2766,6 +2772,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Pictures */
   const imgOp = (op, val) => {
+    if (!canEdit('format')) return;
     if (!selImg?.isConnected) { setSelImg(null); return; }
     pushHistory();
     if (op === 'width') {
@@ -2842,6 +2849,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Page setup */
   const setPage = (patch) => {
+    // Restrict Editing: comment threads are comments; Track Changes and protection (review) have their own rules.
+    const keys = Object.keys(patch).filter((k) => k !== 'review');
+    if (keys.length && !canEdit(keys.every((k) => k === 'comments') ? 'comment' : 'format')) { setMenu(null); return; }
     const undoable = Object.keys(patch).some((k) => UNDO_KEYS.includes(k));
     if (undoable && ed.current) pushHistory(); // the state before (if not already the last undo step)
     const next = { ...setupRef.current, ...patch };
@@ -3315,6 +3325,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   /** Outlining → Promote / Demote / outline level, on the selected paragraphs (lists and tables keep their kind). */
   const outlineLevel = (how) => {
+    if (!canEdit('format')) return;
     const blocks = outlineSel().filter((b) => /^(P|H[1-6])$/.test(b.tagName));
     if (!blocks.length) return;
     const off = saveOffsets();
@@ -3326,19 +3337,19 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       for (let i = kids.indexOf(b) - 1; i >= 0 && !prev; i -= 1) prev = levelOfTag(kids[i].tagName);
       const to = typeof how === 'object' ? how.level : shiftLevel(lv, how, prev);
       if (to === lv) return;
-      const n = document.createElement(tagOfLevel(to));
-      if (b.getAttribute('style')) n.setAttribute('style', b.getAttribute('style'));
-      b.classList.forEach((c) => { if (!STYLES.some((x) => x.cls === c)) n.classList.add(c); });
-      n.append(...b.childNodes);
+      const collapsed = olCollapsed.current.has(b);
+      const n = retagEl(b, tagOfLevel(to)); // keeps its id, block id and other attributes
+      STYLES.forEach((x) => x.cls && n.classList.remove(x.cls));
+      if (!n.getAttribute('class')) n.removeAttribute('class');
       if (!n.firstChild) n.innerHTML = '<br>';
-      if (olCollapsed.current.has(b)) olCollapsed.current.add(n);
-      b.replaceWith(n);
+      if (collapsed) olCollapsed.current.add(n);
     });
     restoreOffsets(off);
     changed();
   };
   /** Outlining → Move Up / Move Down (a collapsed heading moves with what is folded under it). */
   const outlineMove = (dir) => {
+    if (!canEdit('format')) return;
     let blocks = outlineSel();
     if (!blocks.length) return;
     const kids = [...ed.current.children];
@@ -4149,7 +4160,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           <MenuItem label="Automatic Table 2" detail="“Table of Contents”, headings 1–3 with page numbers" onClick={() => insertGenerated('toc', 'doc-toc lv-3', tocInner(null, { title: 'Table of Contents', levels: 3, pages: true }))} />
           <div className="wd-sep" />
           <MenuItem icon={TableOfContents} label="Custom Table of Contents…" onClick={() => { setMenu(null); setDlg({ kind: 'toc' }); }} />
-          <MenuItem icon={Trash2} label="Remove Table of Contents" onClick={() => { setMenu(null); const t = ed.current.querySelector('div.doc-toc'); if (!t) { toast('This document has no table of contents', { type: 'info' }); return; } restoreSel(); pushHistory(); t.remove(); changed(); }} />
+          <MenuItem icon={Trash2} label="Remove Table of Contents" onClick={() => { setMenu(null); if (!canEdit('format')) return; const t = ed.current.querySelector('div.doc-toc'); if (!t) { toast('This document has no table of contents', { type: 'info' }); return; } restoreSel(); pushHistory(); t.remove(); changed(); }} />
         </Drop>
         <div className="wd-col wide">
           <Drop id="addtext" {...P} icon={ListPlus} label="Add Text" showLabel>
@@ -4563,8 +4574,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         </div>
         <div className="wd-tabs-right">
           <Btn icon={MessageSquare} label="Show Comments" tip="Comments in this document" showLabel active={showComments} onClick={() => { setShowComments((v) => !v); setShowSel(false); setPane(null); }} className="wd-comments-toggle" />
-          <Btn icon={Undo2} label="Undo" tip="Undo (Ctrl+Z)" onClick={undo} disabled={!histState.undo} />
-          <Btn icon={Redo2} label="Redo" tip="Redo (Ctrl+Y)" onClick={redo} disabled={!histState.redo} />
+          <Btn icon={Undo2} label="Undo" tip="Undo (Ctrl+Z)" onClick={undo} disabled={!histState.undo || !allowEdit(rv, 'history')} />
+          <Btn icon={Redo2} label="Redo" tip="Redo (Ctrl+Y)" onClick={redo} disabled={!histState.redo || !allowEdit(rv, 'history')} />
           {narrow && <button type="button" className="wd-mtb-sheet-close" onMouseDown={keep} onClick={() => setMsheet(false)} aria-label={t('Close more tools')}><X size={20} /></button>}
         </div>
       </div>
@@ -4687,7 +4698,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         {pane === 'spell' && !showComments && !showSel && <SpellingPane key={proof.issue ? `${proof.issue.bi}:${proof.issue.start}` : 'done'} issue={proof.issue} checked={proof.checked} onClose={() => setPane(null)}
           onChange={proofChange} onChangeAll={proofChangeAll} onIgnore={proofIgnoreOnce} onIgnoreAll={proofIgnoreAll} onAdd={proofAdd} />}
         {pane === 'thes' && !showComments && !showSel && <ThesaurusPane key={thes.word} word={thes.word} list={thes.list} onClose={() => setPane(null)} onSearch={lookUp}
-          onInsert={(w) => { const r = thesRange.current?.startContainer?.isConnected ? thesRange.current : null; if (r && !r.collapsed) replaceSelection(w, r); else insertText(w); thesRange.current = null; }} />}
+          onInsert={(w) => { const r = thesRange.current?.startContainer?.isConnected ? thesRange.current : null; if (r && !r.collapsed) replaceSelection(likeCase(r.toString(), w), r); else insertText(likeCase(thes.word, w)); thesRange.current = null; }} />}
         {pane === 'a11y' && !showComments && !showSel && <AccessibilityPane issues={a11y.issues} running={a11y.running} onClose={() => setPane(null)}
           onRunning={(on) => { a11yRef.current = on; setA11y({ ...a11y, running: on }); }} onGo={(x) => selectNode(x.el)} onFix={fixA11y} />}
         {pane === 'revs' && !showComments && !showSel && (() => {
@@ -4698,7 +4709,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           ];
           return <ReviewingPane items={items} counts={{ ins: revs.filter((x) => x.tagName === 'INS').length, del: revs.filter((x) => x.tagName === 'DEL').length, comments: comments.length }} onClose={() => setPane(null)}
             onGo={(x) => (x.kind === 'comment' ? showComment(x.cid) : selectNode(x.el))}
-            onAccept={(x) => { pushHistory(); settleRev(x.el, true); ed.current.normalize(); changed(); }} onReject={(x) => { pushHistory(); settleRev(x.el, false); ed.current.normalize(); changed(); }} />;
+            onAccept={(x) => { if (!canEdit('review')) return; pushHistory(); settleRev(x.el, true); ed.current.normalize(); changed(); }} onReject={(x) => { if (!canEdit('review')) return; pushHistory(); settleRev(x.el, false); ed.current.normalize(); changed(); }} />;
         })()}
         {showSel && !showComments && <SelectionPane items={pictures()} selected={selImg} onSelect={selectPicture} onToggle={togglePictureHidden} onClose={() => setShowSel(false)} />}
         {showComments && (
@@ -4760,7 +4771,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       {dlg?.kind === 'lang' && <LanguageDialog lang={rv.lang} noProof={rv.noProof} onCancel={closeDlg} onOk={(lang, noProof) => { closeDlg(); setReview({ lang, noProof }); }} />}
       {dlg?.kind === 'alt' && <FieldsDialog title="Alt Text" okLabel="OK" onCancel={closeDlg} note="How would you describe this picture and its context to someone who is blind or has low vision?"
         fields={[{ key: 'alt', label: 'Description', value: dlg.el.getAttribute('alt') || '' }]}
-        onOk={(v) => { closeDlg(); pushHistory(); dlg.el.setAttribute('alt', v.alt.trim().slice(0, 300)); changed(); if (pane === 'a11y' || a11y.running) runA11y(pane === 'a11y'); }} />}
+        onOk={(v) => { closeDlg(); if (!canEdit('format')) return; pushHistory(); dlg.el.setAttribute('alt', v.alt.trim().slice(0, 300)); changed(); if (pane === 'a11y' || a11y.running) runA11y(pane === 'a11y'); }} />}
       {dlg?.kind === 'restrict' && <RestrictDialog current={{ mode: protMode, hasPassword: !!rv.protect.hash }} onCancel={closeDlg} onStart={startProtection} onStop={stopProtection} />}
       {dlg?.kind === 'lock' && <LockTrackingDialog locked={dlg.locked} onCancel={closeDlg}
         onOk={async (pw) => {
@@ -4897,8 +4908,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         return (
           <div className="wd-mtb" role="toolbar" aria-label={t('Editing tools')}>
             <div className="wd-mtb-scroll">
-              <Btn icon={Undo2} label="Undo" onClick={undo} disabled={!histState.undo} />
-              <Btn icon={Redo2} label="Redo" onClick={redo} disabled={!histState.redo} />
+              <Btn icon={Undo2} label="Undo" onClick={undo} disabled={!histState.undo || !allowEdit(rv, 'history')} />
+              <Btn icon={Redo2} label="Redo" onClick={redo} disabled={!histState.redo || !allowEdit(rv, 'history')} />
               <span className="wd-mtb-sep" />
               <select className="wd-mtb-style" aria-label={t('Style')} value={styleKnown ? fmt.style : ''} disabled={lock}
                 onChange={(e) => { if (e.target.value) setStyle(e.target.value); }}>

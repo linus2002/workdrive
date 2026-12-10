@@ -3490,4 +3490,6 @@ export default {
   "This image couldn’t be loaded.": "No se pudo cargar esta imagen.",
   "This archive is too large to preview. Download it to open it.": "Este archivo comprimido es demasiado grande para la vista previa. Descárgalo para abrirlo.",
   "…and {n} more": "…y {n} más",
+  "This document is protected for tracked changes: only edits Track Changes can mark, and comments, are allowed.": "Este documento está protegido para cambios con seguimiento: solo se permiten las modificaciones que Control de cambios puede marcar, y los comentarios.",
+  "This document is protected ({mode}). Review → Protect to stop protection.": "Este documento está protegido ({mode}). Revisar → Proteger para dejar de protegerlo.",
 };

@@ -15,6 +15,24 @@ export const LANGUAGES = [
   ['nl-NL', 'Dutch (Netherlands)'], ['fil-PH', 'Filipino'], ['ja-JP', 'Japanese'], ['zh-CN', 'Chinese (Simplified)'], ['ko-KR', 'Korean'], ['hi-IN', 'Hindi'],
 ];
 
+/**
+ * What Restrict Editing lets people do, by kind of change:
+ *  'text'    – typing, pasting and inserting content (Track Changes marks it);
+ *  'comment' – adding, replying to, resolving and deleting comments;
+ *  'review'  – accepting and rejecting tracked changes;
+ *  'history' – Undo / Redo (they could roll back changes without a trace);
+ *  'format'  – anything Track Changes can't mark: formatting, styles, lists, tables, pictures, notes, page layout,
+ *              header and footer.
+ * Read only: nothing. Comments: comments only. Tracked changes: comments, and text while Track Changes is on.
+ */
+export function allowEdit(review, kind) {
+  const mode = review?.protect?.mode || 'none';
+  if (mode === 'none' || !PROTECT_MODES[mode]) return true;
+  if (kind === 'comment') return mode !== 'readonly';
+  if (mode === 'tracked') return kind === 'text' && !!review.track;
+  return false;
+}
+
 const REV = 'ins.rev-ins, del.rev-del';
 export const revisionsIn = (root) => [...root.querySelectorAll(REV)];
 
@@ -132,6 +150,110 @@ export function markInserted(nodes, author, doc = document) {
   nodes.forEach((n) => { if (n.nodeType === 1 && (CONTAINER.test(n.tagName) || LEAF.test(n.tagName))) n.classList.add('rev-block'); });
   nodes.forEach(visit);
   return nodes;
+}
+
+/**
+ * Track Changes: paste `html` holding paragraphs (from Word, a web page…) at `range` in `root`, as Word does. Any
+ * selection is first marked deleted. One paragraph goes in at the cursor as an inline insertion; several split the
+ * paragraph at the cursor and go in between its two halves (in a list item or table cell, where paragraphs can't
+ * go, their text goes in at the cursor with line breaks). Returns a collapsed range for the caret.
+ */
+export function trackedInsertBlocks(range, html, author, root) {
+  const doc = root.ownerDocument;
+  let at = range.cloneRange();
+  if (!range.collapsed) {
+    const res = trackDelete(range, author, root);
+    at = doc.createRange();
+    if (res?.last?.isConnected) at.setStartAfter(res.last); else at.setStart(range.startContainer, range.startOffset);
+  }
+  at.collapse(true);
+  const elAt = (n) => (n.nodeType === 1 ? n : n.parentElement);
+  const inDel = elAt(at.startContainer)?.closest('del.rev-del');
+  if (inDel && root.contains(inDel)) { at.setStartAfter(inDel); at.collapse(true); }
+  const tpl = doc.createElement('template');
+  tpl.innerHTML = html;
+  const PARA = /^(P|H[1-6])$/;
+  const BLOCK = /^(P|H[1-6]|DIV|UL|OL|DL|TABLE|BLOCKQUOTE|PRE|HR|FIGURE|SECTION)$/;
+  // Loose inline content between blocks becomes a paragraph of its own.
+  const kids = [];
+  let run = null;
+  for (const n of [...tpl.content.childNodes]) {
+    if (n.nodeType === 1 && BLOCK.test(n.tagName)) { kids.push(n); run = null; continue; }
+    if (n.nodeType === 3 && !n.nodeValue.trim()) continue;
+    if (n.nodeType !== 1 && n.nodeType !== 3) continue;
+    if (!run) { run = doc.createElement('p'); kids.push(run); }
+    run.append(n);
+  }
+  const caretAfter = (n) => { const r = doc.createRange(); r.setStartAfter(n); r.collapse(true); return r; };
+  /** Inline nodes in at the cursor, as one insertion. */
+  const putInline = (nodes) => {
+    if (!nodes.length) return null;
+    const frag = doc.createDocumentFragment();
+    frag.append(...nodes);
+    at.insertNode(frag);
+    const [ins] = markInserted(nodes, author, doc);
+    at = caretAfter(ins);
+    return ins;
+  };
+  if (!kids.length) return at;
+  if (kids.length === 1 && PARA.test(kids[0].tagName) && !kids[0].querySelector('p,h1,h2,h3,h4,h5,h6,ul,ol,table,div')) {
+    putInline([...kids[0].childNodes]);
+    return at;
+  }
+  let top = elAt(at.startContainer);
+  while (top && top.parentElement !== root) top = top.parentElement;
+  if (!top || !PARA.test(top.tagName)) {
+    // Not in a plain paragraph: paragraphs' text goes in at the cursor, line by line; tables and lists as they are.
+    let line = [];
+    const flush = () => { putInline(line); line = []; };
+    kids.forEach((k, i) => {
+      if (PARA.test(k.tagName) || k.tagName === 'DIV') {
+        if (i) line.push(doc.createElement('br'));
+        line.push(...k.childNodes);
+        return;
+      }
+      flush();
+      at.insertNode(k);
+      markInserted([k], author, doc);
+      at = caretAfter(k);
+    });
+    flush();
+    return at;
+  }
+  // Split the paragraph at the cursor: what follows goes into a copy of it (without its id) after the pasted ones.
+  const tailR = doc.createRange();
+  tailR.setStart(at.startContainer, at.startOffset);
+  tailR.setEnd(top, top.childNodes.length);
+  const rest = tailR.extractContents();
+  const blank = (el) => !el.textContent.replace(/[\s\u200B]/g, '') && !el.querySelector('img,svg,hr,table,[contenteditable="false"]');
+  const restEl = doc.createElement('div');
+  restEl.append(rest);
+  const headEmpty = blank(top);
+  const tailEmpty = blank(restEl);
+  if (headEmpty) {
+    // At the start of the paragraph: the pasted paragraphs go before it, and it keeps its text (and its id).
+    top.replaceChildren(...restEl.childNodes);
+    if (!top.firstChild) top.innerHTML = '<br>';
+    top.before(...kids);
+    markInserted(kids, author, doc);
+    const r = doc.createRange(); r.setStart(top, 0); r.collapse(true);
+    return r;
+  }
+  top.after(...kids);
+  markInserted(kids, author, doc);
+  let last = kids[kids.length - 1];
+  if (!tailEmpty) {
+    const tail = top.cloneNode(false);
+    tail.removeAttribute('id');
+    tail.removeAttribute('data-bid');
+    tail.append(...restEl.childNodes);
+    last.after(tail);
+    const r = doc.createRange(); r.setStart(tail, 0); r.collapse(true);
+    return r;
+  }
+  while (last.lastChild && last.lastChild.nodeType === 1 && !/^(BR|IMG)$/.test(last.lastChild.tagName)) last = last.lastChild;
+  const r = doc.createRange(); r.selectNodeContents(last); r.collapse(false);
+  return r;
 }
 
 /** Plain-text summary of a revision for the Reviewing Pane. */

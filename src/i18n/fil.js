@@ -3490,4 +3490,6 @@ export default {
   "This image couldn’t be loaded.": "Hindi ma-load ang larawang ito.",
   "This archive is too large to preview. Download it to open it.": "Masyadong malaki ang archive na ito para i-preview. I-download ito para buksan.",
   "…and {n} more": "…at {n} pa",
+  "This document is protected for tracked changes: only edits Track Changes can mark, and comments, are allowed.": "Protektado ang dokumentong ito para sa mga sinusubaybayang pagbabago: ang mga pagbabagong kayang markahan ng Track Changes, at mga komento, lang ang pinapayagan.",
+  "This document is protected ({mode}). Review → Protect to stop protection.": "Protektado ang dokumentong ito ({mode}). Review → Protect para itigil ang proteksyon.",
 };
