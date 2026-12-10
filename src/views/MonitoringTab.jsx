@@ -11,12 +11,16 @@ const duration = (sec, t) => {
   return d ? t('{d} d {h} h', { d, h }) : h ? t('{h} h {m} min', { h, m }) : t('{m} min', { m });
 };
 
+/** Shown when a refresh fails but older figures are still on screen. */
+export const staleNote = (t, error, loadedAt) => t('Couldn’t refresh ({error}). Showing figures from {date}.', { error, date: formatDateTime(loadedAt) });
+
 /** Admin Console → Monitoring (server only): disk space, backups, email and the server itself, refreshed every 30 s. */
 export default function MonitoringTab() {
   const t = useT();
   const [h, setH] = useState(null);
   const [error, setError] = useState('');
-  const load = () => serverApi.healthDetails().then((r) => { setH(r); setError(''); }, (e) => setError(e.message));
+  const [loadedAt, setLoadedAt] = useState(null); // when the figures shown were fetched
+  const load = () => serverApi.healthDetails().then((r) => { setH(r); setLoadedAt(Date.now()); setError(''); }, (e) => setError(e.message));
   useEffect(() => { load(); const id = setInterval(load, 30000); return () => clearInterval(id); }, []);
   if (error && !h) return <Section title={t('Monitoring')}><EmptyState compact icon={AlertTriangle} title={t('Couldn’t load the server status')} text={error} /></Section>;
   if (!h) return <Section title={t('Monitoring')}><p className="muted">{t('Loading…')}</p></Section>;
@@ -27,6 +31,7 @@ export default function MonitoringTab() {
     <>
       <Section title={t('Monitoring')} desc={t('Admins get an email when a backup fails, disk space runs low or email keeps failing (at most every 6 hours for the same problem).')}
         actions={<button className="btn btn-secondary" onClick={load}><RefreshCw size={15} /> {t('Refresh')}</button>}>
+        {error && <div className="field-error" role="alert" style={{ display: 'flex', gap: 6, alignItems: 'center', margin: '4px 0' }}><AlertTriangle size={16} /> {staleNote(t, error, loadedAt)}</div>}
         {warn.length ? warn.map((w) => (
           <div key={w.key} className="field-error" role="alert" style={{ display: 'flex', gap: 6, alignItems: 'center', margin: '4px 0' }}><AlertTriangle size={16} /> {w.text}</div>
         )) : <p style={{ display: 'flex', gap: 6, alignItems: 'center' }}><CheckCircle2 size={16} /> {t('No problems found.')}</p>}

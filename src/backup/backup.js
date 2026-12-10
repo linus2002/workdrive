@@ -84,7 +84,7 @@ async function collectBlobs(state, onProgress) {
 }
 
 /**
- * Build the backup zip. onProgress({ phase: 'download' | 'files' | 'zip', done, total }) is called as it goes
+ * Build the backup zip. onProgress({ phase: 'contents' | 'download' | 'files' | 'zip', done, total }) is called as it goes
  * ('download': server mode, files coming from the server). Returns { blob, filename, manifest }.
  * Throws BackupError (a message for people) when it can't be made.
  */

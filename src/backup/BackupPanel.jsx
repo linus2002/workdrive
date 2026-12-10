@@ -13,6 +13,15 @@ import '../styles/data.css';
 
 const WARN_AT = 0.8;
 
+/** The export's progress line for one step of buildBackup: { label, pct }. Only the finished .zip says "Done". */
+export function exportProgress(t, { phase, done, total }) {
+  if (phase === 'contents') return { label: t('Getting file contents… {done} of {total}', { done, total }), pct: total ? (done / total) * 20 : 20 };
+  if (phase === 'download') return { label: t('Downloading files from the server… {done} of {total}', { done, total }), pct: total ? (done / total) * 60 : 60 };
+  if (phase === 'files') return { label: t('Adding files… {done} of {total}', { done, total }), pct: total ? (done / total) * 90 : 90 };
+  if (phase === 'zip' && done) return { label: t('Done'), pct: 100 };
+  return { label: t('Creating the .zip…'), pct: 95 };
+}
+
 /** Export the workspace as a .zip, or replace it with one. */
 function BackupSection({ onChanged }) {
   const { api } = useDrive();
@@ -29,11 +38,7 @@ function BackupSection({ onChanged }) {
     if (progress) return false;
     setProgress({ label: t('Collecting files…'), pct: 0 });
     try {
-      const { blob, filename, manifest } = await buildBackup(api.get(), ({ phase, done, total }) => {
-        if (phase === 'download') setProgress({ label: t('Downloading files from the server… {done} of {total}', { done, total }), pct: total ? (done / total) * 60 : 60 });
-        else if (phase === 'files') setProgress({ label: t('Adding files… {done} of {total}', { done, total }), pct: total ? (done / total) * 90 : 90 });
-        else setProgress({ label: done ? t('Done') : t('Creating the .zip…'), pct: done ? 100 : 95 });
-      });
+      const { blob, filename, manifest } = await buildBackup(api.get(), (p) => setProgress(exportProgress(t, p)));
       saveBlob(blob, filename);
       toast(t('Backup downloaded: {items, plural, one {# item} other {# items}}, {files, plural, one {# stored file} other {# stored files}} ({size})', { items: manifest.counts.items, files: manifest.counts.files, size: formatSize(blob.size) }), { type: 'success' });
       api.logEvent('Workspace exported', 'Backup', `${manifest.counts.items} items · ${formatSize(blob.size)}`);

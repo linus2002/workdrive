@@ -26,7 +26,7 @@ export function HelpDialog({ onClose }) {
   const me = useMe();
   // Requests go to the support address the admin set (Admin Console → Organization), through your email app.
   // Without one: it@ the organization's domain, else an administrator's address; with neither, no Contact tab.
-  const admin = state.users.find((u) => u.role === 'Admin' && u.email && u.status !== 'deactivated');
+  const admin = state.users.find((u) => u.role === 'Admin' && u.email && u.status !== 'disabled');
   const supportEmail = state.org.supportEmail || (state.org.domain ? `it@${state.org.domain}` : admin?.email) || null;
   const tabs = supportEmail ? ['shortcuts', 'faq', 'contact'] : ['shortcuts', 'faq'];
   const sendRequest = (e) => {

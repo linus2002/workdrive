@@ -51,6 +51,16 @@ export default function MailTab() {
     } catch (e) { setFormError(e.message); }
     setBusy(false);
   };
+  // The on/off switch saves only that setting: unsaved edits in the form below stay as typed (and unsaved).
+  const setSending = async (on) => {
+    setBusy(true); setFormError('');
+    try {
+      const d = await serverApi.saveMailSettings({ disabled: !on });
+      setData(d);
+      toast(on ? t('Email turned on') : t('Email turned off'), { type: 'success' });
+    } catch (e) { setFormError(e.message); }
+    setBusy(false);
+  };
   const clearPass = async () => {
     setBusy(true);
     try { load(await serverApi.saveMailSettings({ pass: '' })); toast(t('Password removed'), { type: 'success' }); } catch (e) { setFormError(e.message); }
@@ -79,7 +89,7 @@ export default function MailTab() {
           </span>
         </SettingRow>
         <SettingRow title={t('Send email')} desc={t('Turn off to stop all email without losing the settings.')}>
-          <Switch checked={!s.disabled} onChange={(v) => save({ disabled: !v })} label={t('Send email')} disabled={busy} />
+          <Switch checked={!s.disabled} onChange={setSending} label={t('Send email')} disabled={busy} />
         </SettingRow>
         <form className="form" style={{ padding: '4px 0 8px' }} onSubmit={(e) => { e.preventDefault(); save(); }}>
           <div className="form-grid">

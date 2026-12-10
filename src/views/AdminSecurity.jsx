@@ -9,10 +9,26 @@ import { getEntry, indexStatus, clearIndex, useSearchIndex } from '../search/sea
 import { Section, SettingRow } from './SettingsView';
 import { useT } from '../i18n';
 import { featureAvailable } from '../components/common/availability';
+import { isServerMode } from '../data/storage';
 
 /* ------------------------------------------------------------------ */
 /* Data retention + legal holds                                        */
 /* ------------------------------------------------------------------ */
+/** What "Restore a folder to a date" starts on: the sample team folder, else the first team folder, else the first folder; '' when there's nothing. */
+export function defaultRestoreTarget(teams, folderOptions) {
+  if (teams.some((tm) => tm.id === 't2')) return 'space:t2';
+  if (teams[0]) return `space:${teams[0].id}`;
+  return folderOptions[0] ? `folder:${folderOptions[0].id}` : '';
+}
+
+/** When Trash cleanup runs: on a server the server runs it on a schedule; in the browser-only version, while WorkDrive is open. */
+export function cleanupWhen(t, server, lastRun) {
+  if (server) {
+    return lastRun ? t('The server runs it automatically every 6 hours; last run {date} ({target}).', { date: formatDateTime(lastRun.at), target: lastRun.target }) : t('The server runs it automatically every 6 hours.');
+  }
+  return lastRun ? t('Runs automatically while WorkDrive is open; last run {date} ({target}).', { date: formatDateTime(lastRun.at), target: lastRun.target }) : t('Runs automatically while WorkDrive is open.');
+}
+
 export function RetentionTab() {
   const { state, api } = useDrive();
   const t = useT();
@@ -21,7 +37,7 @@ export function RetentionTab() {
   const [creating, setCreating] = useState(false);
   const folderOptions = useMemo(() => Object.values(state.items).filter((i) => i.type === 'folder' && !isTrashedDeep(state.items, i.id))
     .map((i) => ({ id: i.id, path: locationOf(state, i) + ' / ' + i.name })).sort((a, b) => a.path.localeCompare(b.path)), [state]);
-  const [restoreTarget, setRestoreTarget] = useState(() => (state.teams.some((tm) => tm.id === 't2') ? 'space:t2' : `space:${state.teams[0]?.id}`));
+  const [restoreTarget, setRestoreTarget] = useState(() => defaultRestoreTarget(state.teams, folderOptions));
   // Only what this admin's cleanup can really delete is counted (the same check the cleanup and the server use).
   const deletable = (c) => ({ ...c, due: c.due.filter((i) => canDeleteTree(state, i.id)) });
   const { due, held } = deletable(api.retentionCandidates());
@@ -66,7 +82,7 @@ export function RetentionTab() {
     due.length ? t('{n, plural, one {# item is} other {# items are}} past the retention period', { n: due.length }) : t('Nothing is past the retention period'),
     held.length ? ' · ' + t('{n} kept for legal hold', { n: held.length }) : '',
     '. ',
-    lastRun ? t('Runs automatically while WorkDrive is open; last run {date} ({target}).', { date: formatDateTime(lastRun.at), target: lastRun.target }) : t('Runs automatically while WorkDrive is open.'),
+    cleanupWhen(t, isServerMode(), lastRun),
   ].join('');
 
   return (
@@ -94,11 +110,11 @@ export function RetentionTab() {
       <Section title={t('Recovery')} desc={t('Roll a team folder or folder back to how it was at a point in time, for example after accidental bulk changes or ransomware. Every rename, move, deletion and edit is recorded for {days} days.', { days: 180 })}>
         <SettingRow title={t('Restore a folder to a date')} desc={t("Choose what to restore; you'll pick the time and review every change before anything happens.")}>
           <div className="inline-form">
-            <select className="select" value={restoreTarget} onChange={(e) => setRestoreTarget(e.target.value)} aria-label={t('Folder to restore')}>
+            <select className="select" value={restoreTarget} disabled={!restoreTarget} onChange={(e) => setRestoreTarget(e.target.value)} aria-label={t('Folder to restore')}>
               <optgroup label={t('Team folders')}>{state.teams.map((tm) => <option key={tm.id} value={`space:${tm.id}`}>{tm.name}</option>)}</optgroup>
               <optgroup label={t('Folders')}>{folderOptions.map((f) => <option key={f.id} value={`folder:${f.id}`}>{f.path}</option>)}</optgroup>
             </select>
-            <button className="btn btn-secondary btn-sm" onClick={() => { const [k, id] = restoreTarget.split(':'); ui.openDialog('restoreFolder', k === 'space' ? { space: id } : { folderId: id }); }}><History size={14} /> {t('Restore…')}</button>
+            <button className="btn btn-secondary btn-sm" disabled={!restoreTarget} title={!restoreTarget ? t('There are no folders to restore yet') : undefined} onClick={() => { const [k, id] = restoreTarget.split(':'); ui.openDialog('restoreFolder', k === 'space' ? { space: id } : { folderId: id }); }}><History size={14} /> {t('Restore…')}</button>
           </div>
         </SettingRow>
         {featureAvailable('recoveryDrill') && <SettingRow title={t('Recovery drill (demo)')} desc={t("Simulates a ransomware-style incident on the sample Product & Engineering files (two renamed to .locked with scrambled contents, one deleted, a ransom note added) so you can practise restoring. Your other files aren't touched.")}>
