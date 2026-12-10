@@ -34,7 +34,7 @@ import { Engine, parsed, colName, cellName, parseRangeName, rangeName, MAX_ROWS,
 import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat, csvValue, defaultCurrency } from './format';
 import {
   normalizeBook, cloneBook, newSheet, getRaw, setRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis as shiftAxis0, renameSheet as renameSheet0, freshSheetName,
-  copyBlock, pasteBlock, fillRange, sortRows as sortRows0, currentRegion, filteredRows, textOf, cfFor, CF_STYLES, CF_PERIOD_LABELS, SCALES, bookToXlsx, valuesOf, toCsv,
+  copyBlock, pasteBlock, fillRange, sortRows as sortRows0, currentRegion, filteredRows, shownRuns, textOf, cfFor, CF_STYLES, CF_PERIOD_LABELS, SCALES, bookToXlsx, valuesOf, csvValuesOf, toCsv,
   printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt as deleteSheetAt0, xlsxExportGaps,
   isSheetHidden, visibleActive,
 } from './workbook';
@@ -927,7 +927,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       if (all && (sel.r1 !== sel.r2 || sel.c1 !== sel.c2)) {
         const g = clampRange(sh, sel);
         const { raw } = parseInput(tidyFormula(e.text), effFmt(sh, e.r, e.c));
-        for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) writeCell(sh, r, c, raw[0] === '=' ? shiftByCell(raw, r - e.r, c - e.c) : e.text);
+        // Rows a filter hides are left alone, as in Excel.
+        for (let r = g.r1; r <= g.r2; r++) if (!filteredOut.has(r)) for (let c = g.c1; c <= g.c2; c++) writeCell(sh, r, c, raw[0] === '=' ? shiftByCell(raw, r - e.r, c - e.c) : e.text);
       } else writeCell(sh, e.r, e.c, e.text, { widen: true });
     });
     setEdit(null);
@@ -1117,7 +1118,11 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       const [c1, c2] = axis === 'col' ? [at, at + count - 1] : [0, Math.max(0, used.cols - 1)];
       for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) if (!cellEditable(s, r, c, openRanges)) { setProtAlert('sheet'); return; }
     }
-    if (mutate((_, b) => shiftAxis(b, si, axis, at, -count), { force: !!s.protect }) === false) return;
+    // Like Excel, deleting rows of a filtered range deletes only the rows the filter shows (bottom up, so the row
+    // numbers above stay right).
+    const runs = axis === 'row' ? shownRuns(at, count, filteredOut) : [{ at, n: count }];
+    if (!runs.length) return;
+    if (mutate((_, b) => { for (const run of runs) shiftAxis(b, si, axis, run.at, -run.n); }, { force: !!s.protect }) === false) return;
     select({ r: axis === 'row' ? sel.r1 : act.r, c: axis === 'col' ? sel.c1 : act.c });
   };
   const switchSheet = (i0, { keepFocus = false } = {}) => {
@@ -1217,24 +1222,28 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   /* ----- Clear, fill, sort, filter ----- */
   const clearSel = (what) => mutate((sh) => {
     const g = clampRange(sh, sel);
-    if (what !== 'formats') for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= Math.min(g.c2, (sh.data[r]?.length || 0) - 1); c++) setRaw(sh, r, c, '');
+    // Rows a filter hides keep their cells, as in Excel.
+    if (what !== 'formats') for (let r = g.r1; r <= g.r2; r++) if (!filteredOut.has(r)) for (let c = g.c1; c <= Math.min(g.c2, (sh.data[r]?.length || 0) - 1); c++) setRaw(sh, r, c, '');
     if (what !== 'contents') {
-      for (const k of Object.keys(sh.fmt)) { const [r, c] = k.split(',').map(Number); if (r >= sel.r1 && r <= sel.r2 && c >= sel.c1 && c <= sel.c2) delete sh.fmt[k]; }
-      if (isFullCol(sel)) for (let c = sel.c1; c <= sel.c2 && c < nCols; c++) delete sh.colFmt[c];
-      if (isFullRow(sel)) for (let r = sel.r1; r <= sel.r2 && r < nRows; r++) delete sh.rowFmt[r];
+      for (const k of Object.keys(sh.fmt)) { const [r, c] = k.split(',').map(Number); if (r >= sel.r1 && r <= sel.r2 && c >= sel.c1 && c <= sel.c2 && !filteredOut.has(r)) delete sh.fmt[k]; }
+      if (isFullCol(sel) && !filteredOut.size) for (let c = sel.c1; c <= sel.c2 && c < nCols; c++) delete sh.colFmt[c];
+      if (isFullRow(sel)) for (let r = sel.r1; r <= sel.r2 && r < nRows; r++) if (!filteredOut.has(r)) delete sh.rowFmt[r];
     }
   });
   const fillDir = (dir) => mutate((sh) => {
     const g = clampRange(sh, sel);
-    if (dir === 'down' && g.r2 > g.r1) fillRange(sh, { ...g, r2: g.r1 }, g);
-    if (dir === 'up' && g.r2 > g.r1) fillRange(sh, { ...g, r1: g.r2 }, g);
-    if (dir === 'right' && g.c2 > g.c1) fillRange(sh, { ...g, c2: g.c1 }, g);
-    if (dir === 'left' && g.c2 > g.c1) fillRange(sh, { ...g, c1: g.c2 }, g);
+    // Rows a filter hides are skipped, as in Excel (the fill starts from the first / last visible row).
+    const vis = span(g.r1, g.r2).filter((r) => !filteredOut.has(r));
+    const top = vis[0] ?? g.r1; const bottom = vis[vis.length - 1] ?? g.r2;
+    if (dir === 'down' && g.r2 > top) fillRange(sh, { ...g, r1: top, r2: top }, { ...g, r1: top }, filteredOut);
+    if (dir === 'up' && bottom > g.r1) fillRange(sh, { ...g, r1: bottom, r2: bottom }, { ...g, r2: bottom }, filteredOut);
+    if (dir === 'right' && g.c2 > g.c1) fillRange(sh, { ...g, c2: g.c1 }, g, filteredOut);
+    if (dir === 'left' && g.c2 > g.c1) fillRange(sh, { ...g, c1: g.c2 }, g, filteredOut);
   });
   // Copy the row above / the column to the left (Ctrl+D / Ctrl+R) when only one row / column is selected.
   const fillShortcut = (dir) => {
-    if (dir === 'down' && sel.r1 === sel.r2) { if (sel.r1 === 0) return; mutate((sh) => fillRange(sh, { ...clampRange(sh, sel), r1: sel.r1 - 1, r2: sel.r1 - 1 }, { ...clampRange(sh, sel), r1: sel.r1 - 1 })); return; }
-    if (dir === 'right' && sel.c1 === sel.c2) { if (sel.c1 === 0) return; mutate((sh) => fillRange(sh, { ...clampRange(sh, sel), c1: sel.c1 - 1, c2: sel.c1 - 1 }, { ...clampRange(sh, sel), c1: sel.c1 - 1 })); return; }
+    if (dir === 'down' && sel.r1 === sel.r2) { if (sel.r1 === 0) return; mutate((sh) => fillRange(sh, { ...clampRange(sh, sel), r1: sel.r1 - 1, r2: sel.r1 - 1 }, { ...clampRange(sh, sel), r1: sel.r1 - 1 }, filteredOut)); return; }
+    if (dir === 'right' && sel.c1 === sel.c2) { if (sel.c1 === 0) return; mutate((sh) => fillRange(sh, { ...clampRange(sh, sel), c1: sel.c1 - 1, c2: sel.c1 - 1 }, { ...clampRange(sh, sel), c1: sel.c1 - 1 }, filteredOut)); return; }
     fillDir(dir);
   };
   /** The block a sort applies to and whether its first row is a header. */
@@ -1740,8 +1749,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       if (d.type === 'rowh' && d.h != null) mutate((sh) => { const rows = isFullRow(sel) && d.r >= sel.r1 && d.r <= sel.r2 ? range(sel.r1, sel.r2) : [d.r]; for (const r of rows) { if (d.h === 0) sh.hiddenRows = [...new Set([...sh.hiddenRows, r])]; else sh.rowH[r] = d.h; } });
       if (d.type === 'fill' && d.target && (d.target.r1 !== d.src.r1 || d.target.r2 !== d.src.r2 || d.target.c1 !== d.src.c1 || d.target.c2 !== d.src.c2)) {
         const t = d.target;
-        if (t.r2 < d.src.r2 || t.c2 < d.src.c2) mutate((sh) => { for (let r = t.r1; r <= d.src.r2; r++) for (let c = t.c1; c <= d.src.c2; c++) if (r > t.r2 || c > t.c2) setRaw(sh, r, c, ''); });
-        else mutate((sh) => fillRange(sh, d.src, t));
+        if (t.r2 < d.src.r2 || t.c2 < d.src.c2) mutate((sh) => { for (let r = t.r1; r <= d.src.r2; r++) if (!filteredOut.has(r)) for (let c = t.c1; c <= d.src.c2; c++) if (r > t.r2 || c > t.c2) setRaw(sh, r, c, ''); });
+        else mutate((sh) => fillRange(sh, d.src, t, filteredOut));
         select({ r: t.r1, c: t.c1 }, { r: t.r2, c: t.c2 }, { scrollTo: false });
       }
       if (d.type === 'cells' && painter) {
@@ -1775,7 +1784,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       end++;
     }
     if (end <= src.r2) return;
-    if (mutate((sh) => fillRange(sh, src, { ...src, r2: end })) === false) return;
+    if (mutate((sh) => fillRange(sh, src, { ...src, r2: end }, filteredOut)) === false) return;
     select({ r: src.r1, c: src.c1 }, { r: end, c: src.c2 }, { scrollTo: false });
     focusGrid();
   };
@@ -3264,7 +3273,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         const gaps = xlsxExportGaps(bookRef.current);
         if (gaps.length) toast(`Downloaded. Not included in the .xlsx: ${gaps.join(', ')}.`, { type: 'warning', duration: 9000 });
       }
-      else saveBlob(new Blob([`\uFEFF${toCsv(valuesOf(bookRef.current, si))}`], { type: 'text/csv' }), `${base}${book.sheets.length > 1 ? ` - ${s.name}` : ''}.csv`);
+      else saveBlob(new Blob([`\uFEFF${toCsv(csvValuesOf(bookRef.current, si))}`], { type: 'text/csv' }), `${base}${book.sheets.length > 1 ? ` - ${s.name}` : ''}.csv`);
     } catch (e) { toast(e?.message || 'Could not create the file', { type: 'error' }); }
   };
 

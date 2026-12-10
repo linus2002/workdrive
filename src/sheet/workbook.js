@@ -248,19 +248,25 @@ function continueSeries(src, k, sign = 1) {
   return base.raw;
 }
 
-/** Fill handle: extend `src` over `dst` (which contains src and extends it in one direction). */
-export function fillRange(s, src, dst) {
+/**
+ * Fill handle: extend `src` over `dst` (which contains src and extends it in one direction). `skip`: rows a filter
+ * hides (a Set), left as they are, as Excel fills only the visible cells of a filtered range.
+ */
+export function fillRange(s, src, dst, skip) {
   const down = dst.r2 > src.r2; const up = dst.r1 < src.r1; const right = dst.c2 > src.c2; const left = dst.c1 < src.c1;
   const vertical = down || up;
+  const shown = (r) => !skip?.has(r);
   const lines = vertical ? [src.c1, src.c2] : [src.r1, src.r2];
   for (let line = lines[0]; line <= lines[1]; line++) {
-    const cells = vertical
+    if (!vertical && !shown(line)) continue;
+    let cells = vertical
       ? Array.from({ length: src.r2 - src.r1 + 1 }, (_, i) => ({ r: src.r1 + i, c: line }))
       : Array.from({ length: src.c2 - src.c1 + 1 }, (_, i) => ({ r: line, c: src.c1 + i }));
+    if (vertical && cells.some((x) => shown(x.r))) cells = cells.filter((x) => shown(x.r));
     const vals = cells.map(({ r, c }) => ({ raw: getRaw(s, r, c), fmt: s.fmt[key(r, c)], r, c }));
     const n = vals.length;
     const targets = vertical
-      ? (down ? range(src.r2 + 1, dst.r2) : range(dst.r1, src.r1 - 1).reverse()).map((r) => ({ r, c: line }))
+      ? (down ? range(src.r2 + 1, dst.r2) : range(dst.r1, src.r1 - 1).reverse()).filter(shown).map((r) => ({ r, c: line }))
       : (right ? range(src.c2 + 1, dst.c2) : range(dst.c1, src.c1 - 1).reverse()).map((c) => ({ r: line, c }));
     const seq = up || left ? [...vals].reverse() : vals;
     const sign = up || left ? -1 : 1;
@@ -375,6 +381,20 @@ export function currentRegion(s, r, c) {
     while (colHas(c2 + 1, r1 - 1, r2 + 1)) { c2++; changed = true; }
   }
   return { r1, r2, c1, c2 };
+}
+
+/**
+ * Rows at..at+count-1 less those in `skip` (rows a filter hides), as runs { at, n } from the bottom up: deleting
+ * them in this order keeps the row numbers of the runs still to go right.
+ */
+export function shownRuns(at, count, skip) {
+  const runs = [];
+  for (let r = at + count - 1; r >= at; r--) {
+    if (skip?.has(r)) continue;
+    const last = runs[runs.length - 1];
+    if (last && last.at === r + 1) { last.at = r; last.n++; } else runs.push({ at: r, n: 1 });
+  }
+  return runs;
 }
 
 /** Rows hidden by the sheet's filter. */
@@ -564,6 +584,21 @@ export function valuesOf(book, si = 0, engine = new Engine(book)) {
     rows.push(row);
   }
   return rows;
+}
+
+/**
+ * A sheet's used cells as CSV text values: displayed text, except numbers in General format (no decimals set),
+ * which are written in full (100000000001, not the 1E+11 a cell shows) so no digits are lost. Typed numbers keep
+ * every digit; formula results are rounded to the 15 significant digits Excel keeps (0.1+0.2 -> 0.3).
+ */
+export function csvValuesOf(book, si = 0, engine = new Engine(book)) {
+  const s = book.sheets[si];
+  return valuesOf(book, si, engine).map((row, r) => row.map((text, c) => {
+    const v = engine.value(si, r, c);
+    const f = effFmt(s, r, c);
+    if (typeof v !== 'number' || !Number.isFinite(v) || (f.nf && f.nf !== 'general') || f.dp != null) return text;
+    return String(getRaw(s, r, c))[0] === '=' ? String(Number(v.toPrecision(15))) : String(v);
+  }));
 }
 
 /** A displayed number (-5, -$1,234.50, -12%, -1.2E+03, (500)): safe to leave as it is in a CSV file. */
