@@ -2,8 +2,9 @@
 import { isExternalUser } from '../dlp/dlp';
 import { isTrashedDeep, locationOf, shareActive, teamRoleOf } from '../store/selectors';
 import { canShareItem } from './canShare';
-import { isServerMode } from '../data/storage/mode';
-import { toDateInput } from '../utils/format';
+import { useEffect, useState } from 'react';
+import { isServerMode, serverMail } from '../data/storage/mode';
+import { toDateInput, fromDateInput } from '../utils/format';
 import { csvCell } from '../utils/csv';
 import { t } from '../i18n';
 
@@ -115,11 +116,32 @@ export function guestRows(state, now = Date.now()) {
   });
 }
 
+/**
+ * The end (23:59:59) of the day `ts` falls on, in the Settings time zone: the same day the app shows for it (and the
+ * one a date field picks), whatever the browser's own time zone.
+ */
+export const endOfDay = (ts) => fromDateInput(toDateInput(ts));
+
 /** Default expiration for new guest access, from the admin policy (0 = never). */
 export const defaultGuestExpiry = (state, now = Date.now()) => {
   const days = state.org.policies.guestAccessDays ?? 30;
-  return days ? new Date(now + days * DAY).setHours(23, 59, 59, 0) : null;
+  return days ? endOfDay(now + days * DAY) : null;
 };
+
+/**
+ * Can the server send email now (invitations, set-password links)? Asked of the server (GET /api/health → mail) when
+ * shown, since an admin may have set email up since the app was opened; until it answers, what the app started with.
+ */
+export function useMailOn() {
+  const [on, setOn] = useState(serverMail);
+  useEffect(() => {
+    if (!isServerMode()) return undefined;
+    let live = true;
+    fetch('/api/health', { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)).then((j) => { if (live && j) setOn(!!j.mail); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+  return on;
+}
 
 /** Spreadsheet of every guest's access, for audits. */
 export function guestsCsv(state, rows) {

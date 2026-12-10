@@ -19,7 +19,7 @@ import { createProxyTrust } from './lib/proxy.js';
 import { PAGE_HEADERS, EMBED_HEADERS, HSTS } from './lib/securityHeaders.js';
 import { createUser, InputError } from './lib/users.js';
 import { createRooms, RoomError } from './lib/rooms.js';
-import { createMediaIndex } from './lib/mediaIndex.js';
+import { createMediaIndex, mediaRefs } from './lib/mediaIndex.js';
 import { createBackups } from './lib/backup.js';
 import { createMailer } from './lib/mail.js';
 import { addOpsRoutes } from './lib/opsRoutes.js';
@@ -75,6 +75,8 @@ const UPLOAD_IDLE_MS = 86400000;
 const PENDING_BLOBS = 5000;
 /** Things a person who must change their (temporary) password may still do. */
 const PASSWORD_CHANGE_REQUIRED = 'password_change_required';
+/** Failed sign-ins of one account from one address within this long share one activity-log entry (with a count). */
+const FAILED_SIGN_IN_MS = 15 * 60000;
 
 class HttpError extends Error {
   constructor(status, msg, extra = {}) { super(msg); this.status = status; this.extra = extra; }
@@ -256,6 +258,22 @@ export function createApp(config = {}) {
   const stateJsonFor = (user) => (needs2fa(user) ? limitedStateJson(user.id) : ws.snapshotJson(user.id));
   const audit = (actorId, action, target, details = '', ip = '') => {
     ws.record('audit', { id: `a_${randomToken(9)}`, actorId, action, target, details, at: Date.now(), ip });
+  };
+  /**
+   * Failed sign-ins are logged once per account, address and reason every 15 minutes, with a count: a stream of
+   * guesses (from many addresses) can't fill the activity log and push the real events out of it.
+   */
+  const failedSignIns = new Map(); // `${userId}|${ip}|${why}` -> { id, first, count }
+  const auditFailedSignIn = (user, why, ip) => {
+    const now = Date.now();
+    const k = `${user.id}|${ip}|${why}`;
+    let f = failedSignIns.get(k);
+    if (f && now - f.first < FAILED_SIGN_IN_MS && ws.lists.get('audit')?.map.has(f.id)) f.count += 1;
+    else {
+      if (failedSignIns.size >= 5000) for (const [key, x] of failedSignIns) if (now - x.first >= FAILED_SIGN_IN_MS || failedSignIns.size >= 5000) failedSignIns.delete(key);
+      failedSignIns.set(k, (f = { id: `a_${randomToken(9)}`, first: now, count: 1 }));
+    }
+    ws.record('audit', { id: f.id, actorId: user.id, action: 'Sign-in failed', target: user.email, details: f.count > 1 ? `${why} (${f.count} attempts)` : why, at: now, ip, ...(f.count > 1 ? { count: f.count } : {}) });
   };
 
   // ---- live updates ----
@@ -636,8 +654,10 @@ export function createApp(config = {}) {
   /**
    * An item as a link visitor sees it: no sharing details, comments or history. light: without its contents (a
    * folder's listing; anything under a data protection block), which the page loads when a file is opened.
+   * anon: a visitor who isn't signed in: nothing about who owns, changed or (through a file request) sent the files
+   * inside (the link's own owner stays: the page says who shared it).
    */
-  function publicItem(it, root, light = false) {
+  function publicItem(it, root, light = false, anon = false) {
     const v = { ...it };
     for (const f of ['favoriteBy', 'openedBy', 'lock', 'meta', 'description', 'annotations']) delete v[f];
     const lz = light ? linkLazy(it) : null;
@@ -649,6 +669,11 @@ export function createApp(config = {}) {
       v.parentId = null;
       v.link = publicLink(it.link);
     } else v.link = null;
+    if (anon) {
+      delete v.modifiedBy;
+      if (it.id !== root.id) delete v.ownerId;
+      if (v.uploadedBy) v.uploadedBy = { name: '', email: '', requestId: null };
+    }
     return v;
   }
   /** Before a visitor may open the link (password, sign-in): only what the gate page needs — not even the name. */
@@ -787,7 +812,7 @@ export function createApp(config = {}) {
     const user = db.userByEmail(email);
     const ok = user ? await verifyPassword(body.password, user.password_hash) : (await burnTime(body.password), false);
     if (!ok || !user) {
-      if (user) audit(user.id, 'Sign-in failed', user.email, 'Wrong password', ip);
+      if (user) auditFailedSignIn(user, 'Wrong password', ip);
       throw new HttpError(401, 'Wrong email or password.');
     }
     if (user.status !== 'active') throw new HttpError(403, 'This account is deactivated. Ask your WorkDrive admin.');
@@ -795,7 +820,7 @@ export function createApp(config = {}) {
     if (sec.twoFactor && sec.totpSecret) {
       if (!body.code) { giveBack(); giveBackIp(); send(res, 200, { needCode: true }); return; }
       if (!(await useTotp(user.id, sec.totpSecret, body.code))) {
-        audit(user.id, 'Sign-in failed', user.email, 'Wrong two-factor code', ip);
+        auditFailedSignIn(user, 'Wrong two-factor code', ip);
         throw new HttpError(401, 'That code isn’t right. Check your authenticator app and try again.', { needCode: true });
       }
     }
@@ -932,6 +957,19 @@ export function createApp(config = {}) {
     broadcast();
   });
 
+  // Send an account's invitation again (Admin Console → Guests): a new link to choose their password, the same email a
+  // new account gets. Only when email is set up; earlier links keep working until they're used or expire.
+  route('POST', '/api/admin/users/:id/welcome', async (req, res, p) => {
+    const { user } = requireAdmin(req);
+    const target = db.userById(p.id);
+    if (!target) throw new HttpError(404, 'No such user');
+    if (!ops.resetAvailable()) throw new HttpError(409, 'Email isn’t set up, so invitations can’t be sent.', { code: 'mail_off' });
+    if (target.status !== 'active') throw new HttpError(409, 'This account can’t sign in: reactivate it first.', { code: 'inactive' });
+    if (!ops.welcome(target.id, user.id)) throw new HttpError(500, 'The invitation couldn’t be sent. Try again later.');
+    audit(user.id, 'Invitation re-sent', target.email, 'A link to choose a password was emailed', ipOf(req));
+    send(res, 200, { ok: true, welcomeEmail: true });
+  });
+
   // Import many accounts at once (Admin Console → Users → Import). Each row succeeds or fails on its own; the
   // client sends batches so it can show progress.
   route('POST', '/api/admin/users/import', async (req, res) => {
@@ -1019,9 +1057,16 @@ export function createApp(config = {}) {
   };
   const cidOf = (b) => String(b.cid || '').slice(0, 80);
   route('POST', '/api/rooms/:id/join', roomCall((c, user, p, b) => rooms.join(c.id, cidOf(b), user.id, p.id, String(b.kind || ''), Number.isInteger(b.since) ? b.since : null, typeof b.epoch === 'string' ? b.epoch : null)));
-  route('POST', '/api/rooms/:id/seed', roomCall((c, user, p, b) => refuseIfDiskFull() ?? rooms.seed(c.id, cidOf(b), user.id, p.id, b.content, typeof b.rev === 'string' ? b.rev : null), 32 * MB));
+  /** Presentation media a live change names must be the editor's to use (see mediaAllowed), or already in the room. */
+  const roomMediaOk = (user, itemId, value) => {
+    const text = JSON.stringify(value ?? null);
+    if (!text.includes('wdmedia:')) return;
+    const added = [...mediaRefs(text)].filter((m) => !rooms.usesMedia(user.id, m));
+    if (added.length && !mediaAllowed(user.id, added, itemId)) throw new HttpError(403, 'This presentation uses media you haven’t added');
+  };
+  route('POST', '/api/rooms/:id/seed', roomCall((c, user, p, b) => refuseIfDiskFull() ?? roomMediaOk(user, p.id, b.content) ?? rooms.seed(c.id, cidOf(b), user.id, p.id, b.content, typeof b.rev === 'string' ? b.rev : null), 32 * MB));
   // 16 MB: one document paragraph can hold several pictures (and its previous text travels with it).
-  route('POST', '/api/rooms/:id/ops', roomCall((c, user, p, b) => refuseIfDiskFull() ?? rooms.ops(c.id, cidOf(b), user.id, p.id, Number(b.base), b.ops, b.derived, b.bid ? String(b.bid).slice(0, 120) : null), 16 * MB));
+  route('POST', '/api/rooms/:id/ops', roomCall((c, user, p, b) => refuseIfDiskFull() ?? roomMediaOk(user, p.id, b.ops) ?? rooms.ops(c.id, cidOf(b), user.id, p.id, Number(b.base), b.ops, b.derived, b.bid ? String(b.bid).slice(0, 120) : null), 16 * MB));
   route('POST', '/api/rooms/:id/presence', roomCall((c, user, p, b) => { rooms.presence(c.id, cidOf(b), user.id, p.id, b.cursor); }));
   route('POST', '/api/rooms/:id/leave', roomCall((c, user, p, b) => { rooms.leave(c.id, cidOf(b), p.id); }));
 
@@ -1428,7 +1473,11 @@ export function createApp(config = {}) {
   // so nobody can store different bytes under someone's id, and uploading bytes again only proves you have them.
   const MEDIA_RE = /^([0-9a-f]{32}|f[0-9a-f]{3,40})$/;
   const mediaKey = (id) => `media_${id}`;
-  const recentMedia = new Map(); // id → user id: lets the uploader read it back before their deck is saved
+  const recentMedia = new Map(); // id → Set(user id): lets those who uploaded it read it back before their deck is saved
+  const proveMedia = (id, userId) => {
+    recentMedia.set(id, new Set(recentMedia.get(id)).add(userId));
+    if (recentMedia.size > 5000) recentMedia.delete(recentMedia.keys().next().value);
+  };
   /** Does one of these items (ids) use media `id`, in its deck or in one of its versions? Answered from mediaIndex. */
   const usesMedia = (ids, id) => {
     const refs = mediaIndex.refsOf(id);
@@ -1444,6 +1493,17 @@ export function createApp(config = {}) {
     for (const x of refs) { const it = ws.items[x]; if (it && accessOf(S, it) !== 'none') return true; }
     return false;
   };
+  /**
+   * May this person put media `ids` into a file (itemId: the file, null for a new one)? Only media they have: bytes
+   * they uploaded (or sent again, which proves they have them), media the file already uses (an earlier version
+   * restored) or media in a file they can see (slides copied over). Media not stored yet can't be read by anyone.
+   */
+  const mediaAllowed = (userId, ids, itemId) => ids.every((m) => {
+    if (!MEDIA_RE.test(m)) return true;
+    const b = db.blob(mediaKey(m));
+    return !b || b.uploader === userId || !!recentMedia.get(m)?.has(userId) || (!!itemId && mediaIndex.refsOf(m).has(itemId)) || seesMedia(userId, m);
+  });
+  ws.mediaAllowed = mediaAllowed;
   const mediaMatches = (id, r) => (id.startsWith('f') && id.length !== 32 ? r.fnv === id : r.etag === id);
 
   route('PUT', '/api/media/:id', async (req, res, p) => {
@@ -1459,7 +1519,7 @@ export function createApp(config = {}) {
         // Already stored: read the bytes only to check them (then the uploader may read the media back).
         r = await files.digest(req, maxUpload, { fnv });
         if (!mediaMatches(p.id, r)) throw new HttpError(400, 'The media doesn’t match its id', { code: 'media_mismatch' });
-        recentMedia.set(p.id, user.id);
+        proveMedia(p.id, user.id);
         send(res, 200, { ok: true, existed: true });
         return;
       }
@@ -1474,8 +1534,7 @@ export function createApp(config = {}) {
     }
     const mime = String(req.headers['content-type'] || 'application/octet-stream').slice(0, 200);
     db.putBlob({ key, itemId: '~media', size: r.size, mime, etag: r.etag, uploader: user.id });
-    recentMedia.set(p.id, user.id);
-    if (recentMedia.size > 5000) recentMedia.delete(recentMedia.keys().next().value);
+    proveMedia(p.id, user.id);
     send(res, 200, { ok: true, size: r.size });
   });
 
@@ -1484,7 +1543,7 @@ export function createApp(config = {}) {
     if (!MEDIA_RE.test(p.id)) throw new HttpError(404, 'Not found');
     // Their own upload, a picture in a deck they have open live (a co-editor may have just put it in), or one in a
     // file (or a version of it) they can see.
-    const ok = recentMedia.get(p.id) === user.id || rooms.usesMedia(user.id, p.id) || seesMedia(user.id, p.id);
+    const ok = !!recentMedia.get(p.id)?.has(user.id) || rooms.usesMedia(user.id, p.id) || seesMedia(user.id, p.id);
     if (!ok) throw new HttpError(404, 'Not found');
     streamBlob(req, res, mediaKey(p.id));
   });
@@ -1510,7 +1569,7 @@ export function createApp(config = {}) {
     const dlpBlocked = allowed && linkDlpBlocked(la);
     const ids = allowed ? linkItems(it) : [it.id];
     const light = it.type === 'folder' || dlpBlocked;
-    const items = Object.fromEntries(ids.map((id) => [id, allowed ? publicItem(ws.items[id], it, light) : lockedItem(it)]));
+    const items = Object.fromEntries(ids.map((id) => [id, allowed ? publicItem(ws.items[id], it, light, !who) : lockedItem(it)]));
     const owner = allowed ? ws.userRows.get(it.ownerId) : null;
     const users = owner ? [{ id: owner.id, name: owner.name, email: who ? owner.email : '', role: owner.role, status: 'active', color: owner.profile?.color }] : [];
     const hasVisitorCookie = /^[A-Za-z0-9_-]{16,40}$/.test(parseCookies(req.headers.cookie)[VISITOR_COOKIE] || '');

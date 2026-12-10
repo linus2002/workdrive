@@ -3,6 +3,7 @@ import { NavLink, useParams, Navigate, useNavigate } from 'react-router-dom';
 import { DatabaseBackup, Activity } from 'lucide-react';
 import { Users, FolderKanban, HardDrive, Building2, ShieldCheck, ScrollText, UserPlus, Search, MoreVertical, Download, Ban, CheckCircle2, Trash2, PenLine, Mail, Tag, ListPlus, Plus, Archive, MonitorSmartphone, ScanText, ShieldAlert, UserMinus, Palette, UserRoundSearch } from 'lucide-react';
 import GuestsTab from '../sharing/GuestsTab';
+import { useMailOn } from '../sharing/guests';
 import BrandingTab from '../sharing/BrandingTab';
 import { LabelChip } from '../components/dialogs/OrganizeDialogs';
 import { RetentionTab, SessionsTab, SearchTab } from './AdminSecurity';
@@ -89,6 +90,7 @@ function ResetPasswordDialog({ user, onClose }) {
   const [pw, setPw] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const mailOn = useMailOn();
   const submit = async (e) => {
     e.preventDefault();
     if (busy) return;
@@ -106,7 +108,8 @@ function ResetPasswordDialog({ user, onClose }) {
       <form id="reset-pw-form" className="form" onSubmit={submit}>
         <label className="field"><span className="field-label">{t('New password (at least 8 characters)')}</span><input className="input" type="text" autoComplete="off" value={pw} aria-invalid={!!error || undefined} aria-describedby={error ? 'reset-pw-err' : undefined} onChange={(e) => { setPw(e.target.value); setError(''); }} /></label>
         {pw.length > 0 && pw.length < 8 && !error && <span className="muted small" aria-live="polite">{t('{n, plural, one {# more character needed} other {# more characters needed}}', { n: 8 - pw.length })}</span>}
-        <span className="muted small">{t('Email isn’t set up for WorkDrive, so tell {name} the new password yourself. They can change it in Settings → Security.', { name: user.name.split(' ')[0] })}</span>
+        <span className="muted small">{mailOn ? t('WorkDrive doesn’t email passwords: tell {name} the new password yourself. They can change it in Settings → Security.', { name: user.name.split(' ')[0] })
+          : t('Email isn’t set up for WorkDrive, so tell {name} the new password yourself. They can change it in Settings → Security.', { name: user.name.split(' ')[0] })}</span>
         {error && <span id="reset-pw-err" className="field-error" role="alert">{error}</span>}
       </form>
     </Modal>
@@ -133,11 +136,14 @@ function UserDialog({ user, onClose }) {
     e.preventDefault();
     if (err || busy) return;
     if (server && !user) {
-      // The server creates the account with a password; there's no email server, so the admin passes it on.
+      // The server creates the account with a temporary password and, when email is set up, emails them a link to
+      // choose their own (welcomeEmail says whether it went out); otherwise the admin passes the details on.
       setBusy(true);
       try {
-        await serverApi.createUser({ name: f.name.trim(), email: f.email.trim(), employeeId: empId, role: f.role, title: f.title, dept: f.dept, password: f.password });
-        toast(t('{name} can now sign in with {email} and the password you set. Send them the details yourself (⋮ → Copy sign-in details).', { name: f.name.trim(), email: f.email.trim() }), { type: 'success', duration: 8000 });
+        const r = await serverApi.createUser({ name: f.name.trim(), email: f.email.trim(), employeeId: empId, role: f.role, title: f.title, dept: f.dept, password: f.password });
+        toast(r?.welcomeEmail
+          ? t('{name} was emailed a link to choose a password. They can also sign in with {email} and the password you set.', { name: f.name.trim(), email: f.email.trim() })
+          : t('{name} can now sign in with {email} and the password you set. Send them the details yourself (⋮ → Copy sign-in details).', { name: f.name.trim(), email: f.email.trim() }), { type: 'success', duration: 8000 });
         onClose();
       } catch (er) { setServerError(er.message); setBusy(false); }
       return;

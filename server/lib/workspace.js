@@ -12,6 +12,7 @@ import { hashValue, entityKey, LIST_COLLECTIONS, delMeta, VERSION_HEAVY } from '
 import { ORG, LABELS, DATA_TEMPLATES, BRANDING } from '../../src/data/defaults.js';
 import { randomToken } from './auth.js';
 import { employeeIdOwner } from './users.js';
+import { mediaRefs } from './mediaIndex.js';
 import { scanText, SEVERITY } from '../../src/dlp/detect.js';
 import { computeStatus } from '../../src/signatures/status.js';
 import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem, labelsProblem, templatesProblem, MAX_FIELD_BYTES, MAX_ITEM_BYTES } from './validate.js';
@@ -43,6 +44,8 @@ const PER_USER = { favorite: 'favoriteBy', lastOpened: 'openedBy' };
 /** Stands in for a link password digest: the digest itself never leaves the server. */
 export const HIDDEN_SECRET = Object.freeze({ alg: 'hidden' });
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/;
+/** Stored entities (coll) for share-link tokens no longer in use: see retireToken. */
+const RETIRED_TOKENS = 'retiredTokens';
 const NEWEST_FIRST = new Set(['notifications', 'audit', 'sessions', 'tasks', 'approvals', 'signRequests', 'fileRequests']);
 export const LIST_LIMITS = { audit: 20000, journal: 5000, notifications: 50000 };
 /** Notifications kept per person (one person's flood can't push out anyone else's). */
@@ -273,8 +276,10 @@ export class Workspace {
     this.items = {};
     this.lists = new Map(LIST_COLLECTIONS.filter((c) => c !== 'users' && c !== 'sessions').map((c) => [c, { map: new Map(), min: 0, max: 0 }]));
     this.org = null;
+    this.retired = new Map(); // share-link token -> the item it was taken off (never handed to another link)
     for (const r of this.db.entities()) {
       if (r.coll === 'items') this.items[r.id] = r.data;
+      else if (r.coll === RETIRED_TOKENS) this.retired.set(r.id, r.data?.itemId ?? null);
       else if (r.coll === 'org') this.org = r.data;
       else if (this.lists.has(r.coll)) {
         const l = this.lists.get(r.coll);
@@ -857,8 +862,18 @@ export class Workspace {
     if (prev) this.unindex(prev);
     this.items[it.id] = it;
     this.index(it);
-    if (prev?.link?.token && prev.link.token !== it.link?.token) this.tokens.delete(prev.link.token);
+    if (prev?.link?.token && prev.link.token !== it.link?.token) this.retireToken(prev.link.token, it.id);
     if (it.link?.token) this.tokens.set(it.link.token, it.id);
+  }
+  /**
+   * A share link taken off an item: its token is remembered (and stored) so it never opens anything else. People
+   * who had the old link would otherwise see whatever item a browser later put that token on.
+   */
+  retireToken(token, itemId) {
+    if (this.tokens.get(token) === itemId) this.tokens.delete(token);
+    if (this.retired.has(token)) return;
+    this.retired.set(token, itemId);
+    this.db.putEntity(RETIRED_TOKENS, token, 0, { itemId, at: Date.now() });
   }
   removeItem(id) {
     const prev = this.items[id];
@@ -866,7 +881,7 @@ export class Workspace {
     this.noteItem(id, prev);
     this.unindex(prev);
     delete this.items[id];
-    if (prev.link?.token) this.tokens.delete(prev.link.token);
+    if (prev.link?.token) this.retireToken(prev.link.token, id);
   }
 
   /** Link object to store: keep the real password digest and a valid, unique random token. */
@@ -876,8 +891,9 @@ export class Workspace {
     if (isObj(out.secretHash) && out.secretHash.alg === 'hidden') out.secretHash = prev?.secretHash ?? null;
     const bad = linkSecretProblem(out.secretHash);
     if (bad) throw new Reject(bad, 400);
-    let token = TOKEN_RE.test(out.token || '') ? out.token : (TOKEN_RE.test(prev?.token || '') ? prev.token : null);
-    if (token && this.tokens.has(token) && this.tokens.get(token) !== itemId) token = null;
+    // A token may be one no other item uses and no link ever used before (the item's own current one aside).
+    const free = (t) => TOKEN_RE.test(t || '') && (t === prev?.token || ((!this.tokens.has(t) || this.tokens.get(t) === itemId) && !this.retired.has(t)));
+    const token = free(out.token) ? out.token : (free(prev?.token) ? prev.token : null);
     out.token = token || randomToken(24);
     return out;
   }
@@ -1127,12 +1143,18 @@ export class Workspace {
       const it = { ...v, parentId, space, ownerId: userId, linkLog: [], favoriteBy: v.favorite ? { [userId]: true } : {}, openedBy: v.lastOpened ? { [userId]: v.lastOpened } : {} };
       delete it.favorite; delete it.lastOpened; delete it[BYTES_FIELD]; delete it[LAZY_FIELD]; delete it._loaded; // markers browsers keep, never stored
       for (const f of SERVER_FIELDS) if (!(f in it)) it[f] = {};
+      // Who changed it (and who wrote each version it starts with) is the creator: never taken from the browser.
+      it.modifiedBy = userId;
+      if (Array.isArray(it.versions)) it.versions = it.versions.map((x) => (isObj(x) ? { ...x, by: userId } : x));
       // When something went to Trash is the server's to say (Trash retention deletes by it).
       it.trashed = !!it.trashed; it.trashedAt = it.trashed ? Date.now() : null; it.trashedBy = it.trashed ? userId : null;
       if (it.link) it.link = this.sanitizeLink(it.link, null, it.id);
       this.checkSharePolicy([], it.sharedWith);
       this.checkDlp(null, it, true);
-      Object.assign(it, this.externalize(it, ctx.versionData)); // version contents are stored apart (externalize)
+      this.checkMedia(userId, null, [v.deck, v.slides, v.versions]);
+      // Version contents still stored under this id belong to an item deleted earlier: never handed to the new one.
+      (ctx.fresh ||= new Set()).add(it.id);
+      Object.assign(it, this.externalize(it, ctx.versionData, true)); // version contents are stored apart (externalize)
       const big = itemSizeProblem(it, Object.keys(it));
       if (big) throw new Reject(big, 413);
       if (it.type === 'file') this.checkQuota(it, this.sizeOf(it)); // bytes that arrived first count, whatever it says
@@ -1232,6 +1254,7 @@ export class Workspace {
       if (!canEdit(access)) throw new Reject('You can’t edit this item', 403);
       if (locked) throw new Reject('Someone else has checked this file out', 409);
     }
+    if (['deck', 'slides', 'versions'].some((f) => f in set)) this.checkMedia(userId, cur, [set.deck, set.slides, set.versions]);
     let next = { ...cur };
     for (const [f, val] of Object.entries(set)) {
       if (PER_USER[f]) {
@@ -1249,6 +1272,14 @@ export class Workspace {
     }
     for (const f of unset) {
       if (PER_USER[f]) { const m = { ...(cur[PER_USER[f]] || {}) }; delete m[userId]; next[PER_USER[f]] = m; } else if (f !== 'space' && f !== 'parentId') delete next[f];
+    }
+    // Who made a change is the server's to say: the person sending it. A new version holds the contents as they were,
+    // so it was written by whoever changed the item last (as stored here); earlier versions keep who wrote them.
+    if ('modifiedBy' in set || unset.includes('modifiedBy')) next.modifiedBy = userId;
+    if ('versions' in set && Array.isArray(next.versions)) {
+      const had = new Map(arr(cur.versions).map((x) => [x.id, x]));
+      const withBy = (x, by) => { if (x.by === by) return x; const y = { ...x, by }; if (by === undefined) delete y.by; return y; };
+      next.versions = next.versions.map((x) => (!isObj(x) ? x : withBy(x, had.has(x.id) ? had.get(x.id).by : cur.modifiedBy || cur.ownerId)));
     }
     // When something went to Trash (and who put it there) is set here, never taken from the browser: Trash retention
     // deletes things for good by it.
@@ -1325,6 +1356,20 @@ export class Workspace {
    * older ones drop off only when the list is at the organization's limit, and then only the oldest (the original
    * upload, which the app keeps, may stay). Lists are newest first.
    */
+  /**
+   * Presentation media ("wdmedia:<id>") a change brings into a file that it didn't use before: whoever saves it must
+   * have the media (uploaded the bytes, or sees a file that uses them; see mediaAllowed in app.js). Otherwise naming
+   * an id in a deck of one's own would be enough to read someone else's picture.
+   */
+  checkMedia(userId, cur, values) {
+    if (!this.mediaAllowed) return;
+    const text = JSON.stringify(values);
+    if (!text.includes('wdmedia:')) return;
+    const had = cur ? mediaRefs(JSON.stringify([cur.deck ?? null, cur.slides ?? null])) : new Set();
+    const added = [...mediaRefs(text)].filter((m) => !had.has(m));
+    if (added.length && !this.mediaAllowed(userId, added, cur?.id ?? null)) throw new Reject('This presentation uses media you haven’t added', 403);
+  }
+
   versionsProblem(oldList, newList) {
     const old = arr(oldList); const next = arr(newList);
     const strip = (v) => {
@@ -1987,6 +2032,9 @@ export class Workspace {
 
   /** Write what a request changed (inside its transaction, see apply: a failure there undoes it all). */
   persist(ctx) {
+    // Items deleted for good (and ids used again for a new item) take their stored version contents along.
+    const gone = [...ctx.dirty].filter((k) => k.startsWith('items|')).map((k) => k.slice(6)).filter((id) => !this.items[id]);
+    this.dropVersionData([...gone, ...(ctx.fresh || [])]);
     for (const [itemId, vid, heavy] of ctx.versionData || []) if (this.items[itemId] && !this.db.versionData(itemId, vid)) this.db.putVersionData(itemId, vid, heavy);
     if (!ctx.dirty.size && !ctx.prefs) return;
     this.db.tx(() => {
@@ -2019,7 +2067,7 @@ export class Workspace {
       out.push(it.id, ...descendantIds(this.items, it.id));
     }
     if (!out.length) return out;
-    this.db.tx(() => { for (const id of out) this.db.deleteEntity('items', id); });
+    this.db.tx(() => { for (const id of out) this.db.deleteEntity('items', id); this.dropVersionData(out); });
     for (const id of out) this.removeItem(id);
     return out;
   }
@@ -2042,7 +2090,7 @@ export class Workspace {
    * sink: a list to collect [itemId, versionId, contents] in instead of writing them now (a request writes them with
    * everything else it changed, in its one transaction: see persist).
    */
-  externalize(it, sink = null) {
+  externalize(it, sink = null, fresh = false) {
     if (!it || !Array.isArray(it.versions) || !it.versions.length) return it;
     let changed = false;
     const versions = it.versions.map((v) => {
@@ -2053,7 +2101,7 @@ export class Workspace {
       if (!any) return v;
       // A version's contents are written once: what's stored for an existing version is never replaced.
       if (sink) {
-        if (!this.db.versionData(it.id, v.id) && !sink.some((x) => x[0] === it.id && x[1] === v.id)) sink.push([it.id, v.id, heavy]);
+        if ((fresh || !this.db.versionData(it.id, v.id)) && !sink.some((x) => x[0] === it.id && x[1] === v.id)) sink.push([it.id, v.id, heavy]);
       } else if (!this.db.versionData(it.id, v.id)) this.db.putVersionData(it.id, v.id, heavy);
       changed = true;
       const light = { ...v, stored: true };
@@ -2064,6 +2112,12 @@ export class Workspace {
   }
   /** A version's contents (null when it has none stored). */
   versionContent(itemId, versionId) { return this.db.versionData(itemId, versionId); }
+  /** Delete every stored version content of these items (deleted for good, or an id taken by a new item). */
+  dropVersionData(ids) {
+    const set = new Set(ids);
+    if (!set.size) return;
+    for (const { item_id: id, version_id: vid } of this.db.versionDataKeys()) if (set.has(id)) this.db.deleteVersionData(id, vid);
+  }
   /** Drop stored version contents whose item or version is gone (run with the other periodic clean-ups). */
   cleanVersionData() {
     let n = 0;

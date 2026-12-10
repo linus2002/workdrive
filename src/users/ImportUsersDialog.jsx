@@ -6,6 +6,7 @@ import { isServerMode, serverApi } from '../data/storage';
 import { parseCsv } from '../utils/csv';
 import { makeXlsx, saveBlob } from '../utils/exporters';
 import { useT } from '../i18n';
+import { useMailOn } from '../sharing/guests';
 import { IMPORT_FIELDS, detectColumns, buildRecords, updatePatch, tempPassword } from './userImport';
 
 const MAX_ROWS = 5000;
@@ -33,6 +34,7 @@ export default function ImportUsersDialog({ onClose }) {
   const { state, api } = useDrive();
   const t = useT();
   const server = isServerMode();
+  const mailOn = useMailOn();
   const inputRef = useRef(null);
   const [step, setStep] = useState('pick'); // pick | review | running | done
   const [over, setOver] = useState(false);
@@ -93,7 +95,7 @@ export default function ImportUsersDialog({ onClose }) {
         const chunk = rows.slice(i, i + BATCH);
         try {
           const { results } = await serverApi.importUsers(chunk.map(({ rec, password }) => ({ name: rec.name, email: rec.email, employeeId: rec.employeeId, role: rec.role, dept: rec.dept, title: rec.title, password })));
-          results.forEach((res, j) => (res.ok ? created.push(chunk[j]) : failed.push({ rec: chunk[j].rec, error: res.error })));
+          results.forEach((res, j) => (res.ok ? created.push({ ...chunk[j], emailed: !!res.welcomeEmail }) : failed.push({ rec: chunk[j].rec, error: res.error })));
         } catch (e) { chunk.forEach((c) => failed.push({ rec: c.rec, error: e.message })); }
         setProgress(((i + chunk.length) / total) * 100);
       }
@@ -201,7 +203,13 @@ export default function ImportUsersDialog({ onClose }) {
           <div className="notice small"><CheckCircle2 size={14} /> {t('{a} added, {b} updated', { a: result.created.length, b: result.updated })}{result.failed.length ? ` · ${t('{n} failed', { n: result.failed.length })}` : ''}</div>
           {server && result.created.length > 0 && (
             <>
-              <div className="muted small">{t('Email isn’t set up for WorkDrive, so send each person their sign-in details yourself. The file contains passwords: keep it private and delete it when you’re done.')}</div>
+              {/* The server says, per person, whether it emailed them a link to choose a password. */}
+              <div className="muted small">{result.created.every((c) => c.emailed)
+                ? t('Everyone added was emailed a link to choose a password. You can also send them their sign-in details yourself. The file contains passwords: keep it private and delete it when you’re done.')
+                : result.created.some((c) => c.emailed)
+                  ? t('{a} of {b} people were emailed a link to choose a password; send the others their sign-in details yourself. The file contains passwords: keep it private and delete it when you’re done.', { a: result.created.filter((c) => c.emailed).length, b: result.created.length })
+                  : mailOn ? t('The invitation emails couldn’t be sent, so send each person their sign-in details yourself. The file contains passwords: keep it private and delete it when you’re done.')
+                    : t('Email isn’t set up for WorkDrive, so send each person their sign-in details yourself. The file contains passwords: keep it private and delete it when you’re done.')}</div>
               <div><button className="btn btn-primary btn-sm" onClick={downloadDetails}><Download size={14} /> {t('Download sign-in details (.xlsx)')}</button></div>
             </>
           )}
