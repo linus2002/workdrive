@@ -13,7 +13,7 @@ const FilePreview = lazyNamed(() => import('../preview/FilePreview'));
 import { ContextMenuHost, Toasts } from '../common';
 import { useDrive, currentSessionId } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
-import { useUploads } from '../../store/UploadContext';
+import { useUploadActions, useUploadsBusy } from '../../store/UploadContext';
 import { readDrop } from '../../utils/dropFiles';
 import useLiveNotifications from '../../notifications/useLiveNotifications';
 import { twoFactorMissing } from '../../store/account';
@@ -23,7 +23,7 @@ import { appName } from './brand';
 /** Full-window overlay shown when OS files are dragged anywhere over the app. */
 function GlobalDropOverlay() {
   const { cwd, toast, openDialog, dialog } = useUI();
-  const uploads = useUploads();
+  const uploads = useUploadActions();
   const t = useT();
   const [active, setActive] = useState(false);
   useEffect(() => {
@@ -124,9 +124,9 @@ function useIdleTimeout() {
   const touched = useRef(0);
   const warning = useRef(null); // id of the "you'll be signed out" toast
   // A running upload is activity: signing out would stop it.
-  const { queue } = useUploads();
+  const busy = useUploadsBusy();
   const uploading = useRef(false);
-  uploading.current = queue.some((x) => x.status === 'uploading' || x.status === 'queued');
+  uploading.current = busy;
   useEffect(() => {
     // Activity in any open tab of this app counts: the tabs share the time of the last input, so one tab left
     // in the background doesn't sign everyone out while the person is working in another.

@@ -14,9 +14,19 @@ export const maxFileSize = () => (isServerMode() ? (bootInfo().maxUploadMb || 10
 // File bytes are kept in IndexedDB; only short text is also kept inline (see INLINE_TEXT_MAX).
 
 const UploadCtx = createContext(null);
+// The actions alone (they never change) and whether anything is on its way: most of the app only needs these, so
+// it doesn't render again on every progress tick of the queue.
+const UploadActionsCtx = createContext(null);
+const UploadBusyCtx = createContext(false);
 
 /** Files sent at the same time; the rest wait their turn. */
-export const MAX_PARALLEL_UPLOADS = 3;
+export const MAX_PARALLEL_UPLOADS = 4;
+/**
+ * Files whose bytes have arrived are added to the workspace together: at most this long after the first of them
+ * while more are on their way, at once when the last one is in (one change for many small files, instead of the
+ * whole file list drawn and sent again per file).
+ */
+const CREATE_BATCH_MS = 1000;
 const FINAL = new Set(['done', 'error', 'cancelled']);
 
 const readAs = (file, kind) => new Promise((resolve, reject) => {
@@ -44,10 +54,18 @@ export function destinationGone(state, parentId) {
   return !p || p.type !== 'folder' || isTrashedDeep(state.items, parentId);
 }
 
-/** Existing, non-trashed child of a folder (or space root) with this name, compared case-insensitively. */
-function childNamed(state, name, parentId, space) {
-  const n = name.toLowerCase();
-  return Object.values(state.items).find((i) => !i.trashed && i.parentId === parentId && (parentId ? true : i.space === space) && i.name.toLowerCase() === n) || null;
+/**
+ * Existing, non-trashed children by folder (or space top level) and lower-case name, from one pass over the
+ * workspace: picking many files looks each one up instead of scanning every item per file.
+ */
+function childIndex(state) {
+  const m = new Map();
+  for (const i of Object.values(state.items)) {
+    if (i.trashed) continue;
+    const k = `${i.parentId ? `p:${i.parentId}` : `s:${i.space}`}|${String(i.name).toLowerCase()}`;
+    if (!m.has(k)) m.set(k, i);
+  }
+  return (name, parentId, space) => m.get(`${parentId ? `p:${parentId}` : `s:${space}`}|${name.toLowerCase()}`) || null;
 }
 
 /**
@@ -57,6 +75,8 @@ function childNamed(state, name, parentId, space) {
  */
 export function findUploadConflicts(state, files, parentId, space) {
   const out = [];
+  let index0 = null;
+  const childNamed = (s, name, pid, sp) => (index0 ||= childIndex(s))(name, pid, sp);
   [...files].forEach((file, index) => {
     const rel = file.webkitRelativePath || file.relativePath || '';
     const segs = rel.includes('/') ? rel.split('/').slice(0, -1) : [];
@@ -90,6 +110,8 @@ export function UploadProvider({ children }) {
   const active = useRef(new Set()); // ids of entries being sent (at most MAX_PARALLEL_UPLOADS)
   const runRef = useRef(null);
   const statusOf = useRef({}); // entry id -> current status, readable from timers without stale closures
+  const toCreate = useRef([]); // uploaded files waiting to be added to the workspace (see createSoon)
+  const createTimer = useRef(null);
   // Several files uploaded together get one activity entry for the batch (not one per file).
   const batches = useRef({}); // batch id -> { pending: Set(entry ids), done, parentId, space }
   const batchOf = useRef({});
@@ -147,7 +169,12 @@ export function UploadProvider({ children }) {
     }
   };
   /** A slot is free again (the entry finished, failed or was cancelled). */
-  const release = (id) => { if (active.current.delete(id)) pump(); };
+  const release = (id) => {
+    if (!active.current.delete(id)) return;
+    pump();
+    // Nothing else on its way: the files waiting to be added needn't wait for more.
+    if (!active.current.size && toCreate.current.length) { clearTimeout(createTimer.current); createTimer.current = setTimeout(flushCreates, 0); }
+  };
   const enqueue = (list) => {
     for (const e of list) { starts.current[e.id] = true; waiting.current.push(e); }
     pump();
@@ -182,6 +209,29 @@ export function UploadProvider({ children }) {
   }, [api]); // eslint-disable-line react-hooks/exhaustive-deps -- patch only uses refs and setters
 
   /**
+   * Uploaded files waiting to be added to the workspace: added together in one change (api.createFiles) shortly
+   * after the first arrives. An entry cancelled meanwhile isn't added (its bytes are cleared by the server later,
+   * as for any upload whose file never arrived).
+   */
+  const flushCreates = () => {
+    clearTimeout(createTimer.current);
+    createTimer.current = null;
+    const list = toCreate.current.filter(({ entry }) => statusOf.current[entry.id] === 'uploading');
+    toCreate.current = [];
+    if (!list.length) return;
+    const created = api.createFiles(list.map(({ entry, opts }) => ({ ...opts, silent: inBatch(entry.id) })));
+    list.forEach(({ entry }, i) => {
+      registerUploadedBlob(created[i].id, entry.file);
+      patch(entry.id, { status: 'done', progress: 100, itemId: created[i].id, finalName: created[i].name, note: null });
+    });
+  };
+  const createSoon = (entry, opts) => {
+    toCreate.current.push({ entry, opts });
+    if (!createTimer.current) createTimer.current = setTimeout(flushCreates, CREATE_BATCH_MS);
+  };
+  useEffect(() => () => clearTimeout(createTimer.current), []);
+
+  /**
    * Server mode: send the bytes for real (resumable, in pieces) and show their actual progress. A new file is
    * created only once its bytes are on the server, so nobody opens a file whose contents are still on the way.
    */
@@ -211,9 +261,9 @@ export function UploadProvider({ children }) {
       await uploadBlob(key, entry.file);
       if (!live()) return;
       const extras = await readUploadExtras(entry.file);
-      const created = api.createFile({ id: key, name: entry.file.name, size: entry.file.size, parentId: entry.parentId, space: entry.space, mime: entry.file.type, uploaded: true, silent: inBatch(entry.id), ...extras });
-      registerUploadedBlob(created.id, entry.file);
-      patch(entry.id, { status: 'done', progress: 100, itemId: created.id, finalName: created.name, note: null });
+      if (!live()) return;
+      // Added with the others that arrive about now (see createSoon); its slot is free for the next file already.
+      createSoon(entry, { id: key, name: entry.file.name, size: entry.file.size, parentId: entry.parentId, space: entry.space, mime: entry.file.type, uploaded: true, ...extras });
     } catch (e) {
       if (live()) patch(entry.id, { status: 'error', progress: 0, error: e?.message || tr('Upload failed'), retryable: (e?.status || 0) !== 413 && (e?.status || 0) !== 403, note: null });
     } finally {
@@ -360,7 +410,20 @@ export function UploadProvider({ children }) {
 
   const value = useMemo(() => ({ queue, upload, cancel, retry, cancelAll, clearFinished, panelOpen, closePanel, minimized, setMinimized }),
     [queue, upload, cancel, retry, cancelAll, clearFinished, panelOpen, closePanel, minimized]);
-  return <UploadCtx.Provider value={value}>{children}</UploadCtx.Provider>;
+  const actions = useMemo(() => ({ upload, cancel, retry, cancelAll, clearFinished, closePanel, setMinimized }),
+    [upload, cancel, retry, cancelAll, clearFinished, closePanel]);
+  return (
+    <UploadActionsCtx.Provider value={actions}>
+      <UploadBusyCtx.Provider value={busy}>
+        <UploadCtx.Provider value={value}>{children}</UploadCtx.Provider>
+      </UploadBusyCtx.Provider>
+    </UploadActionsCtx.Provider>
+  );
 }
 
+/** The queue and the panel's state as well as the actions: renders again whenever any upload moves. */
 export const useUploads = () => useContext(UploadCtx);
+/** Only the actions (upload, cancel…): for components that start uploads but don't show their progress. */
+export const useUploadActions = () => useContext(UploadActionsCtx);
+/** Whether any upload is still waiting or on its way. */
+export const useUploadsBusy = () => useContext(UploadBusyCtx);

@@ -1077,11 +1077,31 @@ export function createApp(config = {}) {
     if (!it) return db.blob(key)?.uploader === userId; // bytes that arrived before their item: the uploader's only
     return accessOf(ws.stateFor(userId), it) !== 'none';
   }
-  /** Bytes this person sent for items that don't exist (yet): { count, bytes }. */
+  /**
+   * Bytes this person sent for items that don't exist (yet): { count, bytes }. Every upload asks, so the answer
+   * doesn't read all of the person's files each time: they are gone through at most once a minute, and in between
+   * only the bytes known to be waiting are looked at again (those whose item arrived or that were removed drop out); bytes stored
+   * meanwhile are added as they arrive (notePending).
+   */
+  const pendingSeen = new Map(); // userId -> { at, keys: Map(key -> { itemId, size }) }
   const pendingOf = (userId) => {
+    let p = pendingSeen.get(userId);
+    if (!p || Date.now() - p.at > 60000) {
+      p = { at: Date.now(), keys: new Map() };
+      for (const b of db.blobsOfUploader(userId)) if (b.item_id !== '~media' && !ws.items[b.item_id]) p.keys.set(b.key, { itemId: b.item_id, size: b.size });
+      pendingSeen.set(userId, p);
+    }
     let count = 0; let bytes = 0;
-    for (const b of db.blobsOfUploader(userId)) if (b.item_id !== '~media' && !ws.items[b.item_id]) { count++; bytes += b.size; }
+    for (const [key, b] of p.keys) {
+      if (ws.items[b.itemId] || !db.blob(key)) { p.keys.delete(key); continue; } // its item arrived, or the bytes went
+      count++; bytes += b.size;
+    }
     return { count, bytes };
+  };
+  /** Bytes just stored by userId under key: waiting for their item when it doesn't exist yet. */
+  const notePending = (userId, key, size) => {
+    const p = pendingSeen.get(userId);
+    if (p && !ws.items[itemIdOf(key)]) p.keys.set(key, { itemId: itemIdOf(key), size });
   };
   /** Admin Console quotas (My Folders, team folders) for new contents of an existing file, by their real size. */
   const quotaFor = (key, size) => {
@@ -1163,16 +1183,24 @@ export function createApp(config = {}) {
   // POST /api/uploads { key, size, type } starts one; PUT /api/uploads/:id?offset=N adds the next piece (at most
   // PART_MAX bytes) and answers the new length; GET /api/uploads/:id answers the length so far (to resume after a
   // dropped connection); POST /api/uploads/:id/finish stores the file. Unfinished uploads expire after a day without
-  // a new piece. Pieces go straight to a file on disk (never held in memory); each upload is also noted in the
-  // database, so it carries on where it was after the server restarts.
+  // a new piece. Pieces go straight to a file on disk (never held in memory). An upload with more pieces still to
+  // come is also noted in the database, so it carries on where it was after the server restarts; one that is sent
+  // in a single piece (most files) never is: it costs the database nothing (each write there waits for the disk).
   const PART_MAX = 16 * 1024 * 1024;
-  const uploads = new Map(); // id -> { key, userId, total, mime, part, busy, at, restoring, hold }
+  const uploads = new Map(); // id -> { key, userId, total, mime, part, busy, at, restoring, hold, saved }
   for (const r of keptUploads) {
     // Kept from before a restart: the part is read back (to go on hashing) when the upload is next used. Its size counts against the storage limit again.
-    uploads.set(r.id, { key: r.key, userId: r.user_id, total: r.total, mime: r.mime || 'application/octet-stream', part: { file: r.file, size: r.size, hash: null }, busy: false, at: r.at, hold: reserve(r.user_id, r.total) });
+    uploads.set(r.id, { key: r.key, userId: r.user_id, total: r.total, mime: r.mime || 'application/octet-stream', part: { file: r.file, size: r.size, hash: null }, busy: false, at: r.at, hold: reserve(r.user_id, r.total), saved: true });
   }
+  /** Note in the database how far the upload got (saved: it has a row there), so it survives a restart. */
+  const saveUpload = (id, u) => {
+    if (u.saved) { db.touchUploadSession(id, u.part.size, u.at); return; }
+    db.putUploadSession({ id, key: u.key, userId: u.userId, total: u.total, mime: u.mime, file: u.part.file, size: u.part.size, at: u.at });
+    u.saved = true;
+  };
+  const forgetUpload = (id, u) => { if (u.saved) db.deleteUploadSession(id); u.saved = false; };
   /** An upload ends (finished, cancelled, expired): it is forgotten and its reserved storage is given back. */
-  const endUpload = (id, u) => { uploads.delete(id); db.deleteUploadSession(id); release(u.userId, u.hold); };
+  const endUpload = (id, u) => { uploads.delete(id); forgetUpload(id, u); release(u.userId, u.hold); };
   /** The upload's part, ready to take more bytes (read back from disk once after a restart). */
   const partOf = async (id, u) => {
     if (u.part.hash) return u.part;
@@ -1207,9 +1235,8 @@ export function createApp(config = {}) {
     if ([...uploads.values()].filter((x) => x.userId === user.id).length >= 50) throw new HttpError(429, 'Too many uploads at once. Wait for some to finish.');
     const id = randomToken(18);
     // Its size counts against the storage limit from now on (given back if it is cancelled or expires).
-    const u = { key, userId: user.id, total, mime: String(body.type || 'application/octet-stream').slice(0, 200), part: files.newPart(), busy: false, at: Date.now(), hold: reserve(user.id, total) };
+    const u = { key, userId: user.id, total, mime: String(body.type || 'application/octet-stream').slice(0, 200), part: files.newPart(), busy: false, at: Date.now(), hold: reserve(user.id, total), saved: false };
     uploads.set(id, u);
-    db.putUploadSession({ id, key, userId: user.id, total, mime: u.mime, file: u.part.file, size: 0, at: u.at });
     send(res, 200, { id, offset: 0, partMax: PART_MAX });
   });
   route('GET', '/api/uploads/:id', (req, res, p) => {
@@ -1232,7 +1259,8 @@ export function createApp(config = {}) {
       if (e.code === 'TOO_LARGE') throw new HttpError(413, 'This piece is larger than the file', { offset: u.part.size });
       throw new HttpError(400, 'The piece didn’t arrive completely', { offset: u.part.size });
     } finally { u.busy = false; }
-    if (uploads.get(p.id) === u) db.touchUploadSession(p.id, u.part.size, u.at);
+    // Worth keeping across a restart once part of it is here and more is to come (or it was noted already).
+    if (uploads.get(p.id) === u && (u.saved || u.part.size < u.total)) saveUpload(p.id, u);
     send(res, 200, { offset: u.part.size });
   });
   route('POST', '/api/uploads/:id/finish', async (req, res, p) => {
@@ -1249,14 +1277,14 @@ export function createApp(config = {}) {
     u.busy = true;
     try { await partOf(p.id, u); } finally { u.busy = false; }
     uploads.delete(p.id);
-    db.deleteUploadSession(p.id);
+    forgetUpload(p.id, u);
     let r;
     const kp = keepPrior(u.key);
     try {
       r = await files.finishPart(u.part, u.key, {
         ...kp,
         check: () => { checkWrite(user.id, u.key); settledFirst(u.key); },
-        onStored: (x) => { kp.recordPrior?.(); db.putBlob({ key: u.key, itemId: itemIdOf(u.key), size: x.size, mime: u.mime, etag: x.etag, uploader: user.id }); },
+        onStored: (x) => { kp.recordPrior?.(); db.putBlob({ key: u.key, itemId: itemIdOf(u.key), size: x.size, mime: u.mime, etag: x.etag, uploader: user.id }); notePending(user.id, u.key, x.size); },
       });
     } catch (e) { await files.dropPart(u.part); throw e; } finally { release(user.id, u.hold); }
     ws.bytesChanged(itemIdOf(u.key));
@@ -1289,7 +1317,7 @@ export function createApp(config = {}) {
       r = await files.write(key, req, maxUpload, {
         ...kp,
         check: () => { checkWrite(user.id, key); settledFirst(key); }, // still allowed (and no earlier version's bytes got there meanwhile)
-        onStored: (x) => { kp.recordPrior?.(); db.putBlob({ key, itemId: itemIdOf(key), size: x.size, mime, etag: x.etag, uploader: user.id }); },
+        onStored: (x) => { kp.recordPrior?.(); db.putBlob({ key, itemId: itemIdOf(key), size: x.size, mime, etag: x.etag, uploader: user.id }); notePending(user.id, key, x.size); },
       });
     } catch (e) {
       if (e.code === 'TOO_LARGE') throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`);

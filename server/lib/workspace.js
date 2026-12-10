@@ -403,11 +403,15 @@ export class Workspace {
     const at = Date.now();
     const snap = (it) => ({ name: it.name, parentId: it.parentId, space: it.space, trashed: !!it.trashed, version: it.version || 1, type: it.type, ext: it.ext, size: it.size });
     const FIELDS = ['name', 'parentId', 'space', 'trashed', 'version'];
+    // The journal is copied (on write, see apply) once for all of this request's entries, not once per entry: a
+    // request creating many files would otherwise copy the whole journal for each of them.
+    let copied = null;
     const add = (itemId, kind, before) => {
       const e = { id: `j_${randomToken(9)}`, at, itemId, kind, actorId: ctx.userId, before };
       const l = this.lists.get('journal');
       this.noteList('journal', e.id, undefined);
-      l.map = new Map(l.map).set(e.id, { ord: --l.min, v: e });
+      if (!copied || l.map !== copied) copied = l.map = new Map(l.map);
+      l.map.set(e.id, { ord: --l.min, v: e });
       this.arrays.delete('journal');
       ctx.dirty.add(entityKey('journal', e.id));
     };

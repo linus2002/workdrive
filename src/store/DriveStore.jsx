@@ -1540,6 +1540,47 @@ export function DriveStoreProvider({ children }) {
         return created;
       },
 
+      /**
+       * createFile for many files at once (uploads that arrived together): one change to the workspace, so the
+       * file list is drawn (and the change sent) once, not once per file. Names are made unique among the files
+       * of the batch too. Returns [{ id, name }] in the order given.
+       */
+      createFiles(list) {
+        if (!list.length) return [];
+        const s0 = get();
+        const taken = new Map(); // folder -> lower-case names given in this batch
+        const plan = list.map((opts) => {
+          const pid = opts.parentId || null; const space = opts.space || 'my';
+          const fk = pid ? `p:${pid}` : `s:${space}`;
+          if (!taken.has(fk)) taken.set(fk, new Set());
+          const used = taken.get(fk);
+          const free = (n) => !used.has(n.toLowerCase()) && uniqueName(s0, n, pid, space) === n;
+          let name = uniqueName(s0, opts.name, pid, space);
+          if (used.has(name.toLowerCase())) {
+            const dot = opts.name.lastIndexOf('.');
+            const base = dot > 0 ? opts.name.slice(0, dot) : opts.name;
+            const ext = dot > 0 ? opts.name.slice(dot) : '';
+            let n = 1;
+            while (!free(`${base} (${n})${ext}`)) n++;
+            name = `${base} (${n})${ext}`;
+          }
+          used.add(name.toLowerCase());
+          const id = opts.id && !s0.items[opts.id] ? opts.id : uid('f');
+          return { opts: { ...opts, id, name, type: 'file' }, created: { id, name } };
+        });
+        update((s) => {
+          const items = { ...s.items };
+          for (const p of plan) items[p.opts.id] = newItem(s, p.opts);
+          let ns = { ...s, items };
+          for (const { opts } of plan) {
+            if (opts.silent) continue;
+            ns = log(ns, opts.uploaded ? 'File uploaded' : 'File created', items[opts.id].name, opts.space?.startsWith('t') ? 'Team folder' : '', { teamId: opts.space?.startsWith('t') ? opts.space : undefined });
+          }
+          return ns;
+        });
+        return plan.map((p) => p.created);
+      },
+
       /** Ensure a nested folder path exists (for folder uploads). Returns the leaf folder id. opts: see createFolder. */
       ensureFolderPath(segments, parentId, space, opts = {}) {
         let pid = parentId || null;

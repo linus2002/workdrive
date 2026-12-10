@@ -2,7 +2,7 @@ import { memo, useMemo, useRef, useState } from 'react';
 import { UploadCloud, FileUp, FolderUp, X, ChevronDown, ChevronUp, CheckCircle2, AlertCircle, RotateCw, Ban, Loader2, Copy } from 'lucide-react';
 import { useUI } from '../../store/UIContext';
 import { useDrive } from '../../store/DriveStore';
-import { useUploads, maxFileSize } from '../../store/UploadContext';
+import { useUploads, useUploadActions, maxFileSize } from '../../store/UploadContext';
 import { formatSize, formatDate, splitName } from '../../utils/format';
 import { readDrop } from '../../utils/dropFiles';
 import { Modal, FileGlyph, ProgressBar } from '../common';
@@ -12,7 +12,7 @@ import { useT } from '../../i18n';
 export function UploadDialog({ onClose, initialFiles = [] }) {
   const ui = useUI();
   const t = useT();
-  const uploads = useUploads();
+  const uploads = useUploadActions();
   const [files, setFiles] = useState(initialFiles);
   const [emptyDirs, setEmptyDirs] = useState(initialFiles.emptyDirs || []);
   const [over, setOver] = useState(false);
@@ -84,7 +84,7 @@ export function UploadDialog({ onClose, initialFiles = [] }) {
 
 /** Shown before uploading when some names already exist in the destination. */
 export function UploadConflictDialog({ files, parentId, space, conflicts, onClose }) {
-  const uploads = useUploads();
+  const uploads = useUploadActions();
   const { state } = useDrive();
   const t = useT();
   const [choice, setChoice] = useState(() => Object.fromEntries(conflicts.map((c) => [c.index, 'keep'])));
