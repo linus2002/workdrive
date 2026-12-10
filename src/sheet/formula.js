@@ -935,6 +935,9 @@ export class Engine {
         if (!f) return ERR.name;
         if (f.lazy) return f.fn(n.args, (x) => this.eval(x, si), this, si);
         const args = n.args.map((a) => this.eval(a, si));
+        // SUM-like functions skip text and logicals in a referenced cell (=SUM(A1,B1) with A1 "N/A"), as they do in
+        // ranges; only values typed into the formula are converted. A single-cell reference is passed as a 1×1 range.
+        if (REF_AS_RANGE.has(n.name) || REF_AS_RANGE.has(stripXlfn(n.name))) n.args.forEach((a, i) => { if (a.t === 'ref' && !isArr(args[i])) args[i] = { rows: [[args[i]]] }; });
         return f.fn(...args);
       }
       default: return ERR.value;
@@ -1096,7 +1099,7 @@ const firstOf = (v) => (v instanceof ColView ? v.at(0) : v && typeof v === 'obje
 const scalar = firstOf;
 const isArr = (v) => !!(v && typeof v === 'object' && (v instanceof ColView || v.rows));
 /** Formulas using these functions spill their array result over the cells below / right. */
-const SPILL_FN_RE = /\b(UNIQUE|FILTER|SEQUENCE|SORT|TRANSPOSE)\s*\(/i;
+const SPILL_FN_RE = /\b(UNIQUE|FILTER|SEQUENCE|SORT|TRANSPOSE|FREQUENCY|MMULT|TREND)\s*\(/i;
 /** An array's real size (a whole-column range is read only as far as the used area, but is 1,048,576 rows). */
 const dims = (a) => (isArr(a) ? { h: a.h ?? a.rows.length, w: a.w ?? (a.rows[0]?.length || 0) } : { h: 1, w: 1 });
 /** Blank cells of a range past the part that was read (they count for COUNTBLANK, COUNTIF(…, "")…). */
@@ -1314,7 +1317,11 @@ export function matcher(crit) {
   if (op === '=' || op === '<>') {
     if (rhs === '') return op === '=' ? (v) => v == null || v === '' : (v) => !(v == null || v === '');
     const re = new RegExp(`^${rhs.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/~\*/g, '\u0001').replace(/~\?/g, '\u0002').replace(/\*/g, '.*').replace(/\?/g, '.').replace(/\u0001/g, '\\*').replace(/\u0002/g, '\\?')}$`, 'is');
-    return op === '=' ? (v) => re.test(toStr(v ?? '')) : (v) => !re.test(toStr(v ?? ''));
+    // Text criteria (with or without wildcards) match text cells only, as in Excel: a blank never matches "*" and the
+    // number 10 never matches "1*". Logicals match "TRUE" / "FALSE" typed without wildcards.
+    const wild = /[*?]/.test(rhs.replace(/~[*?]/g, ''));
+    const hit = (v) => (typeof v === 'string' ? re.test(v) : typeof v === 'boolean' && !wild ? re.test(toStr(v)) : false);
+    return op === '=' ? hit : (v) => !hit(v);
   }
   return (v) => typeof v === 'string' && compare(v, rhs, op);
 }
@@ -1395,6 +1402,117 @@ function lookupIndex(needle, list, mode) {
   }
   return best;
 }
+
+/**
+ * Pairs of numbers from two equal-sized ranges (CORREL, SLOPE, INTERCEPT, RSQ, FORECAST): a pair is skipped when
+ * either item isn't a number; errors propagate; ranges of different sizes are #N/A. Returns [ys, xs].
+ */
+function xyPairs(ky, kx) {
+  const dy = dims(ky); const dx = dims(kx);
+  if (dy.h * dy.w !== dx.h * dx.w) throw ERR.na;
+  const a = flat([ky]).map((o) => o.v); const b = flat([kx]).map((o) => o.v);
+  const ys = []; const xs = [];
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const y = a[i] ?? null; const x = b[i] ?? null;
+    if (isErr(y)) throw y;
+    if (isErr(x)) throw x;
+    if (typeof y === 'number' && typeof x === 'number') { ys.push(y); xs.push(x); }
+  }
+  return [ys, xs];
+}
+/** Least-squares line through the pairs: { m, b, sxx, syy, sxy, n }. */
+function linFit(ys, xs) {
+  const n = ys.length;
+  const mx = xs.reduce((s, x) => s + x, 0) / n; const my = ys.reduce((s, y) => s + y, 0) / n;
+  let sxx = 0; let syy = 0; let sxy = 0;
+  for (let i = 0; i < n; i++) { const dx = xs[i] - mx; const dy = ys[i] - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; }
+  const m = sxy / sxx;
+  return { m, b: my - m * mx, sxx, syy, sxy, n };
+}
+const fitOf = (ky, kx) => { const [ys, xs] = xyPairs(ky, kx); const f = linFit(ys, xs); if (!f.n || f.sxx === 0) throw ERR.div0; return f; };
+const correl = (ky, kx) => { const [ys, xs] = xyPairs(ky, kx); const f = linFit(ys, xs); if (!f.n || f.sxx === 0 || f.syy === 0) throw ERR.div0; return f.sxy / Math.sqrt(f.sxx * f.syy); };
+/** The standard normal distribution's cumulative probability (W. J. Cody / G. West, double precision). */
+function normCdf(z) {
+  const x = Math.abs(z);
+  let c = 0;
+  if (x <= 37) {
+    const e = Math.exp(-x * x / 2);
+    if (x < 7.07106781186547) {
+      let b = 3.52624965998911e-2 * x + 0.700383064443688;
+      b = b * x + 6.37396220353165; b = b * x + 33.912866078383; b = b * x + 112.079291497871; b = b * x + 221.213596169931; b = b * x + 220.206867912376;
+      c = e * b;
+      b = 8.83883476483184e-2 * x + 1.75566716318264;
+      b = b * x + 16.064177579207; b = b * x + 86.7807322029461; b = b * x + 296.564248779674; b = b * x + 637.333633378831; b = b * x + 793.826512519948; b = b * x + 440.413735824752;
+      c /= b;
+    } else {
+      let b = x + 0.65; b = x + 4 / b; b = x + 3 / b; b = x + 2 / b; b = x + 1 / b;
+      c = e / b / 2.506628274631;
+    }
+  }
+  return z > 0 ? 1 - c : c;
+}
+const normPdf = (z) => Math.exp(-z * z / 2) / Math.sqrt(2 * Math.PI);
+/** The inverse of normCdf (P. J. Acklam's approximation, refined by one Halley step). */
+function normInv(p) {
+  if (!(p > 0 && p < 1)) throw ERR.num;
+  const a = [-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2, 1.38357751867269e2, -3.066479806614716e1, 2.506628277459239];
+  const b = [-5.447609879822406e1, 1.615858368580409e2, -1.556989798598866e2, 6.680131188771972e1, -1.328068155288572e1];
+  const c = [-7.784894002430293e-3, -3.223964580411365e-1, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+  const d = [7.784695709041462e-3, 3.224671290700398e-1, 2.445134137142996, 3.754408661907416];
+  const lo = 0.02425;
+  let x;
+  if (p < lo || p > 1 - lo) {
+    const q = Math.sqrt(-2 * Math.log(p < lo ? p : 1 - p));
+    x = (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+    if (p > 1 - lo) x = -x;
+  } else {
+    const q = p - 0.5; const r = q * q;
+    x = (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+  }
+  const e = normCdf(x) - p; const u = e * Math.sqrt(2 * Math.PI) * Math.exp(x * x / 2);
+  return x - u / (1 + x * u / 2);
+}
+const gcd2 = (a, b) => { let x = a; let y = b; while (y) [x, y] = [y, x % y]; return x; };
+/** Whole, non-negative numbers for GCD / LCM (#NUM! for a negative one). */
+const wholes = (a) => nums(a).map((x) => { if (x < 0) throw ERR.num; return Math.trunc(x); });
+/** MAXA / MINA's values: in ranges text counts as 0 and TRUE as 1 (blanks are skipped); typed arguments are converted. */
+function numsA(args) {
+  const out = [];
+  for (const { v, fromRange } of flat(args)) {
+    if (isErr(v)) throw v;
+    if (v === null || v === undefined) continue;
+    out.push(fromRange ? (typeof v === 'number' ? v : typeof v === 'boolean' ? (v ? 1 : 0) : 0) : toNum(v));
+  }
+  return out;
+}
+/**
+ * DSUM, DCOUNT, DAVERAGE…: the values of column `field` (its header or 1-based number) of the database's records
+ * meeting `criteria` (a header row, then rows of conditions: one row's conditions all apply, any row may match).
+ * Text conditions match values that begin with them, as Excel's database functions and Advanced Filter do.
+ */
+function dbValues(database, field, criteria) {
+  const db = grid(database); const cr = grid(criteria);
+  const heads = (db[0] || []).map((h) => toStr(h ?? '').trim().toLowerCase());
+  let col;
+  if (field == null) col = null;
+  else if (typeof scalar(field) === 'number') col = Math.trunc(scalar(field)) - 1;
+  else col = heads.indexOf(toStr(scalar(field)).trim().toLowerCase());
+  if (col !== null && (col < 0 || col >= heads.length)) throw ERR.value;
+  const crHeads = (cr[0] || []).map((h) => heads.indexOf(toStr(h ?? '').trim().toLowerCase()));
+  const conds = cr.slice(1).map((row) => row.map((v, j) => {
+    if (v === null || v === undefined || v === '') return null;
+    if (crHeads[j] < 0) throw ERR.value;
+    return [crHeads[j], safeTest(matcher(typeof v === 'string' && !/^[<>=]/.test(v) ? `${v}*` : v))];
+  }).filter(Boolean));
+  const out = [];
+  for (let i = 1; i < db.length; i++) {
+    const rec = db[i];
+    if (conds.length && !conds.some((row) => row.every(([j, t]) => t(rec[j] ?? null)))) continue;
+    out.push(col === null ? true : rec[col] ?? null);
+  }
+  return out;
+}
+const dbNums = (d, f, c) => dbValues(d, f, c).filter((v) => { if (isErr(v)) throw v; return typeof v === 'number'; });
 
 /* Financial helpers (Excel's sign convention: money paid out is negative). */
 function pmt(r, k, p, f, t) {
@@ -2155,6 +2273,98 @@ const fns = {
     return pmt(r, k, v, f, t) - ipmt(r, toNum(per), k, v, f, t);
   },
   SLN: (cost, salvage, life) => { const l = toNum(life); if (l === 0) return ERR.div0; return (toNum(cost) - toNum(salvage)) / l; },
+  // Interest / principal paid between two payments (both counted), as Excel's CUMIPMT / CUMPRINC.
+  CUMIPMT: (rate, n, pv, from, to, type) => {
+    const r = toNum(rate); const k = toNum(n); const v = toNum(pv); const a = Math.ceil(toNum(from)); const b = Math.floor(toNum(to)); const t = toNum(type);
+    if (r <= 0 || k <= 0 || v <= 0 || a < 1 || b < a || b > k || (t !== 0 && t !== 1)) return ERR.num;
+    let s = 0; for (let p = a; p <= b; p++) s += ipmt(r, p, k, v, 0, t);
+    return s;
+  },
+  CUMPRINC: (rate, n, pv, from, to, type) => {
+    const r = toNum(rate); const k = toNum(n); const v = toNum(pv); const a = Math.ceil(toNum(from)); const b = Math.floor(toNum(to)); const t = toNum(type);
+    if (r <= 0 || k <= 0 || v <= 0 || a < 1 || b < a || b > k || (t !== 0 && t !== 1)) return ERR.num;
+    const m = pmt(r, k, v, 0, t);
+    let s = 0; for (let p = a; p <= b; p++) s += m - ipmt(r, p, k, v, 0, t);
+    return s;
+  },
+  XNPV: (rate, values, dates) => {
+    const r = toNum(scalar(rate)); const cf = grid(values).flat(); const ds = grid(dates).flat();
+    if (cf.length !== ds.length || !cf.length || r <= -1) return ERR.num;
+    const c = cf.map(toNum); const d = ds.map((x) => Math.floor(toNum(x)));
+    if (d.some((x) => x < d[0])) return ERR.num;
+    return c.reduce((s, x, i) => s + x / (1 + r) ** ((d[i] - d[0]) / 365), 0);
+  },
+  CORREL: (ky, kx) => correl(ky, kx),
+  PEARSON: (ky, kx) => correl(ky, kx),
+  RSQ: (ky, kx) => correl(ky, kx) ** 2,
+  SLOPE: (ky, kx) => fitOf(ky, kx).m,
+  INTERCEPT: (ky, kx) => fitOf(ky, kx).b,
+  FORECAST: (x, ky, kx) => { const f = fitOf(ky, kx); return f.b + f.m * toNum(x); },
+  'FORECAST.LINEAR': (x, ky, kx) => fns.FORECAST(x, ky, kx),
+  // TREND for one set of x values: the least-squares line (through 0 when const is FALSE) at new_x.
+  TREND: (ky, kx, nx, cst) => {
+    const { h, w } = dims(ky); const n = h * w;
+    const kxs = kx == null ? { rows: Array.from({ length: h }, (_, i) => Array.from({ length: w }, (__, j) => i * w + j + 1)) } : kx; // 1, 2, 3… shaped like known_y
+    if (dims(kxs).h * dims(kxs).w !== n) return ERR.ref;
+    const [ys, xs] = xyPairs(ky, kxs);
+    if (!ys.length) return ERR.value;
+    let m = 0; let b = 0;
+    if (cst == null || toBool(scalar(cst))) {
+      const f = linFit(ys, xs);
+      if (f.sxx === 0) b = ys.reduce((s, y) => s + y, 0) / ys.length; else ({ m, b } = f);
+    } else {
+      const sxx = xs.reduce((s, x) => s + x * x, 0); m = sxx ? xs.reduce((s, x, i) => s + x * ys[i], 0) / sxx : 0;
+    }
+    const target = nx ?? kxs;
+    return isArr(target) ? { rows: grid(target).map((row) => row.map((x) => b + m * toNum(x))) } : b + m * toNum(target);
+  },
+  FREQUENCY: (data, bins) => {
+    const v = nums([data]); const bs = nums([bins]);
+    const order = bs.map((x, i) => [x, i]).sort((p, q) => p[0] - q[0]);
+    const counts = new Array(bs.length + 1).fill(0);
+    for (const x of v) { const k = order.findIndex(([b]) => x <= b); counts[k < 0 ? bs.length : order[k][1]]++; }
+    return { rows: counts.map((n) => [n]) };
+  },
+  MMULT: (a, b) => {
+    const A = grid(a); const B = grid(b);
+    const n = A[0]?.length || 0;
+    if (!n || n !== B.length) return ERR.value;
+    const num = (x) => { if (isErr(x)) throw x; if (typeof x !== 'number') throw ERR.value; return x; };
+    return { rows: A.map((row) => B[0].map((_, j) => row.reduce((s, x, k) => s + num(x) * num(B[k][j]), 0))) };
+  },
+  GCD: (...a) => { const v = wholes(a); return v.length ? v.reduce(gcd2) : 0; },
+  LCM: (...a) => { const v = wholes(a); if (!v.length || v.includes(0)) return 0; return v.reduce((p, x) => (p / gcd2(p, x)) * x); },
+  COMBIN: (n0, k0) => {
+    const n = Math.trunc(toNum(n0)); const k = Math.trunc(toNum(k0));
+    if (n < 0 || k < 0 || n < k) return ERR.num;
+    let r = 1; for (let i = 1; i <= Math.min(k, n - k); i++) r = (r * (n - i + 1)) / i;
+    return Math.round(r);
+  },
+  RADIANS: (d) => (toNum(d) * Math.PI) / 180,
+  DEGREES: (r) => (toNum(r) * 180) / Math.PI,
+  EVEN: (n) => { const x = toNum(n); const s = x < 0 ? -1 : 1; return s * Math.ceil(r15(Math.abs(x)) / 2) * 2; },
+  ODD: (n) => { const x = toNum(n); const s = x < 0 ? -1 : 1; let a = Math.ceil(r15(Math.abs(x))); if (a % 2 === 0) a += 1; return s * a; },
+  MAXA: (...a) => { const n = numsA(a); return n.length ? maxOf(n) : 0; },
+  MINA: (...a) => { const n = numsA(a); return n.length ? minOf(n) : 0; },
+  'NORM.DIST': (x, mean, sd, cum) => {
+    const m = toNum(mean); const s = toNum(sd); if (s <= 0) return ERR.num;
+    const z = (toNum(x) - m) / s;
+    return toBool(scalar(cum)) ? normCdf(z) : normPdf(z) / s;
+  },
+  NORMDIST: (x, mean, sd, cum) => fns['NORM.DIST'](x, mean, sd, cum),
+  'NORM.INV': (p, mean, sd) => { const s = toNum(sd); if (s <= 0) return ERR.num; return toNum(mean) + s * normInv(toNum(p)); },
+  NORMINV: (p, mean, sd) => fns['NORM.INV'](p, mean, sd),
+  'NORM.S.DIST': (z, cum) => (toBool(scalar(cum)) ? normCdf(toNum(z)) : normPdf(toNum(z))),
+  NORMSDIST: (z) => normCdf(toNum(z)),
+  'NORM.S.INV': (p) => normInv(toNum(p)),
+  NORMSINV: (p) => normInv(toNum(p)),
+  DSUM: (d, f, c) => dbNums(d, f, c).reduce((s, x) => s + x, 0),
+  DCOUNT: (d, f, c) => (f == null ? dbValues(d, null, c).length : dbNums(d, f, c).length),
+  DCOUNTA: (d, f, c) => dbValues(d, f, c).filter((v) => v !== null && v !== undefined).length,
+  DAVERAGE: (d, f, c) => { const v = dbNums(d, f, c); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : ERR.div0; },
+  DMAX: (d, f, c) => { const v = dbNums(d, f, c); return v.length ? maxOf(v) : 0; },
+  DMIN: (d, f, c) => { const v = dbNums(d, f, c); return v.length ? minOf(v) : 0; },
+  DGET: (d, f, c) => { const v = dbValues(d, f, c); return v.length === 1 ? v[0] ?? 0 : v.length ? ERR.num : ERR.value; },
 };
 
 /** The reference a text names ("B3", "Sheet2!A1:B4", a defined name) as a parse node, or null. */
@@ -2284,6 +2494,30 @@ const lazy = {
     const body = `${sym}${i.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}${f ? `.${f}` : ''}`;
     return x < 0 ? `(${body})` : body;
   },
+  // FORMULATEXT(ref): the formula in a cell as text (#N/A when it holds none).
+  FORMULATEXT: (args, ev, eng, si) => {
+    const n = args[0];
+    if (!n || (n.t !== 'ref' && n.t !== 'range')) return ERR.value;
+    const s = eng.sheetSpan(n.sheet, si)[0]; const r = n.r ?? n.r1; const c = n.c ?? n.c1;
+    const raw = eng.raw(s, r, c);
+    return typeof raw === 'string' && raw.length > 1 && raw[0] === '=' && !eng.quoted(s, r, c) ? raw : ERR.na;
+  },
+  // SHEET([value]): the number of a sheet (this one, a reference's, or the one named); SHEETS([ref]): how many.
+  SHEET: (args, ev, eng, si) => {
+    const n = args[0];
+    if (!n || n.t === 'missing') return si + 1;
+    if (n.t === 'ref' || n.t === 'range') return eng.sheetSpan(n.sheet, si)[0] + 1;
+    const v = scalar(ev(n));
+    if (isErr(v)) return v;
+    const i = eng.sheetIdx.get(toStr(v).toUpperCase());
+    return i === undefined ? ERR.na : i + 1;
+  },
+  SHEETS: (args, ev, eng, si) => {
+    const n = args[0];
+    if (!n || n.t === 'missing') return eng.book.sheets.length;
+    if (n.t === 'ref' || n.t === 'range') return eng.sheetSpan(n.sheet, si).length;
+    return ERR.value;
+  },
 };
 
 // A criterion given as an array (=SUM(COUNTIF(A:A,{"x","y"}))) gives one result per item, as in Excel.
@@ -2299,6 +2533,10 @@ for (const name of ['COUNTIFS', 'SUMIFS']) {
     return k < 0 ? f(...a) : mapItems(a[k], (c) => fns[name](...a.slice(0, k), c, ...a.slice(k + 1)));
   };
 }
+/** Functions that read a single-cell reference as a range (text and logicals in it are skipped, not converted). */
+const REF_AS_RANGE = new Set(['SUM', 'PRODUCT', 'AVERAGE', 'MIN', 'MAX', 'MEDIAN', 'COUNT', 'SUMSQ', 'STDEV', 'STDEV.S', 'STDEVP', 'STDEV.P',
+  'VAR', 'VAR.S', 'VARP', 'VAR.P', 'MODE', 'MODE.SNGL', 'LARGE', 'SMALL', 'PERCENTILE', 'PERCENTILE.INC', 'QUARTILE', 'QUARTILE.INC',
+  'AVERAGEA', 'MAXA', 'MINA', 'NPV', 'CORREL', 'SLOPE', 'INTERCEPT', 'RSQ', 'FORECAST', 'FORECAST.LINEAR']);
 export const FUNCS = {
   ...Object.fromEntries(Object.entries(fns).map(([k, fn]) => [k, { fn: (...a) => { try { return fn(...a); } catch (e) { passDeep(e); if (isErr(e)) return e; return ERR.value; } } }])),
   ...Object.fromEntries(Object.entries(lazy).map(([k, fn]) => [k, { lazy: true, fn: (...a) => { try { return fn(...a); } catch (e) { passDeep(e); if (isErr(e)) return e; return ERR.value; } } }])),
@@ -2306,14 +2544,15 @@ export const FUNCS = {
 
 /** Function names grouped like Excel's Formulas tab (also used for autocomplete hints). */
 export const FUNCTION_GROUPS = {
-  'Math & Trig': ['SUBTOTAL', 'SUM', 'SUMIF', 'SUMIFS', 'SUMPRODUCT', 'PRODUCT', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'INT', 'TRUNC', 'ABS', 'SQRT', 'POWER', 'MOD', 'CEILING', 'FLOOR', 'EXP', 'LN', 'LOG', 'LOG10', 'PI', 'RAND', 'RANDBETWEEN', 'SIGN', 'MROUND', 'QUOTIENT', 'FACT', 'SUMSQ'],
-  Statistical: ['AVERAGE', 'AVERAGEIF', 'AVERAGEIFS', 'MAXIFS', 'MINIFS', 'COUNT', 'COUNTA', 'COUNTBLANK', 'COUNTIF', 'COUNTIFS', 'MAX', 'MIN', 'MEDIAN', 'MODE', 'STDEV', 'STDEV.S', 'STDEV.P', 'STDEVP', 'VAR', 'VAR.S', 'VAR.P', 'VARP', 'PERCENTILE', 'PERCENTILE.INC', 'QUARTILE', 'QUARTILE.INC', 'PERCENTRANK', 'PERCENTRANK.INC', 'PERCENTRANK.EXC', 'LARGE', 'SMALL', 'RANK'],
+  'Math & Trig': ['SUBTOTAL', 'SUM', 'SUMIF', 'SUMIFS', 'SUMPRODUCT', 'PRODUCT', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'INT', 'TRUNC', 'ABS', 'SQRT', 'POWER', 'MOD', 'CEILING', 'FLOOR', 'EXP', 'LN', 'LOG', 'LOG10', 'PI', 'RAND', 'RANDBETWEEN', 'SIGN', 'MROUND', 'QUOTIENT', 'FACT', 'SUMSQ', 'GCD', 'LCM', 'COMBIN', 'RADIANS', 'DEGREES', 'EVEN', 'ODD', 'MMULT'],
+  Statistical: ['AVERAGE', 'AVERAGEIF', 'AVERAGEIFS', 'MAXIFS', 'MINIFS', 'COUNT', 'COUNTA', 'COUNTBLANK', 'COUNTIF', 'COUNTIFS', 'MAX', 'MIN', 'MEDIAN', 'MODE', 'STDEV', 'STDEV.S', 'STDEV.P', 'STDEVP', 'VAR', 'VAR.S', 'VAR.P', 'VARP', 'PERCENTILE', 'PERCENTILE.INC', 'QUARTILE', 'QUARTILE.INC', 'PERCENTRANK', 'PERCENTRANK.INC', 'PERCENTRANK.EXC', 'LARGE', 'SMALL', 'RANK', 'MAXA', 'MINA', 'CORREL', 'PEARSON', 'RSQ', 'SLOPE', 'INTERCEPT', 'FORECAST', 'FORECAST.LINEAR', 'TREND', 'FREQUENCY', 'NORM.DIST', 'NORM.INV', 'NORM.S.DIST', 'NORM.S.INV'],
   Logical: ['IF', 'IFS', 'IFERROR', 'IFNA', 'SWITCH', 'AND', 'OR', 'XOR', 'NOT', 'TRUE', 'FALSE'],
   Text: ['CONCAT', 'CONCATENATE', 'TEXTJOIN', 'LEFT', 'RIGHT', 'MID', 'LEN', 'UPPER', 'LOWER', 'PROPER', 'TRIM', 'SUBSTITUTE', 'REPLACE', 'FIND', 'SEARCH', 'REPT', 'TEXT', 'VALUE', 'EXACT', 'CHAR', 'CODE', 'CLEAN'],
   'Date & Time': ['TODAY', 'NOW', 'DATE', 'TIME', 'YEAR', 'MONTH', 'DAY', 'HOUR', 'MINUTE', 'SECOND', 'WEEKDAY', 'WEEKNUM', 'ISOWEEKNUM', 'EDATE', 'EOMONTH', 'DAYS', 'DATEDIF', 'DATEVALUE', 'TIMEVALUE', 'YEARFRAC', 'NETWORKDAYS', 'WORKDAY'],
-  'Lookup & Reference': ['VLOOKUP', 'HLOOKUP', 'XLOOKUP', 'LOOKUP', 'INDEX', 'MATCH', 'CHOOSE', 'INDIRECT', 'OFFSET', 'XMATCH', 'ROWS', 'COLUMNS', 'ADDRESS', 'HYPERLINK', 'TRANSPOSE', 'SORT', 'UNIQUE', 'FILTER', 'SEQUENCE'],
-  Information: ['ISBLANK', 'ISNUMBER', 'ISTEXT', 'ISNONTEXT', 'ISLOGICAL', 'ISERROR', 'ISERR', 'ISNA', 'ISEVEN', 'ISODD', 'N', 'NA'],
-  Financial: ['FV', 'IPMT', 'IRR', 'NPER', 'NPV', 'PMT', 'PPMT', 'PV', 'RATE', 'SLN'],
+  'Lookup & Reference': ['VLOOKUP', 'HLOOKUP', 'XLOOKUP', 'LOOKUP', 'INDEX', 'MATCH', 'CHOOSE', 'INDIRECT', 'OFFSET', 'XMATCH', 'ROWS', 'COLUMNS', 'ADDRESS', 'HYPERLINK', 'TRANSPOSE', 'SORT', 'UNIQUE', 'FILTER', 'SEQUENCE', 'FORMULATEXT'],
+  Information: ['ISBLANK', 'ISNUMBER', 'ISTEXT', 'ISNONTEXT', 'ISLOGICAL', 'ISERROR', 'ISERR', 'ISNA', 'ISEVEN', 'ISODD', 'N', 'NA', 'SHEET', 'SHEETS'],
+  Financial: ['FV', 'IPMT', 'IRR', 'NPER', 'NPV', 'PMT', 'PPMT', 'PV', 'RATE', 'SLN', 'CUMIPMT', 'CUMPRINC', 'XNPV'],
+  Database: ['DSUM', 'DCOUNT', 'DCOUNTA', 'DAVERAGE', 'DMAX', 'DMIN', 'DGET'],
 };
 export const FUNCTION_NAMES = Object.keys(FUNCS).sort();
 
@@ -2663,7 +2902,7 @@ export function deleteSheetInFormula(raw, name, sheets = null) {
 }
 
 /** Functions newer than Excel 2007, which .xlsx files store with an _xlfn. prefix (FILTER / SORT also _xlws.). */
-const XLFN = new Set(['AGGREGATE', 'ARABIC', 'BASE', 'BITAND', 'BITLSHIFT', 'BITOR', 'BITRSHIFT', 'BITXOR', 'CEILING.MATH', 'CEILING.PRECISE', 'CONCAT', 'COT', 'COTH', 'CSC', 'CSCH', 'DAYS', 'DECIMAL', 'FLOOR.MATH', 'FLOOR.PRECISE', 'FORECAST.LINEAR', 'FORMULATEXT', 'IFNA', 'IFS', 'IMAGE', 'ISFORMULA', 'ISOWEEKNUM', 'LAMBDA', 'LET', 'MAXIFS', 'MINIFS', 'MODE.MULT', 'MODE.SNGL', 'NUMBERVALUE', 'PERCENTILE.EXC', 'PERCENTILE.INC', 'PERCENTRANK.EXC', 'PERCENTRANK.INC', 'QUARTILE.EXC', 'QUARTILE.INC', 'RANDARRAY', 'RANK.AVG', 'RANK.EQ', 'SEQUENCE', 'SHEET', 'SHEETS', 'SORTBY', 'STDEV.P', 'STDEV.S', 'SWITCH', 'TEXTAFTER', 'TEXTBEFORE', 'TEXTJOIN', 'TEXTSPLIT', 'UNICHAR', 'UNICODE', 'UNIQUE', 'VAR.P', 'VAR.S', 'VSTACK', 'HSTACK', 'XLOOKUP', 'XMATCH', 'XOR', 'TOCOL', 'TOROW', 'TAKE', 'DROP', 'CHOOSECOLS', 'CHOOSEROWS', 'EXPAND', 'WRAPROWS', 'WRAPCOLS']);
+const XLFN = new Set(['AGGREGATE', 'NORM.DIST', 'NORM.INV', 'NORM.S.DIST', 'NORM.S.INV', 'ARABIC', 'BASE', 'BITAND', 'BITLSHIFT', 'BITOR', 'BITRSHIFT', 'BITXOR', 'CEILING.MATH', 'CEILING.PRECISE', 'CONCAT', 'COT', 'COTH', 'CSC', 'CSCH', 'DAYS', 'DECIMAL', 'FLOOR.MATH', 'FLOOR.PRECISE', 'FORECAST.LINEAR', 'FORMULATEXT', 'IFNA', 'IFS', 'IMAGE', 'ISFORMULA', 'ISOWEEKNUM', 'LAMBDA', 'LET', 'MAXIFS', 'MINIFS', 'MODE.MULT', 'MODE.SNGL', 'NUMBERVALUE', 'PERCENTILE.EXC', 'PERCENTILE.INC', 'PERCENTRANK.EXC', 'PERCENTRANK.INC', 'QUARTILE.EXC', 'QUARTILE.INC', 'RANDARRAY', 'RANK.AVG', 'RANK.EQ', 'SEQUENCE', 'SHEET', 'SHEETS', 'SORTBY', 'STDEV.P', 'STDEV.S', 'SWITCH', 'TEXTAFTER', 'TEXTBEFORE', 'TEXTJOIN', 'TEXTSPLIT', 'UNICHAR', 'UNICODE', 'UNIQUE', 'VAR.P', 'VAR.S', 'VSTACK', 'HSTACK', 'XLOOKUP', 'XMATCH', 'XOR', 'TOCOL', 'TOROW', 'TAKE', 'DROP', 'CHOOSECOLS', 'CHOOSEROWS', 'EXPAND', 'WRAPROWS', 'WRAPCOLS']);
 const XLWS = new Set(['FILTER', 'SORT']);
 /** Names a formula's LET / LAMBDA calls declare as parameters (upper case). */
 function letParams(toks) {
