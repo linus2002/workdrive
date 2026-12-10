@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { useDrive, useMe } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
-import { useUploads } from '../../store/UploadContext';
+import { useUploads, useUploadActions } from '../../store/UploadContext';
 import { myUsage } from '../../store/selectors';
 import { formatDate, formatDateTime, formatSize } from '../../utils/format';
 import { Avatar, MenuList, usePopover, ProgressBar, EmptyState, FileGlyph, Switch } from '../common';
@@ -21,7 +21,7 @@ export function CreateNewMenu({ label: labelProp, className = '' }) {
   const { openDialog, cwd } = useUI();
   const t = useT();
   const label = t(labelProp ?? 'New'); // callers pass English; unknown strings fall back unchanged
-  const uploads = useUploads();
+  const uploads = useUploadActions();
   const pop = usePopover();
   const fileRef = useRef(null);
   const folderRef = useRef(null);

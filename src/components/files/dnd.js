@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { useDrive } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
-import { useUploads } from '../../store/UploadContext';
+import { useUploadActions } from '../../store/UploadContext';
 import { spaceLabel, accessOf, canEdit, ancestors } from '../../store/selectors';
 import { readDrop } from '../../utils/dropFiles';
 import { t } from '../../i18n';
@@ -31,7 +31,7 @@ export function dragSourceProps(item, selectedIds, enabled = true) {
 export function useDropTarget(folderId, space, enabled = true) {
   const { api, state } = useDrive();
   const { toast } = useUI();
-  const uploads = useUploads();
+  const uploads = useUploadActions();
   const [over, setOver] = useState(false);
   const depth = useRef(0);
   // A drop on a nested target (a folder row) stops propagation, so this target never sees dragleave/drop:

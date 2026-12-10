@@ -1,13 +1,18 @@
 /**
  * Resumable uploads to the WorkDrive server (server mode). A file goes up in 8 MB pieces; when the connection
  * drops, the upload waits, asks the server how much arrived and carries on from there, so a big file over a
- * shaky connection doesn't start over. See the /api/uploads routes in server/app.js.
+ * shaky connection doesn't start over. See the /api/uploads routes in server/app.js. Small files (WHOLE_MAX) go
+ * in a single request instead.
  *
  *   uploadBlob(key, blob)     start (or resume) sending blob as the bytes of `key`; resolves { size, etag }
  *   watchUpload(key, cb)      progress: cb({ loaded, total, state: 'uploading' | 'retrying' | 'done' | 'error' })
  *   cancelUpload(key)         stop and discard what was sent
  */
+import { fileUrl } from './serverApi';
+
 const PIECE = 8 * 1024 * 1024;
+/** Files up to this size are sent in one request (see transferWhole); larger ones resumably, in pieces. */
+export const WHOLE_MAX = 1024 * 1024;
 const MAX_FAILURES = 12; // ~5 minutes of retries with backoff before giving up
 const HEADERS = { 'x-workdrive': '1' };
 
@@ -55,9 +60,33 @@ async function online(signal) {
   while (typeof navigator !== 'undefined' && navigator.onLine === false && !signal.aborted) await wait(2000, signal);
 }
 
+/**
+ * A small file goes in one request (PUT /api/files/<key>): one round trip instead of three (start, piece,
+ * finish), and nothing for the server to keep track of. Dropped connections send it again from the start.
+ */
+async function transferWhole(key, blob, ctl, progress) {
+  let failures = 0;
+  for (;;) {
+    if (ctl.signal.aborted) throw Object.assign(new Error('aborted'), { aborted: true });
+    try {
+      const r = await send('PUT', fileUrl(key), blob, (n) => progress(n), ctl.signal);
+      if (r.status === 200) { progress(blob.size, 'done'); return r.data; }
+      if (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429) throw fatal(r, `Upload failed (${r.status})`);
+      throw Object.assign(new Error(`server ${r.status}`), { network: true });
+    } catch (e) {
+      if (e.fatal || ctl.signal.aborted) throw e;
+      if (++failures > MAX_FAILURES) throw new Error('The connection to the server was lost. Try the upload again.');
+      progress(0, 'retrying');
+      await online(ctl.signal);
+      await wait(Math.min(30000, 1000 * 2 ** (failures - 1)), ctl.signal);
+    }
+  }
+}
+
 async function transfer(key, blob, ctl) {
   const total = blob.size;
   const progress = (loaded, state = 'uploading') => emit(key, { loaded: Math.min(loaded, total), total, state });
+  if (total <= WHOLE_MAX && !resumable.has(key)) { progress(0); return transferWhole(key, blob, ctl, progress); }
   const begin = async () => {
     const r = await send('POST', '/api/uploads', { key, size: total, type: blob.type || 'application/octet-stream' }, null, ctl.signal);
     if (r.status !== 200) throw fatal(r, `Upload failed (${r.status})`);
