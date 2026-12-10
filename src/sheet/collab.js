@@ -15,6 +15,8 @@
  *                                          also lists whose items have no ids or were reordered
  *   { t: 'bf', f, v, del }                 a workbook field (theme, calculation mode…)
  *   { t: 'bk', f, k, v }                   one entry of a workbook map (defined names): v null removes it
+ *   { t: 'log', f, add, del }              entries added to (add) or taken out of (del: ids) a workbook log
+ *                                          (Review → Show Changes), so co-editors' entries never overwrite others'
  *   { t: 'addSheet', s, at, sheet }        a new sheet
  *   { t: 'order', ids }                    the order of the sheet tabs
  *   { t: 'shift', s, axis, at, count, name } insert (count > 0) or delete rows / columns; formulas follow (name:
@@ -37,7 +39,10 @@ export const CELL_MAPS = ['fmt', 'notes', 'links', 'sparks', 'comments', 'notesS
 /** Per-row / per-column maps keyed by the index. */
 export const INDEX_MAPS = { rowFmt: 'row', rowH: 'row', colFmt: 'col', colW: 'col' };
 const OWN = new Set(['id', 'name', 'data', ...CELL_MAPS, ...Object.keys(INDEX_MAPS)]);
-const BOOK_SKIP = new Set(['sheets', 'active']); // the open sheet is each person's own
+const BOOK_SKIP = new Set(['sheets', 'active', 'changes']); // the open sheet is each person's own; logs go as 'log'
+/** Workbook lists that are logs: sent as entries added / removed ('log'), never whole, and kept to the latest LOG_MAX. */
+const LOG_FIELDS = new Set(['changes']);
+const LOG_MAX = 300; // (review.js MAX_CHANGES)
 export const MACROS = new Set(['shift', 'rename', 'delSheet', 'perm']);
 
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -69,6 +74,147 @@ export function copyBook(book) {
   });
   return out;
 }
+
+/*
+ * The workbook as it was before a change, without copying all of it first (trackBook). While a change runs, each
+ * sheet's rows and per-cell / per-row maps are watched: a row is copied the first time it is read or written, a
+ * map entry keeps its old value the first time it is set or removed. Afterwards the "before" workbook shares every
+ * row and map nobody touched with the live one, so diffBook skips them at once: a one-cell edit on a sheet of
+ * 200,000 rows compares one row and one map entry, not all of them.
+ */
+const ABSENT = Symbol('absent');
+const MAP_FIELDS = [...CELL_MAPS, ...Object.keys(INDEX_MAPS)];
+const OVERLAYS = new WeakMap(); // "before" map -> { base, old }
+/** For a map of a tracked "before" workbook: the live map it reads through and the entries that differ (key -> old value). */
+const overlayOf = (m) => (m && typeof m === 'object' ? OVERLAYS.get(m) : undefined);
+const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+/** A read-only view of map `base` with the entries in `old` (key -> value, or ABSENT) as they were. */
+function overlay(base, old) {
+  const p = new Proxy(base, {
+    get: (t, k) => (old.has(k) ? (old.get(k) === ABSENT ? undefined : old.get(k)) : t[k]),
+    has: (t, k) => (old.has(k) ? old.get(k) !== ABSENT : k in t),
+    ownKeys: (t) => {
+      const keys = new Set(Reflect.ownKeys(t));
+      for (const [k, v] of old) { if (v === ABSENT) keys.delete(k); else keys.add(k); }
+      return [...keys];
+    },
+    getOwnPropertyDescriptor: (t, k) => {
+      if (!old.has(k)) return Reflect.getOwnPropertyDescriptor(t, k);
+      const v = old.get(k);
+      return v === ABSENT ? undefined : { value: v, writable: true, enumerable: true, configurable: true };
+    },
+    set: () => true, // only read
+    deleteProperty: () => true,
+    defineProperty: () => true,
+  });
+  OVERLAYS.set(p, { base, old });
+  return p;
+}
+/**
+ * Watch a sheet's rows: each is copied the first time it is read or written. Once every row has been (a change
+ * that reads the whole sheet), `onAll` runs and the watching stops costing anything.
+ */
+function watchRows(target, state, onAll) {
+  const n = target.length;
+  const seen = new Uint8Array(n);
+  const saved = new Array(n); // row index -> the row as it was
+  const touched = []; // the indexes saved
+  let left = n;
+  // (+k: an index for index keys; NaN, which matches nothing, for 'length' and the like)
+  const save = (i) => {
+    if (seen[i] !== 0) return;
+    seen[i] = 1;
+    const row = target[i];
+    saved[i] = Array.isArray(row) ? row.slice() : row;
+    touched.push(i);
+    if (--left === 0) onAll();
+  };
+  const proxy = new Proxy(target, {
+    get(t, k) { if (left && state.on && typeof k === 'string') save(+k); return t[k]; },
+    set(t, k, v) {
+      if (left && state.on && typeof k === 'string') {
+        if (k === 'length') { for (let i = Number(v); i < Math.min(t.length, n); i++) save(i); } else save(+k);
+      }
+      t[k] = v;
+      return true;
+    },
+    deleteProperty(t, k) { if (left && state.on && typeof k === 'string') save(+k); delete t[k]; return true; },
+  });
+  const before = () => {
+    const out = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const row = seen[i] ? saved[i] : target[i];
+      out[i] = Array.isArray(row) ? row : [];
+    }
+    OVERLAYS.set(out, { base: target, rows: touched, n });
+    return out;
+  };
+  return { proxy, target, before };
+}
+function watchMap(target, state) {
+  const old = new Map();
+  const keep = (t, k) => { if (state.on && typeof k === 'string' && !old.has(k)) old.set(k, hasOwn(t, k) ? t[k] : ABSENT); };
+  const proxy = new Proxy(target, {
+    set(t, k, v) { keep(t, k); t[k] = v; return true; },
+    deleteProperty(t, k) { keep(t, k); delete t[k]; return true; },
+    defineProperty(t, k, d) { keep(t, k); return Reflect.defineProperty(t, k, d); },
+  });
+  return { proxy, target, before: () => (old.size ? overlay(target, old) : target) };
+}
+
+/**
+ * Start watching `book` before changing it in place. `finish()` stops watching and returns the workbook as it
+ * was: new book and sheet objects (other fields deep-copied, as copyBook does) whose untouched rows and maps are
+ * the live ones. It is for reading (diffBook, invertOps, protection checks) right away; `ownBook` turns it into a
+ * workbook of its own (to go back to it).
+ */
+export function trackBook(book) {
+  const state = { on: true };
+  const fields = {};
+  for (const [k, v] of Object.entries(book)) if (k !== 'sheets') fields[k] = clone(v);
+  const sheets = (book.sheets || []).map((s) => {
+    const rest = {};
+    for (const [k, v] of Object.entries(s)) if (k !== 'data' && !MAP_FIELDS.includes(k)) rest[k] = clone(v);
+    // (Every row copied: the sheet gets its own list back, so the rest of the change reads it at full speed.)
+    const rows = Array.isArray(s.data) ? watchRows(s.data, state, () => { if (s.data === rows?.proxy) s.data = rows.target; }) : null;
+    if (rows) s.data = rows.proxy;
+    const maps = {};
+    for (const f of MAP_FIELDS) {
+      if (!(f in s)) continue;
+      const m = s[f];
+      if (isObj(m)) { maps[f] = watchMap(m, state); s[f] = maps[f].proxy; } else maps[f] = { plain: m };
+    }
+    return { s, rest, rows, maps };
+  });
+  let done = null;
+  return {
+    finish() {
+      if (done) return done;
+      state.on = false;
+      const out = { ...fields, sheets: [] };
+      for (const { s, rest, rows, maps } of sheets) {
+        if (rows && s.data === rows.proxy) s.data = rows.target;
+        const b = { ...rest };
+        if (rows) b.data = rows.before();
+        for (const [f, m] of Object.entries(maps)) {
+          if (!m.proxy) { b[f] = m.plain; continue; }
+          if (s[f] === m.proxy) s[f] = m.target;
+          b[f] = m.before();
+        }
+        out.sheets.push(b);
+      }
+      done = out;
+      return out;
+    },
+  };
+}
+/** A tracked "before" workbook made a workbook of its own (its maps plain objects; rows are already its own lists). */
+export function ownBook(before) {
+  for (const s of before.sheets) for (const f of MAP_FIELDS) if (overlayOf(s[f])) s[f] = { ...s[f] };
+  return before;
+}
+
 let counter = 0;
 export const newSheetId = () => `sh${Date.now().toString(36)}${(++counter).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
@@ -83,7 +229,13 @@ export function completeSheet(s) {
     if (s[k] === undefined || (Array.isArray(v) && !Array.isArray(s[k])) || (v && typeof v === 'object' && !Array.isArray(v) && (typeof s[k] !== 'object' || Array.isArray(s[k])) && k !== 'filter')) s[k] = v;
   }
   if (!Array.isArray(s.data)) s.data = [];
-  s.data = s.data.map((r) => (Array.isArray(r) ? r.map((x) => (x == null ? '' : String(x))) : []));
+  // Cells as text. Rows that already are stay the same lists (a change's diff skips rows it didn't touch by that).
+  const rowsOf = s.data;
+  for (let r = 0; r < rowsOf.length; r++) {
+    const row = rowsOf[r];
+    if (!Array.isArray(row)) { rowsOf[r] = []; continue; }
+    for (let c = 0; c < row.length; c++) if (typeof row[c] !== 'string') { rowsOf[r] = row.map((x) => (x == null ? '' : String(x))); break; }
+  }
   // Validation rules get ids (made from their place, so every copy that loads the same sheet gives the same ones),
   // so co-editors' changes to different rules are sent one rule at a time.
   const used = new Set(s.validation.map((v) => v?.id).filter(Boolean));
@@ -137,8 +289,13 @@ export function diffBook(a, b) {
 
 function diffSheet(a, b, ops) {
   const s = b.id;
-  const rows = Math.max(a.data.length, b.data.length);
-  for (let r = 0; r < rows; r++) {
+  // Tracked "before" rows of these very rows: only the rows the change read or wrote, and any added, can differ.
+  const ov = overlayOf(a.data);
+  const which = ov && ov.base === b.data ? [...ov.rows].sort((x, y) => x - y) : null;
+  if (which) for (let r = ov.n; r < b.data.length; r++) which.push(r);
+  const rows = which ? which.length : Math.max(a.data.length, b.data.length);
+  for (let i = 0; i < rows; i++) {
+    const r = which ? which[i] : i;
     const ra = a.data[r] || []; const rb = b.data[r] || [];
     if (ra === rb) continue;
     const cols = Math.max(ra.length, rb.length);
@@ -150,7 +307,10 @@ function diffSheet(a, b, ops) {
   for (const f of [...CELL_MAPS, ...Object.keys(INDEX_MAPS)]) {
     const ma = a[f] || {}; const mb = b[f] || {};
     if (ma === mb) continue;
-    for (const k of new Set([...Object.keys(ma), ...Object.keys(mb)])) {
+    // A tracked "before" map over this very map: only the entries the change touched can differ.
+    const ov = overlayOf(ma);
+    const keys = ov && ov.base === mb ? ov.old.keys() : new Set([...Object.keys(ma), ...Object.keys(mb)]);
+    for (const k of keys) {
       if (same(ma[k], mb[k])) continue;
       if (PROP_MAPS.has(f) && isObj(ma[k]) && isObj(mb[k])) { // only the properties that changed
         const p = {};
@@ -259,6 +419,17 @@ export function applyOps(book, ops) {
         const m = { ...(isObj(book[op.f]) ? book[op.f] : {}) };
         if (op.v == null) delete m[op.k]; else m[op.k] = clone(op.v);
         book[op.f] = m;
+        break;
+      }
+      case 'log': {
+        if (!LOG_FIELDS.has(op.f)) break;
+        const del = new Set(op.del || []);
+        const list = (Array.isArray(book[op.f]) ? book[op.f] : []).filter((x) => !del.has(x?.id));
+        const have = new Set(list.map((x) => x?.id));
+        let added = false;
+        for (const x of op.add || []) if (isObj(x) && !have.has(x.id)) { list.push(clone(x)); have.add(x.id); added = true; }
+        if (added) list.sort((x, y) => (x?.at || 0) - (y?.at || 0)); // (stable: entries of the same moment keep their order)
+        book[op.f] = list.slice(-LOG_MAX);
         break;
       }
       case 'addSheet':
@@ -557,6 +728,7 @@ export function invertDiff(before, after, ops) {
       case 'sf': out.push(s && s[op.f] !== undefined ? { t: 'sf', s: op.s, f: op.f, v: clone(s[op.f]) } : { t: 'sf', s: op.s, f: op.f, del: true }); break;
       case 'bf': out.push(before[op.f] !== undefined ? { t: 'bf', f: op.f, v: clone(before[op.f]) } : { t: 'bf', f: op.f, del: true }); break;
       case 'bk': { const v = before[op.f]?.[op.k]; out.push({ t: 'bk', f: op.f, k: op.k, v: v === undefined ? null : clone(v) }); break; }
+      case 'log': out.push(invertLog(before, op)); break;
       case 'addSheet': out.push({ t: 'delSheet', s: op.s }); break;
       case 'delSheet': { const at = sheetIndex(before, op.s); if (at >= 0) out.push({ t: 'addSheet', s: op.s, at, sheet: clone(before.sheets[at]) }); break; }
       case 'order': out.push({ t: 'order', ids: before.sheets.map((x) => x.id) }); break;
@@ -573,6 +745,12 @@ export function invertDiff(before, after, ops) {
     else out.push(...items);
   }
   return out;
+}
+
+/** The undo of a 'log' operation: its entries taken out again, and those it took out put back (from `before`). */
+function invertLog(before, op) {
+  const gone = new Set(op.del || []);
+  return { t: 'log', f: op.f, del: (op.add || []).map((x) => x?.id), add: clone((Array.isArray(before[op.f]) ? before[op.f] : []).filter((x) => gone.has(x?.id))) };
 }
 
 /**
@@ -594,5 +772,5 @@ export function invertOps(before, after, ops) {
   }
   if (!inv.length) return invertDiff(before, after, ops) || diffBook(after, before); // nothing structural: put back what changed
   const back = applyOps(copyBook(after), inv);
-  return [...inv, ...diffBook(back, before)];
+  return [...inv, ...diffBook(back, before), ...ops.filter((o) => o.t === 'log').map((o) => invertLog(before, o))];
 }
