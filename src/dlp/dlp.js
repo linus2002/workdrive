@@ -74,11 +74,28 @@ export const isExternalUser = (state, user) => !!user && domainOf(user.email) !=
 
 const publicLinkOn = (link) => !!(link?.enabled && link.access === 'anyone' && !(link.expires && link.expires < Date.now()));
 
-/** How a file/folder is exposed outside the organization right now (a public link on a parent folder counts). */
+/**
+ * How a file/folder is exposed outside the organization right now (a public link on a parent folder counts).
+ * linkSources: the items whose "anyone with the link" share exposes it — itself and/or folders above it. Limiting the
+ * item's own link leaves it public while a folder above still has one.
+ */
 export function exposureOf(state, item) {
-  const publicLink = publicLinkOn(item.link) || ancestors(state.items, item.id).some((a) => publicLinkOn(a.link));
+  const linkSources = [item, ...ancestors(state.items, item.id)].filter((a) => a && publicLinkOn(a.link));
   const external = effectiveShares(state.items, item.id).map((s) => state.users.find((u) => u.id === s.userId)).filter((u) => isExternalUser(state, u));
-  return { publicLink, external };
+  return { publicLink: linkSources.length > 0, linkSources, external };
+}
+
+/**
+ * Limit the public links in `sources` (from exposureOf) to the organization, as far as `canLimit(source)` allows.
+ * Returns { limited, left }: the items whose link was limited, and those still public (no permission), so the caller
+ * never says "limited" while the file is still exposed.
+ */
+export function limitPublicLinks(api, sources, canLimit = () => true) {
+  const limited = []; const left = [];
+  for (const s of sources) {
+    if (canLimit(s) && api.setLink(s.id, { ...s.link, access: 'org' }) !== false) limited.push(s); else left.push(s);
+  }
+  return { limited, left };
 }
 
 /**

@@ -1,7 +1,9 @@
+import { useNavigate } from 'react-router-dom';
 import { ShieldAlert, Globe2, UserX, Undo2 } from 'lucide-react';
-import { useDrive, useMe } from '../store/DriveStore';
+import { useDrive, useMe, canShareItem } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
-import { accessOf, canEdit } from '../store/selectors';
+import { accessOf, canEdit, folderRoute } from '../store/selectors';
+import { limitExposure, parentLinkSources } from './limitLinks';
 import { useSearchIndex } from '../search/searchIndex';
 import { findingsFor, exposureOf, SEVERITY, topSeverity, detectorById, dismissedFor, canDismissFindings, findingLabel, detectorName, severityLabel } from './dlp';
 import { useT } from '../i18n';
@@ -12,6 +14,7 @@ export default function SensitivePanel({ item }) {
   const ui = useUI();
   const t = useT();
   const me = useMe();
+  const navigate = useNavigate();
   useSearchIndex();
   if (item.type !== 'file' || item.trashed || !state.org.policies.dlp?.enabled) return null;
   const findings = findingsFor(state, item);
@@ -21,6 +24,9 @@ export default function SensitivePanel({ item }) {
   const canReview = canDismissFindings(state, item, me, access); // who may mark false positives
   const canShare = canEdit(access);
   const exp = exposureOf(state, item);
+  // The public link may be a folder's above this file: limiting only the file's own would leave it public.
+  const parents = parentLinkSources(item, exp);
+  const canLimit = canShare && exp.linkSources.every((s) => canShareItem(state, s));
   const sev = topSeverity(findings);
 
   return (
@@ -40,8 +46,12 @@ export default function SensitivePanel({ item }) {
       {findings.length > 0 && (exp.publicLink || exp.external.length > 0) ? (
         <div className="dlp-exposure">
           {exp.publicLink && (
-            <div className="dlp-expo-row"><Globe2 size={14} /> <span className="grow">{t('Anyone with the link can open it.')}</span>
-              {canShare && <button className="btn btn-secondary btn-sm" onClick={() => { api.setLink(item.id, { ...item.link, access: 'org' }); ui.toast(t('Link limited to your organization'), { type: 'success' }); }}>{t('Limit to {org}', { org: state.org.name })}</button>}
+            <div className="dlp-expo-row"><Globe2 size={14} /> <span className="grow">{parents.length
+              ? t('Anyone with the link to the folder “{folder}” can open it.', { folder: parents[0].name })
+              : t('Anyone with the link can open it.')}</span>
+              {canLimit
+                ? <button className="btn btn-secondary btn-sm" onClick={() => limitExposure({ state, api, ui, t, item, exp })}>{parents.length ? t('Limit “{folder}” link', { folder: parents[0].name }) : t('Limit to {org}', { org: state.org.name })}</button>
+                : parents.length > 0 && <button className="btn btn-secondary btn-sm" onClick={() => navigate(folderRoute(parents[0]))}>{t('Open folder')}</button>}
             </div>
           )}
           {exp.external.length > 0 && (

@@ -61,23 +61,44 @@ export function ForgotPasswordForm({ initialEmail = '', onBack }) {
   );
 }
 
+const TOKEN_KEY = 'workdrive:reset-token';
+/** The link's token: from the address (#token), else the one this tab kept from an earlier load of the page. */
+export function resetToken() {
+  const fromUrl = typeof window !== 'undefined' ? decodeURIComponent(window.location.hash.slice(1)) : '';
+  try {
+    if (fromUrl) sessionStorage.setItem(TOKEN_KEY, fromUrl);
+    return fromUrl || sessionStorage.getItem(TOKEN_KEY) || '';
+  } catch { return fromUrl; }
+}
+export const forgetResetToken = () => { try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* storage blocked */ } };
+/** Did the server refuse the link itself (expired, used, unknown) rather than the check failing (offline, busy)? */
+export const linkRefused = (e) => e?.data?.code === 'link_invalid' || (e?.status >= 400 && e?.status < 500 && e?.status !== 429 && e?.status !== 408);
+
 /** /reset-password#<token>: the page a reset (or welcome) email links to. Works signed out. */
 export default function PasswordResetView() {
   const t = useT();
-  const [token] = useState(() => decodeURIComponent(window.location.hash.slice(1)));
+  const [token] = useState(resetToken);
   const [info, setInfo] = useState(null); // { email, kind } once the link is checked
   const [linkError, setLinkError] = useState('');
+  const [checkError, setCheckError] = useState(''); // the check itself failed (offline, server busy): try again
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const pwRef = useRef(null);
+  const check = () => {
+    setCheckError('');
+    serverApi.checkResetLink(token).then((r) => { setInfo(r); setTimeout(() => pwRef.current?.focus(), 0); }, (e) => {
+      if (linkRefused(e)) { forgetResetToken(); setLinkError(e.message); } else setCheckError(e.message);
+    });
+  };
   useEffect(() => {
-    // Keep the token out of the address bar (and of anything that records it).
+    // Keep the token out of the address bar (and of anything that records it). This tab keeps it until the
+    // password is set, so a reload or a moment offline doesn't use up the email's link.
     try { window.history.replaceState(null, '', window.location.pathname); } catch { /* ignore */ }
     if (!token) { setLinkError(t('This link is incomplete. Open the link from the email again.')); return; }
-    serverApi.checkResetLink(token).then((r) => { setInfo(r); setTimeout(() => pwRef.current?.focus(), 0); }, (e) => setLinkError(e.message));
+    check();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { document.title = `${t('Choose a new password')} · WorkDrive`; }, [t]);
   const submit = async (e) => {
@@ -89,8 +110,8 @@ export default function PasswordResetView() {
     setErrors(errs);
     if (Object.keys(errs).length) return;
     setBusy(true);
-    try { await serverApi.resetWithLink(token, pw); setDone(true); }
-    catch (err) { if (err.data?.code === 'link_invalid') setLinkError(err.message); else setErrors({ pw: err.message }); }
+    try { await serverApi.resetWithLink(token, pw); forgetResetToken(); setDone(true); }
+    catch (err) { if (err.data?.code === 'link_invalid') { forgetResetToken(); setLinkError(err.message); } else setErrors({ pw: err.message }); }
     setBusy(false);
   };
   return (
@@ -108,6 +129,11 @@ export default function PasswordResetView() {
             <div className="login-code-step">
               <div className="login-alert" role="alert"><AlertCircle size={16} /><span>{linkError}</span></div>
               <p className="login-alt"><Link className="login-link" to="/login?forgot=1">{t('Ask for a new link')}</Link></p>
+            </div>
+          ) : checkError ? (
+            <div className="login-code-step">
+              <div className="login-alert" role="alert"><AlertCircle size={16} /><span>{t('The link couldn’t be checked: {reason}', { reason: checkError })}</span></div>
+              <button type="button" className="login-submit" onClick={check}>{t('Try again')}</button>
             </div>
           ) : !info ? (
             <p className="login-code-help" role="status"><Loader2 size={16} className="spin" /> {t('Checking the link…')}</p>

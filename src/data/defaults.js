@@ -73,6 +73,37 @@ export const ORG = {
   branding: BRANDING,
 };
 
+const httpUrl = (v) => (typeof v === 'string' && /^https?:\/\//i.test(v.trim()) ? v.trim() : '');
+/**
+ * The organization as signed-out pages show it on a server: `org` (the built-in one above) with the server's public
+ * info (GET /api/public-info) over it — name, look of public pages, User Agreement / Privacy Policy links, support
+ * email and idle sign-out time. The built-in look (footer, support address) stays only while the server's
+ * organization has the same name and an admin hasn't changed its branding; otherwise the server's branding is used.
+ */
+export function withPublicOrg(org, info) {
+  if (!info || typeof info !== 'object') return org;
+  const name = String(info.name || '').trim() || org.name;
+  const sameOrg = name.toLowerCase() === String(org.name || '').toLowerCase();
+  const branding = info.brandingCustom || !sameOrg
+    ? { ...org.branding, footerText: '', supportEmail: '', ...(info.branding && typeof info.branding === 'object' ? info.branding : {}) }
+    : org.branding;
+  const minutes = Number(info.sessionTimeout);
+  return {
+    ...org, name, branding,
+    termsUrl: httpUrl(info.termsUrl), privacyUrl: httpUrl(info.privacyUrl), supportEmail: String(info.supportEmail || ''),
+    policies: { ...org.policies, ...(Number.isFinite(minutes) && minutes >= 0 && info.sessionTimeout != null ? { sessionTimeout: minutes } : {}) },
+  };
+}
+/**
+ * Server mode, before the app renders (src/data/storage/mode.js): the organization every signed-out state starts
+ * from (blankState in src/store/DriveStore.jsx copies ORG) becomes the real one, so sign-in, password reset and
+ * public pages never show the built-in sample company's name or look.
+ */
+export function applyPublicOrg(info) {
+  const next = withPublicOrg(ORG, info);
+  if (next !== ORG) Object.assign(ORG, next);
+}
+
 export const TEMPLATES = [
   { id: 'tp1', name: 'Project Proposal', ext: 'docx', category: 'Documents', description: 'Scope, timeline, budget and sign-off sections.', content: 'Project Proposal\n\n1. Overview\n\n2. Objectives\n\n3. Scope\n\n4. Timeline\n\n5. Budget\n\n6. Approval' },
   { id: 'tp2', name: 'Meeting Minutes', ext: 'docx', category: 'Documents', description: 'Attendees, agenda, decisions and action items.', content: 'Meeting Minutes\n\nDate:\nAttendees:\n\nAgenda\n- \n\nDecisions\n- \n\nAction Items\n- ' },

@@ -2059,8 +2059,14 @@ main .tabs, main .settings-nav {
 
 /* M34: Admin → Users fits laptop widths: dates and sizes never wrap; less important columns drop out first. */
 .users-table td.col-joined, .users-table td.col-storage, .users-table .pill { white-space: nowrap; }
-.users-table td:first-child { min-width: 220px; }
-@media (max-width: 1280px) { .users-table .col-dept { display: none; } }
+.users-table td:first-child { min-width: 200px; }
+/* U6: at laptop widths (1366 px and the like, beside the sidebar and the console's menu) Department and Employee ID
+   drop out, so Joined and the actions fit; the actions column stays in view even if the table must scroll. */
+@media (max-width: 1440px) { .users-table .col-dept, .users-table .col-empid { display: none; } }
+.users-table th:last-child, .users-table td:last-child { position: sticky; right: 0; z-index: 1; }
+.users-table th:last-child { background: var(--bg-sub); }
+.users-table td:last-child { background: var(--bg); }
+.users-table tbody tr:hover td:last-child { background: var(--bg-sub); }
 @media (max-width: 1100px) { .users-table .col-empid { display: none; } }
 /* Admin Console → Users: summary cards with a gradient each and the people they count */
 .stat-row.user-stats { gap: 8px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -2117,6 +2123,26 @@ main .tabs, main .settings-nav {
 .conflict-table tbody th { width: 28%; font-weight: 500; color: var(--text-2); }
 .share-outside-title { padding: 10px 0 2px; }
 
+/* Account page (/account: what phones open from the avatar; also reachable on wider screens). U5: styled at every
+   width, as a centred card like the Settings pages; phones tighten it below. */
+.account-page-head { display: flex; align-items: center; gap: 10px; padding: 16px 24px 8px; flex: none; }
+.account-card { max-width: 560px; margin: 8px auto 32px; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--bg); overflow: hidden; }
+.account-card .profile-head { padding: 20px 20px 14px; }
+.account-card .profile-name { font-size: 17px; }
+.account-card .profile-storage { padding: 0 20px 14px; font-size: 13px; }
+.account-card .profile-theme, .account-card .profile-demo { padding: 14px 20px; }
+.account-card .theme-mini { height: 34px; font-size: 13.5px; }
+.account-links { display: flex; flex-direction: column; padding: 6px 0; }
+.account-link { display: flex; align-items: center; gap: 14px; min-height: 46px; padding: 0 20px; font-size: 14px; color: var(--text); text-align: left; width: 100%; }
+.account-link:hover, .account-link:focus-visible { background: var(--bg-hover); }
+.account-link-label { flex: 1; }
+.account-link-chevron { color: var(--text-3, var(--text-2)); }
+.account-link.danger { color: var(--danger, #d92d20); }
+.account-links-gap { height: 1px; background: var(--border); margin: 6px 20px; }
+/* A file request page: why the server didn't take a file, under its name. */
+.request-files li { flex-wrap: wrap; }
+.request-file-reason { flex-basis: 100%; padding-left: 32px; }
+
 /* ---- Phones only (desktop unchanged) ---- */
 @media (max-width: 720px) {
   /* Selection bar: count, "Select all" and the details button on the first row; the actions on a second row as
@@ -2132,17 +2158,12 @@ main .tabs, main .settings-nav {
   /* Account page (the avatar menu on phones) */
   .account-page-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 4px; flex: none; }
   .account-page-head .page-title { font-size: 20px; }
-  .account-card { margin: 4px 12px 24px; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--bg); overflow: hidden; }
+  .account-card { max-width: none; margin: 4px 12px 24px; }
   .account-card .profile-head { padding: 18px 16px 14px; }
-  .account-card .profile-name { font-size: 17px; }
-  .account-card .profile-storage { padding: 0 16px 14px; font-size: 13px; }
+  .account-card .profile-storage { padding: 0 16px 14px; }
   .account-card .profile-theme, .account-card .profile-demo { padding: 14px 16px; }
   .account-card .theme-mini { height: 38px; font-size: 14px; }
-  .account-links { display: flex; flex-direction: column; padding: 6px 0; }
-  .account-link { display: flex; align-items: center; gap: 14px; min-height: 52px; padding: 0 16px; font-size: 15px; color: var(--text); text-align: left; }
+  .account-link { min-height: 52px; padding: 0 16px; font-size: 15px; }
   .account-link:active { background: var(--bg-hover); }
-  .account-link-label { flex: 1; }
-  .account-link-chevron { color: var(--text-3, var(--text-2)); }
-  .account-link.danger { color: var(--danger, #d92d20); }
-  .account-links-gap { height: 1px; background: var(--border); margin: 6px 16px; }
+  .account-links-gap { margin: 6px 16px; }
 }

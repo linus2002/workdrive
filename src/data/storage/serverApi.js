@@ -8,7 +8,7 @@ import { t } from '../../i18n/core.js';
 const HEADERS = { 'x-workdrive': '1' };
 
 /** The server answers in English; show its message in the current language (unknown messages stay as they are). */
-function translateServerError(msg) {
+export function translateServerError(msg) {
   let m = msg.match(/^Too many sign-in attempts\. Try again in (\d+) minute\(s\)\.$/);
   if (m) return t('{n, plural, one {Too many sign-in attempts. Try again in # minute.} other {Too many sign-in attempts. Try again in # minutes.}}', { n: Number(m[1]) });
   m = msg.match(/^Too many wrong passwords\. Try again in (\d+) minute\(s\)\.$/);
