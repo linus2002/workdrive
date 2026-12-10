@@ -108,7 +108,11 @@ const serverFiles = {
   },
   delete: (id) => queued(id, () => request('DELETE', fileUrl(id))),
   /** Server-side copy (no download/upload round trip). */
-  copy: (from, to) => queued(to, () => queued(from, () => request('POST', `${fileUrl(to)}/copy`, JSON.stringify({ from }), 'application/json'))),
+  copy: (from, to) => {
+    const send = () => request('POST', `${fileUrl(to)}/copy`, JSON.stringify({ from }), 'application/json');
+    // Keys of one item (id, id@v3, id@v9…) share a queue: nesting the same queue would wait on itself forever.
+    return itemOf(from) === itemOf(to) ? queued(to, send) : queued(to, () => queued(from, send));
+  },
   list: () => request('GET', '/api/files').then((r) => r.json()).then((d) => d.files.map((f) => f.key)),
   // Never download every file at start-up: bytes are fetched when a file is opened (see DriveStore).
   loadAll: async () => [],
