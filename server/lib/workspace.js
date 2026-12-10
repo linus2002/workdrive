@@ -8,7 +8,7 @@
  * checked against the user's permissions and against concurrent edits before it is applied.
  */
 import { accessOf, audienceOf, adoptChildIndex, shareActive, canEdit, canManage, canCommentAccess, isTrashedDeep, ancestors, teamRoleOf, blocksPermanentDelete, canForceUnlock, descendantIds, activeHolds } from '../../src/store/selectors.js';
-import { hashValue, entityKey, LIST_COLLECTIONS, delMeta } from '../../src/data/sync/core.js';
+import { hashValue, entityKey, LIST_COLLECTIONS, delMeta, VERSION_HEAVY } from '../../src/data/sync/core.js';
 import { ORG, LABELS, DATA_TEMPLATES, BRANDING } from '../../src/data/defaults.js';
 import { randomToken } from './auth.js';
 import { employeeIdOwner } from './users.js';
@@ -34,8 +34,6 @@ const COMMENT_FIELDS = new Set(['comments', 'annotations']);
 // linkLog: written by the server only (share-link visits); the owner may clear it.
 const MANAGE_FIELDS = new Set(['sharedWith', 'link', 'ownerId', 'linkLog']);
 /** An item's contents: frozen while a legal hold covers it (held data can't be rewritten or emptied). */
-/** What a version holds of the file's contents: kept in version_data, not in the item (see externalize). */
-const VERSION_HEAVY = ['content', 'html', 'book', 'deck', 'sheet', 'slides', 'dataUrl'];
 const HELD_FIELDS = new Set(['content', 'html', 'book', 'deck', 'sheet', 'slides', 'dataUrl', 'versions']);
 const SERVER_FIELDS = new Set(['favoriteBy', 'openedBy']);
 /** Set by the server on each item it sends: { blobKey: etag } for the bytes it stores (read-only for clients). */

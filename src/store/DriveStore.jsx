@@ -33,7 +33,7 @@ import { stateStore, fileStore, requestPersistence, hashSecret, isServerMode, bo
 import { clearBootState } from '../data/storage/mode';
 import { roomBus, authStep } from '../data/sync/room';
 import { t as tr } from '../i18n/core.js';
-import { diffState, diffFields, applyChanges, applyFields, fieldClashes, hashValue, getEntity, mergeEntity, rebase } from '../data/sync/core';
+import { diffState, diffFields, applyChanges, applyFields, fieldClashes, getEntity, mergeEntity, rebase, isEcho, STORED_FORM_FIELDS } from '../data/sync/core';
 import { savePending, claimPending, keepPendingForLater, TOUCH_MS as PENDING_TOUCH_MS } from '../data/storage/pendingStore';
 import { trimVersions } from '../data/versionTrim.js';
 
@@ -569,7 +569,7 @@ function mergeStates(base, ours, theirs) {
   }
   return out;
 }
-export const __test = { mergeStates };
+export const __test = { mergeStates, findClashes, adoptEchoes };
 
 // ---- Change journal: what each item looked like before every change (powers "restore a folder to a date") ----
 const JOURNAL_FIELDS = ['name', 'parentId', 'space', 'trashed', 'version'];
@@ -706,9 +706,10 @@ function findClashes(base, ours, theirs, ids, inFlight = null) {
   const out = [];
   for (const id of ids) {
     const b = base?.items?.[id]; const o = ours?.items?.[id]; const t = theirs?.items?.[id];
-    // A value this tab has just sent coming back (our own change, echoed) is no clash.
+    // A value this tab has just sent coming back (our own change, echoed) is no clash: also when the server keeps it
+    // in another form (a restored or new version's contents move out of the version list: see asStored).
     const mineSent = inFlight?.items?.[id];
-    const fields = fieldClashes(b, o, t, CONFLICT_QUIET).filter((f) => !mineSent || hashValue(mineSent[f]) !== hashValue(t?.[f]));
+    const fields = fieldClashes(b, o, t, CONFLICT_QUIET).filter((f) => !mineSent || !isEcho(f, mineSent[f], t?.[f]));
     if (!fields.length) continue;
     const set = {}; const unset = [];
     for (const f of fields) { if (o[f] === undefined) unset.push(f); else set[f] = o[f]; }
@@ -724,6 +725,18 @@ function takeTheirs(item, theirs, fields) {
   if (!item || !theirs) return item;
   const next = { ...item };
   for (const f of [...fields, 'modifiedAt', 'modifiedBy']) { if (theirs[f] === undefined) delete next[f]; else next[f] = theirs[f]; }
+  return next;
+}
+/**
+ * The item with fields that still hold what this tab sent (sentItem) and came back in the server's stored form
+ * (theirs) set to the stored form: nothing is left to send for them (see asStored).
+ */
+function adoptEchoes(item, sentItem, theirs) {
+  if (!item || !sentItem || !theirs || item === theirs) return item;
+  let next = item;
+  for (const f of STORED_FORM_FIELDS) {
+    if (item[f] === sentItem[f] && item[f] !== theirs[f] && isEcho(f, item[f], theirs[f])) next = { ...next, [f]: theirs[f] };
+  }
   return next;
 }
 
@@ -960,6 +973,7 @@ export function DriveStoreProvider({ children }) {
     // The answer to this tab's own request was checked by the server (refusals come back as conflicts).
     const clashes = cur0.signedOut || sent ? [] : findClashes(oldBase, cur0, newBase, touched, sync.current.sent);
     const clashOf = new Map(clashes.map((c) => [c.id, c.fields]));
+    const mineSent = sent || sync.current.sent;
     setState((cur) => {
       if (cur.signedOut) return cur;
       const fix = [];
@@ -968,6 +982,7 @@ export function DriveStoreProvider({ children }) {
         const t = getEntity(newBase, ch.c, ch.id);
         let v = sent && o === getEntity(sent, ch.c, ch.id) ? t : mergeEntity(getEntity(oldBase, ch.c, ch.id), o, t);
         if (ch.c === 'items' && clashOf.has(ch.id) && v && v !== t) v = takeTheirs(v, t, clashOf.get(ch.id));
+        if (ch.c === 'items' && v && v !== t) v = adoptEchoes(v, mineSent?.items?.[ch.id], t);
         if (v !== o) fix.push({ c: ch.c, id: ch.id, v: v ?? null, pos: ch.pos });
       }
       return fix.length ? applyChanges(cur, fix) : cur;

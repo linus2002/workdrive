@@ -150,6 +150,32 @@ export function fieldClashes(base, ours, theirs, quiet = null) {
   return out;
 }
 
+/** A version's contents, which the server keeps apart from the item (the version then says `stored: true`). */
+export const VERSION_HEAVY = ['content', 'html', 'book', 'deck', 'sheet', 'slides', 'dataUrl'];
+/**
+ * A field's value as the server keeps it after taking it from a browser: a version list's contents move out of
+ * the item (see externalize, server/lib/workspace.js); other fields stay as sent.
+ */
+export function asStored(field, value) {
+  if (field !== 'versions' || !Array.isArray(value)) return value;
+  let changed = false;
+  const out = value.map((v) => {
+    if (!isObj(v) || typeof v.id !== 'string' || !VERSION_HEAVY.some((f) => v[f] !== undefined && v[f] !== null)) return v;
+    changed = true;
+    const light = { ...v, stored: true };
+    for (const f of VERSION_HEAVY) delete light[f];
+    return light;
+  });
+  return changed ? out : value;
+}
+/** Fields whose stored form can differ from what was sent (asStored). */
+export const STORED_FORM_FIELDS = ['versions'];
+/** Is `theirs` the value this side sent for `field` coming back (as sent, or as the server stores it)? */
+export function isEcho(field, sent, theirs) {
+  const ht = hashValue(theirs);
+  return hashValue(sent) === ht || (STORED_FORM_FIELDS.includes(field) && hashValue(asStored(field, sent)) === ht);
+}
+
 // ---- Diffing two states into operations ----
 
 function diffMap(c, a = {}, b = {}, ops) {

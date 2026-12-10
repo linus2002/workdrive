@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startServer, addUser, client, newItem } from './helpers.js';
-import { hashValue } from '../../src/data/sync/core.js';
+import { hashValue, isEcho } from '../../src/data/sync/core.js';
 
 describe('version contents', () => {
   test('stored apart, fetched on request (with access), migrated on start, cleaned when dropped', async () => {
@@ -22,6 +22,10 @@ describe('version contents', () => {
     const versions = [{ id: 'v_1', no: 1, at: 1, by: annId, size: 10, html: `<p>${big}</p>`, content: null }];
     const r = await ann.ops([{ c: 'items', id: 'f_doc', op: 'patch', set: { versions, version: 2 }, base: { versions: hashValue([]), version: hashValue(1) } }]);
     assert.deepEqual(r.data.rejected, []);
+    // What comes back is the sent list as the server keeps it: the browser knows it for its own change (isEcho).
+    const back = r.data.changes.find((ch) => ch.c === 'items' && ch.id === 'f_doc').v.versions;
+    assert.notEqual(hashValue(back), hashValue(versions));
+    assert.ok(isEcho('versions', versions, back));
     const stored = s.app.ws.items.f_doc.versions[0];
     assert.equal(stored.stored, true);
     assert.equal(stored.html, undefined, 'the item no longer carries the contents');
