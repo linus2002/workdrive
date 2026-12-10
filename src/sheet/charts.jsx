@@ -1,6 +1,7 @@
 // Charts and sparklines for the spreadsheet editor, drawn as SVG from a range of cells.
-import { getRaw } from './workbook';
+import { getRaw, effFmt } from './workbook';
 import { minOf, maxOf } from './formula';
+import { display, DATE_FORMATS, isDateCode } from './format';
 
 /** Office's default chart colours. */
 export const CHART_COLORS = ['#156082', '#E97132', '#196B24', '#0F9ED5', '#A02B93', '#4EA72E', '#7F7F7F', '#FFC000'];
@@ -22,13 +23,31 @@ export function chartData(engine, s, si, g) {
   for (let c = g.c1 + (cols > 1 ? 1 : 0); c <= g.c2; c++) if (isText(val(g.r1, c))) headRow = true;
   for (let r = g.r1 + (rows > 1 ? 1 : 0); r <= g.r2; r++) if (isText(val(r, g.c1))) headCol = true;
   if (cols > 1 && rows > 1 && val(g.r1, g.c1) == null) { headRow = true; headCol = true; }
-  // A first column headed like a timeline (Year, Date, Month…) is the categories even when it holds numbers.
-  if (cols > 1 && rows > 1 && /^(timeline|date|time|year|month|quarter|period|week|day)s?$/i.test(String(val(g.r1, g.c1) ?? '').trim())) { headRow = true; headCol = true; }
+  // A first column headed like a timeline (Year, Order Date, Month…) is the categories even when it holds numbers.
+  if (cols > 1 && rows > 1 && /^([\w-]+\s+)?(timeline|date|time|year|month|quarter|period|week|day)s?$/i.test(String(val(g.r1, g.c1) ?? '').trim())) { headRow = true; headCol = true; }
+  // So is a first column of dates (numbers shown with a date format), as in Excel.
+  const isDateCell = (r, c) => { const f = effFmt(s, r, c); return typeof val(r, c) === 'number' && (DATE_FORMATS.has(f.nf) || (f.nf === 'custom' && isDateCode(f.code))); };
+  if (cols > 1 && !headCol) {
+    let dates = 0; let other = 0;
+    for (let r = g.r1; r <= g.r2 && r < g.r1 + 500; r++) { if (isDateCell(r, g.c1)) dates++; else if (typeof val(r, g.c1) === 'number') other++; }
+    if (dates && !other) headCol = true;
+  }
   const r0 = g.r1 + (headRow && rows > 1 ? 1 : 0);
   const c0 = g.c1 + (headCol && cols > 1 ? 1 : 0);
-  const label = (r, c) => { const v = val(r, c); return v == null ? '' : String(typeof v === 'number' ? Number(v.toPrecision(10)) : v); };
+  // Labels are shown with the cell's number format (a date as a date, 1234.5 as "$1,234.50"…).
+  const label = (r, c) => {
+    const v = val(r, c);
+    if (v == null) return '';
+    if (typeof v === 'number') { const f = effFmt(s, r, c); return !f.nf || f.nf === 'general' ? String(Number(v.toPrecision(10))) : display(v, f).text; }
+    return String(display(v).text);
+  };
   const categories = [];
-  for (let r = r0; r <= g.r2; r++) categories.push(headCol && c0 > g.c1 ? label(r, g.c1) : String(r - r0 + 1));
+  const catValues = []; // the category cells' own values (scatter charts plot them as X)
+  for (let r = r0; r <= g.r2; r++) {
+    categories.push(headCol && c0 > g.c1 ? label(r, g.c1) : String(r - r0 + 1));
+    const v = headCol && c0 > g.c1 ? val(r, g.c1) : r - r0 + 1;
+    catValues.push(typeof v === 'number' ? v : null);
+  }
   const series = [];
   for (let c = c0; c <= g.c2 && series.length < 12; c++) {
     const values = [];
@@ -36,7 +55,7 @@ export function chartData(engine, s, si, g) {
     series.push({ name: headRow && r0 > g.r1 ? label(g.r1, c) : `Series${series.length + 1}`, values });
   }
   // r0 / c0: where values start (after the header row / category column), for exporting real chart references.
-  return { categories: categories.slice(0, 500), series, r0, c0, catCol: headCol && c0 > g.c1 ? g.c1 : null, nameRow: headRow && r0 > g.r1 ? g.r1 : null };
+  return { categories: categories.slice(0, 500), catValues: catValues.slice(0, 500), series, r0, c0, catCol: headCol && c0 > g.c1 ? g.c1 : null, nameRow: headRow && r0 > g.r1 ? g.r1 : null };
 }
 
 /** Excel's Recommended Charts, simplified: a pie for one short series, a line for long ones, columns otherwise. */
@@ -117,7 +136,7 @@ export function ChartSvg({ chart, data, w, h, colors = CHART_COLORS }) {
     const scatter = kind === 'scatter';
     const { lo, hi, step } = niceScale(Math.min(0, ...all), Math.max(0, ...all));
     // X values for scatter: the categories when they're numbers, else 1..n.
-    const xs = data.categories.map((c, i) => (scatter && c !== '' && !Number.isNaN(Number(c)) ? Number(c) : i + 1));
+    const xs = data.categories.map((c, i) => { const v = data.catValues?.[i]; return scatter && v != null ? v : scatter && c !== '' && !Number.isNaN(Number(c)) ? Number(c) : i + 1; });
     const xScale = scatter ? niceScale(minOf(xs), maxOf(xs)) : null;
     const labelW = horizontal ? Math.min(90, 8 + maxOf(data.categories.slice(0, 500).map((c) => trunc(c, 14).length)) * 6) : Math.max(28, 8 + String(fmtTick(hi)).length * 6.5);
     const axisH = 18;

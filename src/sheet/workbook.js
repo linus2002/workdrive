@@ -244,7 +244,11 @@ function continueSeries(src, k, sign = 1) {
     }
   }
   const m = /^(.*?)(\d+)(\D*)$/.exec(base.raw);
-  if (m && typeof literal(base.raw) !== 'number') return `${m[1]}${Number(m[2]) + sign * cycle * n}${m[3]}`;
+  if (m && typeof literal(base.raw) !== 'number') {
+    // Leading zeros are kept, as in Excel: Item001 → Item002 (…Item999 → Item1000).
+    const x = Number(m[2]) + sign * cycle * n;
+    return `${m[1]}${x < 0 ? x : String(x).padStart(m[2].length, '0')}${m[3]}`;
+  }
   return base.raw;
 }
 
@@ -1036,6 +1040,7 @@ export async function xlsxToBook(blob) {
           } else raw = vEl?.textContent ?? '';
           if (t === 's' || t === 'inlineStr' || t === 'str') {
             if (typeof literal(raw) !== 'string' && raw !== '') s.fmt[key(r, c)] = { ...(s.fmt[key(r, c)] || {}), nf: 'text' }; // keep "00123" as text
+            else if (raw[0] === '=' && raw.length > 1) s.fmt[key(r, c)] = { ...(s.fmt[key(r, c)] || {}), q: true }; // "=x" saved as text stays text
           } else if (date1904 && !t && raw !== '' && /^(shortDate|longDate|dateTime)$/.test(s.fmt[key(r, c)]?.nf || '')) {
             const n = Number(raw);
             if (Number.isFinite(n)) raw = String(n + 1462);
