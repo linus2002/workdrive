@@ -165,13 +165,13 @@ function EmbedPanel({ item }) {
   const title = attr(item.name);
   const snippet = useMemo(() => {
     if (kind === 'button') {
-      return `<a href="${attr(linkUrl(item.id))}" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:8px;padding:10px 16px;border-radius:8px;background:${accent};color:${contrast(accent, '#FFFFFF') >= 3 ? '#fff' : '#111827'};font:600 14px/1.2 system-ui,sans-serif;text-decoration:none;">${attr(t('View {name}', { name: item.name }))}</a>`;
+      return `<a href="${attr(linkUrl(item))}" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:8px;padding:10px 16px;border-radius:8px;background:${accent};color:${contrast(accent, '#FFFFFF') >= 3 ? '#fff' : '#111827'};font:600 14px/1.2 system-ui,sans-serif;text-decoration:none;">${attr(t('View {name}', { name: item.name }))}</a>`;
     }
     if (!fw) {
       return `<div style="position:relative;width:100%;padding-top:75%;">\n  <iframe src="${attr(src)}" title="${title}" style="position:absolute;inset:0;width:100%;height:100%;border:1px solid #e5e7eb;border-radius:8px;" loading="lazy" allow="fullscreen" allowfullscreen></iframe>\n</div>`;
     }
     return `<iframe src="${attr(src)}" width="${fw}" height="${fh}" title="${title}" style="border:1px solid #e5e7eb;border-radius:8px;" loading="lazy" allow="fullscreen" allowfullscreen></iframe>`;
-  }, [kind, src, fw, fh, title, item.id, item.name, accent, t]);
+  }, [kind, src, fw, fh, title, item, accent, t]);
 
   if (!embeddable(item)) {
     return <div className="embed-empty"><Info size={18} /> <span>{item.type === 'folder' ? t('Folders can’t be embedded. Share the link or a QR code instead.') : t('This type of file can’t be previewed on a website. Share the link or a QR code instead.')}</span></div>;
@@ -294,7 +294,7 @@ export default function LinkToolsDialog({ itemId, requestId, tab: initialTab = '
   const title = item ? item.name : req.title;
   let url; let notice = null;
   if (item) {
-    url = `${linkUrl(item.id)}?src=qr`;
+    url = `${linkUrl(item)}?src=qr`;
     const st = linkStatus(state, item);
     if (!st.ok) {
       notice = (
@@ -319,7 +319,7 @@ export default function LinkToolsDialog({ itemId, requestId, tab: initialTab = '
   // The embed is pointless for file requests (uploads need the full page), so only the QR tab is shown for them.
   return (
     <Modal title={item ? (embedOk ? t('QR code & embed') : t('QR code')) : t('QR code for upload link')} subtitle={title} onClose={onClose} width={720} icon={<QrCode size={20} />}
-      footer={<><button className="btn btn-secondary" onClick={() => copyText(item ? linkUrl(item.id) : url, toast, t('Link copied'))}><Copy size={14} /> {t('Copy link')}</button><span className="grow" /><button className="btn btn-primary" onClick={onClose}>{t('Done')}</button></>}>
+      footer={<><button className="btn btn-secondary" onClick={() => copyText(item ? linkUrl(item) : url, toast, t('Link copied'))}><Copy size={14} /> {t('Copy link')}</button><span className="grow" /><button className="btn btn-primary" onClick={onClose}>{t('Done')}</button></>}>
       {item && embedOk && (
         <div className="tabs small" role="tablist">
           <button role="tab" aria-selected={showTab === 'qr'} className={showTab === 'qr' ? 'active' : ''} onClick={() => setTab('qr')}><QrCode size={14} /> {t('QR code')}</button>

@@ -5,7 +5,7 @@ import { useDrive } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { effectiveShares, accessOf, canManage } from '../../store/selectors';
 import { formatDate, formatDateTime } from '../../utils/format';
-import { LINK_EVENTS, linkStatus, linkPath } from '../../utils/sharing';
+import { LINK_EVENTS, linkStatus, linkPath, withLinkToken } from '../../utils/sharing';
 import { hashSecret, hasSecret } from '../../data/storage/secrets';
 import { checkShare, summarize, isExternalUser } from '../../dlp/dlp';
 import { isServerMode } from '../../data/storage/mode';
@@ -161,7 +161,8 @@ export default function ShareDialog({ id, onClose }) {
 
   const link = item.link || { enabled: false, access: 'org', role: 'viewer', expires: null, password: false };
   const setLink = (patch) => api.setLink(item.id, { ...link, ...patch });
-  const linkUrl = `${window.location.origin}${linkPath(item)}`;
+  const urlOf = (l) => `${window.location.origin}${linkPath({ ...item, link: l })}`;
+  const linkUrl = urlOf(link);
   // Admin policy: public links must have a password (the toggle is locked on and the link waits for one).
   const pwdForced = !!policies.linkPasswordRequired && link.access === 'anyone';
   const pwdOn = !!link.password || pwdForced;
@@ -183,21 +184,25 @@ export default function ShareDialog({ id, onClose }) {
   };
   const status = linkStatus(state, item);
 
-  /** Turn link sharing on through the same checks as the switch (public-link policy, DLP). `after(turnedOn)` runs once it is on. */
+  /**
+   * Turn link sharing on through the same checks as the switch (public-link policy, DLP). `after(turnedOn, url)` runs
+   * once it is on. The token is made here, before the link exists, so `url` is the new link's real address.
+   */
   const enableLink = (after) => {
-    if (link.enabled) { after?.(false); return; }
+    if (link.enabled) { after?.(false, linkUrl); return; }
+    const { token } = withLinkToken(link);
     if (link.access === 'anyone' && policies.publicLinks) {
-      guarded('public', () => { setLink({ enabled: true, ...(policies.linkPasswordRequired ? { password: true } : {}) }); after?.(true); });
+      guarded('public', () => { setLink({ enabled: true, token, ...(policies.linkPasswordRequired ? { password: true } : {}) }); after?.(true, urlOf({ ...link, token })); });
       return;
     }
-    setLink({ enabled: true, ...(link.access === 'anyone' ? { access: 'org' } : {}) });
-    after?.(true);
+    setLink({ enabled: true, token, ...(link.access === 'anyone' ? { access: 'org' } : {}) });
+    after?.(true, urlOf({ ...link, token }));
   };
-  const writeLink = async (msg) => {
-    try { await navigator.clipboard.writeText(linkUrl); toast(msg, { type: 'success' }); }
-    catch { toast(linkUrl, { type: 'info', duration: 8000 }); }
+  const writeLink = async (msg, url = linkUrl) => {
+    try { await navigator.clipboard.writeText(url); toast(msg, { type: 'success' }); }
+    catch { toast(url, { type: 'info', duration: 8000 }); }
   };
-  const copy = () => (!link.enabled && !manage ? toast(t('Link sharing is off. Only the owner can turn it on.'), { type: 'info' }) : enableLink((turnedOn) => writeLink(turnedOn ? t('Link sharing turned on and copied') : t('Link copied to clipboard'))));
+  const copy = () => (!link.enabled && !manage ? toast(t('Link sharing is off. Only the owner can turn it on.'), { type: 'info' }) : enableLink((turnedOn, url) => writeLink(turnedOn ? t('Link sharing turned on and copied') : t('Link copied to clipboard'), url)));
 
   // Closing with unsent work asks first, so nothing is dropped silently: people added but not shared with yet,
   // a name or email typed but not added, or a link password typed but not saved.

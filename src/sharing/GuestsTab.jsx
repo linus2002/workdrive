@@ -10,7 +10,8 @@ import { folderRoute, parentRoute } from '../store/selectors';
 import { formatDate, formatDateTime, toDateInput, fromDateInput, pastDateError } from '../utils/format';
 import { Avatar, Modal, EmptyState, FileIcon, FolderGlyph } from '../components/common';
 import { Section, SettingRow } from '../views/SettingsView';
-import { guestRows, guestsCsv, ACCESS_STATE, DAY } from './guests';
+import { guestRows, guestsCsv, ACCESS_STATE, DAY, canChangeGrant, changeableGrants } from './guests';
+import { isServerMode } from '../data/storage/mode';
 import { useT } from '../i18n';
 
 const ITEM_ROLES = ['viewer', 'commenter', 'editor'];
@@ -31,6 +32,9 @@ const FILTERS = [
 ];
 const endOfDay = (ts) => new Date(ts).setHours(23, 59, 59, 0);
 const RESOURCES = '{n, plural, one {# resource} other {# resources}}';
+const CANT_CHANGE = 'Only its owner or a manager can change this';
+/** " N resources were skipped…" after a bulk change that left out grants this person can't change ('' when none). */
+const skippedText = (t, n) => (n ? ` ${t('{n, plural, one {# resource was skipped: only its owner or a manager can change it.} other {# resources were skipped: only their owners or managers can change them.}}', { n })}` : '');
 
 function relDays(t, ts, now = Date.now()) {
   const d = Math.round((endOfDay(ts) - endOfDay(now)) / DAY);
@@ -59,9 +63,14 @@ function BulkExpiryDialog({ row, keys, onClose }) {
   const n = keys ? keys.length : row.resources.length;
   const single = keys && keys.length === 1 ? row.resources.find((r) => r.key === keys[0]) : null;
   const [date, setDate] = useState(toDateInput(single?.expires && single.expires > Date.now() ? single.expires : Date.now() + 30 * DAY));
+  const { state } = useDrive();
   const apply = (exp) => {
-    api.setGuestExpiry(row.user.id, exp, keys);
-    toast(exp && typeof exp === 'object' ? t('{n, plural, one {Access extended by # day} other {Access extended by # days}}', { n: exp.extendDays }) : exp ? t('Access now ends on {date}', { date: formatDate(exp) }) : t('Expiration removed'), { type: 'success' });
+    // Only the grants this person may change are sent (the server refuses the rest); the others are reported.
+    const { keys: ok, skipped } = changeableGrants(state, keys ? row.resources.filter((r) => keys.includes(r.key)) : row.resources);
+    if (!ok.length) { toast(t('You can’t change any of these: only their owners or managers can.'), { type: 'warning' }); onClose(); return; }
+    api.setGuestExpiry(row.user.id, exp, ok);
+    const done = exp && typeof exp === 'object' ? t('{n, plural, one {Access extended by # day} other {Access extended by # days}}', { n: exp.extendDays }) : exp ? t('Access now ends on {date}', { date: formatDate(exp) }) : t('Expiration removed');
+    toast(`${done}${skippedText(t, skipped.length)}`, { type: skipped.length ? 'warning' : 'success' });
     onClose();
   };
   return (
@@ -100,6 +109,7 @@ function ResourceRows({ row, onChangeExpiry }) {
           const by = state.users.find((u) => u.id === r.sharedBy);
           // Team roles: Viewer / Editor / Organizer (Admin only shown when the guest already has it).
           const roles = r.kind === 'team' ? (r.role === 'admin' ? [...TEAM_ROLES, 'admin'] : TEAM_ROLES) : ITEM_ROLES;
+          const can = canChangeGrant(state, r); // the server only takes changes from owners and managers
           return (
             <tr key={r.key} className={r.state === 'expired' || r.trashed ? 'is-expired' : ''}>
               <td data-label={t('Resource')}>
@@ -112,7 +122,7 @@ function ResourceRows({ row, onChangeExpiry }) {
                 </div>
               </td>
               <td data-label={t('Access')}>
-                <select className="select select-sm" value={roles.includes(r.role) ? r.role : roles[0]} aria-label={t('Access to {name}', { name: r.name })}
+                <select className="select select-sm" value={roles.includes(r.role) ? r.role : roles[0]} aria-label={t('Access to {name}', { name: r.name })} disabled={!can} title={can ? undefined : t(CANT_CHANGE)}
                   onChange={(e) => { api.setGuestRole(row.user.id, r.key, e.target.value); ui.toast(t(ROLE_TOAST[e.target.value] || '{name} can now open {item}', { name: row.user.name, item: r.name }), { type: 'success' }); }}>
                   {roles.map((x) => <option key={x} value={x}>{t(ROLE_LABEL[x] || x)}</option>)}
                 </select>
@@ -121,8 +131,8 @@ function ResourceRows({ row, onChangeExpiry }) {
               <td data-label={t('Access ends')}>
                 <div className="guest-exp">
                   <ExpiryChip expires={r.expires} trashed={r.trashed} />
-                  {!r.trashed && <button type="button" className="btn btn-secondary btn-sm" onClick={() => onChangeExpiry(r)} aria-label={t('Change when access to {name} ends', { name: r.name })}>{t('Change…')}</button>}
-                  {!r.trashed && r.expires && (
+                  {!r.trashed && can && <button type="button" className="btn btn-secondary btn-sm" onClick={() => onChangeExpiry(r)} aria-label={t('Change when access to {name} ends', { name: r.name })}>{t('Change…')}</button>}
+                  {!r.trashed && can && r.expires && (
                     <button type="button" className="link-btn small" aria-label={t('Remove the end date for {name}', { name: r.name })}
                       onClick={() => {
                         const prev = r.expires;
@@ -135,7 +145,7 @@ function ResourceRows({ row, onChangeExpiry }) {
                 {r.expires && !r.trashed && <div className="muted small">{r.state === 'expired' ? t('ended {when}', { when: relDays(t, r.expires) }) : t('ends {when}', { when: relDays(t, r.expires) })}</div>}
               </td>
               <td className="t-right guest-res-actions">
-                <button className="icon-btn sm" aria-label={t('Remove access to {name}', { name: r.name })} data-tip={t('Remove access')}
+                <button className="icon-btn sm" aria-label={t('Remove access to {name}', { name: r.name })} data-tip={can ? t('Remove access') : t(CANT_CHANGE)} disabled={!can}
                   onClick={() => ui.openDialog('confirm', {
                     title: t('Remove access to “{name}”?', { name: r.name }), message: t('{name} will no longer be able to open it.', { name: row.user.name }), confirmLabel: t('Remove access'), danger: true,
                     onConfirm: () => { api.revokeGuestAccess(row.user.id, [r.key]); ui.toast(t('Removed {name}’s access to {item}', { name: row.user.name, item: r.name }), { type: 'success' }); },
@@ -191,17 +201,34 @@ export default function GuestsTab() {
   // Only guests' grants are purged (the same ones counted here), never members' access.
   const purge = () => ui.openDialog('confirm', {
     title: t('Remove all expired access?'), message: t('{n, plural, one {# expired grant will be deleted from files and team folders. Guests already can’t use them; this just tidies up the list.} other {# expired grants will be deleted from files and team folders. Guests already can’t use them; this just tidies up the list.}}', { n: totals.expired }),
-    confirmLabel: t('Remove {n} expired', { n: totals.expired }), onConfirm: () => { const n = api.purgeExpiredAccess(rows.map((r) => r.user.id)); ui.toast(n ? t('{n, plural, one {# expired grant removed} other {# expired grants removed}}', { n }) : t('Nothing to remove'), { type: 'success' }); },
+    confirmLabel: t('Remove {n} expired', { n: totals.expired }), onConfirm: () => {
+      // Only grants this admin may change are removed; the others stay listed and are reported.
+      const { keys, skipped } = changeableGrants(state, rows.flatMap((r) => r.resources.filter((x) => x.state === 'expired')));
+      const n = keys.length ? api.purgeExpiredAccess(rows.map((r) => r.user.id), keys) : 0;
+      ui.toast(`${n ? t('{n, plural, one {# expired grant removed} other {# expired grants removed}}', { n }) : t('Nothing to remove')}${skippedText(t, skipped.length)}`, { type: skipped.length ? 'warning' : 'success' });
+    },
   });
   const menu = (e, r) => {
     const rect = e.currentTarget.getBoundingClientRect();
+    // Bulk changes go only to the grants this admin may change; the rest are counted and reported as skipped.
+    const all = changeableGrants(state, r.resources);
+    const live = changeableGrants(state, r.resources.filter((x) => x.state !== 'expired'));
+    const none = () => ui.toast(t('You can’t change any of these: only their owners or managers can.'), { type: 'warning' });
     ui.showMenu({ x: rect.right - 230, y: rect.bottom + 4 }, [
-      { label: t('Extend all access by 30 days'), icon: CalendarPlus, disabled: !r.resources.length, onClick: () => { api.setGuestExpiry(r.user.id, { extendDays: 30 }); ui.toast(t('{name}’s access extended by 30 days', { name: r.user.name }), { type: 'success' }); } },
+      { label: t('Extend all access by 30 days'), icon: CalendarPlus, disabled: !r.resources.length, onClick: () => {
+        if (!all.keys.length) { none(); return; }
+        api.setGuestExpiry(r.user.id, { extendDays: 30 }, all.keys);
+        ui.toast(`${t('{n, plural, one {Access to # resource extended by 30 days} other {Access to # resources extended by 30 days}}', { n: all.keys.length })}${skippedText(t, all.skipped.length)}`, { type: all.skipped.length ? 'warning' : 'success' });
+      } },
       { label: t('Change when all access ends…'), icon: Hourglass, disabled: !r.resources.length, onClick: () => setBulk({ row: r, keys: null }) },
       { label: t('End all access now…'), icon: CalendarX2, disabled: !r.live, onClick: () => ui.openDialog('confirm', {
         title: t('End all of {name}’s access now?', { name: r.user.name }), message: t('{n, plural, one {Their access to # resource ends immediately. You can renew it later from this page.} other {Their access to # resources ends immediately. You can renew it later from this page.}}', { n: r.live }),
         confirmLabel: t('End access now'), danger: true,
-        onConfirm: () => { api.setGuestExpiry(r.user.id, Date.now() - 1000, r.resources.filter((x) => x.state !== 'expired').map((x) => x.key)); ui.toast(t('{name} no longer has access', { name: r.user.name }), { type: 'success' }); },
+        onConfirm: () => {
+          if (!live.keys.length) { none(); return; }
+          api.setGuestExpiry(r.user.id, Date.now() - 1000, live.keys);
+          ui.toast(live.skipped.length ? `${t('{n, plural, one {Access to # resource ended} other {Access to # resources ended}}', { n: live.keys.length })}${skippedText(t, live.skipped.length)}` : t('{name} no longer has access', { name: r.user.name }), { type: live.skipped.length ? 'warning' : 'success' });
+        },
       }) },
       r.user.status === 'invited' && { label: t('Resend invitation'), icon: Mail, onClick: () => ui.toast(t('Invitation re-sent to {email}', { email: r.user.email }), { type: 'success' }) },
       { divider: true },
@@ -215,7 +242,11 @@ export default function GuestsTab() {
       { label: t('Remove all access…'), icon: Trash2, danger: true, disabled: !r.resources.length, onClick: () => ui.openDialog('confirm', {
         title: t('Remove all of {name}’s access?', { name: r.user.name }), message: t('{n, plural, one {They lose access to # resource. Their account stays, so you can share with them again later.} other {They lose access to # resources. Their account stays, so you can share with them again later.}}', { n: r.resources.length }),
         confirmLabel: t('Remove all access'), danger: true,
-        onConfirm: () => { const n = api.revokeGuestAccess(r.user.id); ui.toast(t('{n, plural, one {Removed # resource from {name}} other {Removed # resources from {name}}}', { n, name: r.user.name }), { type: 'success' }); },
+        onConfirm: () => {
+          if (!all.keys.length) { none(); return; }
+          const n = api.revokeGuestAccess(r.user.id, all.keys);
+          ui.toast(`${t('{n, plural, one {Removed # resource from {name}} other {Removed # resources from {name}}}', { n, name: r.user.name })}${skippedText(t, all.skipped.length)}`, { type: all.skipped.length ? 'warning' : 'success' });
+        },
       }) },
     ].filter(Boolean));
   };
@@ -246,6 +277,7 @@ export default function GuestsTab() {
           <button className="btn btn-secondary btn-sm" onClick={purge} disabled={!totals.expired}><Eraser size={14} /> {t('Remove expired ({n})', { n: totals.expired })}</button>
           <button className="btn btn-secondary btn-sm" onClick={exportCsv} disabled={!list.length}><Download size={14} /> {t('Export CSV')}</button>
         </>}>
+        {isServerMode() && <div className="banner info small">{t('Only access to files and folders you can open is listed. Guests may have other access, shared by people whose files you can’t see. Grants you don’t own or manage can’t be changed here.')}</div>}
         <div className="table-tools">
           <div className="input-icon"><Search size={15} /><input className="input" placeholder={t('Search guests or files')} value={q} onChange={(e) => setQ(e.target.value)} aria-label={t('Search guests')} /></div>
           <select className="select" value={domain} onChange={(e) => setDomain(e.target.value)} aria-label={t('Filter by organization')}>

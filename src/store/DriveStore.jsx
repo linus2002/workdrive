@@ -8,7 +8,7 @@ import { clearIndex } from '../search/searchIndex';
 import { nextBatch, exitBodies, MAX_BATCH_OPS } from './opBatches';
 import { withAudit, withNotification, withJournal } from './listLimits';
 import { descendantIds, childIds, lockedInside, isTrashedDeep, uniqueName, ancestors, lockedByOther, canForceUnlock, canManage, holdOn, blocksPermanentDelete, accessOf, canEdit, teamRoleOf, quotaError, activeHolds, canDownload } from './selectors';
-import { deviceLabel, sessionIp } from '../utils/sharing';
+import { deviceLabel, sessionIp, newLinkToken } from '../utils/sharing';
 import { DEFAULT_OFFBOARD } from '../offboard/offboard';
 import { canShareItem } from '../sharing/canShare';
 
@@ -25,13 +25,7 @@ function rememberSessionId(id, remember) {
   } catch { /* storage unavailable */ }
 }
 let pendingSid = null;
-/** Random, unguessable id for a share link's address (/link/<token>). */
-export function newLinkToken() {
-  const b = crypto.getRandomValues(new Uint8Array(18));
-  let bin = '';
-  for (const x of b) bin += String.fromCharCode(x);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
+export { newLinkToken }; // lives in utils/sharing (the Share dialog makes one before the link exists)
 const newSession = (userId) => ({ id: uid('ss'), userId, device: deviceLabel(), location: 'This browser', ip: sessionIp(), startedAt: Date.now(), lastActive: Date.now(), endedAt: null, endedBy: null });
 // All saved data (workspace state + file bytes) is read and written through the data access layer.
 // It is browser-only today; a server-backed stateStore/fileStore can replace it without touching screens.
@@ -2043,17 +2037,18 @@ export function DriveStoreProvider({ children }) {
         return n;
       },
       /** Clean-up: drop every share and team membership whose expiration date has passed. Returns the count. */
-      purgeExpiredAccess(userIds = null) {
+      purgeExpiredAccess(userIds = null, keys = null) {
         const now = Date.now();
         const mine = (id) => !userIds || userIds.includes(id);
+        const pick = (k) => !keys || keys.includes(k); // keys: only these resources ('i:<id>' | 't:<id>')
         const dead = (x) => mine(x.userId) && x.expires && x.expires <= now;
         const s0 = get();
-        const n = Object.values(s0.items).reduce((c, it) => c + (it.sharedWith || []).filter(dead).length, 0) + s0.teams.reduce((c, t) => c + t.members.filter(dead).length, 0);
+        const n = Object.values(s0.items).reduce((c, it) => c + (pick(`i:${it.id}`) ? (it.sharedWith || []).filter(dead).length : 0), 0) + s0.teams.reduce((c, t) => c + (pick(`t:${t.id}`) ? t.members.filter(dead).length : 0), 0);
         if (!n) return 0;
         update((s) => {
           const items = { ...s.items };
-          for (const it of Object.values(s.items)) if ((it.sharedWith || []).some(dead)) items[it.id] = { ...it, sharedWith: it.sharedWith.filter((x) => !dead(x)) };
-          const teams = s.teams.map((t) => (t.members.some(dead) ? { ...t, members: t.members.filter((m) => !dead(m)) } : t));
+          for (const it of Object.values(s.items)) if (pick(`i:${it.id}`) && (it.sharedWith || []).some(dead)) items[it.id] = { ...it, sharedWith: it.sharedWith.filter((x) => !dead(x)) };
+          const teams = s.teams.map((t) => (pick(`t:${t.id}`) && t.members.some(dead) ? { ...t, members: t.members.filter((m) => !dead(m)) } : t));
           return log({ ...s, items, teams }, 'Expired access removed', 'Guests', `${n} expired grant(s) cleaned up`);
         });
         return n;
