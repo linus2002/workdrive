@@ -343,7 +343,14 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
     return { b: b.getAttribute('data-bid'), at: textOffset(b, r.startContainer, r.startOffset), len: Math.min(5000, r.toString().length) };
   }, [ed]);
 
-  return { sync, undo: () => step(-1), redo: () => step(1), hist, caret, tick };
+  /** Whether the page has changes not sent to the room yet. */
+  const pending = useCallback(() => {
+    if (!collab || readOnly || !last.current) return false;
+    const now = read();
+    return !!now && diffDoc(last.current, now).length > 0;
+  }, [collab, readOnly, read]);
+
+  return { sync, undo: () => step(-1), redo: () => step(1), hist, caret, tick, pending };
 }
 
 /**

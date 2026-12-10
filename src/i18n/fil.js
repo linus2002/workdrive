@@ -3487,4 +3487,6 @@ export default {
   "Start Slide Show": "Simulan ang slide show",
   "Speaker notes": "Mga tala ng tagapagsalita",
   "Close speaker notes": "Isara ang mga tala ng tagapagsalita",
+  "This document is protected for tracked changes: only edits Track Changes can mark, and comments, are allowed.": "Protektado ang dokumentong ito para sa mga sinusubaybayang pagbabago: ang mga pagbabagong kayang markahan ng Track Changes, at mga komento, lang ang pinapayagan.",
+  "This document is protected ({mode}). Review → Protect to stop protection.": "Protektado ang dokumentong ito ({mode}). Review → Protect para itigil ang proteksyon.",
 };

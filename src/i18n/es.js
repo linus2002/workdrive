@@ -3487,4 +3487,6 @@ export default {
   "Start Slide Show": "Iniciar presentación",
   "Speaker notes": "Notas del orador",
   "Close speaker notes": "Cerrar notas del orador",
+  "This document is protected for tracked changes: only edits Track Changes can mark, and comments, are allowed.": "Este documento está protegido para cambios con seguimiento: solo se permiten las modificaciones que Control de cambios puede marcar, y los comentarios.",
+  "This document is protected ({mode}). Review → Protect to stop protection.": "Este documento está protegido ({mode}). Revisar → Proteger para dejar de protegerlo.",
 };
