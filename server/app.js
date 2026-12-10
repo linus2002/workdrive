@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { pipeline } from 'node:stream';
 import { openDb } from './lib/db.js';
-import { Workspace, Reject, lazyOf, CONTENT_FIELDS, LAZY_FIELD } from './lib/workspace.js';
+import { Workspace, Reject, lazyOf, CONTENT_FIELDS, LAZY_FIELD, defaultOrg } from './lib/workspace.js';
 import { createFileStore, KEY_RE, itemIdOf } from './lib/files.js';
 import {
   COOKIE, parseCookies, cookieHeader, createSessions, createRateLimiter, verifyPassword, burnTime, hashPassword,
@@ -716,6 +716,23 @@ export function createApp(config = {}) {
     send(res, 200, {
       ok: true, mode: 'server', setup, setupTokenRequired: setup && !!setupToken, signedIn: !!a, maxUploadMb: Math.round(maxUpload / 1048576), mail: ops.resetAvailable(),
       ...(a?.user.role === 'Admin' ? { details: ops.healthDetails() } : {}),
+    });
+  });
+  /**
+   * What signed-out pages (sign-in, password reset, link and file request pages) show of the organization: its name,
+   * the look of public pages, its User Agreement / Privacy Policy links and the idle sign-out time. No account is
+   * needed, so it holds only what those pages show anyone. brandingCustom: an admin changed the look from a new
+   * installation's default (until then the app keeps its built-in look; see applyPublicOrg in src/data/defaults.js).
+   */
+  const DEFAULT_BRANDING = defaultOrg().branding;
+  route('GET', '/api/public-info', (req, res) => {
+    const o = ws.org || {};
+    const b = o.branding || {};
+    const brandingCustom = Object.keys({ ...DEFAULT_BRANDING, ...b }).some((k) => JSON.stringify(b[k] ?? null) !== JSON.stringify(DEFAULT_BRANDING[k] ?? null));
+    const url = (v) => (typeof v === 'string' && /^https?:\/\//i.test(v.trim()) ? v.trim() : '');
+    send(res, 200, {
+      ok: true, name: String(o.name || ''), branding: b, brandingCustom, termsUrl: url(o.termsUrl), privacyUrl: url(o.privacyUrl),
+      supportEmail: String(o.supportEmail || ''), sessionTimeout: Number(o.policies?.sessionTimeout) || 0, mail: ops.resetAvailable(),
     });
   });
   // Email settings, "Forgot password", health details, alerts and /metrics (lib/opsRoutes.js).

@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { ShieldAlert, Globe2, UserX, Building2, ShieldCheck } from 'lucide-react';
-import { useDrive } from '../store/DriveStore';
+import { useDrive, canShareItem } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
 import { useItemActions } from '../store/useItemActions';
-import { locationOf } from '../store/selectors';
+import { locationOf, folderRoute } from '../store/selectors';
+import { limitExposure, parentLinkSources } from './limitLinks';
 import { formatDateTime } from '../utils/format';
 import { useSearchIndex, indexStatus } from '../search/searchIndex';
 import { DETECTORS, SEVERITY, findingsFor, topSeverity, exposureOf, summarize } from './dlp';
@@ -25,6 +27,7 @@ export default function DataProtectionTab() {
   const ui = useUI();
   const t = useT();
   const actions = useItemActions();
+  const navigate = useNavigate();
   const indexVersion = useSearchIndex();
   const p = state.org.policies.dlp || {};
   const [exposedOnly, setExposedOnly] = useState(false);
@@ -100,21 +103,29 @@ export default function DataProtectionTab() {
               <table className="table">
                 <thead><tr><th>{t('File')}</th><th>{t('Found')}</th><th className="hide-sm">{t('Exposure')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
                 <tbody>
-                  {shown.map(({ item, findings, sev, exp }) => (
+                  {shown.map(({ item, findings, sev, exp }) => {
+                    // A public link on a folder above the file exposes it too: name that folder and limit (or open) it.
+                    const parents = parentLinkSources(item, exp);
+                    const canLimit = exp.linkSources.every((s) => canShareItem(state, s));
+                    const log = (s) => api.logEvent('Public link limited (DLP)', s.name, s.id === item.id ? 'Limited to organization from Data protection' : `Limited to organization from Data protection (exposed “${item.name}”)`, { itemId: s.id });
+                    return (
                     <tr key={item.id}>
                       <td><button className="dlp-file" onClick={() => actions.open(item, [item])}><FileIcon item={item} size={22} /><span className="min0"><span className="truncate block">{item.name}</span><span className="muted small truncate block">{locationOf(state, item)}</span></span></button></td>
                       <td><span className={`pill ${pillTone(sev)}`}>{severityLabel(sev)}</span> <span className="small">{summarize(findings, 2)}</span></td>
                       <td className="hide-sm small">
-                        {exp.publicLink && <span className="expo bad"><Globe2 size={13} /> {t('Public link')}</span>}
+                        {exp.publicLink && <span className="expo bad"><Globe2 size={13} /> {parents.length ? t('Public link on folder “{folder}”', { folder: parents[0].name }) : t('Public link')}</span>}
                         {exp.external.length > 0 && <span className="expo bad"><UserX size={13} /> {t('{n} external', { n: exp.external.length })}</span>}
                         {!isExposed({ exp }) && <span className="expo"><Building2 size={13} /> {t('Internal only')}</span>}
                       </td>
                       <td className="row-actions">
-                        {exp.publicLink && <button className="btn btn-secondary btn-sm" onClick={() => { api.setLink(item.id, { ...item.link, access: 'org' }); api.logEvent('Public link limited (DLP)', item.name, 'Limited to organization from Data protection', { itemId: item.id }); ui.toast(t('“{name}” is now limited to {org}', { name: item.name, org: state.org.name }), { type: 'success' }); }}>{t('Limit link')}</button>}
+                        {exp.publicLink && (canLimit
+                          ? <button className="btn btn-secondary btn-sm" onClick={() => limitExposure({ state, api, ui, t, item, exp, log })}>{parents.length ? t('Limit “{folder}” link', { folder: parents[0].name }) : t('Limit link')}</button>
+                          : parents.length > 0 && <button className="btn btn-secondary btn-sm" onClick={() => navigate(folderRoute(parents[0]))}>{t('Open folder')}</button>)}
                         {exp.external.length > 0 && <button className="btn btn-secondary btn-sm" onClick={() => ui.openDialog('share', { id: item.id })}>{t('Review sharing')}</button>}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

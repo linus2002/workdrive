@@ -4,7 +4,7 @@ import { Eye, EyeOff, Loader2, AlertCircle, Info, ChevronDown } from 'lucide-rea
 import { useDrive, useMe, SIGNOUT_REASON_KEY } from '../store/DriveStore';
 import { checkPassword, twoFactorOn, twoFactorMissing, securityOf } from '../store/account';
 import { verifyTotp } from '../utils/totp';
-import { isServerMode, bootInfo, serverApi, isDemoView, setDemoView } from '../data/storage';
+import { isServerMode, bootInfo, serverApi, isDemoView, setDemoView, serverMail } from '../data/storage';
 import { useT } from '../i18n';
 import { ForgotPasswordForm } from './PasswordResetView';
 
@@ -147,6 +147,8 @@ export default function LoginView() {
 
   // Server mode: real accounts (email + password, checked by the server); no demo account, phone or SSO.
   const server = isServerMode();
+  // "Forgot password?" only where it can help: a server that can't send email gets "ask your admin" in its place.
+  const resetByMail = !server || serverMail();
   const [setup, setSetup] = useState(() => server && !!bootInfo().setup); // no accounts yet: create the first admin
   const [name, setName] = useState('');
   const [orgName, setOrgName] = useState('');
@@ -538,15 +540,20 @@ export default function LoginView() {
             {moreOpen && !setup && (
               <div className="login-more-body">
                 <label className="check-row"><input type="checkbox" className="cb" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> {t('Keep me signed in')}</label>
-                <button type="button" className="login-link" onClick={forgot}>{t('Forgot password?')}</button>
+                {resetByMail && <button type="button" className="login-link" onClick={forgot}>{t('Forgot password?')}</button>}
               </div>
             )}
 
-            {/* Links set by the admin (Admin Console → Organization); without them the line is left out. */}
-            {state.org.termsUrl && state.org.privacyUrl && (
+            {/* Links set by the admin (Admin Console → Organization; on a server they come with the organization's
+                public info before sign-in). Without them the line is left out. */}
+            {(state.org.termsUrl || state.org.privacyUrl) && (
               <p className="login-terms">
-                {withNodes(t('By signing in you agree to the {agreement} and {privacy}'), {
+                {state.org.termsUrl && state.org.privacyUrl ? withNodes(t('By signing in you agree to the {agreement} and {privacy}'), {
                   agreement: <a className="login-u" href={state.org.termsUrl} target="_blank" rel="noreferrer">{t('User Agreement')}</a>,
+                  privacy: <a className="login-u" href={state.org.privacyUrl} target="_blank" rel="noreferrer">{t('Privacy Policy')}</a>,
+                }) : state.org.termsUrl ? withNodes(t('By signing in you agree to the {agreement}'), {
+                  agreement: <a className="login-u" href={state.org.termsUrl} target="_blank" rel="noreferrer">{t('User Agreement')}</a>,
+                }) : withNodes(t('See our {privacy}'), {
                   privacy: <a className="login-u" href={state.org.privacyUrl} target="_blank" rel="noreferrer">{t('Privacy Policy')}</a>,
                 })}
               </p>
@@ -559,7 +566,9 @@ export default function LoginView() {
 
           {server ? (
             !setup && <>
-              <p className="login-alt"><button type="button" className="login-link" onClick={forgot}>{t('Forgot password?')}</button></p>
+              {resetByMail
+                ? <p className="login-alt"><button type="button" className="login-link" onClick={forgot}>{t('Forgot password?')}</button></p>
+                : <p className="login-alt">{t('Forgot your password? Ask your WorkDrive admin to reset it.')}</p>}
               <p className="login-alt">{t('New to WorkDrive? Ask your administrator to create your account.')}</p>
             </>
           ) : (<>

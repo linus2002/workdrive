@@ -16,7 +16,8 @@ import { saveBlob, makeZip } from '../utils/exporters';
 import { linkStatus, requestStatus, deviceLabel, sessionIp } from '../utils/sharing';
 import { verifySecret, hasSecret, storedSecret } from '../data/storage/secrets';
 import { checkShare, scanPending } from '../dlp/dlp';
-import { isServerMode } from '../data/storage/mode';
+import { isServerMode, bootInfo } from '../data/storage/mode';
+import { sendRequestFile, stopsBatch, uploadErrorText } from './publicUpload';
 import { prepareServerZip } from '../store/serverZip';
 import { isGuest } from '../sharing/guests';
 import { useSearchIndex, indexStatus } from '../search/searchIndex';
@@ -46,14 +47,16 @@ export function useIsDark() {
 
 /**
  * Page chrome for everything outsiders see. Uses the organization's branding (logo, colours, name, footer)
- * when an admin has set it up; `brand` overrides the saved branding (used by the admin live preview).
+ * when an admin has set it up; `brand` overrides the saved branding (used by the admin live preview), `org` the
+ * organization (a file request page shows the one the server sent with the request).
  */
-export function PublicShell({ children, wide, right, brand, preview = false }) {
+export function PublicShell({ children, wide, right, brand, org: orgProp, preview = false }) {
   const t = useT();
   const { state } = useDrive();
-  const b = brand || brandingOf(state);
+  const org = orgProp || state.org;
+  const b = brand || brandingOf({ org });
   const on = b.enabled;
-  const name = (on && b.displayName?.trim()) || state.org.name;
+  const name = (on && b.displayName?.trim()) || org.name;
   const logo = (on && b.logo) || DEFAULT_LOGO;
   const dark = useIsDark();
   return (
@@ -66,7 +69,7 @@ export function PublicShell({ children, wide, right, brand, preview = false }) {
       </header>
       <main className={`public-main ${wide ? 'wide' : ''}`}>{children}</main>
       <footer className="public-foot muted small">
-        {on && b.footerText?.trim() ? <span>{b.footerText.trim()}</span> : <span>{t('Shared securely with {org} WorkDrive', { org: state.org.name })}</span>}
+        {on && b.footerText?.trim() ? <span>{b.footerText.trim()}</span> : <span>{t('Shared securely with {org} WorkDrive', { org: org.name })}</span>}
         {on && b.supportEmail?.trim() && <span> · <a href={`mailto:${b.supportEmail.trim()}`}><Mail size={12} /> {b.supportEmail.trim()}</a></span>}
         {on && b.poweredBy && (b.footerText?.trim() || b.logo) && <span className="public-powered"> · {t('Powered by WorkDrive')}</span>}
       </footer>
@@ -76,16 +79,17 @@ export function PublicShell({ children, wide, right, brand, preview = false }) {
 }
 
 /** The organization's welcome message for a public page ('link' or 'request'). */
-export function Welcome({ kind, sender, file, brand }) {
+export function Welcome({ kind, sender, file, brand, org: orgProp }) {
   const t = useT();
   const { state } = useDrive();
-  const b = brand || brandingOf(state);
+  const org = orgProp || state.org;
+  const b = brand || brandingOf({ org });
   const raw = kind === 'request' ? b.welcomeRequest : b.welcomeLink;
   if (!b.enabled || !raw?.trim()) return null;
   return (
     <div className="public-welcome">
       <MessageSquareText size={18} />
-      <p>{fillMessage(raw.trim(), { sender: sender || t('Someone'), org: (b.displayName?.trim()) || state.org.name, file })}</p>
+      <p>{fillMessage(raw.trim(), { sender: sender || t('Someone'), org: (b.displayName?.trim()) || org.name, file })}</p>
     </div>
   );
 }
@@ -544,6 +548,7 @@ function ServerFileRequestView() {
   const [done, setDone] = useState(null);
   const [touched, setTouched] = useState(false);
   const [failed, setFailed] = useState([]);
+  const [reasons, setReasons] = useState({}); // file name -> why the server didn't take it
   const inputRef = useRef(null);
   const base = `/api/requests/${encodeURIComponent(id)}`;
 
@@ -553,19 +558,20 @@ function ServerFileRequestView() {
     return () => { live = false; };
   }, [base, reload]);
 
-  const brand = info?.org ? brandingOf({ org: info.org }) : undefined;
-  if (!info) return <PublicShell brand={brand}><Gate icon={Loader2} title={t('Checking…')} /></PublicShell>;
+  const reqOrg = info?.org?.name ? info.org : undefined;
+  const brand = reqOrg ? brandingOf({ org: reqOrg }) : undefined;
+  if (!info) return <PublicShell brand={brand} org={reqOrg}><Gate icon={Loader2} title={t('Checking…')} /></PublicShell>;
   if (info.status === 'error') {
-    return <PublicShell brand={brand}><Gate icon={AlertTriangle} title={t('This page couldn’t be loaded')} text={t('Check your connection and try again.')}>
+    return <PublicShell brand={brand} org={reqOrg}><Gate icon={AlertTriangle} title={t('This page couldn’t be loaded')} text={t('Check your connection and try again.')}>
       <button className="btn btn-secondary" onClick={() => { setInfo(null); setReload((n) => n + 1); }}>{t('Try again')}</button>
     </Gate></PublicShell>;
   }
   if (info.status !== 'active' && info.status !== 'expired') {
-    return <PublicShell brand={brand}><Gate icon={Inbox} title={t('This request is closed')} text={t('The person who asked for files is no longer accepting uploads.')} /></PublicShell>;
+    return <PublicShell brand={brand} org={reqOrg}><Gate icon={Inbox} title={t('This request is closed')} text={t('The person who asked for files is no longer accepting uploads.')} /></PublicShell>;
   }
   const requesterName = info.requester?.name || '';
   if (info.status === 'expired') {
-    return <PublicShell brand={brand}><Gate icon={Clock} title={t('This request has expired')} text={requesterName
+    return <PublicShell brand={brand} org={reqOrg}><Gate icon={Clock} title={t('This request has expired')} text={requesterName
       ? t('Uploads closed on {date}. Contact {name} if you still need to send files.', { date: formatDate(info.expires), name: requesterName })
       : t('Uploads closed on {date}. Contact the requester if you still need to send files.', { date: formatDate(info.expires) })} /></PublicShell>;
   }
@@ -579,11 +585,12 @@ function ServerFileRequestView() {
         setPwdError(e.status === 401 ? t('That password is not correct.') : e.status === 429 ? t('Too many wrong passwords. Try again later.') : t('Check your connection and try again.'));
       }
     };
-    return <PublicShell brand={brand}><PasswordGate what="upload page" error={pwdError} onSubmit={check} /></PublicShell>;
+    return <PublicShell brand={brand} org={reqOrg}><PasswordGate what="upload page" error={pwdError} onSubmit={check} /></PublicShell>;
   }
 
   const req = info.request || {};
-  const maxSize = Math.min(MAX_FILE_SIZE, info.maxFileSize || MAX_FILE_SIZE);
+  // The server's own limit (not this browser's demo limit): what it says for this request, else what it said at start-up.
+  const maxSize = info.maxFileSize || (bootInfo().maxUploadMb || 1024) * 1048576;
   const add = (list) => {
     const incoming = [...list].filter((f) => f.size > 0 || splitName(f.name)[1]);
     const tooBig = incoming.filter((f) => f.size > maxSize);
@@ -595,33 +602,43 @@ function ServerFileRequestView() {
     setTouched(true);
     if (idErr || !files.length) return;
     if (email.trim() && !EMAIL.test(email.trim())) { ui.toast(t('Enter a valid email address'), { type: 'error' }); return; }
-    setBusy(5);
+    setBusy(1);
     setFailed([]);
+    setReasons({});
     const batch = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
     const names = [];
     const bad = [];
+    const why = {};
     let stop = null;
+    // Progress by bytes sent, across all the files (a big file moves the bar while it uploads).
+    const total = files.reduce((n, f) => n + (f.size || 0), 0) || 1;
+    let sent = 0;
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
-      if (stop) { bad.push(f); continue; }
+      if (stop) { bad.push(f); why[f.name] = uploadErrorText(t, stop, maxSize); continue; }
       const q = new URLSearchParams({ name: f.name, uploader: name.trim(), email: email.trim(), batch });
       try {
-        const r = await requestCall('POST', `${base}/files?${q}`, f, { 'content-type': f.type || 'application/octet-stream' });
+        const r = await sendRequestFile(`${base}/files?${q}`, f, (n) => setBusy(Math.max(1, Math.min(99, Math.round(((sent + n) / total) * 100)))));
         names.push(r.name || f.name);
       } catch (e) {
         bad.push(f);
-        if (e.code === 'request_closed' || e.code === 'request_locked' || e.status === 429) stop = e;
+        why[f.name] = uploadErrorText(t, e, maxSize);
+        if (stopsBatch(e)) stop = e;
       }
-      setBusy(Math.max(5, Math.round(((i + 1) / files.length) * 100)));
+      sent += f.size || 0;
+      setBusy(Math.max(1, Math.min(99, Math.round((sent / total) * 100))));
     }
     setBusy(0);
-    if (stop?.code === 'request_closed') ui.toast(t('This request is no longer accepting uploads.'), { type: 'error' });
-    else if (stop?.status === 429) ui.toast(t('Too many uploads from your connection. Try again later.'), { type: 'error' });
     if (stop?.code === 'request_locked') { setReload((n) => n + 1); return; }
     if (bad.length) {
       setFiles(bad);
       setFailed(bad.map((f) => f.name));
-      if (!stop) ui.toast(t('{n, plural, one {# file couldn’t be uploaded. Try again.} other {# files couldn’t be uploaded. Try again.}}', { n: bad.length }), { type: 'error' });
+      setReasons(why);
+      // The server's reason, not a generic "try again" (storage full, too big, request closed, …).
+      const reasonsSeen = [...new Set(bad.map((f) => why[f.name]))];
+      ui.toast(reasonsSeen.length === 1
+        ? t('{n, plural, one {# file wasn’t sent: {reason}} other {# files weren’t sent: {reason}}}', { n: bad.length, reason: reasonsSeen[0] })
+        : t('{n, plural, one {# file wasn’t sent. See the reason next to it.} other {# files weren’t sent. See the reason next to each.}}', { n: bad.length }), { type: 'error' });
       if (!names.length) return;
     } else setFiles([]);
     setDone(names);
@@ -629,11 +646,11 @@ function ServerFileRequestView() {
 
   if (done) {
     return (
-      <PublicShell brand={brand}>
+      <PublicShell brand={brand} org={reqOrg}>
         <Gate icon={CheckCircle2} tone="ok" title={t('{n, plural, one {# file sent} other {# files sent}}', { n: done.length })} text={requesterName
           ? t('{name} has been notified. You can close this page.', { name: requesterName }) : t('The requester has been notified. You can close this page.')}>
           <ul className="sent-list">{done.map((n, i) => <li key={`${n}-${i}`}><CheckCircle2 size={14} /> {n}</li>)}</ul>
-          {failed.length > 0 && <p className="field-error"><AlertTriangle size={13} /> {t('Not sent: {names}', { names: failed.join(', ') })}</p>}
+          {failed.map((n) => <p key={n} className="field-error"><AlertTriangle size={13} /> {t('Not sent: {names}', { names: n })}{reasons[n] ? ` — ${reasons[n]}` : ''}</p>)}
           <button className="btn btn-secondary" onClick={() => setDone(null)}><FileUp size={15} /> {failed.length ? t('Retry the files that failed') : t('Send more files')}</button>
         </Gate>
       </PublicShell>
@@ -641,12 +658,12 @@ function ServerFileRequestView() {
   }
 
   return (
-    <PublicShell brand={brand}>
+    <PublicShell brand={brand} org={reqOrg}>
       <div className="request-card">
         <span className="gate-icon"><Inbox size={26} /></span>
         <h1>{req.title}</h1>
         <p className="muted">{t('{name} from {org} is requesting files.', { name: requesterName || t('Someone'), org: info.org?.name || '' })}{info.expires ? ` ${t('Open until {date}.', { date: formatDateTime(info.expires) })}` : ''}</p>
-        <Welcome kind="request" sender={requesterName} file={req.folderName} brand={brand} />
+        <Welcome kind="request" sender={requesterName} file={req.folderName} brand={brand} org={reqOrg} />
         {req.message && <blockquote className="request-msg">{req.message}</blockquote>}
 
         {req.requireIdentity && (
@@ -677,8 +694,9 @@ function ServerFileRequestView() {
                 <FileIcon item={{ type: 'file', ext: splitName(f.name)[1], name: f.name }} size={22} />
                 <span className="grow truncate">{f.name}</span>
                 <span className="muted small">{formatSize(f.size)}</span>
-                {failed.includes(f.name) && <span className="pill pill-red">{t('Failed')}</span>}
+                {failed.includes(f.name) && <span className="pill pill-red" title={reasons[f.name] || undefined}>{t('Failed')}</span>}
                 {!busy && <button className="icon-btn sm" onClick={() => setFiles(files.filter((_, j) => j !== i))} aria-label={t('Remove {name}', { name: f.name })} data-tip={t('Remove')}><X size={15} /></button>}
+                {failed.includes(f.name) && reasons[f.name] && <span className="field-error small request-file-reason">{reasons[f.name]}</span>}
               </li>
             ))}
           </ul>
