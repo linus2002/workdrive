@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { keep, menuKeys, Btn, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useF6Regions, useDrags, onDrag, offDrag } from '../editor/ribbon';
 import { Group, useRibbonFold, ConfirmDialog, useScrollHints, useEditorCss, usePhone, isPhone, useKeyboardInset } from './editorUi';
-import { useMediaSrc, mediaUrl, putMedia, persistDeckMedia, releaseMedia, loadAll } from './media';
+import { useMediaSrc, mediaUrl, mediaBlob, isMediaRef, putMedia, persistDeckMedia, releaseMedia, loadAll } from './media';
 import { setClip, getClip } from './clipboard';
 import { createHistory } from './history';
 import { diffDeck, applyDeckOps, MASTER, bigDataUrls, moveDataUrls } from './collab';
@@ -618,9 +618,19 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
   // Narration recorded for a slide plays when the slide appears.
   useEffect(() => {
     if (mode === 'record' || !settings.narr || !cur?.narration || ended) return undefined;
-    const a = new Audio(cur.narration);
-    a.play().catch(() => {});
-    return () => a.pause();
+    // narration is a stored reference (wdmedia:…), not a playable URL: resolve it to a Blob first (as Export to Video does).
+    let dead = false;
+    let a = null;
+    let url = '';
+    const src = cur.narration;
+    (isMediaRef(src) ? mediaBlob(src) : Promise.resolve(null)).then((blob) => {
+      if (dead) return;
+      if (isMediaRef(src) && !blob) { console.warn('Slide show: narration could not be loaded', src); return; }
+      if (blob) url = URL.createObjectURL(blob);
+      a = new Audio(url || src);
+      a.play().catch((err) => console.warn('Slide show: narration could not be played', err));
+    }).catch((err) => console.warn('Slide show: narration could not be loaded', err));
+    return () => { dead = true; a?.pause(); if (url) URL.revokeObjectURL(url); };
   }, [pos]); // eslint-disable-line react-hooks/exhaustive-deps
   // Live subtitles (Slide Show → Always Use Subtitles): the browser's speech recognition.
   useEffect(() => {
@@ -654,6 +664,9 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!prev) return undefined; const t = setTimeout(() => setPrev(null), (cur?.transition?.dur || 0.6) * 1000 + 50); return () => clearTimeout(t); }, [prev]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setIdle(false); const t = setTimeout(() => setIdle(true), 2500); return () => clearTimeout(t); }, [pos]);
+  // "Go to slide N": a slide number being typed is dropped on any move and after a short pause.
+  useEffect(() => { setTyped(''); }, [at.n, pos]);
+  useEffect(() => { if (!typed) return undefined; const t = setTimeout(() => setTyped(''), 3000); return () => clearTimeout(t); }, [typed]);
   // Slide timings: advance on their own after slide.transition.after seconds.
   useEffect(() => {
     const after = cur?.transition?.after ?? (auto ? 5 : null);
@@ -866,7 +879,7 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     <div className={`pp-show ${idle || mode === 'export' ? 'idle' : ''} ${windowed ? 'windowed' : ''} ${mode === 'export' ? 'exporting' : ''} tool-${tool}`} ref={root} tabIndex={-1} onKeyDown={onKey} role="dialog" aria-label={windowed ? 'Reading view' : 'Slide show'}
       onMouseMove={() => setIdle(false)} onClick={onClickShow} onContextMenu={(e) => { e.preventDefault(); back(); }}
       onPointerDown={phone ? onSwipeDown : undefined} onPointerUp={phone ? onSwipeUp : undefined}>
-      {windowed && <div className="pp-reading-top" onClick={(e) => e.stopPropagation()}><strong>{deckToSlides(deck)[si]?.title || 'Presentation'}</strong><button type="button" onClick={onClose}>Exit Reading View</button></div>}
+      {windowed && <div className="pp-reading-top" onClick={(e) => e.stopPropagation()}><strong>{deckToSlides(deck)[si]?.title || 'Presentation'}</strong><button type="button" onClick={finish}>Exit Reading View</button></div>}
       {stage}
       {bar}
       {caption && <div className="pp-subs" aria-live="polite">{caption}</div>}
@@ -1925,7 +1938,9 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     if (k === 'F5') { handled(); startShow(e.altKey ? { mode: 'presenter' } : { start: e.shiftKey ? cur : 0 }); return; }
     if (k === 'Escape' && drawTool != null) { handled(); setDrawTool(null); return; }
     if ((k === 'Escape' || k === 'Enter') && cropId) { handled(); setCropId(null); return; }
-    if (mod) {
+    // Ctrl+Arrow nudges the selection by a single point (handled with the other arrow keys below).
+    const fineNudge = e.ctrlKey && sel.length && !readOnly && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(k);
+    if (mod && !fineNudge) {
       const lk = k.toLowerCase();
       if (lk === 'g') { handled(); if (e.shiftKey) doUngroup(); else doGroup(); return; }
       if (lk === 'z') { handled(); if (e.shiftKey) redo(); else undo(); return; }
@@ -4423,7 +4438,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           </div>
         </>
       )}
-      {show && <SlideShow deck={deck} start={show.start} mode={show.mode} custom={show.custom} subs={!!show.subs} onTimings={keepTimings} onNarration={keepNarration} onInk={keepInk}
+      {show && <SlideShow deck={deck} start={show.start} mode={show.mode} custom={show.custom} subs={!!show.subs} onTimings={keepTimings} onNarration={keepNarration} onInk={readOnly ? undefined : keepInk}
         onClose={() => { if (show.mode === 'export' && exportRec.current?.state === 'recording') exportRec.current.stop(); exportRec.current = null; setShow(null); focusCanvas(); }} />}
       {dlg?.kind === 'handouts' && (
         <Shell title="Print Handouts" width={380} onCancel={() => setDlg(null)} okLabel="Print" onOk={() => { const per = dlg.per; setDlg(null); printDeck(deckRef.current, name, per); }}>

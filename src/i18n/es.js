@@ -3487,4 +3487,7 @@ export default {
   "Start Slide Show": "Iniciar presentación",
   "Speaker notes": "Notas del orador",
   "Close speaker notes": "Cerrar notas del orador",
+  "This image couldn’t be loaded.": "No se pudo cargar esta imagen.",
+  "This archive is too large to preview. Download it to open it.": "Este archivo comprimido es demasiado grande para la vista previa. Descárgalo para abrirlo.",
+  "…and {n} more": "…y {n} más",
 };

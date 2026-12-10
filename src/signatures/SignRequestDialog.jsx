@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PenTool, Plus, Trash2, ArrowUp, ArrowDown, UserPlus, Wand2, MousePointerClick, Check, AlertTriangle } from 'lucide-react';
-import { useDrive } from '../store/DriveStore';
+import { useDrive, blobRegistry } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
 import { fileBlob } from '../store/useItemActions';
 import { uid, toDateInput, fromDateInput, pastDateError } from '../utils/format';
@@ -35,7 +35,7 @@ export default function SignRequestDialog({ itemId, onClose }) {
   const [due, setDue] = useState(toDateInput(Date.now() + 7 * 86400000));
   const [tried, setTried] = useState(false);
   // blobsVersion: reload when saved file bytes finish loading (large uploads after a reload / in a new tab).
-  const pdf = usePdfDocument(() => fileBlob(item), `${itemId}@${item?.version || 1}@${blobsVersion}`);
+  const pdf = usePdfDocument(() => fileBlob(item), `${itemId}@${item?.version || 1}@${blobRegistry.storedEtag(itemId) || ''}`, blobsVersion);
   const noBytes = !!pdf.error && /aren.t available in this browser/i.test(pdf.error);
 
   const people = useMemo(() => state.users.filter((u) => u.status !== 'disabled'), [state.users]);

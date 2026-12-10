@@ -131,13 +131,29 @@ export function pdfErrorText(e) {
   return tr('This PDF couldn’t be opened.');
 }
 
-/** Load a pdf.js document from a Blob (or a Promise of one). Returns { doc, sizes, error }. */
-export function usePdfDocument(source, key) {
+/**
+ * Load a pdf.js document from a Blob (or a Promise of one). Returns { doc, sizes, error }.
+ * `key` names the file's own bytes (its id and version): the document is parsed again only when it changes.
+ * `retry` is looked at only after a failure: when it changes (e.g. bytes finished loading) the load is tried again,
+ * so bytes of other files arriving don't re-parse a PDF that is on screen.
+ */
+export function usePdfDocument(source, key, retry) {
   const [res, setRes] = useState({ doc: null, sizes: null, error: null });
+  const [attempt, setAttempt] = useState(0);
+  const failed = useRef(false);
+  failed.current = !!res.error;
+  const shown = useRef(null); // the document on screen; replaced (not blanked) by a reload so the scroll position stays
+  const firstRetry = useRef(true);
+  useEffect(() => {
+    if (firstRetry.current) { firstRetry.current = false; return; }
+    if (failed.current) setAttempt((n) => n + 1);
+  }, [retry]);
+  useEffect(() => () => { shown.current?.destroy(); shown.current = null; }, []);
   useEffect(() => {
     let alive = true;
     let doc = null;
-    setRes({ doc: null, sizes: null, error: null });
+    // Keep the pages on screen while a new copy loads; start blank only when nothing is shown yet.
+    setRes((r) => (r.doc ? r : { doc: null, sizes: null, error: null }));
     (async () => {
       try {
         const blob = await (typeof source === 'function' ? source() : source);
@@ -153,13 +169,21 @@ export function usePdfDocument(source, key) {
           sizes.push({ w: vp.width, h: vp.height });
         }
         for (let i = measured + 1; i <= doc.numPages; i++) sizes.push({ ...sizes[0], estimated: true });
-        if (alive) setRes({ doc, sizes, error: null }); else doc.destroy();
+        if (!alive) { doc.destroy(); doc = null; return; }
+        const old = shown.current;
+        shown.current = doc;
+        setRes({ doc, sizes, error: null });
+        if (old && old !== doc) setTimeout(() => old.destroy(), 1000); // after the pages have moved to the new copy
       } catch (e) {
-        if (alive) setRes({ doc: null, sizes: null, error: pdfErrorText(e) });
+        if (!alive) return;
+        const old = shown.current;
+        shown.current = null;
+        setRes({ doc: null, sizes: null, error: pdfErrorText(e) });
+        if (old) setTimeout(() => old.destroy(), 1000);
       }
     })();
-    return () => { alive = false; if (doc) doc.destroy(); };
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { alive = false; if (doc && doc !== shown.current) doc.destroy(); };
+  }, [key, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
   return res;
 }
 

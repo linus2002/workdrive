@@ -10,7 +10,8 @@ import { formatSize } from '../../utils/format';
 import { sampleSheet, sampleSlides, sampleText } from '../../utils/sampleContent';
 import { FileGlyph } from '../common';
 import { fileBlob } from '../../store/useItemActions';
-import { readZipIndex, safeZipPath, ZipError } from '../../utils/zip';
+import { safeZipPath, ZipError } from '../../utils/zip';
+import { readZipListing, blobReader, urlReader, ZipTooLargeError, MAX_ZIP_SHOWN } from './zipListing';
 import { parseCsv } from '../../utils/csv';
 import { lazyNamed } from '../../utils/lazy';
 import { useT } from '../../i18n';
@@ -103,7 +104,7 @@ export const pdfNeedsCanvas = () => {
 function PdfCanvasViewer({ item, zoom, onDownload }) {
   const t = useT();
   const { blobsVersion } = useDrive();
-  const pdf = usePdfDocument(() => fileBlob(item), `${item.id}@${item.version || 1}#${blobsVersion}`);
+  const pdf = usePdfDocument(() => fileBlob(item), `${item.id}@${item.version || 1}#${blobRegistry.storedEtag(item.id) || ''}`, blobsVersion);
   if (pdf.error) {
     return (
       <NoPreview item={item} onDownload={onDownload}
@@ -401,10 +402,21 @@ export function ArchiveViewer({ item, onExtract, onDownload }) {
     let alive = true;
     setEntries(null); setError(null);
     if (!readable) return undefined;
-    fileBlob(item)
-      .then((b) => b.arrayBuffer())
-      .then((buf) => { if (alive) setEntries(readZipIndex(buf).filter((e) => !e.dir && safeZipPath(e.path)).map((e) => ({ name: e.path, size: e.size }))); })
-      .catch((e) => { if (alive) { setError(e instanceof ZipError ? t(e.template, e.vars) : t('Could not read this archive.')); setEntries([]); } });
+    // Only the archive's directory is read (its last bytes), from the bytes in this browser or by byte ranges
+    // from the server, so a large archive isn't downloaded into memory just to list it.
+    (async () => {
+      const reg = blobRegistry.get(item.id);
+      if (reg?.blob) return readZipListing(reg.blob.size, blobReader(reg.blob));
+      if (reg?.url && Number(item.size) > 0) return readZipListing(Number(item.size), urlReader(reg.url, Number(item.size)));
+      const b = await fileBlob(item); // a sample, or bytes kept with the item
+      return readZipListing(b.size, blobReader(b));
+    })()
+      .then((list) => { if (alive) setEntries(list.filter((e) => !e.dir && safeZipPath(e.path)).map((e) => ({ name: e.path, size: e.size }))); })
+      .catch((e) => {
+        if (!alive) return;
+        setError(e instanceof ZipTooLargeError ? t('This archive is too large to preview. Download it to open it.') : e instanceof ZipError ? t(e.template, e.vars) : t('Could not read this archive.'));
+        setEntries([]);
+      });
     return () => { alive = false; };
   }, [item.id, item.version]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!readable) return <NoPreview item={item} onDownload={onDownload} text={t('Preview isn’t available for this archive type. Download it to open it.')} />;
@@ -417,9 +429,10 @@ export function ArchiveViewer({ item, onExtract, onDownload }) {
         </div>
         {error && <div className="banner warning">{error}</div>}
         <ul>
-          {entries.map((e) => (
-            <li key={e.name}><FileGlyph ext={e.name.split('.').pop()} size={22} /><span className="grow truncate">{e.name}</span><span className="muted small">{formatSize(e.size)}</span></li>
+          {entries.slice(0, MAX_ZIP_SHOWN).map((e, i) => (
+            <li key={`${i}:${e.name}`}><FileGlyph ext={e.name.split('.').pop()} size={22} /><span className="grow truncate">{e.name}</span><span className="muted small">{formatSize(e.size)}</span></li>
           ))}
+          {entries.length > MAX_ZIP_SHOWN && <li className="muted">{t('…and {n} more', { n: (entries.length - MAX_ZIP_SHOWN).toLocaleString() })}</li>}
         </ul>
       </div>
     </div>

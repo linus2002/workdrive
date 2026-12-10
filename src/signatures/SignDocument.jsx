@@ -33,7 +33,7 @@ export function SignDocument({ requestId, signerId, onClose }) {
   const viewerId = state.signedOut ? null : state.meId;
   const notSigner = !!r && !!sg && !!viewerId && (sg.userId ? viewerId !== sg.userId : viewerId === r.createdBy);
   // Reload when saved file bytes finish loading (blobsVersion), so a large upload isn't shown as missing.
-  const pdf = usePdfDocument(() => requestPdf(api.get(), r), `${requestId}@${gone || ''}@${blobsVersion}`);
+  const pdf = usePdfDocument(() => requestPdf(api.get(), r), `${requestId}@${gone || ''}`, blobsVersion);
 
   const initialValues = () => Object.fromEntries(myFields.map((f) => [f.id, f.kind === 'date' ? fmtSignDate(Date.now()) : f.kind === 'name' ? sg.name : null]));
   const [values, setValues] = useState(initialValues);

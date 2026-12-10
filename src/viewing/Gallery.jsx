@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, ChevronLeft, ChevronRight, Play, Pause, Maximize, Minimize } from 'lucide-react';
-import { useDrive } from '../store/DriveStore';
+import { useDrive, blobRegistry } from '../store/DriveStore';
 import { thumbUrl } from '../components/common';
 import { genThumb } from '../utils/fileTypes';
 import { useActiveT as useT } from '../i18n';
@@ -32,6 +32,17 @@ export function Filmstrip({ ids, current, onPick }) {
 
 const INTERVALS = [3, 5, 10];
 
+/**
+ * The picture a slideshow shows: the image itself (the same source the preview uses — its bytes here, or its
+ * server URL for a large file), never a thumbnail. Sample files without bytes show their generated picture.
+ */
+export function slideSrc(item, reg = blobRegistry) {
+  if (!item) return null;
+  const url = reg.get(item.id)?.url || item.dataUrl || null;
+  if (url) return url;
+  return item.thumb?.startsWith('gen:') ? genThumb(item.thumb.slice(4)) : null;
+}
+
 /** Full-screen slideshow over a set of images, with autoplay. */
 export function Slideshow({ ids, startId, onClose, onChange }) {
   const { state, api } = useDrive();
@@ -44,6 +55,7 @@ export function Slideshow({ ids, startId, onClose, onChange }) {
   const [chrome, setChrome] = useState(true);
   const rootRef = useRef(null);
   const hideTimer = useRef(null);
+  const [loadState, setLoadState] = useState({ src: null, status: 'loading' });
   const item = state.items[ids[idx]];
 
   const go = (d) => setIdx((i) => (ids.length ? (i + d + ids.length) % ids.length : 0));
@@ -73,7 +85,8 @@ export function Slideshow({ ids, startId, onClose, onChange }) {
   // Preload the next image so transitions are instant.
   useEffect(() => {
     const next = state.items[ids[(idx + 1) % ids.length]];
-    if (next) { const img = new Image(); img.src = thumbUrl(next) || ''; }
+    const src = slideSrc(next);
+    if (src) { const img = new Image(); img.src = src; }
   }, [idx]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const close = () => {
@@ -113,9 +126,13 @@ export function Slideshow({ ids, startId, onClose, onChange }) {
   useEffect(() => { poke(); return () => clearTimeout(hideTimer.current); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!item) return null; // (the effect above clamps the index or closes)
+  const src = slideSrc(item);
+  const status = !src ? 'error' : loadState.src === src ? loadState.status : 'loading';
   return createPortal(
     <div className={`slideshow ${chrome ? '' : 'idle'}`} ref={rootRef} onMouseMove={poke} role="dialog" aria-modal="true" aria-label={t('Slideshow')}>
-      <img key={item.id} className="slideshow-img" src={thumbUrl(item) || genThumb(1)} alt={item.name} draggable={false} />
+      {src && <img key={item.id} className="slideshow-img" src={src} alt={item.name} draggable={false} style={status === 'loaded' ? undefined : { opacity: 0 }}
+        onLoad={() => setLoadState({ src, status: 'loaded' })} onError={() => setLoadState({ src, status: 'error' })} />}
+      {status !== 'loaded' && <div className="slideshow-status" role="status" style={{ position: 'absolute', color: '#fff', fontSize: 14 }}>{status === 'error' ? t('This image couldn’t be loaded.') : t('Loading…')}</div>}
       <div className="slideshow-top">
         <span className="truncate">{item.name}</span>
         <span className="muted">{idx + 1} / {ids.length}</span>

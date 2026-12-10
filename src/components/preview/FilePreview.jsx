@@ -498,9 +498,12 @@ function FilePreviewInner() {
       const typing = typingIn(document.activeElement);
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f' && canFind) { e.preventDefault(); openFind(); return; }
       if (e.key === 'Escape' && (!typing || gridSink(document.activeElement))) {
+        const taken = e.defaultPrevented; // something inside (a menu, a dialog) already used this Escape
         e.preventDefault();
         if (keysOpen) setKeysOpen(false); else if (findOpen) closeFind(); else if (m.active) cancelMarkup();
-        else if (!inEditor) close(); // like Office, Esc never closes a file being edited (live files are always being edited)
+        // like Office, Esc never closes a file being edited (live files are always being edited) — except a
+        // presentation: the slide editor keeps Escape for itself while a text box, shape or tool is active.
+        else if (!inEditor || (cat === 'presentation' && !taken)) close();
         return;
       }
       // Live files save by themselves: Ctrl+S only keeps the browser's own "save page" away.

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   MousePointer2, PenLine, Highlighter, Square, Type, StickyNote, Stamp, Eraser, Undo2, Redo2, Save, X, ChevronDown, Trash2,
 } from 'lucide-react';
-import { useDrive } from '../store/DriveStore';
+import { useDrive, blobRegistry } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
 import { accessOf, canEdit } from '../store/selectors';
 import { fileBlob } from '../store/useItemActions';
@@ -566,7 +566,7 @@ export function MarkedImage({ item, zoom, m, show }) {
 export function MarkedPdf({ item, zoom, m, show }) {
   const { blobsVersion } = useDrive();
   // fileBlob throws when an uploaded file's bytes aren't in this browser; usePdfDocument shows that message.
-  const pdf = usePdfDocument(() => fileBlob(item), `${item.id}@${item.version || 1}#${blobsVersion}`);
+  const pdf = usePdfDocument(() => fileBlob(item), `${item.id}@${item.version || 1}#${blobRegistry.storedEtag(item.id) || ''}`, blobsVersion);
   const list = m?.active ? m.list : (show ? item.annotations || [] : []);
   return <PdfPages pdf={pdf} zoom={zoom} overlay={(page, w, h) => <AnnotationLayer page={page} w={w} h={h} list={list} m={m} />} />;
 }

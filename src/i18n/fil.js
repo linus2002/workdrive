@@ -3487,4 +3487,7 @@ export default {
   "Start Slide Show": "Simulan ang slide show",
   "Speaker notes": "Mga tala ng tagapagsalita",
   "Close speaker notes": "Isara ang mga tala ng tagapagsalita",
+  "This image couldn’t be loaded.": "Hindi ma-load ang larawang ito.",
+  "This archive is too large to preview. Download it to open it.": "Masyadong malaki ang archive na ito para i-preview. I-download ito para buksan.",
+  "…and {n} more": "…at {n} pa",
 };

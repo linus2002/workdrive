@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Play, Pause, RotateCcw, RotateCw, Volume2, VolumeX, Repeat, Music } from 'lucide-react';
 import { realUrl } from '../components/preview/Viewers';
+import { blobRegistry, loadBlob } from '../store/DriveStore';
 import { useActiveT as useT } from '../i18n';
 
 const fmt = (t) => {
@@ -39,14 +40,31 @@ export function sampleWav(seedText, seconds = 12) {
   return new Blob([buf], { type: 'audio/wav' });
 }
 
+/**
+ * Biggest file decoded for a waveform. Decoding expands audio to 32-bit samples (about 10 MB per minute of stereo
+ * 44.1 kHz), so a compressed file of this size can already need several hundred MB; bigger ones get the plain player.
+ */
+export const MAX_WAVEFORM_BYTES = 15 * 1024 * 1024;
+export const waveformAllowed = (size) => (Number(size) || 0) <= MAX_WAVEFORM_BYTES;
+
+/**
+ * The bytes the waveform is drawn from: the same bytes the player uses (already in this browser, or downloaded
+ * once into the shared store, which the player then plays from), never a second download. null above the limit.
+ */
+async function waveformBlob(item, url, real) {
+  if (!real) return (await fetch(url)).blob(); // the generated sample tone (an in-memory blob: URL)
+  const have = blobRegistry.peek(item.id)?.blob;
+  if (have) return waveformAllowed(have.size) ? have : null;
+  if (!waveformAllowed(item.size)) return null; // checked before reading: decoding would need many times that
+  if (item.dataUrl) return (await fetch(item.dataUrl)).blob();
+  return (await loadBlob(item.id))?.blob || null;
+}
+
 /** Peak amplitudes (0..1) for drawing a waveform. Returns null if the browser can't decode the file. */
-const MAX_WAVEFORM_BYTES = 60 * 1024 * 1024;
-async function peaksOf(url, bars, size) {
+async function peaksOf(blob, bars) {
   const Ctx = window.AudioContext || window.webkitAudioContext;
-  if (!Ctx) return null;
-  if (size > MAX_WAVEFORM_BYTES) return null; // checked before reading: decoding would need several times that
-  const data = await (await fetch(url)).arrayBuffer();
-  if (data.byteLength > MAX_WAVEFORM_BYTES) return null;
+  if (!Ctx || !blob || !waveformAllowed(blob.size)) return null;
+  const data = await blob.arrayBuffer();
   const ctx = new Ctx();
   try {
     const audio = await ctx.decodeAudioData(data);
@@ -90,13 +108,18 @@ export default function AudioPlayer({ item }) {
   const [peaks, setPeaks] = useState(null);
   const [error, setError] = useState(false);
 
+  useEffect(() => { setError(false); setTime(0); setPlaying(false); }, [item.id]);
+  // Keyed on the file (and whether it has real bytes), not the URL: when the bytes finish downloading the player's
+  // URL turns into a local one, and that mustn't decode the file a second time.
+  const hasUrl = !!url;
+  const hasReal = !!real;
   useEffect(() => {
     let alive = true;
-    setPeaks(null); setError(false); setTime(0); setPlaying(false);
-    if (!url) return undefined;
-    peaksOf(url, BARS, item.size || 0).then((p) => { if (alive) setPeaks(p); }).catch(() => { if (alive) setPeaks(null); });
+    setPeaks(null);
+    if (!hasUrl) return undefined;
+    waveformBlob(item, url, real).then((b) => peaksOf(b, BARS)).then((p) => { if (alive) setPeaks(p); }).catch(() => { if (alive) setPeaks(null); });
     return () => { alive = false; };
-  }, [url, item.size]);
+  }, [item.id, item.version, hasReal, hasUrl]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { if (ref.current) ref.current.volume = vol; }, [vol]);
   useEffect(() => { if (ref.current) ref.current.muted = muted; }, [muted]);
