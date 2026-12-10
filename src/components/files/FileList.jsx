@@ -57,6 +57,19 @@ import { formatDate, formatSize } from '../../utils/format';
 import { getFileType } from '../../utils/fileTypes';
 import { useDropTarget, dragSourceProps } from './dnd';
 
+const coarsePointer = () => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
+/**
+ * Double-click handler for a row or tile: one gesture opens the item once. With a mouse the first click selects and
+ * the double-click opens; on touch the first tap already opened it, so the double-click that follows does nothing.
+ */
+export const openOnDoubleClick = (onOpen, item) => () => { if (!coarsePointer()) onOpen(item); };
+/**
+ * Click on a row's name: opens it. A double-click on the name opens once too: its first click opens, the second
+ * click (and the double-click itself, see the button) are ignored, or it would open twice (two history entries,
+ * or a second preview).
+ */
+export const openOnNameClick = (onOpen, item) => (e) => { e.stopPropagation(); if (e.detail > 1) return; onOpen(item); };
+
 function Checkbox({ checked, indeterminate, onChange, label }) {
   return (
     <span className="cb-wrap" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
@@ -84,7 +97,7 @@ export const FileRow = memo(function FileRow({
       aria-selected={selected}
       data-id={item.id}
       {...tap}
-      onDoubleClick={() => onOpen(item)}
+      onDoubleClick={openOnDoubleClick(onOpen, item)}
       onContextMenu={(e) => onContext(e, item)}
       {...dragSourceProps(item, selectedIds, draggable)}
       {...drop.props}
@@ -98,7 +111,8 @@ export const FileRow = memo(function FileRow({
             const dot = item.type === 'file' ? item.name.lastIndexOf('.') : -1;
             const split = dot > 0 && item.name.length - dot <= 8;
             return (
-              <button className={`name-text${split ? ' split' : ''}`} onClick={(e) => { e.stopPropagation(); onOpen(item); }} title={item.name} aria-label={split ? item.name : undefined} tabIndex={-1}>
+              <button className={`name-text${split ? ' split' : ''}`} onClick={openOnNameClick(onOpen, item)}
+                onDoubleClick={(e) => e.stopPropagation()} title={item.name} aria-label={split ? item.name : undefined} tabIndex={-1}>
                 {split
                   ? <><span className="name-base"><Highlight text={item.name.slice(0, dot)} query={query} /></span><span className="name-ext">{item.name.slice(dot)}</span></>
                   : <Highlight text={item.name} query={query} />}

@@ -98,6 +98,8 @@ export function UploadProvider({ children }) {
   const folderSets = useRef([]); // [{ folders: [ids, outermost first], entries: [entry ids] }] // entry id -> batch id
   const stateRef = useRef(state);
   stateRef.current = state;
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
 
   /** An entry of a batch finished (ok or not): when the batch is complete, log it once. */
   const settleBatch = (id, ok) => {
@@ -121,7 +123,17 @@ export function UploadProvider({ children }) {
       statusOf.current[id] = p.status;
       if (FINAL.has(p.status)) settleBatch(id, p.status === 'done');
     }
-    setQueue((q) => q.map((x) => (x.id === id ? { ...x, ...p } : x)));
+    // Only the changed entry gets a new object (the others keep theirs, so their rows don't re-render), and a
+    // progress tick that changes nothing (same percent) doesn't update the queue at all.
+    setQueue((q) => {
+      const i = q.findIndex((x) => x.id === id);
+      if (i < 0) return q;
+      const cur = q[i];
+      if (Object.keys(p).every((k) => cur[k] === p[k])) return q;
+      const next = q.slice();
+      next[i] = { ...cur, ...p };
+      return next;
+    });
   };
 
   /** Start waiting entries while there are free slots. */
@@ -302,11 +314,11 @@ export function UploadProvider({ children }) {
 
   /** Try a cancelled or failed upload again (not ones that are too big or over quota). */
   const retry = useCallback((id) => {
-    const e = queue.find((x) => x.id === id);
+    const e = queueRef.current.find((x) => x.id === id);
     if (!e || (e.status === 'error' && !e.retryable)) return;
     patch(id, { error: null, status: 'queued' });
     enqueue([{ ...e, retrying: true }]);
-  }, [queue]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- reads the queue through its ref, so it stays the same function
 
   /** Cancel everything that hasn't finished, including files still waiting their turn. */
   const cancelAll = useCallback(() => {

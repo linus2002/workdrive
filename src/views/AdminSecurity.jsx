@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { ShieldCheck, Plus, Search, Laptop, Smartphone, LogOut, FolderClosed, Users, X, Play, RefreshCw, History, AlertOctagon } from 'lucide-react';
 import { useDrive, currentSessionId, canDeleteTree } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
-import { locationOf, isTrashedDeep } from '../store/selectors';
+import { locationOf, isTrashedDeep, aliveItems, spaceLabel } from '../store/selectors';
 import { formatDate, formatDateTime } from '../utils/format';
 import { Avatar, Modal, EmptyState, FileIcon, Switch } from '../components/common';
 import { getEntry, indexStatus, clearIndex, useSearchIndex } from '../search/searchIndex';
@@ -150,13 +150,30 @@ function LegalHoldDialog({ onClose }) {
   const [note, setNote] = useState('');
   const [q, setQ] = useState('');
   const [picked, setPicked] = useState([]); // [{ kind: 'space'|'item', id }]
+  // Built again only when the items or teams change (not on every keystroke or unrelated change), and each folder's
+  // path is worked out once and shared by everything inside it (same text as locationOf).
+  const { items: allItems, teams } = state;
   const options = useMemo(() => {
-    const teams = state.teams.map((tm) => ({ kind: 'space', id: tm.id, label: t('{name} (entire team folder)', { name: tm.name }), sub: t('Team folder'), team: tm }));
-    const items = Object.values(state.items).filter((i) => i.type !== 'shortcut' && !isTrashedDeep(state.items, i.id))
-      .map((i) => ({ kind: 'item', id: i.id, label: i.name, sub: locationOf(state, i), item: i }))
+    const teamOpts = teams.map((tm) => ({ kind: 'space', id: tm.id, label: t('{name} (entire team folder)', { name: tm.name }), sub: t('Team folder'), team: tm }));
+    const chains = new Map(); // folder id -> "A / B / C" (its own path from the top)
+    const chainOf = (id, depth = 0) => {
+      if (chains.has(id)) return chains.get(id);
+      const f = allItems[id];
+      if (!f || depth > 100) return null;
+      const up = f.parentId ? chainOf(f.parentId, depth + 1) : '';
+      const c = up === null ? null : up ? `${up} / ${f.name}` : f.name;
+      if (c !== null) chains.set(id, c);
+      return c;
+    };
+    const where = (i) => {
+      const up = i.parentId ? chainOf(i.parentId) : '';
+      return up === null ? locationOf({ items: allItems, teams }, i) : [spaceLabel({ teams }, i.space), ...(up ? [up] : [])].join(' / ');
+    };
+    const itemOpts = aliveItems(allItems).filter((i) => i.type !== 'shortcut')
+      .map((i) => ({ kind: 'item', id: i.id, label: i.name, sub: where(i), item: i }))
       .sort((a, b) => (a.item.type === b.item.type ? a.label.localeCompare(b.label) : a.item.type === 'folder' ? -1 : 1));
-    return [...teams, ...items];
-  }, [state, t]);
+    return [...teamOpts, ...itemOpts];
+  }, [allItems, teams, t]);
   const has = (o) => picked.some((x) => x.kind === o.kind && x.id === o.id);
   const shown = options.filter((o) => !has(o) && (!q || `${o.label} ${o.sub}`.toLowerCase().includes(q.toLowerCase()))).slice(0, 40);
   const err = !name.trim() ? t('Name the hold (e.g. the matter or case)') : !picked.length ? t('Choose at least one folder, file or team') : null;

@@ -7,7 +7,7 @@ import { getFileType } from '../../utils/fileTypes';
 import { itemCount, openCommentCount, labelsOf, shortcutTarget } from '../../store/selectors';
 import { useDropTarget, dragSourceProps } from './dnd';
 import Snippet from '../../search/Snippet';
-import { Checkbox } from './FileList';
+import { Checkbox, openOnDoubleClick } from './FileList';
 import { usePdfThumb } from './usePdfThumb';
 import CardPreview from './CardPreview';
 import { useImageThumb } from './useImageThumb';
@@ -31,7 +31,7 @@ export const FolderTile = memo(function FolderTile({ item, state, selected, focu
   const n = itemCount(state.items, item.id);
   const countLabel = t('{n, plural, one {# item} other {# items}}', { n });
   return (
-    <div className={`folder-tile ${selected ? 'selected' : ''} ${focused ? 'focused' : ''} ${drop.over ? 'drop-over' : ''}`} data-id={item.id} {...tap} onDoubleClick={() => onOpen(item)} onContextMenu={(e) => onContext(e, item)}
+    <div className={`folder-tile ${selected ? 'selected' : ''} ${focused ? 'focused' : ''} ${drop.over ? 'drop-over' : ''}`} data-id={item.id} {...tap} onDoubleClick={openOnDoubleClick(onOpen, item)} onContextMenu={(e) => onContext(e, item)}
       {...dragSourceProps(item, selectedIds, draggable)} {...drop.props} role="row" id={`fi-${item.id}`} aria-selected={selected} aria-label={t('{name}, folder, {count}', { name: item.name, count: countLabel })}>
       <div className={`tile-check ${selected || selectionMode ? 'show' : ''}`} role="gridcell"><Checkbox checked={selected} onChange={() => toggleSelect(item)} label={t('Select {name}', { name: item.name })} /></div>
       {!(selected || selectionMode) && <FolderGlyph size={20} shared={item.sharedWith?.length > 0} color={item.color || teamColor} />}
@@ -65,7 +65,7 @@ export const FileCard = memo(function FileCard({ item, state, selected, focused,
     ? (target ? (target.type === 'folder' ? t('Shortcut to folder') : t('Shortcut to {name}', { name: ft.label })) : t('Broken shortcut'))
     : `${ft.label} · ${formatSize(item.size)} · ${context === 'trash' ? t('Deleted {date}', { date: formatDate(item.trashedAt) }) : formatDate(item.modifiedAt)}`;
   return (
-    <div className={`file-card ${selected ? 'selected' : ''} ${focused ? 'focused' : ''} ${isShortcut && !target ? 'broken' : ''}`} data-id={item.id} {...tap} onDoubleClick={() => onOpen(item)} onContextMenu={(e) => onContext(e, item)}
+    <div className={`file-card ${selected ? 'selected' : ''} ${focused ? 'focused' : ''} ${isShortcut && !target ? 'broken' : ''}`} data-id={item.id} {...tap} onDoubleClick={openOnDoubleClick(onOpen, item)} onContextMenu={(e) => onContext(e, item)}
       {...dragSourceProps(item, selectedIds, draggable)} role="row" id={`fi-${item.id}`} aria-selected={selected} aria-label={`${item.name}, ${meta}`}>
       <div className="card-body" role="gridcell">
         {/* While selecting, the checkbox takes the file icon's place (as on folder tiles). */}

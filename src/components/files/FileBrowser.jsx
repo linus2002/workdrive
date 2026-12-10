@@ -20,6 +20,8 @@ import { useDropTarget } from './dnd';
 import { useT } from '../../i18n';
 
 const PAGE = 40;
+// Sorts whose value comes from the item alone (no other part of the workspace).
+const STATELESS_SORTS = new Set(['name', 'relevance', 'modified', 'type', 'sharedWith', 'lastOpened', 'deletedOn']);
 const DAY = 86400000;
 const VIRTUAL_MIN = 150; // folders with more items than this only render the rows on screen
 const isPhone = () => typeof window !== 'undefined' && window.matchMedia?.('(max-width: 720px)').matches;
@@ -112,6 +114,31 @@ function gridNeighbour(root, ids, fromId, dir) {
   return inRow[0]?.el.getAttribute('data-id') || null;
 }
 
+/** Where a list's chosen sort is remembered (see FileBrowser): one key per kind of list. */
+export function sortStorageKey({ sortScope, inFolder = false, context = 'browse', columns = [] }) {
+  return `wd-sort:${sortScope || (inFolder ? 'browse' : context !== 'browse' ? context : `list:${columns.join(',')}`)}`;
+}
+
+/**
+ * Sort a list for display. Each item's sort value is worked out once (not again in every comparison), then the
+ * pairs are sorted. With foldersFirst, folders come before everything else; files and shortcuts sort together.
+ */
+export function sortItems(list, sort, state, foldersFirst) {
+  const getter = sort.key === 'name' ? nameSort : (i) => COLUMNS[sort.key]?.sort(i, state);
+  const dir = sort.dir === 'asc' ? 1 : -1;
+  const keyed = list.map((i) => ({ i, v: getter(i), folder: i.type === 'folder' }));
+  keyed.sort((x, y) => {
+    if (foldersFirst && x.folder !== y.folder) return x.folder ? -1 : 1;
+    const va = x.v, vb = y.v;
+    // Text sorts like Windows Explorer: numbers in names by value (2 before 10), accents and case ignored.
+    if (typeof va === 'string' && typeof vb === 'string') { const c = NAME_COLLATOR.compare(va, vb); if (c) return c * dir; }
+    else if (va < vb) return -1 * dir;
+    else if (va > vb) return 1 * dir;
+    return NAME_COLLATOR.compare(x.i.name, y.i.name);
+  });
+  return keyed.map((k) => k.i);
+}
+
 function matchesModified(ts, f) {
   if (f === 'any') return true;
   const now = new Date();
@@ -125,7 +152,7 @@ function matchesModified(ts, f) {
 export default function FileBrowser({
   items, context = 'browse', columns = ['owner', 'modified', 'size', 'shared'], emptyState, query = '',
   dropTarget, loadingKey, defaultSort = { key: 'name', dir: 'asc' }, foldersFirst = true, showFilters = true, relevanceSort = false,
-  backgroundMenu, fallbackDetailsItem, teamColor, initialFilters, inFolder = false, toolbarFilters, showSnippets = false,
+  backgroundMenu, fallbackDetailsItem, teamColor, initialFilters, inFolder = false, toolbarFilters, showSnippets = false, sortScope,
 }) {
   const t = useT();
   const { state, api } = useDrive();
@@ -139,9 +166,11 @@ export default function FileBrowser({
   const closeDetails = () => api.updateSettings({ showDetailsPanel: false });
   const kbMenuAt = useRef(0); // when the keyboard opened a context menu (to ignore the native contextmenu that follows)
 
-  // The sort chosen for this kind of list (folders, Trash, Recent…) is remembered in this browser; search results
-  // start from their own default (Relevance) each time.
-  const sortKey = `wd-sort:${context || 'folder'}`;
+  // The sort chosen for this kind of list is remembered in this browser, separately for each kind (all folders share
+  // one; Recent, Shared with Me, Favorites, Trash… each keep their own), so sorting a folder by Name doesn't re-sort
+  // Recent. A list that doesn't name its kind gets one from its columns. Search results start from their own default
+  // (Relevance) each time.
+  const sortKey = sortStorageKey({ sortScope, inFolder, context, columns });
   const remembered = () => {
     if (defaultSort.key === 'relevance') return defaultSort;
     try { const v = JSON.parse(localStorage.getItem(sortKey) || 'null'); if (v?.key && (v.key === 'name' || columns.includes(v.key)) && ['asc', 'desc'].includes(v.dir)) return v; } catch { /* none */ }
@@ -180,9 +209,11 @@ export default function FileBrowser({
 
   useEffect(() => { if (initialFilters) setFilters((f) => ({ ...f, ...initialFilters })); }, [initialFilters?.type]); // eslint-disable-line
 
+  // Only sorts that read the workspace (owner names, locations, sharing, sizes of folders…) need to run again when
+  // something else in it changes; Name, dates and type sort on the item alone.
+  const sortState = STATELESS_SORTS.has(sort.key) ? null : state;
   const processed = useMemo(() => {
     const byRelevance = sort.key === 'relevance'; // search results: keep the ranked order they came in
-    const getter = sort.key === 'name' ? nameSort : (i) => COLUMNS[sort.key]?.sort(i, state);
     const list = items.filter((i) => {
       if (filters.type !== 'all' && itemCategory(i) !== filters.type) return false;
       if (!matchesModified(context === 'trash' ? i.trashedAt : i.modifiedAt, filters.modified)) return false;
@@ -190,18 +221,8 @@ export default function FileBrowser({
       if (filters.owner === 'others' && i.ownerId === state.meId) return false;
       return true;
     });
-    const dir = sort.dir === 'asc' ? 1 : -1;
-    if (!byRelevance) list.sort((a, b) => {
-      if (foldersFirst && a.type !== b.type) return a.type === 'folder' ? -1 : 1;
-      const va = getter(a), vb = getter(b);
-      // Text sorts like Windows Explorer: numbers in names by value (2 before 10), accents and case ignored.
-      if (typeof va === 'string' && typeof vb === 'string') { const c = NAME_COLLATOR.compare(va, vb); if (c) return c * dir; }
-      else if (va < vb) return -1 * dir;
-      else if (va > vb) return 1 * dir;
-      return NAME_COLLATOR.compare(a.name, b.name);
-    });
-    return list;
-  }, [items, filters, sort, state, foldersFirst, context]);
+    return byRelevance ? list : sortItems(list, sort, state, foldersFirst);
+  }, [items, filters, sort, sortState, state.meId, foldersFirst, context]); // eslint-disable-line react-hooks/exhaustive-deps -- state is read only through sortState
 
   // prune selection when items disappear
   useEffect(() => {

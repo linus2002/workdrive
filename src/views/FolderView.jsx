@@ -67,7 +67,9 @@ export default function FolderView({ mode }) {
     }, 0);
   }, [wantsRestore, blocked]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const items = useMemo(() => (blocked ? [] : childrenOf(state, folder?.id || null, space)), [state, folder?.id, space, blocked]);
+  // Only the items matter here: other changes (settings, activity…) keep the same list, so the browser doesn't re-sort.
+  const allItems = state.items;
+  const items = useMemo(() => (blocked ? [] : childrenOf({ items: allItems }, folder?.id || null, space)), [allItems, folder?.id, space, blocked]);
 
   if (wrongUrl && !noAccess) return <Navigate to={`${canonical}${location.search}`} replace />;
   // On a server, a folder you can't open isn't sent to you at all: it shows as "not found" with a way to ask for it.

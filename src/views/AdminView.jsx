@@ -56,7 +56,31 @@ const TABS = [
   { id: 'monitoring', label: 'Monitoring', icon: Activity, server: true },
 ];
 
-const userUsage = (state, id) => itemList(state).filter((i) => i.type === 'file' && i.ownerId === id).reduce((s, i) => s + i.size, 0);
+/**
+ * Files and bytes per owner (and the organization's total), from one pass over the items, kept until the items
+ * change. The user table and the storage tab ask per row; walking every item for each row made typing in the
+ * user search slow on a big workspace.
+ */
+const usageCache = new WeakMap();
+const usageByOwner = (state) => {
+  let u = usageCache.get(state.items);
+  if (!u) {
+    const byOwner = new Map();
+    let total = 0;
+    for (const i of itemList(state)) {
+      if (i.type !== 'file') continue;
+      total += i.size;
+      const o = byOwner.get(i.ownerId) || { count: 0, bytes: 0 };
+      o.count++;
+      o.bytes += i.size;
+      byOwner.set(i.ownerId, o);
+    }
+    u = { byOwner, total };
+    usageCache.set(state.items, u);
+  }
+  return u;
+};
+const userUsage = (state, id) => usageByOwner(state).byOwner.get(id)?.bytes ?? 0;
 
 /** Server mode: set a new password for someone (they are signed out everywhere). */
 function ResetPasswordDialog({ user, onClose }) {
@@ -310,7 +334,7 @@ function StorageTab() {
   const { state, api } = useDrive();
   const { toast } = useUI();
   const t = useT();
-  const total = itemList(state).filter((i) => i.type === 'file').reduce((s, i) => s + i.size, 0);
+  const total = usageByOwner(state).total;
   const users = [...state.users].map((u) => ({ u, used: userUsage(state, u.id) })).sort((a, b) => b.used - a.used);
   return (
     <>

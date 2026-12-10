@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import { UploadCloud, FileUp, FolderUp, X, ChevronDown, ChevronUp, CheckCircle2, AlertCircle, RotateCw, Ban, Loader2, Copy } from 'lucide-react';
 import { useUI } from '../../store/UIContext';
 import { useDrive } from '../../store/DriveStore';
@@ -149,20 +149,67 @@ const STATUS = {
   cancelled: { label: 'Cancelled', icon: Ban },
 };
 
+/** One upload in the panel. Memoised: a progress tick re-renders only the entry that changed. */
+const UploadRow = memo(function UploadRow({ x, cancel, retry, openPreview }) {
+  const t = useT();
+  const S = STATUS[x.status];
+  return (
+    <li className={`up-item ${x.status}`}>
+      <FileGlyph ext={splitName(x.name)[1]} size={26} />
+      <div className="min0 grow">
+        <button className="up-name truncate" disabled={x.status !== 'done'} onClick={() => x.itemId && openPreview(x.itemId, [x.itemId])}>{x.finalName || x.name}</button>
+        {x.status === 'uploading' ? (
+          <div className="up-progress"><ProgressBar value={x.progress} /><span>{x.note || `${x.progress}%`}</span></div>
+        ) : (
+          <div className={`up-status ${x.status}`}>{x.error || t(S.label)} · {formatSize(x.size)}</div>
+        )}
+      </div>
+      {x.status === 'uploading' || x.status === 'queued' ? (
+        <button className="icon-btn sm" onClick={() => cancel(x.id)} aria-label={t('Cancel {name}', { name: x.name })} data-tip={t('Cancel')}><X size={15} /></button>
+      ) : x.status === 'cancelled' || (x.status === 'error' && x.retryable) ? (
+        <button className="icon-btn sm" onClick={() => retry(x.id)} aria-label={t('Retry {name}', { name: x.name })} data-tip={t('Retry')}><RotateCw size={15} /></button>
+      ) : (
+        <S.icon size={17} className={x.status === 'done' ? 'text-success' : 'text-danger'} />
+      )}
+    </li>
+  );
+});
+
+/** Entries the panel lists at first; "Show more" adds this many again. Thousands of rows would make every tick slow. */
+export const UPLOAD_LIST_STEP = 100;
+
+/**
+ * What the panel lists: the whole queue when it's short; otherwise the uploads that still need attention (sending,
+ * waiting, failed, cancelled) first, then finished ones, up to `limit`. Returns { shown, hidden }.
+ */
+export function visibleUploads(queue, limit) {
+  if (queue.length <= limit) return { shown: queue, hidden: 0 };
+  const open = queue.filter((x) => x.status !== 'done');
+  const shown = open.length >= limit ? open.slice(0, limit) : [...open, ...queue.filter((x) => x.status === 'done').slice(0, limit - open.length)];
+  return { shown, hidden: queue.length - shown.length };
+}
+
 export function UploadPanel() {
   const u = useUploads();
   const { openPreview, openDialog } = useUI();
   const t = useT();
-  if (!u.panelOpen || !u.queue.length) return null;
-  const active = u.queue.filter((x) => x.status === 'uploading' || x.status === 'queued');
-  const done = u.queue.filter((x) => x.status === 'done').length;
-  const failed = u.queue.filter((x) => x.status === 'error').length;
-  // Progress of the whole batch by size (finished files count as done), so it never goes backwards as files finish.
-  const sizeOf = (x) => Math.max(1, x.file?.size ?? x.size ?? 1);
-  const firstActive = u.queue.findIndex((x) => x.status === 'uploading' || x.status === 'queued'); // this batch, not earlier finished ones
-  const counted = u.queue.slice(Math.max(0, firstActive)).filter((x) => x.status !== 'error' && x.status !== 'cancelled');
-  const totalBytes = counted.reduce((s, x) => s + sizeOf(x), 0);
-  const pct = active.length && totalBytes ? counted.reduce((s, x) => s + sizeOf(x) * (x.status === 'done' ? 100 : x.progress || 0), 0) / totalBytes : 100;
+  const [limit, setLimit] = useState(UPLOAD_LIST_STEP);
+  const queue = u.queue;
+  const summary = useMemo(() => {
+    const active = queue.filter((x) => x.status === 'uploading' || x.status === 'queued');
+    const done = queue.filter((x) => x.status === 'done').length;
+    const failed = queue.filter((x) => x.status === 'error').length;
+    // Progress of the whole batch by size (finished files count as done), so it never goes backwards as files finish.
+    const sizeOf = (x) => Math.max(1, x.file?.size ?? x.size ?? 1);
+    const firstActive = queue.findIndex((x) => x.status === 'uploading' || x.status === 'queued'); // this batch, not earlier finished ones
+    const counted = queue.slice(Math.max(0, firstActive)).filter((x) => x.status !== 'error' && x.status !== 'cancelled');
+    const totalBytes = counted.reduce((s, x) => s + sizeOf(x), 0);
+    const pct = active.length && totalBytes ? counted.reduce((s, x) => s + sizeOf(x) * (x.status === 'done' ? 100 : x.progress || 0), 0) / totalBytes : 100;
+    return { active, done, failed, pct };
+  }, [queue]);
+  const { shown, hidden } = useMemo(() => visibleUploads(queue, limit), [queue, limit]);
+  if (!u.panelOpen || !queue.length) return null;
+  const { active, done, failed, pct } = summary;
   const title = active.length ? t('{n, plural, one {Uploading # item} other {Uploading # items}}', { n: active.length }) : failed ? t('{n, plural, one {# upload complete, {failed} failed} other {# uploads complete, {failed} failed}}', { n: done, failed }) : t('{n, plural, one {# upload complete} other {# uploads complete}}', { n: done });
   return (
     <section className="upload-panel slide-up" aria-label={t('Upload progress')}>
@@ -183,29 +230,13 @@ export function UploadPanel() {
       {active.length > 0 && <ProgressBar value={pct} />}
       {!u.minimized && (
         <ul className="up-list">
-          {u.queue.map((x) => {
-            const S = STATUS[x.status];
-            return (
-              <li key={x.id} className={`up-item ${x.status}`}>
-                <FileGlyph ext={splitName(x.name)[1]} size={26} />
-                <div className="min0 grow">
-                  <button className="up-name truncate" disabled={x.status !== 'done'} onClick={() => x.itemId && openPreview(x.itemId, [x.itemId])}>{x.finalName || x.name}</button>
-                  {x.status === 'uploading' ? (
-                    <div className="up-progress"><ProgressBar value={x.progress} /><span>{x.note || `${x.progress}%`}</span></div>
-                  ) : (
-                    <div className={`up-status ${x.status}`}>{x.error || t(S.label)} · {formatSize(x.size)}</div>
-                  )}
-                </div>
-                {x.status === 'uploading' || x.status === 'queued' ? (
-                  <button className="icon-btn sm" onClick={() => u.cancel(x.id)} aria-label={t('Cancel {name}', { name: x.name })} data-tip={t('Cancel')}><X size={15} /></button>
-                ) : x.status === 'cancelled' || (x.status === 'error' && x.retryable) ? (
-                  <button className="icon-btn sm" onClick={() => u.retry(x.id)} aria-label={t('Retry {name}', { name: x.name })} data-tip={t('Retry')}><RotateCw size={15} /></button>
-                ) : (
-                  <S.icon size={17} className={x.status === 'done' ? 'text-success' : 'text-danger'} />
-                )}
-              </li>
-            );
-          })}
+          {shown.map((x) => <UploadRow key={x.id} x={x} cancel={u.cancel} retry={u.retry} openPreview={openPreview} />)}
+          {hidden > 0 && (
+            <li className="up-item up-more">
+              <span className="muted small grow">{t('…and {n} more', { n: hidden })}</span>
+              <button className="link-btn" onClick={() => setLimit((l) => l + UPLOAD_LIST_STEP)}>{t('Show more')}</button>
+            </li>
+          )}
         </ul>
       )}
     </section>

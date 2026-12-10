@@ -203,7 +203,9 @@ export default function Sidebar() {
   const inTeamSection = location.pathname.startsWith('/team-folders/');
   useEffect(() => { if (inMySub) setOpenMy(true); }, [inMySub, curFolderId]);
   useEffect(() => { if (inTeamSection) setOpenTeams(true); }, [inTeamSection]);
-  const unseenShared = Object.values(state.items).filter((i) => i.space === 'user' && !i.parentId && i.sharedWith.some((s) => s.userId === state.meId && shareActive(s)) && !i.lastOpened && !isHiddenShared(state, i.id)).length;
+  // Counted again only when the items (or who I am, or what I hid) change, not on every render.
+  const unseenShared = useMemo(() => Object.values(state.items).filter((i) => i.space === 'user' && !i.parentId && i.sharedWith.some((s) => s.userId === state.meId && shareActive(s)) && !i.lastOpened && !isHiddenShared(state, i.id)).length,
+    [state.items, state.meId, state.settings]); // eslint-disable-line react-hooks/exhaustive-deps
   const used = myUsage(state);
   const quota = state.org.userQuota;
   // No quota known yet (e.g. while 2FA still has to be set up, the server sends only the person's own account).

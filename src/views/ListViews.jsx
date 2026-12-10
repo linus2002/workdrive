@@ -2,22 +2,23 @@ import { useMemo, useState } from 'react';
 import { FileText, UserRoundCheck, Share2, Clock, Star, Trash2, Info } from 'lucide-react';
 import { useDrive, isHiddenShared, trashDeletable } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
-import { isTrashedDeep, ancestors, trashedForMe, canSee, blocksPermanentDelete, shareActive } from '../store/selectors';
+import { aliveItems, ancestors, trashedForMe, canSee, blocksPermanentDelete, shareActive } from '../store/selectors';
 import FileBrowser from '../components/files/FileBrowser';
 import PageHeader from '../components/layout/PageHeader';
 import { useLocation } from 'react-router-dom';
 import { useT } from '../i18n';
 
-const alive = (state) => Object.values(state.items).filter((i) => !isTrashedDeep(state.items, i.id));
+// Not in Trash (nor inside a trashed folder): worked out once per workspace change, shared by every list.
+const alive = (state) => aliveItems(state.items);
 
 export function MyFilesView() {
   const { state } = useDrive();
   const t = useT();
-  const items = useMemo(() => alive(state).filter((i) => i.type === 'file' && i.ownerId === state.meId && i.space === 'my'), [state]);
+  const items = useMemo(() => alive(state).filter((i) => i.type === 'file' && i.ownerId === state.meId && i.space === 'my'), [state.items, state.meId]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="page page-browser">
       <PageHeader title={t('My Files')} subtitle={t('Every file you own, across all of your folders.')} />
-      <FileBrowser items={items} loadingKey="my-files" columns={['location', 'modified', 'size', 'shared']} foldersFirst={false}
+      <FileBrowser items={items} loadingKey="my-files" sortScope="my-files" columns={['location', 'modified', 'size', 'shared']} foldersFirst={false}
         defaultSort={{ key: 'modified', dir: 'desc' }}
         emptyState={{ icon: FileText, title: t('No files yet'), text: t('Files you upload or create will appear here.') }} />
     </div>
@@ -37,7 +38,7 @@ export function SharedWithMeView() {
   return (
     <div className="page page-browser">
       <PageHeader title={t('Shared with Me')} subtitle={t('Files and folders other people have shared with you.')} />
-      <FileBrowser items={items} loadingKey="swm" columns={['sharedBy', 'sharedOn', 'permission', 'size']} defaultSort={{ key: 'sharedOn', dir: 'desc' }} foldersFirst={false}
+      <FileBrowser items={items} loadingKey="swm" sortScope="shared-with-me" columns={['sharedBy', 'sharedOn', 'permission', 'size']} defaultSort={{ key: 'sharedOn', dir: 'desc' }} foldersFirst={false}
         emptyState={{ icon: UserRoundCheck, title: t('Nothing shared with you yet'), text: t('When teammates share files or folders with you, they will show up here.') }} />
     </div>
   );
@@ -47,11 +48,11 @@ export function SharedByMeView() {
   const { state } = useDrive();
   const t = useT();
   // Team folders too: links and shares you made there are yours to review (and turn off).
-  const items = useMemo(() => alive(state).filter((i) => i.ownerId === state.meId && i.space !== 'user' && ((i.sharedWith || []).length > 0 || i.link?.enabled)), [state]);
+  const items = useMemo(() => alive(state).filter((i) => i.ownerId === state.meId && i.space !== 'user' && ((i.sharedWith || []).length > 0 || i.link?.enabled)), [state.items, state.meId]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="page page-browser">
       <PageHeader title={t('Shared by Me')} subtitle={t('Manage who can access the files and folders you have shared.')} />
-      <FileBrowser items={items} loadingKey="sbm" columns={['sharedWith', 'modified', 'size']} foldersFirst={false} defaultSort={{ key: 'modified', dir: 'desc' }}
+      <FileBrowser items={items} loadingKey="sbm" sortScope="shared-by-me" columns={['sharedWith', 'modified', 'size']} foldersFirst={false} defaultSort={{ key: 'modified', dir: 'desc' }}
         emptyState={{ icon: Share2, title: t("You haven't shared anything yet"), text: t('Use Share on any file or folder to give teammates access.') }} />
     </div>
   );
@@ -71,6 +72,7 @@ export function RecentView() {
     setTab(next);
     setTimeout(() => document.getElementById(`recent-tab-${next}`)?.focus(), 0);
   };
+  // The 100 most recent by this tab's own date (whatever order the list is then shown in).
   const items = useMemo(() => {
     const all = alive(state).filter((i) => i.type === 'file' && canSee(state, i));
     if (tab === 'opened') return all.filter((i) => i.lastOpened).sort((a, b) => b.lastOpened - a.lastOpened).slice(0, 100);
@@ -85,7 +87,7 @@ export function RecentView() {
         </div>
       </PageHeader>
       <div role="tabpanel" id="recent-panel" aria-labelledby={`recent-tab-${tab}`} className="tabpanel-fill">
-      <FileBrowser key={tab} items={items} loadingKey={`recent-${tab}`} foldersFirst={false}
+      <FileBrowser key={tab} items={items} loadingKey={`recent-${tab}`} sortScope={`recent-${tab}`} foldersFirst={false}
         columns={tab === 'opened' ? ['lastOpened', 'location', 'owner'] : ['modified', 'location', 'owner']}
         defaultSort={tab === 'opened' ? { key: 'lastOpened', dir: 'desc' } : { key: 'modified', dir: 'desc' }}
         emptyState={{ icon: Clock, title: tab === 'opened' ? t('No recently opened files') : t('No recent changes'), text: t('Files you open or edit will appear here for quick access.') }} />
@@ -98,11 +100,11 @@ export function RecentView() {
 export function FavoritesView() {
   const { state } = useDrive();
   const t = useT();
-  const items = useMemo(() => alive(state).filter((i) => i.favorite), [state]);
+  const items = useMemo(() => alive(state).filter((i) => i.favorite), [state.items]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="page page-browser">
       <PageHeader title={t('Favorites')} subtitle={t('Quick access to the files and folders you starred.')} />
-      <FileBrowser items={items} loadingKey="favs" columns={['location', 'modified', 'size']}
+      <FileBrowser items={items} loadingKey="favs" sortScope="favorites" columns={['location', 'modified', 'size']}
         emptyState={{ icon: Star, title: t('No favorites yet'), text: t('Open the ⋮ menu on any file or folder (or right-click it) and choose “Add to Favorites” to add it to Favorites.') }} />
     </div>
   );
@@ -158,7 +160,7 @@ export function TrashView() {
       )}>
         <div className="banner info"><Info size={16} /> {days ? t('Items in Trash are permanently deleted after {days} days.', { days }) : t('Your organization keeps Trash items until you delete them.')} {t('Restoring returns them to their original folder.')}{heldCount ? ` ${t('{n, plural, one {# item is on legal hold and won\'t be deleted.} other {# items are on legal hold and won\'t be deleted.}}', { n: heldCount })}` : ''}</div>
       </PageHeader>
-      <FileBrowser items={items} context="trash" loadingKey="trash" columns={['deletedOn', 'purgeIn', 'originalLocation', 'folderSize']} foldersFirst={false}
+      <FileBrowser items={items} context="trash" loadingKey="trash" sortScope="trash" columns={['deletedOn', 'purgeIn', 'originalLocation', 'folderSize']} foldersFirst={false}
         defaultSort={{ key: 'deletedOn', dir: 'desc' }}
         emptyState={{ icon: Trash2, title: t('Trash is empty'), text: t('Deleted files and folders are kept here until you remove them permanently.') }} />
     </div>

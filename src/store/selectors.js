@@ -31,8 +31,43 @@ export function isTrashedDeep(items, id) {
 
 export const isAlive = (items, id) => !!items[id] && !isTrashedDeep(items, id);
 
+/**
+ * Items that aren't in Trash, neither themselves nor through a folder above them: the same as filtering with
+ * isTrashedDeep, worked out once per items object (each ancestor chain is walked once, not once per item).
+ */
+const aliveCache = new WeakMap();
+export function aliveItems(items) {
+  let list = aliveCache.get(items);
+  if (list) return list;
+  const dead = new Map(); // id -> in Trash (itself or an ancestor)
+  const deadOf = (id) => {
+    const path = [];
+    let cur = items[id];
+    let res = false;
+    while (cur) {
+      if (dead.has(cur.id)) { res = dead.get(cur.id); break; }
+      if (path.length >= 100) return isTrashedDeep(items, id); // very deep or a loop: the plain walk decides
+      path.push(cur.id);
+      if (cur.trashed) { res = true; break; }
+      cur = cur.parentId ? items[cur.parentId] : null;
+    }
+    for (const p of path) dead.set(p, res);
+    return res;
+  };
+  list = Object.values(items).filter((i) => !deadOf(i.id));
+  aliveCache.set(items, list);
+  return list;
+}
+
+/** Direct children of a folder (or of a space's top level) that aren't in Trash. Uses the parent -> children index. */
 export function childrenOf(state, parentId, space) {
-  return itemList(state).filter((i) => !i.trashed && i.parentId === (parentId || null) && (parentId ? true : i.space === space));
+  const pid = parentId || null;
+  const out = [];
+  for (const id of childIndex(state.items).get(pid) || []) {
+    const i = state.items[id];
+    if (i && !i.trashed && i.parentId === pid && (parentId ? true : i.space === space)) out.push(i);
+  }
+  return out;
 }
 
 export function ancestors(items, id) {
@@ -429,12 +464,36 @@ export function writableFolders(state) {
   return res;
 }
 
+/**
+ * Lower-case names of the non-trashed items in one folder (or space top level) -> how many have it. Worked out
+ * once per items object and folder, so naming many files (or re-checking a name as it's typed) doesn't rescan the
+ * whole workspace each time. Like the other caches here, it relies on a changed workspace being a new items object.
+ */
+const siblingNameCache = new WeakMap(); // items -> Map(folder key -> Map(name -> count))
+function siblingNames(items, parentId, space) {
+  let byFolder = siblingNameCache.get(items);
+  if (!byFolder) { byFolder = new Map(); siblingNameCache.set(items, byFolder); }
+  const pid = parentId || null;
+  const key = pid ? `p:${pid}` : `s:${space}`;
+  let names = byFolder.get(key);
+  if (!names) {
+    names = new Map();
+    for (const i of Object.values(items)) {
+      if (i.trashed || i.parentId !== pid || (pid ? false : i.space !== space)) continue;
+      const n = i.name.toLowerCase();
+      names.set(n, (names.get(n) || 0) + 1);
+    }
+    byFolder.set(key, names);
+  }
+  return names;
+}
+
 export function uniqueName(state, name, parentId, space, excludeId) {
-  const siblings = new Set(
-    Object.values(state.items)
-      .filter((i) => !i.trashed && i.id !== excludeId && i.parentId === (parentId || null) && (parentId ? true : i.space === space))
-      .map((i) => i.name.toLowerCase()),
-  );
+  const names = siblingNames(state.items, parentId, space);
+  // The item being renamed or moved doesn't clash with itself.
+  const ex = excludeId != null ? state.items[excludeId] : null;
+  const exName = ex && !ex.trashed && ex.parentId === (parentId || null) && (parentId ? true : ex.space === space) ? ex.name.toLowerCase() : null;
+  const siblings = { has: (n) => (names.get(n) || 0) - (n === exName ? 1 : 0) > 0 };
   if (!siblings.has(name.toLowerCase())) return name;
   const dot = name.lastIndexOf('.');
   const base = dot > 0 ? name.slice(0, dot) : name;
