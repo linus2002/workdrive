@@ -11,6 +11,15 @@ import { t, useT } from '../../i18n';
 
 const nameOf = (state, id) => (id === state.meId ? t('You') : state.users.find((u) => u.id === id)?.name || t('Someone'));
 
+/** Why Remind has to wait: when the last reminder went ("just now", "3 minutes ago") and how long until the next one. */
+export function remindWaitText(t, remindedAt, wait, now = Date.now()) {
+  const ago = remindedAt ? Math.floor((now - remindedAt) / 60000) : null;
+  const sent = ago == null ? t('A reminder was sent recently.')
+    : ago < 1 ? t('A reminder was sent just now.')
+      : t('{n, plural, one {A reminder was sent # minute ago.} other {A reminder was sent # minutes ago.}}', { n: ago });
+  return `${sent} ${t('{n, plural, one {You can send another in # minute.} other {You can send another in # minutes.}}', { n: Math.max(1, Math.ceil(wait / 60000)) })}`;
+}
+
 export function DueChip({ due, done }) {
   const t = useT();
   const info = dueInfo(due);
@@ -96,7 +105,7 @@ export function ApprovalCard({ approval: a, showItem = true }) {
   // The approvers who haven't answered get a notification (and an email when the server's email is set up).
   const remind = () => {
     const r = api.remindApproval(a.id);
-    if (r.wait) { ui.toast(t('{n, plural, one {A reminder was sent a few minutes ago. You can send another in # minute.} other {A reminder was sent a few minutes ago. You can send another in # minutes.}}', { n: Math.ceil(r.wait / 60000) }), { type: 'info' }); return; }
+    if (r.wait) { ui.toast(remindWaitText(t, a.remindedAt, r.wait), { type: 'info' }); return; }
     if (!r.sent.length) { ui.toast(t('Nobody is waiting to respond'), { type: 'info' }); return; }
     ui.toast(t('Reminder sent to {names}. They’ll get a notification in WorkDrive.', { names: r.sent.map((u) => nameOf(state, u)).join(', ') }), { type: 'success' });
   };

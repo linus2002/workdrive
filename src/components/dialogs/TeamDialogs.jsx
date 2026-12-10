@@ -118,6 +118,10 @@ export function TeamCreateDialog({ onClose }) {
   );
 }
 
+/** Team admins and organizers manage members; so do organization admins, even when they aren't in the team (the server allows it). */
+export const canManageTeamMembers = (state, myRole) =>
+  myRole === 'admin' || myRole === 'organizer' || state.users.find((u) => u.id === state.meId)?.role === 'Admin';
+
 export function TeamMembersDialog({ teamId, onClose }) {
   const { state, api } = useDrive();
   const { toast, openDialog } = useUI();
@@ -126,7 +130,7 @@ export function TeamMembersDialog({ teamId, onClose }) {
   const [adding, setAdding] = useState(false);
   if (!team) return null;
   const myRole = teamRoleOf(state, team.id); // null when not a member or the membership expired
-  const canManage = myRole === 'admin' || myRole === 'organizer';
+  const canManage = canManageTeamMembers(state, myRole);
   const admins = team.members.filter((m) => m.role === 'Admin').length;
   const rank = (r) => TEAM_ROLES.length - TEAM_ROLES.indexOf(r); // Admin highest
   const changeRole = (m, u, role) => {

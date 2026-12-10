@@ -3,11 +3,15 @@ import { CheckSquare, BadgeCheck, Keyboard, X, AlertTriangle } from 'lucide-reac
 import { useDrive } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { peopleWithAccess } from '../../store/selectors';
-import { toDateInput, pastDateError } from '../../utils/format';
+import { toDateInput, fromDateInput, pastDateError } from '../../utils/format';
 import { Modal, Avatar, FileIcon } from '../common';
 import { useT } from '../../i18n';
 
-const endOfDay = (dateStr) => (dateStr ? new Date(`${dateStr}T23:59:00`).getTime() : null);
+// Date-only fields: read and written in the Settings time zone (same as the dates shown in lists), so saving doesn't shift the day.
+export const endOfDay = (dateStr) => fromDateInput(dateStr);
+
+/** The due date a task dialog starts with: an existing task keeps its date, or no date; a new one defaults to two days out. */
+export const initialTaskDue = (existing, now = Date.now()) => (existing ? toDateInput(existing.due) : toDateInput(now + 2 * 86400000));
 
 /** People to pick from: those with access first, then everyone else (flagged). */
 function usePeople(item, { includeMe = true } = {}) {
@@ -34,7 +38,7 @@ export function TaskDialog({ itemId, taskId, onClose }) {
   const [title, setTitle] = useState(existing?.title || '');
   const [note, setNote] = useState(existing?.note || '');
   const [assigneeId, setAssigneeId] = useState(existing?.assigneeId || state.meId);
-  const [due, setDue] = useState(existing?.due ? toDateInput(existing.due) : toDateInput(Date.now() + 2 * 86400000));
+  const [due, setDue] = useState(() => initialTaskDue(existing));
   const [priority, setPriority] = useState(existing?.priority || 'normal');
   if (!item) return null;
   const assignee = people.find((p) => p.id === assigneeId);

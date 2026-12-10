@@ -8,6 +8,10 @@ import { useT } from '../i18n';
 
 const CATS = ['All', 'Documents', 'Spreadsheets', 'Presentations'];
 
+/** The "start from scratch" tile for a tab: a blank sheet on Spreadsheets, a blank deck on Presentations, else a document. */
+export const blankFor = (cat) => (cat === 'Spreadsheets' ? { kind: 'xlsx', label: 'Blank spreadsheet' }
+  : cat === 'Presentations' ? { kind: 'pptx', label: 'Blank presentation' } : { kind: 'docx', label: 'Blank document' });
+
 export function TemplatePreview({ t }) {
   return (
     <div className={`tpl-preview tpl-${t.ext}`}>
@@ -31,6 +35,7 @@ export default function TemplatesView() {
   const { openDialog } = useUI();
   const [cat, setCat] = useState('All');
   const list = TEMPLATES.filter((tpl) => cat === 'All' || tpl.category === cat);
+  const blank = blankFor(cat);
   return (
     <div className="page">
       <PageHeader title={t('Templates')} subtitle={t('Start new documents, spreadsheets and presentations from a ready-made layout.')}>
@@ -40,9 +45,9 @@ export default function TemplatesView() {
       </PageHeader>
       <div className="page-scroll">
         <div className="tpl-grid">
-          <button className="tpl-card blank" onClick={() => openDialog('createDoc', { kind: 'docx' })}>
+          <button className="tpl-card blank" onClick={() => openDialog('createDoc', { kind: blank.kind })}>
             <div className="tpl-preview blank"><LayoutTemplate size={32} strokeWidth={1.4} /></div>
-            <div className="tpl-info"><div className="tpl-name">{t('Blank document')}</div><div className="tpl-desc">{t('Start from scratch')}</div></div>
+            <div className="tpl-info"><div className="tpl-name">{t(blank.label)}</div><div className="tpl-desc">{t('Start from scratch')}</div></div>
           </button>
           {list.map((tpl) => (
             <button key={tpl.id} className="tpl-card" onClick={() => openDialog('createDoc', { kind: tpl.ext, template: tpl })}>
