@@ -74,6 +74,9 @@ export function itemFieldProblem(f, v) {
   if (f === 'html' || f === 'content') return v === null || typeof v === 'string' ? null : `Invalid ${f}`;
   if (f === 'book' || f === 'deck') return v === null || isObj(v) ? null : `Invalid ${f}`;
   if (f === 'size' || f === 'version') return optNum(v) ? null : `Invalid ${f}`;
+  // Sensitive-data findings marked "not sensitive" (detector ids) and the version they were marked on.
+  if (f === 'dlpIgnore') return v === null || (Array.isArray(v) && v.length <= 50 && v.every((x) => str(x, 40))) ? null : 'Invalid dismissed findings';
+  if (f === 'dlpIgnoreOf') return v === null || Number.isInteger(v) ? null : 'Invalid dismissed findings';
   return null;
 }
 

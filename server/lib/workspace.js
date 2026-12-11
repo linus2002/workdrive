@@ -37,6 +37,8 @@ const MANAGE_FIELDS = new Set(['sharedWith', 'link', 'ownerId', 'linkLog']);
 /** An item's contents: frozen while a legal hold covers it (held data can't be rewritten or emptied). */
 const HELD_FIELDS = new Set(['content', 'html', 'book', 'deck', 'sheet', 'slides', 'dataUrl', 'versions']);
 const SERVER_FIELDS = new Set(['favoriteBy', 'openedBy']);
+/** Sensitive-data findings marked "not sensitive" on a file (see canDismissDlp). */
+const DLP_FIELDS = new Set(['dlpIgnore', 'dlpIgnoreOf']);
 /** Set by the server on each item it sends: { blobKey: etag } for the bytes it stores (read-only for clients). */
 export const BYTES_FIELD = '_bytes';
 /** Fields that are personal although they sit on the item: stored per user, shown as the plain field. */
@@ -253,6 +255,34 @@ const itemText = (it) => {
   if (it.deck && typeof it.deck === 'object') walk(it.deck, 0);
   return parts.join('\n').slice(0, 5_000_000);
 };
+/**
+ * A list entry as browsers get it: a file request's password digest never leaves the server (it stands in as
+ * HIDDEN_SECRET, which a change sends back to keep the password; see checkRequestSecret), like share links'.
+ */
+const listOut = (c, v) => {
+  if (c !== 'fileRequests' || !v || !(v.secretHash || v.secret)) return v;
+  const o = { ...v, secretHash: HIDDEN_SECRET };
+  delete o.secret;
+  return o;
+};
+/** Every piece of text in a value (live changes and the like): markup tags dropped, pictures (data: URLs) left out. */
+const textOf = (value) => {
+  const parts = [];
+  let room = 5_000_000;
+  const walk = (v, depth) => {
+    if (room <= 0 || depth > 40) return;
+    if (typeof v === 'string') {
+      if (v.startsWith('data:')) return;
+      // (Tags inside a number, "<b>4111 1111</b> 1111 1111", leave it one number.)
+      const s = v.includes('<') ? v.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/ {2,}/g, ' ') : v;
+      parts.push(s); room -= s.length;
+    } else if (typeof v === 'number') parts.push(String(v));
+    else if (Array.isArray(v)) for (const x of v) walk(x, depth + 1);
+    else if (v && typeof v === 'object') for (const x of Object.values(v)) walk(x, depth + 1);
+  };
+  walk(value, 0);
+  return parts.join('\n');
+};
 const newJournal = () => ({ items: new Map(), bytes: new Set(), lists: new Map(), teamsBefore: null, users: false, org: false, prefs: new Set(), sessions: false, resync: new Set(), resyncAll: false });
 /** Item fields whose shown value depends on who is looking (or that are masked): a change to them sends the whole item. */
 const VIEW_FIELDS = new Set([...PER_VIEW, 'link', 'ownerId']);
@@ -297,6 +327,8 @@ export class Workspace {
   }
 
   load() {
+    // Counts reads from the database: everything in memory is a new copy after one (live rooms compare by it).
+    this.loads = (this.loads || 0) + 1;
     this.items = {};
     this.lists = new Map(LIST_COLLECTIONS.filter((c) => c !== 'users' && c !== 'sessions').map((c) => [c, { map: new Map(), min: 0, max: 0 }]));
     this.org = null;
@@ -746,7 +778,7 @@ export class Workspace {
       const rows = [];
       for (const e of l.map.values()) if (this.listVisible(c, e.v, userId, admin, sees, S)) rows.push(e);
       rows.sort((a, b) => a.ord - b.ord);
-      state[c] = rows.map((e) => e.v);
+      state[c] = rows.map((e) => listOut(c, e.v));
     }
     state.users = this.usersFor(userId, vis);
     state.sessions = this.sessionsList().filter((s) => admin || s.userId === userId).sort((a, b) => b.lastActive - a.lastActive);
@@ -851,8 +883,9 @@ export class Workspace {
       const na = this.listAudience(c, cur, teamsNow, nowAud);
       const wa = this.listAudience(c, prev, teamsBefore, wasAud);
       const pos = NEWEST_FIRST.has(c) ? 'front' : 'back';
-      if (na === ALL) { toAll({ c, id, v: cur, pos }); continue; }
-      for (const u of na) push(u, { c, id, v: cur, pos });
+      const out = listOut(c, cur);
+      if (na === ALL) { toAll({ c, id, v: out, pos }); continue; }
+      for (const u of na) push(u, { c, id, v: out, pos });
       if (wa === ALL) { for (const u of connected) if (!na.has(u)) push(u, { c, id, v: null }); } else for (const u of wa) if (!na.has(u)) push(u, { c, id, v: null });
     }
 
@@ -1029,7 +1062,7 @@ export class Workspace {
     }
     const e = this.lists.get(c)?.map.get(id);
     if (!e || !this.listVisible(c, e.v, userId, this.isAdmin(userId), sees, S)) return gone;
-    return { c, id, v: e.v, pos: NEWEST_FIRST.has(c) ? 'front' : 'back' };
+    return { c, id, v: listOut(c, e.v), pos: NEWEST_FIRST.has(c) ? 'front' : 'back' };
   }
 
   applyOne(ctx, op) {
@@ -1100,30 +1133,93 @@ export class Workspace {
    * out in the open (its own public link or outside shares, or a folder above it that has them).
    */
   checkDlp(prev, next, arrived = false) {
-    const p = this.org?.policies?.dlp;
-    if (!p?.enabled || p.action !== 'block') return;
+    const p = this.dlpBlocking();
+    if (!p) return;
     const linkOn = (l) => !!(l?.enabled && l.access === 'anyone' && !(l.expires && l.expires < Date.now()));
-    const domain = String(this.org?.domain || '').toLowerCase();
-    const external = (x) => { const e = String(this.userRows.get(x.userId)?.email || '').toLowerCase(); return !!domain && !!e && e.split('@')[1] !== domain; };
+    const external = (x) => this.dlpOutsider(x.userId);
     const had = new Set(arr(prev?.sharedWith).map((x) => x.userId));
     const goingPublic = p.publicLinks !== false && linkOn(next.link) && !linkOn(prev?.link);
     const goingOut = p.external !== false && arr(next.sharedWith).some((x) => !had.has(x.userId) && external(x));
-    const exposed = (it) => (p.publicLinks !== false && linkOn(it.link)) || (p.external !== false && arr(it.sharedWith).some(external));
-    let open = false;
-    if (arrived) {
-      open = exposed(next);
-      for (let a = next.parentId ? this.items[next.parentId] : null, guard = 0; a && !open && guard++ < 100; a = a.parentId ? this.items[a.parentId] : null) open = exposed(a);
-    }
-    if (!goingPublic && !goingOut && !open) return;
-    const min = SEVERITY[p.minSeverity || 'medium']?.rank ?? 2;
+    if (!goingPublic && !goingOut && !(arrived && this.dlpExposed(next))) return;
     const files = next.type === 'folder' ? descendantIds(this.items, next.id).map((d) => this.items[d]) : [next];
+    this.dlpScan(files, p);
+  }
+  /** The data protection policy when it blocks (action "block"), else null. */
+  dlpBlocking() {
+    const p = this.org?.policies?.dlp;
+    return p?.enabled && p.action === 'block' ? p : null;
+  }
+  /** Is this person outside the organization (another email domain), for the data protection policy? */
+  dlpOutsider(userId) {
+    const domain = String(this.org?.domain || '').toLowerCase();
+    const e = String(this.userRows.get(userId)?.email || '').toLowerCase();
+    return !!domain && !!e && e.split('@')[1] !== domain;
+  }
+  /**
+   * Is the item out in the open under a blocking policy: a public link or a share with someone outside, on it or on
+   * a folder above it (or, in a team folder, an outside member of the team)?
+   */
+  dlpExposed(it) {
+    const p = this.dlpBlocking();
+    if (!p || !it) return false;
+    const linkOn = (l) => !!(l?.enabled && l.access === 'anyone' && !(l.expires && l.expires < Date.now()));
+    const exposed = (x) => (p.publicLinks !== false && linkOn(x.link)) || (p.external !== false && arr(x.sharedWith).some((s) => this.dlpOutsider(s.userId)));
+    let open = exposed(it);
+    for (let a = it.parentId ? this.items[it.parentId] : null, guard = 0; a && !open && guard++ < 100; a = a.parentId ? this.items[a.parentId] : null) open = exposed(a);
+    if (!open && p.external !== false && isTeamSpace(it.space)) {
+      const team = this.lists.get('teams')?.map.get(it.space)?.v;
+      open = arr(team?.members).some((m) => shareActive(m) && this.dlpOutsider(m.userId));
+    }
+    return open;
+  }
+  /** Sensitive data found in `text` of file `f` (its dismissed findings and those below the policy's severity left out). */
+  dlpFindings(f, text, p) {
+    const min = SEVERITY[p.minSeverity || 'medium']?.rank ?? 2;
+    // Dismissed findings: detector ids (strings), for the version they were dismissed on.
+    const ignore = (f.dlpIgnoreOf ?? 1) === (f.version || 1) && Array.isArray(f.dlpIgnore) ? f.dlpIgnore : [];
+    return scanText(text, p.detectors).filter((x) => !ignore.includes(x.id) && SEVERITY[x.severity].rank >= min);
+  }
+  dlpMessage(f, found) { return `Blocked by the data protection policy: "${f.name}" contains ${found.map((x) => x.name.toLowerCase()).join(', ')}`; }
+  /** Refuse (403) when any of these files holds sensitive data. */
+  dlpScan(files, p) {
     for (const f of files) {
       if (!f || f.type !== 'file' || f.trashed) continue;
-      // Dismissed findings: detector ids (strings), for the version they were dismissed on.
-      const ignore = (f.dlpIgnoreOf ?? 1) === (f.version || 1) && Array.isArray(f.dlpIgnore) ? f.dlpIgnore : [];
-      const found = scanText(itemText(f), p.detectors).filter((x) => !ignore.includes(x.id) && SEVERITY[x.severity].rank >= min);
-      if (found.length) throw new Reject(`Blocked by the data protection policy: "${f.name}" contains ${found.map((x) => x.name.toLowerCase()).join(', ')}`, 403);
+      const found = this.dlpFindings(f, itemText(f), p);
+      if (found.length) throw new Reject(this.dlpMessage(f, found), 403);
     }
+  }
+  /**
+   * Live co-editing (rooms.js): why changes arriving in a file are refused by the data protection policy, or null.
+   * The same rule as for changes sent any other way (checkDlp "arrived"): while the file is out in the open (see
+   * dlpExposed), what is written into it must not hold sensitive data. value: the changes (and the preview text the
+   * browser worked out); only the text in them is scanned.
+   */
+  dlpLiveProblem(itemId, value) {
+    const p = this.dlpBlocking();
+    const f = this.items[itemId];
+    if (!p || !f || f.type !== 'file' || !this.dlpExposed(f)) return null;
+    const found = this.dlpFindings(f, textOf(value), p);
+    return found.length ? this.dlpMessage(f, found) : null;
+  }
+  /**
+   * May userId mark sensitive-data findings on this item "not sensitive" (or undo that)? Org admins always; the
+   * owner and those who manage it only when the policy doesn't block sharing (as src/dlp/dlp.js canDismissFindings).
+   */
+  canDismissDlp(userId, it, access) {
+    if (this.isAdmin(userId)) return true;
+    return this.org?.policies?.dlp?.action !== 'block' && (canManage(access) || it?.ownerId === userId);
+  }
+  /**
+   * Adding people to a team folder shares everything in it with them: the organization's sharing policy applies to
+   * each new member, and the data protection policy to the folder's files when one of them is from outside.
+   */
+  checkTeamMembers(teamId, prev, next) {
+    this.checkSharePolicy(prev, next);
+    const p = this.dlpBlocking();
+    if (!p || p.external === false) return;
+    const had = new Set(arr(prev).map((m) => m.userId));
+    if (!arr(next).some((m) => !had.has(m.userId) && shareActive(m) && this.dlpOutsider(m.userId))) return;
+    this.dlpScan([...(this.bySpace.get(teamId) || EMPTY)].map((id) => this.items[id]), p);
   }
 
   canWriteTo(S, parentId, space, userId) {
@@ -1179,6 +1275,9 @@ export class Workspace {
       if (arr(v.comments).some((c) => c.userId !== userId) || arr(v.annotations).some((a) => a.by != null && a.by !== userId)) throw new Reject('A new item can’t carry other people’s comments', 400);
       const it = { ...v, parentId, space, ownerId: userId, linkLog: [], favoriteBy: v.favorite ? { [userId]: true } : {}, openedBy: v.lastOpened ? { [userId]: v.lastOpened } : {} };
       delete it.favorite; delete it.lastOpened; delete it[BYTES_FIELD]; delete it[LAZY_FIELD]; delete it._loaded; // markers browsers keep, never stored
+      // Findings marked "not sensitive" come along only from someone who may mark them (see canDismissDlp). A copy
+      // of a file carries its source's: they are left behind instead of refusing the copy, so it is checked afresh.
+      if (!this.canDismissDlp(userId, it, 'owner')) { delete it.dlpIgnore; delete it.dlpIgnoreOf; }
       for (const f of SERVER_FIELDS) if (!(f in it)) it[f] = {};
       // Who changed it (and who wrote each version it starts with) is the creator: never taken from the browser.
       it.modifiedBy = userId;
@@ -1257,6 +1356,12 @@ export class Workspace {
     for (const f of [...Object.keys(set), ...unset]) {
       if (f === 'id' || SERVER_FIELDS.has(f)) throw new Reject(`Field ${f} can’t be changed`, 400);
       if (READER_FIELDS.has(f)) continue;
+      if (DLP_FIELDS.has(f) && hashValue(cur[f]) !== hashValue(set[f])) {
+        // Dismissing findings decides what the data protection policy lets out: admins, or the owner and managers
+        // while the policy doesn't block (the same rule as the app's, src/dlp/dlp.js canDismissFindings).
+        if (!this.canDismissDlp(userId, cur, access)) throw new Reject('Only an administrator can mark sensitive data as not sensitive', 403);
+        continue;
+      }
       if (COMMENT_FIELDS.has(f)) {
         if (!canCommentAccess(access) && !(f === 'comments' && canEdit(access))) throw new Reject('You can’t comment on this item', 403);
         if (f === 'comments') set.comments = this.checkComments(userId, manager, cur.comments, set.comments);
@@ -1900,7 +2005,7 @@ export class Workspace {
     const S = this.stateFor(userId);
     if (op.op === 'put') {
       if (!isObj(op.v) || String(op.v.id) !== op.id) throw new Reject('Invalid entry', 400);
-      if (cur) { if (hashValue(cur.v) === hashValue(op.v)) return; throw new Reject('An entry with this id already exists'); }
+      if (cur) { if (hashValue(listOut(c, cur.v)) === hashValue(op.v) || hashValue(cur.v) === hashValue(op.v)) return; throw new Reject('An entry with this id already exists'); }
       let v = { ...op.v };
       // Who did it (and from where) is decided by the server, not the browser.
       if (c === 'notifications') v.userId = userId;
@@ -1919,6 +2024,7 @@ export class Workspace {
         if (this.bySpace.get(op.id)?.size) throw new Reject('This team folder id is already in use', 409);
         // Storage limits are the organization's admins' to set: a new team folder gets the usual one.
         if (!ctx.admin) v.quota = TEAM_QUOTA;
+        this.checkTeamMembers(op.id, [], v.members);
       }
       if (c === 'fileRequests' && this.org?.policies?.fileRequests === false && !ctx.admin) throw new Reject('File requests are turned off by your administrator', 403);
       if (c === 'fileRequests') this.checkRequestSecret(v, null);
@@ -1964,10 +2070,16 @@ export class Workspace {
     const unset = Array.isArray(op.unset) ? op.unset : [];
     if ('id' in set || unset.includes('id')) throw new Reject('Invalid change', 400);
     if (c === 'notifications' && ('userId' in set || unset.includes('userId'))) throw new Reject('Invalid change', 400);
-    this.checkBase({ ...op, set, unset }, cur.v);
+    // Compared with the entry as browsers have it (a file request's password masked), or as stored when that is what
+    // the change was made on.
+    const shown = listOut(c, cur.v);
+    this.checkBase({ ...op, set, unset }, shown !== cur.v && isObj(op.base) && op.base.secretHash === hashValue(cur.v.secretHash) ? cur.v : shown);
     let v = { ...cur.v, ...set };
     for (const f of unset) delete v[f];
-    if (c === 'teams') { const why = teamProblem(v); if (why) throw new Reject(why, 400); }
+    if (c === 'teams') {
+      const why = teamProblem(v); if (why) throw new Reject(why, 400);
+      this.checkTeamMembers(op.id, cur.v.members, v.members);
+    }
     if (c === 'fileRequests') this.checkRequestSecret(v, cur.v);
     v = this.listPatch(ctx, c, cur.v, v, S);
     this.noteList(c, op.id, cur.v);

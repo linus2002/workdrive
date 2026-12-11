@@ -159,7 +159,7 @@ describe('previous bytes are kept when a file is overwritten (S8)', () => {
     const p = priors(it.id);
     assert.equal(p.length, 1);
     assert.equal(read(p[0].key), 'first');
-    assert.equal(p[0].uploader, null, 'counts against nobody’s storage');
+    assert.equal(p[0].uploader, s.app.db.blob(it.id).uploader, 'counts against the storage of whoever uploaded those bytes (audit 2 S5)');
     assert.deepEqual(Object.keys((await A.state()).items[it.id]._bytes), [it.id], 'not one of the file’s bytes');
     assert.ok(!(await A.get('/api/files')).data.files.some((f) => f.key.includes('prior')));
     // The same bytes again: nothing kept.
