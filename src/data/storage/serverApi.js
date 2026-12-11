@@ -58,6 +58,10 @@ export const serverApi = {
   checkResetLink: (token) => call('POST', '/api/auth/reset/check', { token }),
   resetWithLink: (token, password) => call('POST', '/api/auth/reset', { token, password }),
   healthDetails: () => call('GET', '/api/admin/health'),
+  /** Admin Console figures over the whole workspace (storage, labels, data protection), not just what the admin can open. */
+  adminStats: () => call('GET', '/api/admin/stats'),
+  /** What offboarding someone would hand over, counted on the server (their private files included). */
+  offboardSummary: (userId) => call('GET', `/api/admin/users/${encodeURIComponent(userId)}/offboard-summary`),
   twoFactor: (body) => call('POST', '/api/auth/2fa', body),
   resetPassword: (userId, password) => call('POST', `/api/admin/users/${encodeURIComponent(userId)}/password`, { password }),
   ops: (ops) => call('POST', '/api/ops', { ops }),

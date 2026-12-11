@@ -7,7 +7,7 @@ import { useMailOn } from '../sharing/guests';
 import BrandingTab from '../sharing/BrandingTab';
 import { LabelChip } from '../components/dialogs/OrganizeDialogs';
 import { RetentionTab, SessionsTab, SearchTab } from './AdminSecurity';
-import StorageAnalytics from './StorageAnalytics';
+import StorageAnalytics, { useAdminStats, StatsStatus } from './StorageAnalytics';
 import DataProtectionTab from '../dlp/DataProtectionTab';
 import { useDrive, useMe } from '../store/DriveStore';
 import { isServerMode, serverApi } from '../data/storage';
@@ -71,9 +71,10 @@ const usageByOwner = (state) => {
     for (const i of itemList(state)) {
       if (i.type !== 'file') continue;
       total += i.size;
-      const o = byOwner.get(i.ownerId) || { count: 0, bytes: 0 };
+      const o = byOwner.get(i.ownerId) || { count: 0, bytes: 0, my: 0 };
       o.count++;
       o.bytes += i.size;
+      if (!String(i.space || '').startsWith('t')) o.my += i.size; // My Folders: what the per-user quota counts
       byOwner.set(i.ownerId, o);
     }
     u = { byOwner, total };
@@ -81,7 +82,15 @@ const usageByOwner = (state) => {
   }
   return u;
 };
-const userUsage = (state, id) => usageByOwner(state).byOwner.get(id)?.bytes ?? 0;
+/**
+ * Bytes someone owns: everything (`bytes`) and in their My Folders (`my`, what the per-user quota counts). On a server
+ * from the server's figures (all of the workspace; see useAdminStats), else counted here.
+ */
+const userUsage = (state, id, server = null) => {
+  if (server) { const u = server.users.find((x) => x.id === id); return { bytes: (u?.my || 0) + (u?.team || 0), my: u?.my || 0 }; }
+  const o = usageByOwner(state).byOwner.get(id);
+  return { bytes: o?.bytes ?? 0, my: o?.my ?? 0 };
+};
 
 /** Server mode: set a new password for someone (they are signed out everywhere). */
 function ResetPasswordDialog({ user, onClose }) {
@@ -184,6 +193,7 @@ function UsersTab() {
   const [resetFor, setResetFor] = useState(null);
   const [importing, setImporting] = useState(false);
   const server = isServerMode();
+  const stats = useAdminStats();
   const ql = q.toLowerCase();
   const list = state.users.filter((u) => (role === 'all' || u.role === role || u.status === role) && (u.name.toLowerCase().includes(ql) || u.email.toLowerCase().includes(ql) || String(u.employeeId || '').toLowerCase().includes(ql)));
   const exportMenu = (e) => {
@@ -280,7 +290,7 @@ function UsersTab() {
                   <td className="hide-sm muted col-dept">{u.dept || '—'}</td>
                   <td><span className={`pill pill-${u.status === 'active' ? 'green' : u.status === 'invited' ? 'amber' : 'gray'}`}>{u.status === 'active' ? t('Active') : u.status === 'invited' ? t('Invited') : t('Deactivated')}</span>
                     {u.offboardedAt && <div className="muted small" title={t('Offboarded {date}', { date: formatDateTime(u.offboardedAt) })}>{t('Offboarded')}{u.offboardedTo ? ` → ${u.offboardedTo === state.meId ? t('you') : state.users.find((x) => x.id === u.offboardedTo)?.name.split(' ')[0] || t('someone')}` : ''}</div>}</td>
-                  <td className="hide-sm muted col-storage">{formatSize(userUsage(state, u.id))}</td>
+                  <td className="hide-sm muted col-storage">{stats.server && !stats.data && !stats.error ? '…' : formatSize(userUsage(state, u.id, stats.data).bytes)}</td>
                   <td className="hide-sm muted col-joined">{formatDate(u.joined)}</td>
                   <td className="t-right"><button className="icon-btn sm" onClick={(e) => menu(e, u)} aria-label={t('Actions for {name}', { name: u.name })}><MoreVertical size={16} /></button></td>
                 </tr>
@@ -302,6 +312,7 @@ function TeamsTab() {
   const ui = useUI();
   const t = useT();
   const navigate = useNavigate();
+  const stats = useAdminStats();
   return (
     <Section title={t('Team management')} desc={t('All team folders in the organization.')} actions={<button className="btn btn-primary btn-sm" onClick={() => ui.openDialog('teamCreate')}>{t('Create team folder')}</button>}>
       <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Table')}>
@@ -309,7 +320,8 @@ function TeamsTab() {
           <thead><tr><th>{t('Team folder')}</th><th>{t('Members')}</th><th className="hide-sm">{t('Admins')}</th><th>{t('Storage')}</th><th className="hide-sm">{t('Quota')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
           <tbody>
             {state.teams.map((tm) => {
-              const used = teamUsage(state, tm.id);
+              // On a server, from the server's figures: the admin may not be a member of this team folder.
+              const used = stats.data ? stats.data.teams.find((x) => x.id === tm.id)?.stored || 0 : teamUsage(state, tm.id);
               const users = tm.members.map((m) => state.users.find((u) => u.id === m.userId)).filter(Boolean);
               return (
                 <tr key={tm.id}>
@@ -340,19 +352,23 @@ function StorageTab() {
   const { state, api } = useDrive();
   const { toast } = useUI();
   const t = useT();
-  const total = usageByOwner(state).total;
-  const users = [...state.users].map((u) => ({ u, used: userUsage(state, u.id) })).sort((a, b) => b.used - a.used);
+  const stats = useAdminStats();
+  const total = stats.data ? stats.data.totals.stored : usageByOwner(state).total;
+  // My Folders only (trash included on a server): the same bytes the per-user quota counts.
+  const users = [...state.users].map((u) => ({ u, used: userUsage(state, u.id, stats.data).my })).sort((a, b) => b.used - a.used);
+  const waiting = stats.server && !stats.data; // a partial count from what this browser has would mislead
   return (
     <>
-      <StorageAnalytics />
-      <Section title={t('Quotas')} desc={t('{used} of {quota} used across the organization', { used: formatSize(total), quota: formatSize(state.org.quota) })}>
+      <StatsStatus stats={stats} />
+      <StorageAnalytics stats={stats} />
+      <Section title={t('Quotas')} desc={waiting ? '' : t('{used} of {quota} used across the organization', { used: formatSize(total), quota: formatSize(state.org.quota) })}>
         <SettingRow title={t('Per-user storage quota')} desc={t("Applies to each user's My Folders space.")}>
           <select className="select" aria-label={t('Per-user storage quota')} value={state.org.userQuota} onChange={(e) => { api.updateOrg({ userQuota: Number(e.target.value) }); toast(t('User quota updated'), { type: 'success' }); }}>
             {[...new Set([0.5, 1, 5, 15, 50, 100, 250, 500, 1024, (state.org.userQuota || 0) / 1024 ** 3])].filter(Boolean).sort((a, b) => a - b).map((g) => <option key={g} value={g * 1024 ** 3}>{formatSize(g * 1024 ** 3)}</option>)}
           </select>
         </SettingRow>
       </Section>
-      <Section title={t('Usage by user')}>
+      {!waiting && <Section title={t('Usage by user')} desc={t('What each person keeps in My Folders, the space the per-user quota applies to.')}>
         <div className="usage-list">
           {users.map(({ u, used }) => (
             <div key={u.id} className="usage-row">
@@ -363,7 +379,7 @@ function StorageTab() {
             </div>
           ))}
         </div>
-      </Section>
+      </Section>}
     </>
   );
 }
@@ -431,9 +447,11 @@ function OrganizeTab() {
   const navigate = useNavigate();
   const labels = state.org.labels || [];
   const templates = state.org.dataTemplates || [];
+  const stats = useAdminStats();
   const all = Object.values(state.items);
-  const labelUse = (id) => all.filter((i) => i.labels?.includes(id)).length;
-  const tplUse = (id) => all.filter((i) => i.meta?.templateId === id).length;
+  // On a server, counted there over every item (this browser only has what the admin can open).
+  const labelUse = (id) => (stats.data ? stats.data.labels[id] || 0 : all.filter((i) => i.labels?.includes(id)).length);
+  const tplUse = (id) => (stats.data ? stats.data.templates[id] || 0 : all.filter((i) => i.meta?.templateId === id).length);
 
   const removeLabel = (l) => {
     const n = labelUse(l.id);

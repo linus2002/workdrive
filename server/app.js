@@ -23,6 +23,7 @@ import { createMediaIndex, mediaRefs } from './lib/mediaIndex.js';
 import { createBackups } from './lib/backup.js';
 import { createMailer } from './lib/mail.js';
 import { addOpsRoutes } from './lib/opsRoutes.js';
+import { adminStats, offboardSummary } from './lib/adminStats.js';
 import { writeZip, safeZipPath } from './lib/zipStream.js';
 import { accessOf, isTrashedDeep, descendantIds, canEdit, canManage, canDownload, blocksPermanentDelete, teamRoleOf } from '../src/store/selectors.js';
 import { linkStatus } from '../src/utils/sharing.js';
@@ -952,6 +953,17 @@ export function createApp(config = {}) {
     const r = await backups.run();
     audit(user.id, r.ok ? 'Backup made' : 'Backup failed', r.name || '', r.ok ? '' : r.error, ipOf(req));
     send(res, r.ok ? 200 : 500, backups.status());
+  });
+
+  // ---- Admin Console: figures over the whole workspace (an admin's browser only has what they can open) ----
+  route('GET', '/api/admin/stats', async (req, res) => {
+    requireAdmin(req);
+    send(res, 200, adminStats(ws));
+  });
+  route('GET', '/api/admin/users/:id/offboard-summary', async (req, res, p) => {
+    requireAdmin(req);
+    if (!db.userById(p.id)) throw new HttpError(404, 'Unknown user');
+    send(res, 200, offboardSummary(ws, p.id));
   });
 
   // ---- Admin Console: accounts ----

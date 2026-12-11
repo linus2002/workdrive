@@ -1,24 +1,91 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Table2, LineChart, Copy, Clock3, HardDrive } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Table2, LineChart, Copy, Clock3, HardDrive, RefreshCw } from 'lucide-react';
 import { useDrive } from '../store/DriveStore';
 import { useItemActions } from '../store/useItemActions';
-import { locationOf } from '../store/selectors';
-import { formatSize, formatDate } from '../utils/format';
+import { locationOf, isTrashedDeep, spaceLabel } from '../store/selectors';
+import { formatSize, formatDate, formatDateTime } from '../utils/format';
 import { getFileType } from '../utils/fileTypes';
 import { FileIcon, Avatar, EmptyState } from '../components/common';
+import { isServerMode, serverApi } from '../data/storage';
 import { Section } from './SettingsView';
 import { useT } from '../i18n';
 
 const DAY = 86400000;
 const CATEGORY_LABEL = { document: 'Documents', spreadsheet: 'Spreadsheets', presentation: 'Presentations', pdf: 'PDFs', image: 'Images', video: 'Videos', archive: 'Archives', text: 'Text', other: 'Other' };
 
-/** Everything the dashboard shows, derived from the current drive. */
-function useStorageStats(state, staleDays) {
+/*
+ * Server mode: Admin Console figures come from the server (GET /api/admin/stats), worked out over every item in the
+ * workspace. An admin's browser only has what they can open, so counting there would miss everyone's private files.
+ * Fetched once and kept while the console is open; "Refresh" asks again. The browser-only demo counts locally.
+ */
+const remote = { data: null, loading: false, error: null, fetchedAt: 0, subs: new Set() };
+const emitRemote = () => { for (const f of remote.subs) f(); };
+export function loadAdminStats(force = false) {
+  if (!isServerMode() || remote.loading) return;
+  if (!force && remote.data && Date.now() - remote.fetchedAt < 60000) return;
+  remote.loading = true; remote.error = null; emitRemote();
+  serverApi.adminStats()
+    .then((d) => { remote.data = d; remote.fetchedAt = Date.now(); }, (e) => { remote.error = e.message; })
+    .finally(() => { remote.loading = false; emitRemote(); });
+}
+/** { server, data, loading, error, fetchedAt, refresh } — data is null in the browser-only demo (count locally). */
+export function useAdminStats() {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const f = () => tick((n) => n + 1);
+    remote.subs.add(f);
+    loadAdminStats();
+    return () => { remote.subs.delete(f); };
+  }, []);
+  const server = isServerMode();
+  return { server, data: server ? remote.data : null, loading: server && remote.loading, error: server ? remote.error : null, fetchedAt: remote.fetchedAt, refresh: () => loadAdminStats(true) };
+}
+
+/** "Figures for the whole organization · updated 10:42 [Refresh]" over server figures, with loading and errors. */
+export function StatsStatus({ stats }) {
+  const t = useT();
+  if (!stats.server) return null;
+  return (
+    <div className="muted small" role="status" aria-live="polite" style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '0 0 12px' }}>
+      <span className="grow">
+        {stats.loading ? t('Counting across the whole organization…')
+          : stats.error ? t('Couldn’t load the organization’s figures: {error}', { error: stats.error })
+            : stats.data ? t('Figures for the whole organization, including files you can’t open · updated {time}', { time: formatDateTime(stats.fetchedAt) }) : null}
+      </span>
+      <button className="btn btn-secondary btn-sm" onClick={stats.refresh} disabled={stats.loading}><RefreshCw size={14} /> {t('Refresh')}</button>
+    </div>
+  );
+}
+
+/** A row from the server (see server/lib/adminStats.js) as the tables show it; `item` is set when the admin can open it. */
+const serverRow = (state, r) => ({ ...r, location: [r.spaceName || spaceLabel(state, r.space), ...(r.path || [])].join(' / '), item: state.items[r.id] || null });
+
+/** The dashboard's figures from the server's (all of the workspace). */
+function statsFromServer(st, state, staleDays) {
+  const months = st.growth.map((g) => ({ ...g, label: new Date(g.t).toLocaleDateString(undefined, { month: 'short', year: '2-digit' }) }));
+  const quota = new Map(state.teams.map((tm) => [tm.id, tm]));
+  const teams = st.teams.filter((x) => quota.has(x.id)).map((x) => ({ id: x.id, name: quota.get(x.id).name, quota: quota.get(x.id).quota, used: x.stored })).sort((a, b) => b.used / b.quota - a.used / a.quota);
+  const stale = st.stale.files.filter((f) => Date.now() - (f.lastActivity || 0) >= staleDays * DAY).map((f) => serverRow(state, f));
+  const cut = st.stale.byDays[staleDays] || { n: stale.length, size: stale.reduce((a, f) => a + f.size, 0) };
+  return {
+    used: st.totals.used, trash: st.totals.trash, versions: st.totals.versions, count: st.totals.count, months,
+    types: st.types.map((x) => ({ ...x, label: CATEGORY_LABEL[x.id] || x.id })), teams, personalUsed: st.totals.personal,
+    largest: st.largest.map((f) => serverRow(state, f)), stale, staleCount: cut.n, staleSize: cut.size,
+    dupes: st.dupes.top.map((g) => g.map((f) => serverRow(state, f))), dupeCount: st.dupes.groups, dupeWaste: st.dupes.waste,
+  };
+}
+
+/** Everything the dashboard shows, derived from the current drive (or the server's figures, when given). */
+function useStorageStats(state, staleDays, server) {
   return useMemo(() => {
+    if (server) return statsFromServer(server, state, staleDays);
+    const local = (i) => ({ ...i, location: locationOf(state, i), item: i });
     const all = Object.values(state.items).filter((i) => i.type === 'file');
-    const live = all.filter((i) => !i.trashed);
+    // A file inside a folder that went to Trash is in Trash too.
+    const inTrash = new Set(all.filter((i) => isTrashedDeep(state.items, i.id)).map((i) => i.id));
+    const live = all.filter((i) => !inTrash.has(i.id));
     const used = live.reduce((s, i) => s + i.size, 0);
-    const trash = all.filter((i) => i.trashed).reduce((s, i) => s + i.size, 0);
+    const trash = all.filter((i) => inTrash.has(i.id)).reduce((s, i) => s + i.size, 0);
     const versions = all.reduce((s, i) => s + (i.versions || []).reduce((a, v) => a + (v.size || 0), 0), 0);
 
     // Growth: total size of today's files by the month they were added (12 months, cumulative).
@@ -35,9 +102,10 @@ function useStorageStats(state, staleDays) {
     const teams = state.teams.map((t) => ({ id: t.id, name: t.name, quota: t.quota, used: live.filter((i) => i.space === t.id).reduce((s, i) => s + i.size, 0) })).sort((a, b) => b.used / b.quota - a.used / a.quota);
     const personalUsed = live.filter((i) => i.space === 'my' || i.space === 'user').reduce((s, i) => s + i.size, 0);
 
-    const largest = [...live].sort((a, b) => b.size - a.size).slice(0, 10);
+    const largest = [...live].sort((a, b) => b.size - a.size).slice(0, 10).map(local);
     const cutoff = Date.now() - staleDays * DAY;
-    const stale = live.filter((i) => Math.max(i.modifiedAt || 0, i.lastOpened || 0) < cutoff).sort((a, b) => b.size - a.size);
+    const staleAll = live.filter((i) => Math.max(i.modifiedAt || 0, i.lastOpened || 0) < cutoff).sort((a, b) => b.size - a.size);
+    const stale = staleAll.slice(0, 15).map((i) => ({ ...local(i), lastActivity: Math.max(i.modifiedAt || 0, i.lastOpened || 0) }));
 
     // Duplicates: same size and same name once "(1)"-style copy suffixes are ignored.
     const groups = new Map();
@@ -46,10 +114,15 @@ function useStorageStats(state, staleDays) {
       const key = `${i.name.toLowerCase().replace(/ \(\d+\)(?=\.[^.]+$|$)/, '')}|${i.size}`;
       groups.set(key, [...(groups.get(key) || []), i]);
     }
-    const dupes = [...groups.values()].filter((g) => g.length > 1).sort((a, b) => b[0].size * (b.length - 1) - a[0].size * (a.length - 1));
+    const dupeAll = [...groups.values()].filter((g) => g.length > 1).sort((a, b) => b[0].size * (b.length - 1) - a[0].size * (a.length - 1));
+    const dupes = dupeAll.slice(0, 10).map((g) => g.map(local));
 
-    return { used, trash, versions, count: live.length, months, types, teams, personalUsed, largest, stale, dupes };
-  }, [state, staleDays]);
+    return {
+      used, trash, versions, count: live.length, months, types, teams, personalUsed, largest,
+      stale, staleCount: staleAll.length, staleSize: staleAll.reduce((a, f) => a + f.size, 0),
+      dupes, dupeCount: dupeAll.length, dupeWaste: dupeAll.reduce((a, g) => a + g[0].size * (g.length - 1), 0),
+    };
+  }, [state, staleDays, server]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -216,11 +289,14 @@ function FileTable({ files, state, actions, extra }) {
         <tbody>
           {files.map((f) => {
             const owner = state.users.find((u) => u.id === f.ownerId);
+            const it = f.item; // null: a file the admin can't open (counted on the server)
             return (
-              <tr key={f.id} className="clickable" onClick={() => actions.open(f, [f])}>
-                <td><span className="cell-name-inline"><FileIcon item={f} size={22} /><button type="button" className="link-btn cell-link truncate" onClick={(e) => { e.stopPropagation(); actions.open(f, [f]); }} aria-label={t('Open {name}', { name: f.name })}>{f.name}</button></span></td>
-                <td className="hide-sm muted truncate-cell">{locationOf(state, f)}</td>
-                <td className="hide-sm"><span className="cell-owner"><Avatar user={owner} size={22} /><span className="truncate">{owner?.name}</span></span></td>
+              <tr key={f.id} className={it ? 'clickable' : ''} onClick={it ? () => actions.open(it, [it]) : undefined}>
+                <td><span className="cell-name-inline"><FileIcon item={f} size={22} />{it
+                  ? <button type="button" className="link-btn cell-link truncate" onClick={(e) => { e.stopPropagation(); actions.open(it, [it]); }} aria-label={t('Open {name}', { name: f.name })}>{f.name}</button>
+                  : <span className="truncate" title={t('You don’t have access to open this file')}>{f.name}</span>}</span></td>
+                <td className="hide-sm muted truncate-cell">{f.location}</td>
+                <td className="hide-sm"><span className="cell-owner"><Avatar user={owner} size={22} /><span className="truncate">{owner?.name || f.ownerName}</span></span></td>
                 {extra && <td className="hide-sm muted nowrap">{extra.cell(f)}</td>}
                 <td className="num nowrap">{formatSize(f.size)}</td>
               </tr>
@@ -232,18 +308,23 @@ function FileTable({ files, state, actions, extra }) {
   );
 }
 
-export default function StorageAnalytics() {
+export default function StorageAnalytics({ stats: given = null }) {
   const { state } = useDrive();
   const t = useT();
   const actions = useItemActions();
   const [staleDays, setStaleDays] = useState(30);
-  const s = useStorageStats(state, staleDays);
-  const staleSize = s.stale.reduce((a, f) => a + f.size, 0);
-  const dupeWaste = s.dupes.reduce((a, g) => a + g[0].size * (g.length - 1), 0);
+  const own = useAdminStats();
+  const stats = given || own;
+  const s = useStorageStats(state, staleDays, stats.data);
+  const staleSize = s.staleSize;
+  const dupeWaste = s.dupeWaste;
   const pct = (s.used / state.org.quota) * 100;
+  // On a server, nothing is shown until the whole organization's figures arrive (a partial count would mislead).
+  if (stats.server && !stats.data) return given ? null : <StatsStatus stats={stats} />;
 
   return (
     <>
+      {!given && <StatsStatus stats={stats} />}
       <div className="stat-row">
         <StatTile label={t('Storage used')} value={formatSize(s.used)} sub={t('{pct}% of {quota}', { pct: pct < 0.1 ? '<0.1' : pct.toFixed(1), quota: formatSize(state.org.quota) })} />
         <StatTile label={t('Files')} value={s.count.toLocaleString()} sub={t('{n, plural, one {# team folder} other {# team folders}}', { n: state.teams.length })} />
@@ -270,24 +351,24 @@ export default function StorageAnalytics() {
         <FileTable files={s.largest} state={state} actions={actions} extra={{ head: t('Modified'), cell: (f) => formatDate(f.modifiedAt) }} />
       </Section>
 
-      <Section title={t('Stale files')} desc={t('Not opened or changed in {days} days · {n, plural, one {# file} other {# files}}, {size}', { days: staleDays, n: s.stale.length, size: formatSize(staleSize) })}
+      <Section title={t('Stale files')} desc={t('Not opened or changed in {days} days · {n, plural, one {# file} other {# files}}, {size}', { days: staleDays, n: s.staleCount, size: formatSize(staleSize) })}
         actions={<select className="select select-sm" value={staleDays} onChange={(e) => setStaleDays(Number(e.target.value))} aria-label={t('Stale after')}>
           {[30, 90, 180, 365].map((d) => <option key={d} value={d}>{d === 365 ? t('1 year') : t('{n, plural, one {# day} other {# days}}', { n: d })}</option>)}
         </select>}>
         {s.stale.length
-          ? <FileTable files={s.stale.slice(0, 15)} state={state} actions={actions} extra={{ head: t('Last activity'), cell: (f) => formatDate(Math.max(f.modifiedAt || 0, f.lastOpened || 0)) }} />
+          ? <FileTable files={s.stale.slice(0, 15)} state={state} actions={actions} extra={{ head: t('Last activity'), cell: (f) => formatDate(f.lastActivity) }} />
           : <EmptyState compact icon={Clock3} title={t('No stale files')} text={t('Every file was opened or changed in the last {days} days.', { days: staleDays })} />}
       </Section>
 
-      <Section title={t('Possible duplicates')} desc={s.dupes.length ? t('{n, plural, one {# group} other {# groups}} with the same name and size · {size} could be freed', { n: s.dupes.length, size: formatSize(dupeWaste) }) : t('Files with the same name and size in different places.')}>
+      <Section title={t('Possible duplicates')} desc={s.dupeCount ? t('{n, plural, one {# group} other {# groups}} with the same name and size · {size} could be freed', { n: s.dupeCount, size: formatSize(dupeWaste) }) : t('Files with the same name and size in different places.')}>
         {s.dupes.length ? (
           <div className="dupe-list">
-            {s.dupes.slice(0, 10).map((g) => (
+            {s.dupes.map((g) => (
               <div key={g[0].id} className="dupe-group">
                 <div className="dupe-head"><Copy size={14} className="muted" /> <strong className="truncate">{g[0].name.replace(/ \(\d+\)(?=\.[^.]+$|$)/, '')}</strong> <span className="muted small">· {t('{n} copies · {size} each', { n: g.length, size: formatSize(g[0].size) })}</span></div>
                 {g.map((f) => (
-                  <button key={f.id} className="dupe-row" onClick={() => actions.showInFolder(f)}>
-                    <FileIcon item={f} size={18} /><span className="truncate grow">{locationOf(state, f)} / {f.name}</span><span className="muted small">{formatDate(f.modifiedAt)}</span>
+                  <button key={f.id} className="dupe-row" disabled={!f.item} title={f.item ? undefined : t('You don’t have access to open this file')} onClick={() => f.item && actions.showInFolder(f.item)}>
+                    <FileIcon item={f} size={18} /><span className="truncate grow">{f.location} / {f.name}</span><span className="muted small">{formatDate(f.modifiedAt)}</span>
                   </button>
                 ))}
               </div>
