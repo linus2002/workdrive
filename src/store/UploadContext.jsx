@@ -308,20 +308,20 @@ export function UploadProvider({ children }) {
     }
     // A batch's folders and files get one activity entry together (see settleBatch).
     const many = files.length + emptyDirs.length > 1;
-    for (const dir of emptyDirs) api.ensureFolderPath(dir.split('/').filter(Boolean), parentId || null, space, { silent: many });
+    if (emptyDirs.length) api.ensureFolderPaths(emptyDirs.map((dir) => dir.split('/').filter(Boolean)), parentId || null, space, { silent: many });
     // Bytes this batch has already claimed, checked against My Folders or the team folder's quota.
     let claimed = 0;
     const entries = [];
     const created = [];
-    for (const [index, file] of [...files].entries()) {
+    // Every folder the files go in, made in one go (one change to the workspace however many there are).
+    const picked = [...files].map((file, index) => ({ file, index })).filter(({ index }) => opts.decisions?.[index] !== 'skip');
+    const dirOf = ({ file }) => { const rel = file.webkitRelativePath || file.relativePath; return rel && rel.includes('/') ? rel.split('/').slice(0, -1) : null; };
+    const withDir = picked.filter((p) => dirOf(p));
+    const leaves = withDir.length ? api.ensureFolderPaths(withDir.map(dirOf), parentId || null, space, { silent: many, created }) : [];
+    const leafOf = new Map(withDir.map((p, i) => [p.index, leaves[i]]));
+    for (const { file, index } of picked) {
       const decision = opts.decisions?.[index];
-      if (decision === 'skip') continue;
-      let pid = parentId || null;
-      const rel = file.webkitRelativePath || file.relativePath;
-      if (rel && rel.includes('/')) {
-        const segs = rel.split('/').slice(0, -1);
-        pid = api.ensureFolderPath(segs, parentId || null, space, { silent: many, created });
-      }
+      const pid = leafOf.get(index) ?? (parentId || null);
       const replaceId = decision === 'replace' ? opts.replaceIds?.[index] : null;
       let error = null;
       if (file.size > maxFileSize()) error = tr('Exceeds {size} file limit', { size: formatSize(maxFileSize()) });
@@ -384,10 +384,13 @@ export function UploadProvider({ children }) {
       const items = stateRef.current.items;
       const gone = new Set();
       // Innermost first, so a folder whose only content was an empty subfolder goes too.
+      const mine = new Set(set.folders);
+      const kids = new Map(); // folder of this upload -> its contents that aren't in Trash (one pass, not one per folder)
+      for (const i of Object.values(items)) if (mine.has(i.parentId) && !i.trashed) { if (!kids.has(i.parentId)) kids.set(i.parentId, []); kids.get(i.parentId).push(i.id); }
       for (const id of [...set.folders].reverse()) {
         const f = items[id];
         if (!f || f.trashed) continue;
-        const busy = Object.values(items).some((i) => i.parentId === id && !i.trashed && !gone.has(i.id));
+        const busy = (kids.get(id) || []).some((k) => !gone.has(k));
         if (!busy) gone.add(id);
       }
       if (gone.size) api.deleteForever([...gone], { reason: 'upload cancelled' });
