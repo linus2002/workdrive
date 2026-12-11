@@ -775,6 +775,61 @@ function serverInitialState() {
   return fromServer(b.state, b.me);
 }
 
+/**
+ * Folder uploads: the workspace's folders by place and exact name (`p:<parentId>|name`, `s:<space>|name` at the top
+ * of a space), worked out once per workspace state (items object) and shared by every call until the next state.
+ * Folders planned meanwhile (not in the state yet) are added to it, so the next call finds them.
+ */
+const folderIndex = new WeakMap(); // items -> Map(key -> folder id)
+const folderKey = (pid, space, name) => `${pid ? `p:${pid}` : `s:${space}`}|${name}`;
+function foldersOf(items) {
+  let m = folderIndex.get(items);
+  if (!m) {
+    m = new Map();
+    for (const i of Object.values(items)) {
+      if (i.type !== 'folder' || i.trashed) continue;
+      const k = folderKey(i.parentId || null, i.space, i.name);
+      if (!m.has(k) && !isTrashedDeep(items, i.id)) m.set(k, i.id);
+    }
+    folderIndex.set(items, m);
+  }
+  return m;
+}
+
+/**
+ * The folders that paths (arrays of folder names under parentId in space) need: { leaves: [leaf folder id per path],
+ * add: [{ id, name, parentId }] the missing ones, outermost first }. Existing folders are found through the index (no
+ * scan of the workspace per folder); a new folder's name is made unique in its place (beside files of that name and
+ * among the other new folders).
+ */
+export function planFolderPaths(s0, paths, parentId, space) {
+  const index = foldersOf(s0.items);
+  const add = [];
+  const given = new Map(); // place -> lower-case names of the folders planned here
+  const leaves = paths.map((segments) => {
+    let pid = parentId || null;
+    for (const seg of segments) {
+      const k = folderKey(pid, space, seg);
+      let id = index.get(k);
+      if (!id) {
+        const place = pid ? `p:${pid}` : `s:${space}`;
+        if (!given.has(place)) given.set(place, new Set());
+        const used = given.get(place);
+        const free = (n) => !used.has(n.toLowerCase()) && uniqueName(s0, n, pid, space) === n;
+        let name = seg;
+        for (let n = 1; !free(name); n++) name = `${seg} (${n})`;
+        used.add(name.toLowerCase());
+        id = uid('d');
+        add.push({ id, name, parentId: pid });
+        index.set(k, id);
+      }
+      pid = id;
+    }
+    return pid;
+  });
+  return { leaves, add };
+}
+
 export function DriveStoreProvider({ children }) {
   const server = isServerMode();
   const initial = useRef(null);
@@ -1433,8 +1488,6 @@ export function DriveStoreProvider({ children }) {
       };
     };
 
-    const folderCache = new Map();
-    const pendingFolders = new Set(); // ids from ensureFolderPath not yet in the rendered state
     const o = {
       get,
       /**
@@ -1510,8 +1563,6 @@ export function DriveStoreProvider({ children }) {
         blobRegistry.forEach((v) => URL.revokeObjectURL(v.url));
         blobRegistry.clear();
         for (const [id, blob] of files) blobRegistry.set(id, { blob, url: URL.createObjectURL(blob) });
-        folderCache.clear();
-        pendingFolders.clear();
         setState(next);
         setBlobsVersion((v) => v + 1);
         setPersistError(r.slim ? tr('Some uploaded file contents are too large to keep after reload.') : null);
@@ -1581,29 +1632,30 @@ export function DriveStoreProvider({ children }) {
         return plan.map((p) => p.created);
       },
 
-      /** Ensure a nested folder path exists (for folder uploads). Returns the leaf folder id. opts: see createFolder. */
+      /** Ensure a nested folder path exists (for folder uploads). Returns the leaf folder id. opts: see ensureFolderPaths. */
       ensureFolderPath(segments, parentId, space, opts = {}) {
-        let pid = parentId || null;
-        for (const seg of segments) {
-          const key = `${space}|${pid}|${seg}`;
-          const items = get().items;
-          const cached = folderCache.get(key);
-          const c = cached && items[cached];
-          // A folder created earlier in this same batch isn't in the rendered state yet: trust the cache for it.
-          const pending = cached && !c && pendingFolders.has(cached);
-          if (c) pendingFolders.delete(cached);
-          const cacheOk = pending || (c && c.type === 'folder' && !isTrashedDeep(items, cached) && c.name === seg && c.parentId === pid);
-          if (cached && !cacheOk) folderCache.delete(key);
-          const existing = cacheOk ? cached
-            : Object.values(items).find((i) => i.type === 'folder' && !isTrashedDeep(items, i.id) && i.name === seg && i.parentId === pid && (pid ? true : i.space === space))?.id;
-          if (!existing) {
-            pid = o.createFolder(seg, pid, space, opts);
-            pendingFolders.add(pid);
-            opts.created?.push(pid); // the caller wants to know which folders are new (to tidy up if the upload is cancelled)
-          } else pid = existing;
-          folderCache.set(key, pid);
+        return o.ensureFolderPaths([segments], parentId, space, opts)[0];
+      },
+
+      /**
+       * ensureFolderPath for many paths at once (a folder upload): existing folders are found through an index (not a
+       * scan of the workspace per folder) and the missing ones are all created in one change. A new folder's name is
+       * made unique in its place (beside files of that name, and among the new folders). Returns the leaf folder ids
+       * in the order given. opts.silent: not logged (see createFolder); opts.created: gets the ids of new folders.
+       */
+      ensureFolderPaths(paths, parentId, space, opts = {}) {
+        const { leaves, add } = planFolderPaths(get(), paths, parentId, space);
+        if (add.length) {
+          update((s) => {
+            const items = { ...s.items };
+            for (const f of add) items[f.id] = newItem(s, { ...f, space, type: 'folder' });
+            let ns = { ...s, items };
+            if (!opts.silent) for (const f of add) ns = log(ns, 'Folder created', items[f.id].name, '', { teamId: space?.startsWith('t') ? space : undefined });
+            return ns;
+          });
+          opts.created?.push(...add.map((f) => f.id));
         }
-        return pid;
+        return leaves;
       },
 
       renameItem(id, name) {

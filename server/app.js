@@ -1329,7 +1329,7 @@ export function createApp(config = {}) {
       r = await files.finishPart(u.part, u.key, {
         ...kp,
         check: () => { checkWrite(user.id, u.key); settledFirst(u.key); },
-        onStored: (x) => { kp.recordPrior?.(); db.putBlob({ key: u.key, itemId: itemIdOf(u.key), size: x.size, mime: u.mime, etag: x.etag, uploader: user.id }); notePending(user.id, u.key, x.size); },
+        onStored: (x) => { db.tx(() => { kp.recordPrior?.(); db.putBlob({ key: u.key, itemId: itemIdOf(u.key), size: x.size, mime: u.mime, etag: x.etag, uploader: user.id }); }); notePending(user.id, u.key, x.size); },
       });
     } catch (e) { await files.dropPart(u.part); throw e; } finally { release(user.id, u.hold); }
     ws.bytesChanged(itemIdOf(u.key));
@@ -1362,7 +1362,7 @@ export function createApp(config = {}) {
       r = await files.write(key, req, maxUpload, {
         ...kp,
         check: () => { checkWrite(user.id, key); settledFirst(key); }, // still allowed (and no earlier version's bytes got there meanwhile)
-        onStored: (x) => { kp.recordPrior?.(); db.putBlob({ key, itemId: itemIdOf(key), size: x.size, mime, etag: x.etag, uploader: user.id }); notePending(user.id, key, x.size); },
+        onStored: (x) => { db.tx(() => { kp.recordPrior?.(); db.putBlob({ key, itemId: itemIdOf(key), size: x.size, mime, etag: x.etag, uploader: user.id }); }); notePending(user.id, key, x.size); },
       });
     } catch (e) {
       if (e.code === 'TOO_LARGE') throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`);
@@ -1397,7 +1397,7 @@ export function createApp(config = {}) {
       await files.copy(from, p.key, {
         ...kp,
         check: () => { checkWrite(user.id, p.key); settledFirst(p.key); },
-        onStored: () => { kp.recordPrior?.(); db.putBlob({ key: p.key, itemId: itemIdOf(p.key), size: src.size, mime: src.mime, etag: src.etag, uploader: user.id }); },
+        onStored: () => { db.tx(() => { kp.recordPrior?.(); db.putBlob({ key: p.key, itemId: itemIdOf(p.key), size: src.size, mime: src.mime, etag: src.etag, uploader: user.id }); }); notePending(user.id, p.key, src.size); },
       });
     } finally { release(user.id, hold); }
     ws.bytesChanged(itemIdOf(p.key));

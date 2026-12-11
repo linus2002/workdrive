@@ -16,6 +16,7 @@
  *             carries on after a server restart
  */
 import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -48,11 +49,54 @@ CREATE TABLE IF NOT EXISTS upload_sessions (
 
 const json = (s, fallback = null) => { try { return s == null ? fallback : JSON.parse(s); } catch { return fallback; } };
 
-export function openDb(file) {
+/**
+ * Checkpoints (copying the write-ahead log back into the database file) run in a worker thread
+ * (lib/checkpointWorker.js) instead of inside whichever write crosses SQLite's threshold, which made that request,
+ * and with it the whole server, wait for up to seconds. Should that thread stop, SQLite's own checkpoints take over
+ * again. WAL_FALLBACK_PAGES: while the thread runs, SQLite still checkpoints by itself past this many pages (~40 MB):
+ * only reached if the thread can't keep up.
+ */
+const CHECKPOINT_MS = 1000;
+const CHECKPOINT_IDLE_MS = 30000; // written nothing for this long: the log file is truncated (its disk space given back)
+const WAL_TRUNCATE_BYTES = 4 * 1024 * 1024;
+const WAL_FALLBACK_PAGES = 10000;
+
+/** Start the checkpoint thread for db (open on file). Returns stop() (waits until its connection is closed), or null. */
+function startCheckpoints(db, file) {
+  const state = new SharedArrayBuffer(4);
+  let worker;
+  try {
+    worker = new Worker(new URL('./checkpointWorker.js', import.meta.url), {
+      workerData: { file, everyMs: CHECKPOINT_MS, idleMs: CHECKPOINT_IDLE_MS, truncateBytes: WAL_TRUNCATE_BYTES, state },
+    });
+  } catch { return null; }
+  let running = true;
+  const fallBack = () => {
+    if (!running) return;
+    running = false;
+    try { db.exec('PRAGMA wal_autocheckpoint = 1000'); } catch { /* closed */ }
+  };
+  worker.on('error', (e) => { console.error('Database checkpoints: the background thread stopped', e); fallBack(); });
+  worker.on('exit', fallBack);
+  worker.unref();
+  db.exec(`PRAGMA wal_autocheckpoint = ${WAL_FALLBACK_PAGES}`);
+  return () => {
+    if (!running) return;
+    running = false;
+    worker.postMessage('stop');
+    // Its connection must be closed before the server's own closes (the last one out checkpoints and removes the log).
+    Atomics.wait(new Int32Array(state), 0, 0, 10000);
+    worker.terminate().catch(() => {});
+  };
+}
+
+/** opts.checkpoints: false keeps SQLite's own checkpoints (short-lived tools that open the database for a moment). */
+export function openDb(file, { checkpoints = true } = {}) {
   const db = new DatabaseSync(file);
   // synchronous = FULL: a change the server has confirmed is on disk, even after a power cut (WAL keeps it fast).
   db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
+  const stopCheckpoints = checkpoints ? startCheckpoints(db, file) : null;
   // Columns added after the first release (older databases get them here).
   const userCols = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
   if (!userCols.has('must_change_password')) db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
@@ -115,7 +159,7 @@ export function openDb(file) {
 
   return {
     raw: db,
-    close: () => db.close(),
+    close: () => { stopCheckpoints?.(); db.close(); },
     /**
      * Run fn inside one transaction (all or nothing). Called inside another transaction, it becomes a savepoint: a
      * failure undoes only what fn did, and everything is kept or undone with the outer transaction.

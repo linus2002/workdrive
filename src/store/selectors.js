@@ -469,23 +469,26 @@ export function writableFolders(state) {
  * once per items object and folder, so naming many files (or re-checking a name as it's typed) doesn't rescan the
  * whole workspace each time. Like the other caches here, it relies on a changed workspace being a new items object.
  */
+const EMPTY_NAMES = new Map();
 const siblingNameCache = new WeakMap(); // items -> Map(folder key -> Map(name -> count))
 function siblingNames(items, parentId, space) {
   let byFolder = siblingNameCache.get(items);
-  if (!byFolder) { byFolder = new Map(); siblingNameCache.set(items, byFolder); }
-  const pid = parentId || null;
-  const key = pid ? `p:${pid}` : `s:${space}`;
-  let names = byFolder.get(key);
-  if (!names) {
-    names = new Map();
+  if (!byFolder) {
+    // Every folder at once, in one pass: naming files spread over many folders (a folder upload) then costs one
+    // scan of the workspace, not one per folder.
+    byFolder = new Map();
     for (const i of Object.values(items)) {
-      if (i.trashed || i.parentId !== pid || (pid ? false : i.space !== space)) continue;
-      const n = i.name.toLowerCase();
-      names.set(n, (names.get(n) || 0) + 1);
+      if (i.trashed) continue;
+      const k = i.parentId ? `p:${i.parentId}` : `s:${i.space}`;
+      let m = byFolder.get(k);
+      if (!m) byFolder.set(k, m = new Map());
+      const n = String(i.name).toLowerCase();
+      m.set(n, (m.get(n) || 0) + 1);
     }
-    byFolder.set(key, names);
+    siblingNameCache.set(items, byFolder);
   }
-  return names;
+  const pid = parentId || null;
+  return byFolder.get(pid ? `p:${pid}` : `s:${space}`) || EMPTY_NAMES;
 }
 
 export function uniqueName(state, name, parentId, space, excludeId) {
