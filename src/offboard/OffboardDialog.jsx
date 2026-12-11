@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { UserMinus, AlertTriangle, CheckCircle2, FolderOpen, Info } from 'lucide-react';
 import { useDrive } from '../store/DriveStore';
@@ -25,6 +25,16 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
   const [opt, setOpt] = useState({ ...DEFAULT_OFFBOARD, account });
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
+  // On a server, what they own is counted there: the server transfers all of it, including files the admin can't
+  // open (this browser only has what the admin can see). undefined: still counting; null: couldn't ask.
+  const server = isServerMode();
+  const [remote, setRemote] = useState(undefined);
+  useEffect(() => {
+    if (!server) return undefined;
+    let live = true;
+    serverApi.offboardSummary(userId).then((r) => { if (live) setRemote(r); }, () => { if (live) setRemote(null); });
+    return () => { live = false; };
+  }, [server, userId]);
   if (!user && !result) return null;
   const toUser = state.users.find((u) => u.id === to);
   const set = (k) => (e) => setOpt((o) => ({ ...o, [k]: e.target.checked }));
@@ -59,9 +69,14 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
     );
   }
 
-  const personalCount = sum.personal.length;
+  const counting = server && remote === undefined;
+  const own = server && remote
+    ? { n: remote.owned, files: remote.files, size: remote.size, places: remote.places, personal: remote.personal }
+    : { n: sum.owned.length, files: sum.ownedFiles.length, size: sum.ownedSize, places: sum.ownedTop.length, personal: sum.personal.length };
+  const personalCount = own.personal;
+  const folderName = server ? `Files from ${user.name}` : `Transferred from ${user.name}`;
   const rows = [
-    { k: 'transferFiles', n: sum.owned.length, label: t('Transfer ownership of their files and folders'), detail: sum.owned.length ? t('{files, plural, one {# file} other {# files}} ({size}) in {places, plural, one {# place} other {# places}}. Sharing on them stays as it is.', { files: sum.ownedFiles.length, size: formatSize(sum.ownedSize), places: sum.ownedTop.length }) + (to === state.meId && personalCount ? ' ' + t('Items in their own space go to My Folders → “{folder}”.', { folder: `Transferred from ${user.name}` }) : '') : t('They don’t own any files.') },
+    { k: 'transferFiles', n: counting ? 0 : own.n, label: t('Transfer ownership of their files and folders'), detail: counting ? t('Counting their files…') : own.n ? t('{files, plural, one {# file} other {# files}} ({size}) in {places, plural, one {# place} other {# places}}. Sharing on them stays as it is.', { files: own.files, size: formatSize(own.size), places: own.places }) + (personalCount && (server || to === state.meId) ? ' ' + t('Items in their own space go to My Folders → “{folder}”.', { folder: folderName }) : '') : t('They don’t own any files.') },
     { k: 'reassignTasks', n: sum.tasks.length, label: t('Reassign their open tasks'), detail: sum.tasks.map((k) => k.title).join(' · ') },
     { k: 'replaceApprover', n: sum.approving.length, label: t('Replace them as an approver'), detail: t('{n, plural, one {# pending approval} other {# pending approvals}} waiting on them', { n: sum.approving.length }) },
     { k: 'handoverApprovals', n: sum.requested.length, label: t('Hand over approvals they requested'), detail: t('{n, plural, one {# pending request} other {# pending requests}}', { n: sum.requested.length }) },
@@ -72,13 +87,15 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
   ];
   const needsTo = rows.some((x) => x.n > 0 && opt[x.k] && x.k !== 'releaseLocks' && x.k !== 'removeShares' && x.k !== 'leaveTeams') || sum.teams.some((t) => t.soleAdmin);
   const del = opt.account === 'delete';
-  const blocked = del && sum.owned.length > 0 && !opt.transferFiles;
+  const blocked = del && own.n > 0 && !opt.transferFiles;
+  // What the checkbox shows is what happens: nothing to transfer (or it's unticked) means no transfer.
+  const transfer = !!opt.transferFiles && own.n > 0;
 
   const run = async () => {
     // On a server, the server moves their files itself: all of them, including ones only they could see (an admin's
     // browser only has what the admin can see). Everything else is handed over here as before.
     let moved = null;
-    if (opt.transferFiles && isServerMode()) {
+    if (transfer && server) {
       setBusy(true);
       try {
         const res = await serverApi.ops([{ c: 'users', id: userId, op: 'transfer', to }]);
@@ -87,7 +104,7 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
       } catch (e) { setBusy(false); ui.toast(t('Could not transfer their files: {error}', { error: e.message }), { type: 'error', duration: 8000 }); return; }
       setBusy(false);
     }
-    const r = api.offboardUser(userId, { ...opt, newOwnerId: to, ...(moved ? { transferFiles: false } : {}) });
+    const r = api.offboardUser(userId, { ...opt, newOwnerId: to, transferFiles: transfer && !moved && !server });
     if (!r) { ui.toast(t('Could not offboard this user'), { type: 'error' }); return; }
     setResult({ ...r, ...(moved ? { files: moved.files, folders: moved.folders, folderId: moved.folderId, movedToMe: moved.folderId && to === state.meId ? 1 : 0 } : {}), name: user.name, toName: toUser?.name, account: opt.account, folderName: moved ? `Files from ${user.name}` : `Transferred from ${user.name}` });
   };
@@ -96,7 +113,7 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
     <Modal title={t('Offboard {name}', { name: user.name })} subtitle={user.email} icon={<UserMinus size={18} />} onClose={onClose} width={620} className="offb-modal"
       footer={<>
         <button className="btn" onClick={onClose}>{t('Cancel')}</button>
-        <button className={`btn ${del ? 'btn-danger' : 'btn-primary'}`} disabled={busy || blocked || (needsTo && !to)} onClick={run}>{del ? t('Transfer and delete user') : opt.account === 'deactivate' ? t('Transfer and deactivate') : t('Transfer')}</button>
+        <button className={`btn ${del ? 'btn-danger' : 'btn-primary'}`} disabled={busy || counting || blocked || (needsTo && !to)} onClick={run}>{del ? t('Transfer and delete user') : opt.account === 'deactivate' ? t('Transfer and deactivate') : t('Transfer')}</button>
       </>}>
       <div className="offb-who">
         <Avatar user={user} size={36} />
@@ -132,7 +149,8 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
           ))}
         </div>
       </div>
-      {blocked && <div className="field-warn"><AlertTriangle size={13} /> {t('Transfer their files first: deleting the account would leave {n, plural, one {# item} other {# items}} without an owner.', { n: sum.owned.length })}</div>}
+      {server && remote === null && <div className="field-warn"><AlertTriangle size={13} /> {t('Couldn’t count their files on the server; the numbers above only include files you can open.')}</div>}
+      {blocked && <div className="field-warn"><AlertTriangle size={13} /> {t('Transfer their files first: deleting the account would leave {n, plural, one {# item} other {# items}} without an owner.', { n: own.n })}</div>}
     </Modal>
   );
 }

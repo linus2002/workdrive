@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckSquare, BadgeCheck, Activity, Search } from 'lucide-react';
+import { useLocation } from 'react-router-dom';
+import { CheckSquare, BadgeCheck, Activity, Search, Lock } from 'lucide-react';
 import { useDrive } from '../store/DriveStore';
+import { useUI } from '../store/UIContext';
+import { isServerMode, serverApi } from '../data/storage';
 import { useItemActions } from '../store/useItemActions';
 import { spaceLabel } from '../store/selectors';
 import { formatDateTime, formatDay } from '../utils/format';
@@ -72,22 +75,67 @@ export function TasksView() {
 /* ------------------------------------------------------------------ */
 /* Approvals                                                           */
 /* ------------------------------------------------------------------ */
+/**
+ * A request waiting on me for a file I can't open (it wasn't shared with me, or no longer is): say so, and let me
+ * ask for access instead of hiding the request (it would wait forever).
+ */
+function NoAccessApproval({ approval: a }) {
+  const t = useT();
+  const { state } = useDrive();
+  const { toast } = useUI();
+  const [sent, setSent] = useState('idle');
+  const by = state.users.find((u) => u.id === a.requestedBy);
+  const name = state.items[a.itemId]?.name;
+  const ask = async () => {
+    setSent('busy');
+    try {
+      const r = await serverApi.ops([{ c: 'items', id: a.itemId, op: 'requestAccess', message: t('To review it for approval') }]);
+      if (r.rejected?.length) throw new Error(r.rejected[0].reason);
+      setSent('sent');
+      toast(t('Request sent. You’ll get a notification when it’s shared with you.'), { type: 'success' });
+    } catch (e) { setSent('idle'); toast(t('Couldn’t send the request: {error}', { error: e.message }), { type: 'error' }); }
+  };
+  return (
+    <div className="approval-card tone-amber">
+      <div className="approval-head">
+        <Lock size={18} className="muted" />
+        <div className="min0 grow">
+          <div className="strong">{name ? t('Approval requested for “{name}”', { name }) : t('Approval requested for a file you can’t open')}</div>
+          <div className="muted small">{t('{name} asked you to approve it, but it isn’t shared with you, so you can’t review it yet.', { name: by?.name || t('Someone') })}{a.message ? ` “${a.message}”` : ''}</div>
+          {a.due && <div className="muted small">{t('Respond by {date}', { date: formatDateTime(a.due) })}</div>}
+        </div>
+        {isServerMode()
+          ? <button className="btn btn-primary btn-sm" onClick={ask} disabled={sent !== 'idle'}>{sent === 'sent' ? t('Request sent') : t('Request access')}</button>
+          : <span className="muted small">{t('Ask {name} to share it with you.', { name: by?.name || t('the requester') })}</span>}
+      </div>
+    </div>
+  );
+}
+
 export function ApprovalsView() {
   const t = useT();
   const { state } = useDrive();
+  const location = useLocation();
   const all = (state.approvals || []).filter((a) => state.items[a.itemId]);
-  const waiting = all.filter((a) => waitingOnMe(state, a) && itemVisible(state, a.itemId));
+  // Waiting on me includes requests for files I can't open: they're shown with a way to ask for access.
+  const mine = (state.approvals || []).filter((a) => waitingOnMe(state, a));
+  const waiting = mine.filter((a) => itemVisible(state, a.itemId));
+  const blocked = mine.filter((a) => !itemVisible(state, a.itemId));
+  const waitingCount = waiting.length + blocked.length;
   const requested = all.filter((a) => a.requestedBy === state.meId && a.status === 'pending');
   const history = all.filter((a) => a.status !== 'pending' && (a.requestedBy === state.meId || a.approvers.some((p) => p.userId === state.meId)))
     .sort((a, b) => (b.decidedAt || 0) - (a.decidedAt || 0));
-  const [tab, setTab] = useState(waiting.length ? 'waiting' : 'requested');
+  const [tab, setTab] = useState(waitingCount ? 'waiting' : 'requested');
+  // Arriving here (e.g. from an "asked you to approve" notification) lands on what's waiting for me.
+  useEffect(() => { if (waitingCount) setTab('waiting'); }, [location.key]); // eslint-disable-line react-hooks/exhaustive-deps
   const list = tab === 'waiting' ? waiting : tab === 'requested' ? requested : history;
   return (
     <div className="page">
-      <PageHeader title={t('Approvals')} subtitle={waiting.length ? t('{n} waiting for your decision', { n: waiting.length }) : t('Nothing is waiting for you')} />
+      <PageHeader title={t('Approvals')} subtitle={waitingCount ? t('{n} waiting for your decision', { n: waitingCount }) : t('Nothing is waiting for you')} />
       <div className="page-scroll">
-        <Tabs label={t('Approval lists')} value={tab} onChange={setTab} tabs={[['waiting', t('Waiting for me'), waiting.length], ['requested', t('Requested by me'), requested.length], ['history', t('History')]]} />
-        {!list.length ? (
+        <Tabs label={t('Approval lists')} value={tab} onChange={setTab} tabs={[['waiting', t('Waiting for me'), waitingCount], ['requested', t('Requested by me'), requested.length], ['history', t('History')]]} />
+        {tab === 'waiting' && blocked.length > 0 && <div className="approval-list">{blocked.map((a) => <NoAccessApproval key={a.id} approval={a} />)}</div>}
+        {tab === 'waiting' && blocked.length > 0 && !list.length ? null : !list.length ? (
           <EmptyState icon={BadgeCheck} title={tab === 'waiting' ? t('No approvals waiting for you') : tab === 'requested' ? t('No open requests') : t('No past approvals')}
             text={tab === 'history' ? '' : t('Open the ⋮ menu on a file (or right-click it) and choose “Request approval” to ask colleagues to sign off.')} />
         ) : (

@@ -48,6 +48,9 @@ export default function ImportUsersDialog({ onClose }) {
   const [samePw, setSamePw] = useState('');
   const [progress, setProgress] = useState(0);
   const [result, setResult] = useState(null);
+  const [saved, setSaved] = useState(false); // sign-in details downloaded or copied
+  const [copied, setCopied] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
 
   const records = useMemo(() => (detected ? buildRecords(grid, detected, { existingUsers: state.users, defaultRole }) : []), [grid, detected, state.users, defaultRole]);
   const creates = records.filter((r) => r.action === 'create');
@@ -90,7 +93,8 @@ export default function ImportUsersDialog({ onClose }) {
     const created = []; const failed = [];
     const total = toDo || 1;
     if (server) {
-      const rows = creates.map((r) => ({ rec: r, password: r.password.length >= 8 ? r.password : pwMode === 'same' ? samePw : tempPassword() }));
+      // generated: a password only this dialog knows (not from the file, not the one typed for everyone).
+      const rows = creates.map((r) => (r.password.length >= 8 ? { rec: r, password: r.password } : pwMode === 'same' ? { rec: r, password: samePw } : { rec: r, password: tempPassword(), generated: true }));
       for (let i = 0; i < rows.length; i += BATCH) {
         const chunk = rows.slice(i, i + BATCH);
         try {
@@ -110,21 +114,40 @@ export default function ImportUsersDialog({ onClose }) {
     if (created.length || updated) api.logEvent?.('Users imported', file.name, t('{a} added, {b} updated', { a: created.length, b: updated }));
   };
 
-  const downloadDetails = () => {
+  const detailRows = () => {
     const url = `${window.location.origin}/login`;
-    const rows = [['Employee ID', 'Full name', 'Email', 'Temporary password', 'Sign in at'], ...result.created.map(({ rec, password }) => [rec.employeeId, rec.name, rec.email, password, url])];
-    saveBlob(new Blob([makeXlsx(rows, { text: true })], { type: XLSX_MIME }), 'workdrive-sign-in-details.xlsx');
+    return [['Employee ID', 'Full name', 'Email', 'Temporary password', 'Sign in at'], ...result.created.map(({ rec, password }) => [rec.employeeId, rec.name, rec.email, password, url])];
+  };
+  const downloadDetails = () => {
+    saveBlob(new Blob([makeXlsx(detailRows(), { text: true })], { type: XLSX_MIME }), 'workdrive-sign-in-details.xlsx');
+    setSaved(true); setConfirmClose(false);
+  };
+  const copyDetails = async () => {
+    try {
+      await navigator.clipboard.writeText(detailRows().map((r) => r.map((v) => String(v ?? '')).join('\t')).join('\n'));
+      setSaved(true); setConfirmClose(false); setCopied(true);
+    } catch { setCopied(false); }
   };
   const downloadTemplate = () => saveBlob(new Blob([makeXlsx([TEMPLATE], { text: true })], { type: XLSX_MIME }), 'workdrive-users-template.xlsx');
+  // The result screen holds the only copy of passwords made up here for people who weren't emailed: closing it
+  // (Done, Esc, clicking outside) before they're downloaded or copied would lose them, so ask first.
+  const unsaved = step === 'done' && !saved && !!result?.created.some((c) => c.generated && !c.emailed);
+  const close = () => { if (unsaved) setConfirmClose(true); else onClose(); };
 
   const footer = step === 'review' ? (
     <><button className="btn btn-secondary" onClick={() => { setStep('pick'); setDetected(null); }}>{t('Back')}</button>
       <button className="btn btn-primary" onClick={run} disabled={!toDo || missing.length > 0 || pwProblem}>{t('{n, plural, one {Import # user} other {Import # users}}', { n: toDo })}</button></>
-  ) : step === 'done' ? <button className="btn btn-primary" onClick={onClose}>{t('Done')}</button>
+  ) : step === 'done' && confirmClose ? (
+    <><button className="btn btn-danger" onClick={onClose}>{t('Close without saving')}</button>
+      <button className="btn btn-primary" onClick={downloadDetails} autoFocus><Download size={14} /> {t('Download sign-in details (.xlsx)')}</button></>
+  ) : step === 'done' ? <button className={`btn ${unsaved ? 'btn-secondary' : 'btn-primary'}`} onClick={close}>{t('Done')}</button>
     : step === 'running' ? null : <button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button>;
 
   return (
-    <Modal title={t('Import users')} subtitle={file && step !== 'pick' ? file.name : undefined} onClose={onClose} width={step === 'pick' ? 520 : 860} icon={<FileSpreadsheet size={20} />} footer={footer} dismissible={step !== 'running'}>
+    <Modal title={t('Import users')} subtitle={file && step !== 'pick' ? file.name : undefined} onClose={close} width={step === 'pick' ? 520 : 860} icon={<FileSpreadsheet size={20} />} footer={footer} dismissible={step !== 'running'}>
+      {step === 'done' && confirmClose && (
+        <div className="notice warn small" role="alert"><AlertTriangle size={14} /> {t('The temporary passwords haven’t been saved. They aren’t stored anywhere else, so if you close now you’ll have to reset those people’s passwords one by one.')}</div>
+      )}
       {step === 'pick' && (
         <div className="form">
           <div className={`dropzone${over ? ' over' : ''}`} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
@@ -210,7 +233,10 @@ export default function ImportUsersDialog({ onClose }) {
                   ? t('{a} of {b} people were emailed a link to choose a password; send the others their sign-in details yourself. The file contains passwords: keep it private and delete it when you’re done.', { a: result.created.filter((c) => c.emailed).length, b: result.created.length })
                   : mailOn ? t('The invitation emails couldn’t be sent, so send each person their sign-in details yourself. The file contains passwords: keep it private and delete it when you’re done.')
                     : t('Email isn’t set up for WorkDrive, so send each person their sign-in details yourself. The file contains passwords: keep it private and delete it when you’re done.')}</div>
-              <div><button className="btn btn-primary btn-sm" onClick={downloadDetails}><Download size={14} /> {t('Download sign-in details (.xlsx)')}</button></div>
+              <div className="row-actions" style={{ justifyContent: 'flex-start', gap: 8 }}>
+                <button className="btn btn-primary" onClick={downloadDetails}><Download size={15} /> {t('Download sign-in details (.xlsx)')}</button>
+                <button className="btn btn-secondary" onClick={copyDetails}>{copied ? t('Copied') : t('Copy to clipboard')}</button>
+              </div>
             </>
           )}
           {!server && result.created.length > 0 && <div className="muted small">{t('Use ⋮ → Copy invitation on each new row to send them the sign-in details.')}</div>}

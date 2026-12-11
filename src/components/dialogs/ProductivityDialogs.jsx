@@ -6,6 +6,9 @@ import { peopleWithAccess } from '../../store/selectors';
 import { toDateInput, fromDateInput, pastDateError } from '../../utils/format';
 import { Modal, Avatar, FileIcon } from '../common';
 import { useT } from '../../i18n';
+import { canShareItem } from '../../sharing/canShare';
+import { isGuest, defaultGuestExpiry, sharingPolicyBlock } from '../../sharing/guests';
+import { checkShare, isExternalUser } from '../../dlp/dlp';
 
 // Date-only fields: read and written in the Settings time zone (same as the dates shown in lists), so saving doesn't shift the day.
 export const endOfDay = (dateStr) => fromDateInput(dateStr);
@@ -107,14 +110,33 @@ export function ApprovalDialog({ itemId, onClose }) {
   const [message, setMessage] = useState('');
   const [applyLabel, setApplyLabel] = useState(true);
   const [q, setQ] = useState('');
+  const [shareToo, setShareToo] = useState(true);
   if (!item) return null;
   const pending = (state.approvals || []).find((a) => a.itemId === itemId && a.status === 'pending');
   const shown = people.filter((p) => !picked.includes(p.id) && (!q || p.name.toLowerCase().includes(q.toLowerCase()) || p.email.toLowerCase().includes(q.toLowerCase())));
   const noAccess = picked.map((id) => people.find((p) => p.id === id)).filter((p) => p && !p.hasAccess);
-  const err = pending ? t('This file already has a pending approval') : !picked.length ? t('Choose at least one approver') : pastDateError(due) && t(pastDateError(due));
+  // An approver who can't open the file can't act on the request (it would wait forever): share it with them as
+  // Viewer as part of sending, or don't send. Sharing follows the same rules as the Share dialog.
+  const canShare = canShareItem(state, item);
+  const external = noAccess.filter((p) => isExternalUser(state, p));
+  const policyBlock = external.map((p) => sharingPolicyBlock(state, p.email)).find(Boolean)
+    || (external.length && checkShare(state, item, 'external').decision !== 'allow' ? t('This file contains sensitive data, so it can’t be shared outside the organization from here.') : null);
+  const shareProblem = !noAccess.length ? null
+    : !canShare ? t('{names} can’t open this file, and you can’t share it. Ask its owner to share it with them, or choose someone else.', { names: noAccess.map((p) => p.name).join(', ') })
+      : policyBlock ? `${policyBlock} ${t('Choose someone who can open the file.')}`
+        : !shareToo ? t('Approvers must be able to open the file. Share it with {names}, or remove them.', { names: noAccess.map((p) => p.name).join(', ') }) : null;
+  const err = pending ? t('This file already has a pending approval') : !picked.length ? t('Choose at least one approver') : (pastDateError(due) && t(pastDateError(due))) || shareProblem;
 
   const submit = () => {
     if (err) return;
+    if (noAccess.length) {
+      const now = Date.now();
+      const expires = defaultGuestExpiry(state);
+      const cur = state.items[itemId]?.sharedWith || [];
+      const entries = noAccess.filter((p) => !cur.some((s) => s.userId === p.id))
+        .map((p) => ({ userId: p.id, role: 'viewer', sharedAt: now, sharedBy: state.meId, ...((isExternalUser(state, p) || isGuest(state, p)) && expires ? { expires } : {}) }));
+      if (api.setShares(itemId, [...cur, ...entries]) === false) { ui.toast(t('Couldn’t share the file with the approvers. The request wasn’t sent.'), { type: 'error' }); return; }
+    }
     api.requestApproval({ itemId, approverIds: picked, mode, due: endOfDay(due), message, applyLabel });
     ui.toast(t('{n, plural, one {Approval requested from # person} other {Approval requested from # people}}', { n: picked.length }), { type: 'success' });
     onClose();
@@ -122,7 +144,7 @@ export function ApprovalDialog({ itemId, onClose }) {
 
   return (
     <Modal title={t('Request approval')} onClose={onClose} width={540} icon={<BadgeCheck size={20} />}
-      footer={<><span className="muted small grow">{err && picked.length ? err : ''}</span><button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button><button className="btn btn-primary" onClick={submit} disabled={!!err}>{t('Send request')}</button></>}>
+      footer={<><span className="muted small grow">{err && picked.length && err !== shareProblem ? err : ''}</span><button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button><button className="btn btn-primary" onClick={submit} disabled={!!err}>{t('Send request')}</button></>}>
       <div className="form">
         <div className="on-item"><FileIcon item={item} size={20} /><span className="truncate">{item.name}</span><span className="muted small">· {t('version {n}', { n: item.version || 1 })}</span></div>
         {pending && <div className="banner warning">{t('An approval is already pending on this file. Cancel it first to start a new one.')}</div>}
@@ -147,6 +169,10 @@ export function ApprovalDialog({ itemId, onClose }) {
             ))}
           </div>
           {noAccess.length > 0 && <div className="field-warn"><AlertTriangle size={13} /> {t("{names} can't open this file yet. Share it with them before they can review.", { names: noAccess.map((p) => p.name).join(', ') })}</div>}
+          {noAccess.length > 0 && canShare && !policyBlock && (
+            <label className="check-row"><input type="checkbox" className="cb" checked={shareToo} onChange={(e) => setShareToo(e.target.checked)} /> {t('Share the file with {names} as Viewer when sending', { names: noAccess.map((p) => p.name).join(', ') })}</label>
+          )}
+          {shareProblem && <div className="field-error" role="alert">{shareProblem}</div>}
         </div>
         {picked.length > 1 && (
           <div className="field"><span className="field-label">{t('Approval rule')}</span>
