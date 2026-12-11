@@ -5,6 +5,7 @@
  */
 import { permuteRows } from './structure.js';
 import { setRaw, key } from './workbook.js';
+import { NUMBER_FORMATS, clampDp, safeColor } from './format.js';
 
 /**
  * setRaw, except that clearing a cell tidies only its own row and the empty rows at the end: setRaw goes through
@@ -99,19 +100,53 @@ export function clipAttr(block, from, fromRows = null) {
   const cells = block.map((row) => row.map((x) => (x.fmt ? { raw: x.raw, fmt: x.fmt } : { raw: x.raw })));
   return ` ${ATTR}="${escAttr(JSON.stringify({ v: 1, from, ...(fromRows ? { fromRows } : {}), cells }))}"`;
 }
+/** Longest text a pasted cell may hold (Excel's limit). */
+const MAX_RAW = 32767;
+const NFS = new Set(NUMBER_FORMATS.map((x) => x.key));
+const FMT_FLAGS = ['b', 'i', 'u', 's', 'q', 'wrap', 'sep', 'unlocked', 'hideFx'];
+const word = (v) => typeof v === 'string' && /^[a-z]{1,20}$/i.test(v);
+const within = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
+/**
+ * A pasted cell's formatting with only what a cell's formatting can hold (see Fmt in workbook.js): known keys,
+ * values of the right kind, decimals 0–15, colours that are #hex / rgb() / a name. The clipboard can come from
+ * anywhere, and what is pasted is seen by everyone the workbook is shared with. null when nothing is left.
+ */
+export function cleanFmt(f) {
+  if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
+  const out = {};
+  for (const k of FMT_FLAGS) if (typeof f[k] === 'boolean') out[k] = f[k];
+  if (NFS.has(f.nf)) out.nf = f.nf;
+  if (within(f.dp, -Infinity, Infinity)) out.dp = clampDp(f.dp);
+  if (typeof f.code === 'string' && f.code.length <= 255) out.code = f.code;
+  if (typeof f.sym === 'string' && f.sym.length <= 8) out.sym = f.sym;
+  for (const k of ['color', 'fill']) { const c = safeColor(f[k]); if (c) out[k] = c; }
+  if (typeof f.font === 'string' && f.font.length <= 64 && !/['"\\;:<>{}()]/.test(f.font)) out.font = f.font;
+  if (within(f.size, 1, 409)) out.size = f.size;
+  if (word(f.ha)) out.ha = f.ha;
+  if (word(f.va)) out.va = f.va;
+  if (within(f.indent, 0, 250)) out.indent = Math.trunc(f.indent);
+  if (within(f.rot, -90, 90)) out.rot = f.rot;
+  if (f.bd && typeof f.bd === 'object') {
+    const bd = {};
+    for (const k of ['t', 'r', 'b', 'l']) if (word(f.bd[k])) bd[k] = f.bd[k];
+    if (Object.keys(bd).length) out.bd = bd;
+  }
+  return Object.keys(out).length ? out : null;
+}
 /** The cells a clipboard's HTML carries (see clipAttr), or null (text from elsewhere: Excel, Sheets, a page). */
 export function readClip(html) {
   if (!html || !html.includes(ATTR)) return null;
-  const m = new RegExp(`${ATTR}="([^"]*)"`).exec(html);
+  // Only from a <table>'s own attribute (clipAttr puts it there), not from text that happens to look like one.
+  const m = new RegExp(`<table\\b[^>]*?\\s${ATTR}="([^"<>]*)"`, 'i').exec(html);
   if (!m) return null;
   try {
     const p = JSON.parse(unescHtml(m[1]));
     if (p?.v !== 1 || !Array.isArray(p.cells) || !p.cells.length) return null;
-    const ok = p.cells.every((row) => Array.isArray(row) && row.every((x) => x && typeof x.raw === 'string' && (x.fmt == null || typeof x.fmt === 'object')));
+    const ok = p.cells.every((row) => Array.isArray(row) && row.every((x) => x && typeof x.raw === 'string' && x.raw.length <= MAX_RAW && (x.fmt == null || typeof x.fmt === 'object')));
     if (!ok) return null;
     const from = p.from && Number.isInteger(p.from.r) && Number.isInteger(p.from.c) ? { r: p.from.r, c: p.from.c } : null;
     const fromRows = Array.isArray(p.fromRows) && p.fromRows.length === p.cells.length && p.fromRows.every(Number.isInteger) ? p.fromRows : null;
-    return { cells: p.cells.map((row) => row.map((x) => ({ raw: x.raw, fmt: x.fmt || null }))), from, fromRows };
+    return { cells: p.cells.map((row) => row.map((x) => ({ raw: x.raw, fmt: cleanFmt(x.fmt) }))), from, fromRows };
   } catch {
     return null;
   }

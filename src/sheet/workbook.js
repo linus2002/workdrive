@@ -9,7 +9,7 @@
 // Fmt = { b, i, u, s, font, size, color, fill, ha, va, wrap, indent, rot, nf, dp, sep, bd: { t, r, b, l } }
 
 import { Engine, shiftFormula, colName, cellName, isErr, literal, dateToSerial, serialToDate, MAX_ROWS, MAX_COLS, setFilterHook, toFileFormula, fromFileFormula, parseDateText, maxOf, minOf, compare } from './formula';
-import { display, toExcelFormat, fromExcelFormat, csvValue, DATE_FORMATS } from './format';
+import { display, toExcelFormat, fromExcelFormat, csvValue, DATE_FORMATS, safeColor } from './format';
 import { parseDelimited } from './dataTools';
 import { makeZip } from '../utils/exporters';
 import { readZip } from '../utils/zip';
@@ -1162,10 +1162,11 @@ export function printSheet(bookIn, si, title = 'Sheet') {
     const cf = cfFor(s, engine, si, r, c, memo);
     const d = display(engine.value(si, r, c), f);
     const css = [
-      `width:${s.colW[c] ?? DEFAULT_COL_W}px`, `text-align:${f.ha || d.align}`, (f.b || cf?.b) && 'font-weight:bold', (f.i || cf?.i) && 'font-style:italic',
+      `width:${s.colW[c] ?? DEFAULT_COL_W}px`, `text-align:${/^[a-z]{1,20}$/i.test(f.ha || '') ? f.ha : d.align}`, (f.b || cf?.b) && 'font-weight:bold', (f.i || cf?.i) && 'font-style:italic',
       (f.u || f.s) && `text-decoration:${[f.u && 'underline', f.s && 'line-through'].filter(Boolean).join(' ')}`,
-      (cf?.color || f.color) && `color:${cf?.color || f.color}`, (cf?.fill || f.fill) && `background:${cf?.fill || f.fill}`,
-      f.size && `font-size:${f.size}pt`, f.font && `font-family:'${f.font}'`, f.wrap ? 'white-space:pre-wrap' : 'white-space:nowrap',
+      // Only checked colours / fonts go into the style (a cell's formatting comes from files and pastes).
+      safeColor(cf?.color || f.color) && `color:${safeColor(cf?.color || f.color)}`, safeColor(cf?.fill || f.fill) && `background:${safeColor(cf?.fill || f.fill)}`,
+      Number.isFinite(f.size) && `font-size:${f.size}pt`, f.font && !/['"\\;<>{}()]/.test(f.font) && `font-family:'${f.font}'`, f.wrap ? 'white-space:pre-wrap' : 'white-space:nowrap',
       `vertical-align:${f.va === 'top' ? 'top' : f.va === 'middle' ? 'middle' : 'bottom'}`,
       ...['t', 'r', 'b', 'l'].map((k) => f.bd?.[k] && `border-${{ t: 'top', r: 'right', b: 'bottom', l: 'left' }[k]}:${f.bd[k] === 'thick' ? 2 : 1}px ${f.bd[k] === 'double' ? 'double' : f.bd[k] === 'dashed' ? 'dashed' : f.bd[k] === 'dotted' ? 'dotted' : 'solid'} #000`),
     ].filter(Boolean).join(';');

@@ -16,6 +16,22 @@ export const NUMBER_FORMATS = [
   { key: 'text', label: 'Text', sample: 'As typed' },
   { key: 'custom', label: 'Custom', sample: 'dd/mm/yyyy, [h]:mm, #,##0;[Red](#,##0)…' },
 ];
+/** Most decimals a format shows (Increase Decimal stops there too). */
+export const MAX_DP = 15;
+/** Decimals kept to 0 … MAX_DP (anything that isn't a number: 0). */
+export const clampDp = (d) => (Number.isFinite(Number(d)) ? Math.min(MAX_DP, Math.max(0, Math.trunc(Number(d)))) : 0);
+/**
+ * A colour safe to put in CSS: #hex, rgb() / rgba() of numbers, or a colour name; undefined otherwise (a cell's
+ * colours come from files and pastes, and url(…) or "red;…" must never reach a style).
+ */
+export function safeColor(c) {
+  if (typeof c !== 'string' || c.length > 40) return undefined;
+  const s = c.trim();
+  if (/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(s)) return s;
+  if (/^rgba?\(\s*\d{1,3}%?\s*,\s*\d{1,3}%?\s*,\s*\d{1,3}%?\s*(?:,\s*(?:\d*\.)?\d+%?\s*)?\)$/i.test(s)) return s;
+  if (/^[a-z]{3,30}$/i.test(s)) return s;
+  return undefined;
+}
 /** Colours a custom format can name ([Red] …), as Excel draws them. */
 const CODE_COLORS = { black: '#000000', blue: '#0000FF', cyan: '#00FFFF', green: '#008000', magenta: '#FF00FF', red: '#FF0000', white: '#FFFFFF', yellow: '#FFFF00' };
 /** The section of a custom format that applies to v (positive;negative;zero;text) and its [Color], if any. */
@@ -57,6 +73,8 @@ export function display(v, f = {}) {
   if (isErr(v)) return { text: v.code, align: 'center' };
   if (typeof v === 'boolean') return { text: v ? 'TRUE' : 'FALSE', align: 'center' };
   if (typeof v === 'string') return { text: v, align: 'left' };
+  // Decimals are kept to 0–15 (as Increase Decimal does): a stored 1000 would make toFixed throw.
+  if (f.dp != null && !(Number.isInteger(f.dp) && f.dp >= 0 && f.dp <= MAX_DP)) f = { ...f, dp: clampDp(f.dp) };
   const nf = f.nf || 'general';
   const dp = f.dp ?? NUMBER_FORMATS.find((x) => x.key === nf)?.dp ?? 0;
   // Dates and times can't be negative (or past 9999): Excel fills the cell with #.
@@ -248,7 +266,7 @@ export function editText(raw, f = {}) {
 
 /* ---------------- Excel format codes ---------------- */
 
-const zeros = (dp) => (dp ? `.${'0'.repeat(dp)}` : '');
+const zeros = (dp) => (dp ? `.${'0'.repeat(clampDp(dp))}` : '');
 /** Format → xlsx number format: { id } for built-ins or { code } for custom ones. */
 export function toExcelFormat(f = {}) {
   const nf = f.nf || 'general';

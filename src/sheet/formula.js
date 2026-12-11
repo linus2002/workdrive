@@ -475,14 +475,14 @@ export class Engine {
     this.sheetIdx = new Map(book.sheets.map((s, i) => [s.name.toUpperCase(), i]));
   }
   raw(si, r, c) { return this.book.sheets[si]?.data[r]?.[c] ?? ''; }
-  /** Cells whose formula can spill (UNIQUE, FILTER, SEQUENCE) on sheet si: [{ r, c }]. */
+  /** Cells whose formula can spill (UNIQUE, FILTER, SEQUENCE, =LEN(A1:A3)…) on sheet si: [{ r, c }]. */
   anchors(si) {
     this.anchorCache ||= new Map();
     let list = this.anchorCache.get(si);
     if (!list) {
       list = [];
       (this.book.sheets[si]?.data || []).forEach((row, r) => (row || []).forEach((raw, c) => {
-        if (typeof raw === 'string' && raw[0] === '=' && SPILL_FN_RE.test(raw)) list.push({ r, c });
+        if (typeof raw === 'string' && raw[0] === '=' && spillsRaw(raw)) list.push({ r, c });
       }));
       this.anchorCache.set(si, list);
     }
@@ -585,11 +585,12 @@ export class Engine {
     try {
       const ast = parseFormula(raw.slice(1));
       v = ast ? this.eval(ast, si) : ERR.name;
-      if (v instanceof ColView && !SPILL_FN_RE.test(raw)) v = v.at(0); // a range used as a value: its first cell
+      const spills = spillsRaw(raw);
+      if (v instanceof ColView && !spills) v = v.at(0); // a range used as a value: its first cell
       if (isArr(v)) {
-        // Dynamic-array functions spill their result into the empty cells below / right (#SPILL! if any is filled);
-        // other formulas that produce an array show its first value.
-        if (SPILL_FN_RE.test(raw) && (v.rows.length > 1 || (v.rows[0]?.length || 0) > 1)) {
+        // Dynamic-array functions (and functions worked out over a range, =LEN(A1:A3)) spill their result into the
+        // empty cells below / right (#SPILL! if any is filled); other formulas that produce an array show its first value.
+        if (spills && (v.rows.length > 1 || (v.rows[0]?.length || 0) > 1)) {
           let blocked = false;
           for (let i = 0; i < v.rows.length && !blocked; i++) {
             for (let j = 0; j < v.rows[i].length; j++) if ((i || j) && this.raw(si, r + i, c + j) !== '') { blocked = true; break; }
@@ -934,14 +935,33 @@ export class Engine {
         const f = FUNCS[n.name] || FUNCS[stripXlfn(n.name)];
         if (!f) return ERR.name;
         if (f.lazy) return f.fn(n.args, (x) => this.eval(x, si), this, si);
-        const args = n.args.map((a) => this.eval(a, si));
+        const name = stripXlfn(n.name);
+        const lift = LIFT[name];
         // SUM-like functions skip text and logicals in a referenced cell (=SUM(A1,B1) with A1 "N/A"), as they do in
         // ranges; only values typed into the formula are converted. A single-cell reference is passed as a 1×1 range.
-        if (REF_AS_RANGE.has(n.name) || REF_AS_RANGE.has(stripXlfn(n.name))) n.args.forEach((a, i) => { if (a.t === 'ref' && !isArr(args[i])) args[i] = { rows: [[args[i]]] }; });
+        const asRange = REF_AS_RANGE.has(name);
+        const args = n.args.map((a, i) => (asRange && !lift?.includes(i) ? this.refArg(a, si) : this.eval(a, si)));
+        // A range or array where the function takes one value: worked out item by item (=SUMPRODUCT(LEN(A1:A3))).
+        if (lift) { const at = lift.filter((i) => isArr(args[i])); if (at.length) return liftCall(f.fn, args, at); }
         return f.fn(...args);
       }
       default: return ERR.value;
     }
+  }
+  /**
+   * An argument of a SUM-like function: a reference (typed, or given by INDEX / OFFSET / INDIRECT / CHOOSE / IF)
+   * to one cell comes as a 1×1 range, so text and logicals in it are skipped as in any range.
+   */
+  refArg(a, si) {
+    const v = this.eval(a, si);
+    if (isArr(v)) return v;
+    if (a.t === 'ref') return { rows: [[v]] };
+    if (a.t === 'fn' && REF_FNS.has(stripXlfn(a.name))) {
+      let g = null;
+      try { g = this.evalRef(a, si); } catch (e) { passDeep(e); }
+      if (g && (g.t === 'ref' || g.t === 'range')) return { rows: [[v]] };
+    }
+    return v;
   }
 }
 
@@ -1169,6 +1189,54 @@ function lift2(a, b, f) {
     rows.push(row);
   }
   return R === H && C === W ? { rows } : { rows, h: H, w: W };
+}
+/**
+ * Function f called item by item over the arrays at argument positions `at` (positions where it takes a single
+ * value, see LIFT), broadcast as Excel does (a single row / column repeats); #N/A where they don't line up.
+ */
+function liftCall(f, args, at) {
+  const ds = at.map((k) => dims(args[k]));
+  const H = Math.max(...ds.map((d) => d.h)); const W = Math.max(...ds.map((d) => d.w));
+  // Only the part that was read is worked out (a whole column stops at the used area); the size stays the real one.
+  const read = (k) => { const a = args[k]; return a instanceof ColView ? [a.n, 1] : [a.rows.length, a.rows[0]?.length || 0]; };
+  const R = Math.min(H, Math.max(...at.map((k, x) => (ds[x].h === 1 ? 1 : read(k)[0]))));
+  const C = Math.min(W, Math.max(...at.map((k, x) => (ds[x].w === 1 ? 1 : read(k)[1]))));
+  const rows = [];
+  for (let i = 0; i < R; i++) {
+    const row = [];
+    for (let j = 0; j < C; j++) {
+      const call = args.slice();
+      let miss = false;
+      at.forEach((k, x) => { const v = itemAt(args[k], ds[x].h === 1 ? 0 : i, ds[x].w === 1 ? 0 : j); if (v === undefined) miss = true; call[k] = v; });
+      const v = miss ? ERR.na : f(...call);
+      row.push(isArr(v) ? firstOf(v) : v);
+    }
+    rows.push(row);
+  }
+  return R === H && C === W ? { rows } : { rows, h: H, w: W };
+}
+/** Does a formula's result spill because a function in it is worked out over a range or array (=LEN(A1:A3))? */
+function liftSpills(n) {
+  if (!n) return false;
+  if (n.t === 'bin') return n.op !== ':' && (liftSpills(n.a) || liftSpills(n.b));
+  if (n.t === 'un' || n.t === 'pct') return liftSpills(n.a);
+  if (n.t !== 'fn') return false;
+  const lift = LIFT[stripXlfn(n.name)];
+  return !!lift && lift.some((k) => arrayArg(n.args[k]));
+}
+/** Does an argument give a range or array (directly, through operators or through a lifted function)? */
+function arrayArg(n) {
+  if (!n) return false;
+  if (n.t === 'range' || n.t === 'arr') return true;
+  if (n.t === 'bin') return n.op === ':' || arrayArg(n.a) || arrayArg(n.b);
+  if (n.t === 'un' || n.t === 'pct') return arrayArg(n.a);
+  return n.t === 'fn' && liftSpills(n);
+}
+/** Does the formula `raw` (with its "=") spill its array result over the cells below / right? */
+function spillsRaw(raw) {
+  if (SPILL_FN_RE.test(raw)) return true;
+  if (!/[:{]/.test(raw) || !LIFT_RE.test(raw)) return false;
+  return liftSpills(parsed(raw.slice(1)));
 }
 
 /** Compare two values as Excel's = < > operators do (numbers < text < logicals; text ignores case). */
@@ -1617,7 +1685,8 @@ const fns = {
   MIN: (...a) => { const n = nums(a); return n.length ? minOf(n) : 0; },
   MAX: (...a) => { const n = nums(a); return n.length ? maxOf(n) : 0; },
   MEDIAN: (...a) => { const n = nums(a).sort((x, y) => x - y); if (!n.length) return ERR.num; const h = n.length >> 1; return n.length % 2 ? n[h] : (n[h - 1] + n[h]) / 2; },
-  COUNT: (...a) => (a.length === 1 && a[0] instanceof ColView ? viewCount(a[0]) : flat(a).filter(({ v, fromRange }) => typeof v === 'number' || (!fromRange && typeof literal(v) === 'number')).length),
+  // Typed into the formula, logicals and text that reads as a number count too (=COUNT(TRUE, "1") is 2).
+  COUNT: (...a) => (a.length === 1 && a[0] instanceof ColView ? viewCount(a[0]) : flat(a).filter(({ v, fromRange }) => typeof v === 'number' || (!fromRange && (typeof v === 'boolean' || typeof literal(v) === 'number'))).length),
   // COUNTA counts a formula that returns "" (it isn't empty); COUNTBLANK counts it as blank — both as in Excel.
   COUNTA: (...a) => flat(a).filter(({ v }) => v !== null && v !== undefined).length,
   COUNTBLANK: (...a) => flat(a).filter(({ v }) => v === null || v === '').length + a.reduce((n, x) => n + virtualBlanks(x), 0),
@@ -2536,7 +2605,27 @@ for (const name of ['COUNTIFS', 'SUMIFS']) {
 /** Functions that read a single-cell reference as a range (text and logicals in it are skipped, not converted). */
 const REF_AS_RANGE = new Set(['SUM', 'PRODUCT', 'AVERAGE', 'MIN', 'MAX', 'MEDIAN', 'COUNT', 'SUMSQ', 'STDEV', 'STDEV.S', 'STDEVP', 'STDEV.P',
   'VAR', 'VAR.S', 'VARP', 'VAR.P', 'MODE', 'MODE.SNGL', 'LARGE', 'SMALL', 'PERCENTILE', 'PERCENTILE.INC', 'QUARTILE', 'QUARTILE.INC',
-  'AVERAGEA', 'MAXA', 'MINA', 'NPV', 'CORREL', 'SLOPE', 'INTERCEPT', 'RSQ', 'FORECAST', 'FORECAST.LINEAR']);
+  'AVERAGEA', 'MAXA', 'MINA', 'NPV', 'CORREL', 'SLOPE', 'INTERCEPT', 'RSQ', 'FORECAST', 'FORECAST.LINEAR', 'AND', 'OR', 'XOR']);
+/** Functions whose result can be a reference (so =SUM(INDEX(A1:A4, 1)) reads it as a referenced cell). */
+const REF_FNS = new Set(['INDEX', 'OFFSET', 'INDIRECT', 'CHOOSE', 'IF', 'XLOOKUP']);
+/**
+ * The arguments (0-based) where a function takes a single value: given a range or array there, it is worked out
+ * item by item and gives an array (=SUMPRODUCT((MONTH(D1:D9)=2)*C1:C9), =SUM(LARGE(C1:C9, {1,2}))), as in
+ * Excel. Arguments that take a range (SUM's, MATCH's lookup_array) aren't listed.
+ */
+const LIFT = {
+  ...Object.fromEntries(['LEN', 'UPPER', 'LOWER', 'PROPER', 'TRIM', 'VALUE', 'N', 'ISNUMBER', 'ISTEXT', 'ISNONTEXT', 'ISBLANK', 'ISERROR', 'ISERR',
+    'ISNA', 'ISLOGICAL', 'ISEVEN', 'ISODD', 'NOT', 'MONTH', 'YEAR', 'DAY', 'HOUR', 'MINUTE', 'SECOND', 'ABS', 'INT', 'SQRT', 'LN', 'LOG10', 'EXP',
+    'SIGN', 'CHAR', 'CODE', 'CLEAN', 'DATEVALUE', 'TIMEVALUE'].map((k) => [k, [0]])),
+  ...Object.fromEntries(['LEFT', 'RIGHT', 'TEXT', 'EXACT', 'REPT', 'WEEKDAY', 'EOMONTH', 'EDATE', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'TRUNC', 'MOD',
+    'LOG', 'POWER', 'CEILING', 'FLOOR', 'MROUND', 'QUOTIENT'].map((k) => [k, [0, 1]])),
+  ...Object.fromEntries(['MID', 'FIND', 'SEARCH', 'DATE', 'TIME'].map((k) => [k, [0, 1, 2]])),
+  ...Object.fromEntries(['SUBSTITUTE', 'REPLACE'].map((k) => [k, [0, 1, 2, 3]])),
+  ...Object.fromEntries(['LARGE', 'SMALL', 'PERCENTILE', 'PERCENTILE.INC', 'QUARTILE', 'QUARTILE.INC'].map((k) => [k, [1]])),
+  ...Object.fromEntries(['MATCH', 'VLOOKUP', 'HLOOKUP', 'XLOOKUP', 'XMATCH'].map((k) => [k, [0]])),
+  INDEX: [1, 2],
+};
+const LIFT_RE = new RegExp(`(${Object.keys(LIFT).map((k) => k.replace('.', '\\.')).join('|')})\\s*\\(`, 'i');
 export const FUNCS = {
   ...Object.fromEntries(Object.entries(fns).map(([k, fn]) => [k, { fn: (...a) => { try { return fn(...a); } catch (e) { passDeep(e); if (isErr(e)) return e; return ERR.value; } } }])),
   ...Object.fromEntries(Object.entries(lazy).map(([k, fn]) => [k, { lazy: true, fn: (...a) => { try { return fn(...a); } catch (e) { passDeep(e); if (isErr(e)) return e; return ERR.value; } } }])),

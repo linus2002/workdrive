@@ -31,7 +31,7 @@ import { ImportDialog, SortDialog, AdvancedFilterDialog, TextToColumnsDialog, Re
 import { keep, menuKeys, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useRibbonFit, useF6Regions } from '../editor/ribbon';
 import { t as tr } from '../i18n/core.js';
 import { Engine, parsed, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal, formulaProblem, moveRefsInFormula, qualifyRefs, maxOf, staleFormulas, scopedNameKey, cycleRefAt } from './formula';
-import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat, csvValue, defaultCurrency } from './format';
+import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat, csvValue, defaultCurrency, safeColor } from './format';
 import {
   normalizeBook, cloneBook, newSheet, getRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis as shiftAxis0, renameSheet as renameSheet0, freshSheetName,
   copyBlock, pasteBlock, fillRange, sortRows as sortRows0, currentRegion, filteredRows, shownRuns, textOf, cfFor, CF_STYLES, CF_PERIOD_LABELS, SCALES, bookToXlsx, valuesOf, csvValuesOf, toCsv,
@@ -1374,7 +1374,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         const f = effFmt(s, r, c);
         const t = clipText(engine.value(si, r, c), f, textOf(engine, s, si, r, c));
         row.push(t);
-        html += `<td style="${[f.b && 'font-weight:bold', f.i && 'font-style:italic', f.color && `color:${f.color}`, f.fill && `background:${f.fill}`].filter(Boolean).join(';')}">${escHtml(t)}</td>`;
+        html += `<td style="${[f.b && 'font-weight:bold', f.i && 'font-style:italic', safeColor(f.color) && `color:${safeColor(f.color)}`, safeColor(f.fill) && `background:${safeColor(f.fill)}`].filter(Boolean).join(';')}">${escHtml(t)}</td>`;
       }
       html += '</tr>';
       rows.push(row);
@@ -1909,7 +1909,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         d = fit != null ? { ...d, text: fit } : { text: '#'.repeat(Math.max(1, Math.floor((w - 6) / Math.max(4, textWidth('#', f))))), align: 'left' };
       }
     }
-    const fill = cf?.fill || f.fill;
+    // Only checked colours reach CSS (a cell's formatting comes from files and pastes: never url(…) or "red;…").
+    const fill = safeColor(cf?.fill || f.fill);
     const editingHere = edit && edit.r === r && edit.c === c && !edit.bar;
     let spill = 0;
     if (d.text && !f.wrap && !m && (!f.ha || f.ha === 'left') && d.align === 'left' && !editingHere) {
@@ -1931,7 +1932,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       left: colX(c) - bx, top: rowY(r) - by, width: w + spill, height: h,
       fontWeight: f.b || cf?.b ? 700 : undefined, fontStyle: f.i || cf?.i ? 'italic' : undefined,
       textDecoration: f.u || f.s || link ? [(f.u || link) && 'underline', f.s && 'line-through'].filter(Boolean).join(' ') : undefined,
-      color: cf?.color || d.color || f.color || (link ? '#0563C1' : undefined), // d.color: a format's [Red] etc. background: fill || (spill ? 'var(--sx-cell)' : undefined),
+      color: safeColor(cf?.color || d.color || f.color) || (link ? '#0563C1' : undefined), // d.color: a format's [Red] etc.
+      background: fill || (spill ? 'var(--sx-cell)' : undefined),
       fontFamily: f.font ? FONT_STACK(f.font) : undefined, fontSize: f.size ? `${f.size}pt` : undefined,
       alignItems: f.va === 'top' ? 'flex-start' : f.va === 'middle' ? 'center' : 'flex-end',
       zIndex: spill ? 1 : undefined,
@@ -1941,7 +1943,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     return (
       <div key={`${r}:${c}`} className={`sx-cell ${f.wrap ? 'wrap' : ''} ${fill ? 'filled' : ''} ${m ? 'merged' : ''} ${link ? 'link' : ''}`} style={style} data-r={r} data-c={c}
         title={link ? `${link}\nCtrl+click to follow the link` : undefined}>
-        {cf?.bar && <span className="sx-bar" style={{ width: `calc(${cf.bar.pct * 100}% - 4px)`, '--bar': cf.bar.color }} />}
+        {cf?.bar && <span className="sx-bar" style={{ width: `calc(${cf.bar.pct * 100}% - 4px)`, '--bar': safeColor(cf.bar.color) }} />}
         {d.prefix && !editingHere ? <span className="sx-prefix">{d.prefix}</span> : null}
         {!editingHere && d.text !== '' && (
           <span className="sx-text" style={{ textAlign: ha, paddingLeft: f.indent ? f.indent * 9 + 3 : undefined, paddingRight: filterBtn ? 18 : undefined, transform: f.rot ? `rotate(${-f.rot}deg)` : undefined }}>{d.text}</span>
@@ -2061,7 +2063,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     return (
       <>
         <textarea ref={cellInput} className="sx-editor" value={edit.text} spellCheck={false} aria-label={`Edit cell ${cellName(edit.r, edit.c)}`}
-          style={{ left, top, minWidth: w + 1, minHeight: h + 1, maxWidth: Math.max(w + 1, vw - left - 4), fontWeight: f.b ? 700 : undefined, fontStyle: f.i ? 'italic' : undefined, fontFamily: f.font ? FONT_STACK(f.font) : undefined, fontSize: f.size ? `${f.size}pt` : undefined, color: f.color, background: f.fill, textAlign: f.ha }}
+          style={{ left, top, minWidth: w + 1, minHeight: h + 1, maxWidth: Math.max(w + 1, vw - left - 4), fontWeight: f.b ? 700 : undefined, fontStyle: f.i ? 'italic' : undefined, fontFamily: f.font ? FONT_STACK(f.font) : undefined, fontSize: f.size ? `${f.size}pt` : undefined, color: safeColor(f.color), background: safeColor(f.fill), textAlign: f.ha }}
           onChange={(e) => { pointRef.current = null; setAcIdx(0); setEdit({ ...edit, text: e.target.value }); }}
           onKeyDown={(e) => onEditKey(e)} onMouseDown={(e) => e.stopPropagation()} />
         {acList.length > 0 && (
