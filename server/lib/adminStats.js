@@ -183,7 +183,8 @@ export function offboardSummary(ws, userId) {
     files: files.length,
     folders: owned.length - files.length,
     size: files.reduce((s, i) => s + (ws.counted.get(i.id) ?? (Number(i.size) || 0)), 0),
-    places: owned.filter((i) => !i.parentId || !ids.has(i.parentId)).length,
+    // The folders and spaces their top-level items are in (My Folders' top level is one place, however many files).
+    places: new Set(owned.filter((i) => !i.parentId || !ids.has(i.parentId)).map((i) => (i.parentId ? `d:${i.parentId}` : `s:${i.space}`))).size,
     personal: owned.filter((i) => !isTeamSpace(i.space)).length,
     sharedWithThem: [...(ws.sharedTo.get(userId) || [])].filter((id) => ws.items[id]).length,
   };

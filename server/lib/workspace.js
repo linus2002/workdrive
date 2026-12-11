@@ -1031,7 +1031,8 @@ export class Workspace {
     const sees = (id) => !!this.items[id] && accessOf(S, this.items[id]) !== 'none';
     const changes = [];
     const seen = new Set();
-    for (const [c, id] of touched) {
+    // Entities the server changed along with an operation (an approved request's file getting its label).
+    for (const [c, id] of [...touched, ...(ctx.alsoTouched || [])]) {
       const k = entityKey(c, id);
       if (seen.has(k)) continue;
       seen.add(k);
@@ -2086,6 +2087,20 @@ export class Workspace {
     l.map = new Map(l.map).set(op.id, { ord: cur.ord, v });
     this.arrays.delete(c);
     ctx.dirty.add(entityKey(c, op.id));
+    if (c === 'approvals' && v.status === 'approved' && cur.v.status !== 'approved' && v.applyLabel) this.labelApproved(ctx, v);
+  }
+
+  /**
+   * A request that has just been approved tags its file with the organization's "Approved" label when it asked to
+   * (applyLabel). Done here, not by the approver's browser: an approver may only be able to view the file.
+   */
+  labelApproved(ctx, a) {
+    const it = this.items[a.itemId];
+    const label = arr(this.org?.labels).find((x) => isObj(x) && (x.id === 'lb-approved' || String(x.name || '').toLowerCase() === 'approved'));
+    if (!it || !label || arr(it.labels).includes(label.id)) return;
+    this.setItem({ ...it, labels: [...arr(it.labels), label.id] });
+    ctx.dirty.add(entityKey('items', it.id));
+    (ctx.alsoTouched ||= []).push(['items', it.id]);
   }
 
   /** Notify the people a change is for: new shares, task assignments, approval requests, comments and mentions. */

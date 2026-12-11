@@ -4,6 +4,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { adminStats, offboardSummary } from '../../server/lib/adminStats.js';
+import { offboardSummary as clientSummary } from '../../src/offboard/offboard.js';
 
 const src = (p) => readFileSync(join(__dirname, '../../src', p), 'utf8');
 const DAY = 86400000;
@@ -59,7 +60,24 @@ describe('adminStats (server figures)', () => {
     expect(JSON.stringify(st)).not.toMatch(/hunter2/);
   });
   it('offboarding counts everything the person owns', () => {
-    expect(offboardSummary(ws, 'u1')).toMatchObject({ owned: 4, files: 3, folders: 1, size: 147, places: 3, personal: 3 });
+    // Places: My Folders (Old and mine.txt) and the Sales team folder.
+    expect(offboardSummary(ws, 'u1')).toMatchObject({ owned: 4, files: 3, folders: 1, size: 147, places: 2, personal: 3 });
+  });
+  it('places are the folders and spaces holding their things, each counted once', () => {
+    const w = fakeWs([
+      file({ id: 'a', ownerId: 'u1' }), file({ id: 'b', ownerId: 'u1' }), // both at the top of My Folders: one place
+      { id: 'shared', type: 'folder', name: 'Shared', space: 'my', ownerId: 'u2', parentId: null },
+      file({ id: 'c', ownerId: 'u1', parentId: 'shared' }), file({ id: 'd', ownerId: 'u1', parentId: 'shared' }), // in Bo's folder
+      { id: 'mine', type: 'folder', name: 'Mine', space: 'my', ownerId: 'u1', parentId: 'shared' }, // there too
+      file({ id: 'e', ownerId: 'u1', parentId: 'mine' }), // inside their own folder: moves with it
+      file({ id: 'g', ownerId: 'u1', space: 't1' }), file({ id: 'h', ownerId: 'u1', space: 't2' }), // two team folders
+    ]);
+    expect(offboardSummary(w, 'u1').places).toBe(4);
+    expect(offboardSummary(fakeWs([file({ id: 'a', ownerId: 'u1' }), file({ id: 'b', ownerId: 'u1' })]), 'u1')).toMatchObject({ files: 2, places: 1 });
+    // The browser-only count (no server) says the same.
+    const state = { items: w.items, teams: [], tasks: [], approvals: [], fileRequests: [], sessions: [] };
+    expect(clientSummary(state, 'u1').ownedPlaces).toBe(4);
+    expect(src('offboard/OffboardDialog.jsx')).toMatch(/places: sum\.ownedPlaces/);
   });
 });
 

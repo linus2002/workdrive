@@ -1038,7 +1038,12 @@ export function DriveStoreProvider({ children }) {
       for (const ch of changes) {
         const o = getEntity(cur, ch.c, ch.id);
         const t = getEntity(newBase, ch.c, ch.id);
-        let v = sent && o === getEntity(sent, ch.c, ch.id) ? t : mergeEntity(getEntity(oldBase, ch.c, ch.id), o, t);
+        // Unchanged since sent: also when the live update of this same request came first and merged our fields back
+        // in (a new object, same values). The server's answer then stands, including what it works out itself (an
+        // approval's decision times): keeping ours would send them again, and be refused.
+        const s = sent && getEntity(sent, ch.c, ch.id);
+        const same = !!sent && (o === s || (ch.c !== 'items' && o && s && typeof o === 'object' && JSON.stringify(o) === JSON.stringify(s)));
+        let v = same ? t : mergeEntity(getEntity(oldBase, ch.c, ch.id), o, t);
         if (ch.c === 'items' && clashOf.has(ch.id) && v && v !== t) v = takeTheirs(v, t, clashOf.get(ch.id));
         if (ch.c === 'items' && v && v !== t) v = adoptEchoes(v, mineSent?.items?.[ch.id], t);
         if (v !== o) fix.push({ c: ch.c, id: ch.id, v: v ?? null, pos: ch.pos });
@@ -2636,9 +2641,10 @@ export function DriveStoreProvider({ children }) {
         update((s) => {
           const it = s.items[a0.itemId];
           let ns = { ...s, approvals: s.approvals.map((x) => (x.id === id ? { ...x, approvers, status, decidedAt: status === 'pending' ? null : Date.now() } : x)) };
-          // Final approval can tag the file with the organization's "Approved" label.
+          // Final approval can tag the file with the organization's "Approved" label. With a server, the server does
+          // that (server/lib/workspace.js, labelApproved): an approver may only be able to view the file.
           const approvedLabel = s.org.labels?.find((l) => l.id === 'lb-approved' || l.name.toLowerCase() === 'approved');
-          if (status === 'approved' && a0.applyLabel && approvedLabel && it && !(it.labels || []).includes(approvedLabel.id)) {
+          if (!isServerMode() && status === 'approved' && a0.applyLabel && approvedLabel && it && !(it.labels || []).includes(approvedLabel.id)) {
             ns = patchItems(ns, { [it.id]: { labels: [...(it.labels || []), approvedLabel.id] } });
           }
           const teamId = it?.space?.startsWith('t') ? it.space : undefined;

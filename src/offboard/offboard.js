@@ -6,6 +6,12 @@ const topLevel = (state, owned) => {
   return owned.filter((i) => !i.parentId || !ids.has(i.parentId));
 };
 
+/**
+ * How many places those are in: the folders and spaces holding them (their My Folders, a team folder, or a folder),
+ * each counted once however many of their items it holds.
+ */
+export const placesOf = (top) => new Set(top.map((i) => (i.parentId ? `d:${i.parentId}` : `s:${i.space}`))).size;
+
 export function offboardSummary(state, userId) {
   const items = Object.values(state.items);
   const owned = items.filter((i) => i.ownerId === userId);
@@ -16,9 +22,11 @@ export function offboardSummary(state, userId) {
     const admins = t.members.filter((x) => x.role === 'Admin');
     return { team: t, role: m.role, soleAdmin: m.role === 'Admin' && admins.length === 1 };
   }).filter(Boolean);
+  const ownedTop = topLevel(state, owned);
   return {
     owned,
-    ownedTop: topLevel(state, owned),
+    ownedTop,
+    ownedPlaces: placesOf(ownedTop),
     ownedFiles,
     ownedSize: ownedFiles.reduce((s, i) => s + (i.size || 0), 0),
     personal: owned.filter((i) => !i.space.startsWith('t')), // their own space (not team folders)

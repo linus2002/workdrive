@@ -72,7 +72,7 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
   const counting = server && remote === undefined;
   const own = server && remote
     ? { n: remote.owned, files: remote.files, size: remote.size, places: remote.places, personal: remote.personal }
-    : { n: sum.owned.length, files: sum.ownedFiles.length, size: sum.ownedSize, places: sum.ownedTop.length, personal: sum.personal.length };
+    : { n: sum.owned.length, files: sum.ownedFiles.length, size: sum.ownedSize, places: sum.ownedPlaces, personal: sum.personal.length };
   const personalCount = own.personal;
   const folderName = server ? `Files from ${user.name}` : `Transferred from ${user.name}`;
   const rows = [

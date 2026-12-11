@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright-core';
-import { localLinks, textChange } from '../../src/editor/docEdit.js';
+import { localLinks, textChange, clipboardHtml } from '../../src/editor/docEdit.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
@@ -19,6 +19,14 @@ const BROWSER = [process.env.BROWSER_PATH,
   'C:/Program Files/Google/Chrome/Application/chrome.exe', path.join(local, 'Google/Chrome/Application/chrome.exe'),
   '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/usr/bin/microsoft-edge', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((p) => p && fs.existsSync(p));
+
+describe('clipboard HTML', () => {
+  it('loses the browser\'s paragraph-boundary line breaks, Word\'s conditional comments and the page around the fragment', () => {
+    expect(clipboardHtml('<html><body><!--StartFragment--><sup class="fn-ref"><a href="#f1"><br class="Apple-interchange-newline">1</a></sup><br class=Apple-interchange-newline><!--EndFragment--></body></html>'))
+      .toBe('<sup class="fn-ref"><a href="#f1">1</a></sup>');
+    expect(clipboardHtml('a<!--[if gte mso 9]><xml></xml><![endif]-->b<br>c')).toBe('ab<br>c');
+  });
+});
 
 describe('pasted links into this document become "#id" again', () => {
   const here = new URL('https://wd.test/files/doc1');
@@ -126,6 +134,34 @@ describe('footnote references and in-page links through the clipboard', () => {
     expect(html).toContain('<p class="fn-note" id="f1"><a class="fn-back" href="#f1r">1</a> First note text.</p>');
     expect(html).not.toMatch(/target="_blank"|https:\/\/wd\.test/);
     expect((await page.evaluate(() => window.changes.at(-1))) || '').toContain('First note text.');
+  });
+  run('the reference alone, cut and pasted at the end of another paragraph, goes in that paragraph (no line breaks)', async () => {
+    // As in the app: the reference is put in with Ctrl+Alt+F at the end of a paragraph and selected on its own; the
+    // browser then adds <br class="Apple-interchange-newline"> to the clipboard HTML, and its computed styles.
+    await mount('<p>Alpha here</p><p>Beta here</p>');
+    await select(0, 10);
+    await page.keyboard.press('Control+Alt+KeyF');
+    await page.waitForTimeout(500);
+    await page.keyboard.type('First note text.');
+    await page.waitForTimeout(300);
+    await page.evaluate(() => {
+      const ed = document.querySelector('.wd-editable');
+      const r = document.createRange(); r.selectNode(ed.querySelector('sup.fn-ref'));
+      getSelection().removeAllRanges(); getSelection().addRange(r);
+    });
+    const seen = page.evaluate(() => new Promise((res) => { document.addEventListener('paste', (e) => res(e.clipboardData.getData('text/html')), { once: true, capture: true }); }));
+    await page.keyboard.press('Control+x');
+    await page.waitForTimeout(600);
+    expect(await body()).not.toContain('<sup');
+    await select(1, 9); // end of "Beta here"
+    await page.keyboard.press('Control+v');
+    await page.waitForTimeout(1000);
+    expect(await seen).toContain('Apple-interchange-newline'); // the case being tested: the browser's own markers
+    const html = await body();
+    expect(html).toMatch(/^<p>Alpha here<\/p><p>Beta here<sup class="fn-ref" id="(fn\w+)r" contenteditable="false"><a href="#\1">1<\/a><\/sup><\/p><div class="doc-notes fn-notes"><p class="fn-note" id="\1"><a class="fn-back" href="#\1r">1<\/a> First note text\.<\/p><\/div>$/);
+    expect(html).not.toContain('<br');
+    // The copied computed styles (font, colours, background) aren't kept on it.
+    expect(await page.evaluate(() => document.querySelector('.wd-editable sup.fn-ref').outerHTML)).not.toContain('style=');
   });
   run('copied and pasted (at the end of a paragraph), a reference gets a note of its own with the same text', async () => {
     await mount(NOTE);

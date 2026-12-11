@@ -75,7 +75,7 @@ describe('admin stats (server)', () => {
     const r = await ada.get(`/api/admin/users/${boId}/offboard-summary`);
     assert.equal(r.status, 200);
     assert.deepEqual({ files: r.data.files, folders: r.data.folders, size: r.data.size }, { files: 4, folders: 2, size: 230 });
-    assert.equal(r.data.places, 4);
+    assert.equal(r.data.places, 1, 'all four are at the top of their My Folders: one place');
     assert.equal((await ada.get('/api/admin/users/nobody/offboard-summary')).status, 404);
   });
 });

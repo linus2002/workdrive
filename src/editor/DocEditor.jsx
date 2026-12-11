@@ -28,7 +28,7 @@ import {
 import { CITE_STYLES, CAPTION_LABELS, TA_CATEGORIES, BIBLIO_TITLES, citeText, biblioEntry, sortKey, newId } from './refs';
 import { SourcesDialog } from './references';
 import { MARKUP_VIEWS, PROTECT_MODES, allowEdit, revisionsIn, revEl, trackDelete, markInserted, trackedInsertBlocks, settle as settleRev, revText, docAccessibility, grammarIn, compareTexts } from './docReview';
-import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, likeCase, localLinks, textPoint, textOffset as textOffsetIn, textChange } from './docEdit';
+import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, likeCase, localLinks, clipboardHtml, textPoint, textOffset as textOffsetIn, textChange } from './docEdit';
 import {
   SpellingPane, ThesaurusPane, AccessibilityPane, ReviewingPane, ReadAloudBar, WordCountDialog, LanguageDialog, RestrictDialog, LockTrackingDialog,
   CompareResultDialog,
@@ -1380,6 +1380,18 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (protectedNow()) return;
     // Track Changes: placed as exactly given (insertHTML can't be marked), any selection struck through first.
     if (setupRef.current.review.track) { insertFragment(html); return; }
+    // Inline content holding a fixed piece (a footnote reference on its own, say) goes in as given: insertHTML
+    // rewrites a lone <sup> into a styled <span>, dropping its class, id and contenteditable. Fixed pieces are styled
+    // by their class: the computed styles the browser copied with them (font, colours, background) are dropped.
+    if (/\scontenteditable\s*=\s*["']?false/i.test(html)) {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = html;
+      if (![...tpl.content.children].some((n) => BLOCK_TAGS.test(n.tagName))) {
+        tpl.content.querySelectorAll('[contenteditable="false"]').forEach((f) => [f, ...f.querySelectorAll('[style]')].forEach((n) => { if (n.tagName !== 'IMG') n.removeAttribute('style'); }));
+        insertFragment(tpl.innerHTML);
+        return;
+      }
+    }
     if (!restoreSel()) return;
     pushHistory();
     document.execCommand('styleWithCSS', false, true);
@@ -2881,7 +2893,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       for (const it of items) {
         const img = it.types.find((t) => t.startsWith('image/'));
         if (img) { await insertPicture(new File([await it.getType(img)], 'Pasted picture', { type: img })); return; }
-        if (it.types.includes('text/html')) { insertHtmlInline(sanitizeHtml(await (await it.getType('text/html')).text())); return; }
+        if (it.types.includes('text/html')) { insertHtmlInline(sanitizeHtml(clipboardHtml(await (await it.getType('text/html')).text()))); return; }
         if (it.types.includes('text/plain')) { insertText(await (await it.getType('text/plain')).text()); return; }
       }
     } catch {
@@ -3178,7 +3190,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       // Links within this document come off the clipboard as whole addresses: make them "#id" again.
       html = localLinks(html, window.location, (id) => noteOrphans.current.has(id) || !!ed.current && [...ed.current.querySelectorAll('[id]')].some((n) => n.id === id));
       // Word adds a lot of its own markup; only the formatting the editor understands is kept.
-      insertHtmlInline(sanitizeHtml(html.replace(/<!--\[if[\s\S]*?endif\]-->/g, '').replace(/^[\s\S]*<!--StartFragment-->|<!--EndFragment-->[\s\S]*$/g, '')));
+      insertHtmlInline(sanitizeHtml(clipboardHtml(html)));
       if (web.failed) toast(`${web.failed} picture${web.failed === 1 ? '' : 's'} from the web couldn’t be pasted (the website doesn’t allow copying ${web.failed === 1 ? 'it' : 'them'}). Save ${web.failed === 1 ? 'it' : 'them'} to your computer, then use Insert → Pictures.`, { type: 'warning', duration: 8000 });
     } else if (tracking) { if (text) replaceSelection(text); } else insertText(text);
     plainPaste.current = false;

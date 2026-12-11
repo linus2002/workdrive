@@ -239,6 +239,19 @@ export function localLinks(html, here, hasId = () => false) {
   });
 }
 
+/**
+ * The part of clipboard HTML that was copied: without Word's conditional comments, the page around the
+ * <!--StartFragment--> / <!--EndFragment--> markers, and the line breaks Chromium adds where a copy began or ended at a
+ * paragraph boundary (<br class="Apple-interchange-newline">: its own paste reads them as "start a new paragraph").
+ * Pasted as markup they would put a stray line break in, and push a footnote reference out of the paragraph.
+ */
+export function clipboardHtml(html) {
+  return String(html || '')
+    .replace(/<!--\[if[\s\S]*?endif\]-->/g, '')
+    .replace(/^[\s\S]*<!--StartFragment-->|<!--EndFragment-->[\s\S]*$/g, '')
+    .replace(/<br\b[^>]*\bclass\s*=\s*(["']?)Apple-interchange-newline\1[^>]*>/gi, '');
+}
+
 /* ----- Text positions ----- */
 
 /**
