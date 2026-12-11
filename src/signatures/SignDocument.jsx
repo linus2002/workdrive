@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { X, PenTool, CheckCircle2, XCircle, Hourglass, Ban, ArrowDown, Download, ShieldCheck, Clock, Trash2, FileX2, Loader2 } from 'lucide-react';
 import { useDrive } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
-import { deviceLabel, sessionIp } from '../utils/sharing';
+import { deviceLabel } from '../utils/sharing';
 import { formatDateTime } from '../utils/format';
 import { Modal } from '../components/common';
 import { PdfPages, usePdfDocument } from '../viewing/PdfPages';
@@ -49,7 +49,7 @@ export function SignDocument({ requestId, signerId, onClose }) {
 
   // Opening the document marks it viewed (once).
   useEffect(() => {
-    if (sg?.status === 'sent' && displayStatus(r) !== 'expired' && !gone && !notSigner) api.markSignViewed(r.id, sg.id, { device: deviceLabel(), ip: sessionIp() });
+    if (sg?.status === 'sent' && displayStatus(r) !== 'expired' && !gone && !notSigner) api.markSignViewed(r.id, sg.id, { device: deviceLabel() });
   }, [sg?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Expiry is derived from the clock: re-check it while the page is open.
@@ -133,7 +133,7 @@ export function SignDocument({ requestId, signerId, onClose }) {
     const why = blocker();
     if (why) { setFinishing(false); setTick((n) => n + 1); ui.toast(why, { type: 'error', duration: 6000 }); return; }
     setBusy(true);
-    const nr = api.completeSigner(r.id, sg.id, values, { device: deviceLabel(), ip: sessionIp() });
+    const nr = api.completeSigner(r.id, sg.id, values, { device: deviceLabel() });
     setFinishing(false);
     if (!nr) {
       setBusy(false); setTick((n) => n + 1);

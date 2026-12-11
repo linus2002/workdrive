@@ -13,6 +13,15 @@ export const COOKIE = 'wd_session';
 const DAY = 86400000;
 const REMEMBER_MS = 30 * DAY; // "Keep me signed in"
 const SESSION_MS = DAY; // otherwise: a day without activity, and the cookie ends with the browser
+/**
+ * The organization's idle timeout (Admin Console -> Permission policies -> Session timeout, in minutes; 0 = none)
+ * counts from the last request made with the session. A session's last-seen time moves at most once a minute and
+ * the app reports input at most once a minute too, so a session is ended this much after the timeout, never
+ * before: the app open in a browser signs itself out on time (its own timer) and says why.
+ */
+export const IDLE_GRACE_MS = 2 * 60000;
+/** ended_by of a session the server ended because it went unused for longer than the idle timeout. */
+export const ENDED_IDLE = 'idle';
 
 /**
  * Password hashing (scrypt, PBKDF2) is deliberately slow and runs on libuv's small thread pool, which file reads
@@ -129,19 +138,29 @@ export function createSessions(db) {
       db.insertSession(session);
       return { token, session };
     },
-    /** The live session for a cookie token (sliding expiry), or null. */
-    /** idleMs: the organization's session timeout (0 = none); a session quiet for longer is ended. */
+    /**
+     * The live session for a cookie token (sliding expiry), or null. Signing in again (in another browser, or
+     * through the API) never ends or limits a person's other sessions.
+     * idleMs: the organization's session timeout (0 = none); a session quiet for longer is ended (see IDLE_GRACE_MS).
+     */
     resolve(token, idleMs = 0) {
       if (!token || typeof token !== 'string' || token.length > 200) return null;
       const h = sha256(token);
       const s = db.sessionByToken(h);
       const now = Date.now();
       if (!s || s.ended_at || s.expires_at < now) return null;
-      // last_seen moves at most once a minute, so allow that minute on top of the timeout.
-      if (idleMs > 0 && now - s.last_seen > idleMs + 60000) { db.endSession(s.id, null); return null; }
+      if (idleMs > 0 && now - s.last_seen > idleMs + IDLE_GRACE_MS) { db.endSession(s.id, ENDED_IDLE); return null; }
       // Refresh at most once a minute.
       if (now - s.last_seen > 60000) db.touchSession(h, now, now + (s.remember ? REMEMBER_MS : SESSION_MS));
       return s;
+    },
+    /** Why a cookie token no longer signs in: 'idle' (ended for inactivity), 'ended', 'expired', or null. */
+    whyEnded(token) {
+      if (!token || typeof token !== 'string' || token.length > 200) return null;
+      const s = db.sessionByToken(sha256(token));
+      if (!s) return null;
+      if (s.ended_at) return s.ended_by === ENDED_IDLE ? 'idle' : 'ended';
+      return s.expires_at < Date.now() ? 'expired' : null;
     },
     end: (id, by) => db.endSession(id, by),
     endAllFor: (userId, by) => db.endUserSessions(userId, by),

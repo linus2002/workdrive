@@ -7,7 +7,7 @@ import { isTrashedDeep, accessOf } from '../store/selectors';
 import { getFileType } from '../utils/fileTypes';
 import { formatSize } from '../utils/format';
 import { saveBlob } from '../utils/exporters';
-import { linkStatus, deviceLabel, sessionIp } from '../utils/sharing';
+import { linkStatus, deviceLabel } from '../utils/sharing';
 import { verifySecret, storedSecret } from '../data/storage/secrets';
 import { checkShare, scanPending } from '../dlp/dlp';
 import { useSearchIndex, indexStatus } from '../search/searchIndex';
@@ -83,7 +83,7 @@ export default function EmbedView() {
   const b = brandingOf(state);
   const linkHref = `/link/${id}`;
 
-  const visitor = useMemo(() => ({ who: null, device: deviceLabel(), ip: sessionIp(), via: 'embed' }), []);
+  const visitor = useMemo(() => ({ who: null, device: deviceLabel(), via: 'embed' }), []);
   const [openedAt] = useState(Date.now);
   const logged = useRef(false);
   useEffect(() => {

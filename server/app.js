@@ -12,7 +12,7 @@ import { openDb } from './lib/db.js';
 import { Workspace, Reject, lazyOf, CONTENT_FIELDS, LAZY_FIELD, defaultOrg } from './lib/workspace.js';
 import { createFileStore, KEY_RE, itemIdOf } from './lib/files.js';
 import {
-  COOKIE, parseCookies, cookieHeader, createSessions, createRateLimiter, verifyPassword, burnTime, hashPassword,
+  COOKIE, IDLE_GRACE_MS, ENDED_IDLE, parseCookies, cookieHeader, createSessions, createRateLimiter, verifyPassword, burnTime, hashPassword,
   passwordProblem, weakPassword, deviceOf, sign, safeEqual, verifyLinkSecret, randomToken, BusyError,
 } from './lib/auth.js';
 import { createProxyTrust } from './lib/proxy.js';
@@ -199,6 +199,8 @@ export function createApp(config = {}) {
     if (!known || known.updated_at !== user.updated_at) ws.reloadUsers();
     return { session: s, user };
   };
+  /** For a browser whose session cookie stopped working because it went unused too long: { reason: 'idle' }. */
+  const signedOutWhy = (req) => (sessions.whyEnded(parseCookies(req.headers.cookie)[COOKIE]) === 'idle' ? { reason: 'idle' } : {});
   /** The organization requires two-factor sign-in and this person hasn't set it up yet. */
   const needs2fa = (user) => {
     if (!ws.org?.policies?.twoFactor) return false;
@@ -214,7 +216,7 @@ export function createApp(config = {}) {
    */
   const requireUser = (req, { setup = false, passwordChange = false } = {}) => {
     const a = sessionOf(req);
-    if (!a) throw new HttpError(401, 'Sign in to continue');
+    if (!a) throw new HttpError(401, 'Sign in to continue', signedOutWhy(req));
     if (!passwordChange && mustChange(a.user)) throw new HttpError(403, 'Choose a new password to continue.', { code: PASSWORD_CHANGE_REQUIRED });
     if (!setup && needs2fa(a.user)) throw new HttpError(403, 'Set up two-factor authentication to continue (Settings → Security).', { needs2fa: true });
     return a;
@@ -335,7 +337,7 @@ export function createApp(config = {}) {
   const writeRaw = (res, event, json) => { try { res.write(`event: ${event}\ndata: ${json}\n\n`); } catch { /* closed */ } };
   const writeEvent = (res, event, data) => { try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* closed */ } };
   const dropConn = (c) => { conns.delete(c); connById.delete(c.id); rooms.leaveAll(c.id); };
-  const closeConn = (c, event) => { if (event) writeEvent(c.res, event, {}); dropConn(c); try { c.res.end(); } catch { /* closed */ } };
+  const closeConn = (c, event, data = {}) => { if (event) writeEvent(c.res, event, data); dropConn(c); try { c.res.end(); } catch { /* closed */ } };
   const endSessionStreams = (pred) => { for (const c of [...conns]) if (pred(c)) closeConn(c, 'signout'); };
   // A real event (not a comment) so browsers can tell a live stream from one a proxy left hanging.
   const heartbeat = setInterval(() => { revalidateStreams(); for (const c of conns) { try { c.res.write('event: ping\ndata: {}\n\n'); } catch { dropConn(c); } } }, 20000);
@@ -350,9 +352,11 @@ export function createApp(config = {}) {
     for (const c of [...conns]) {
       const s = db.sessionById(c.sessionId);
       const u = ws.userRows.get(c.userId);
-      const idle = s && idleMs > 0 && now - s.last_seen > idleMs + 60000;
-      if (idle && !s.ended_at) { db.endSession(s.id, null); ended = true; }
-      if (!s || s.ended_at || s.expires_at < now || idle || !u || u.status !== 'active') closeConn(c, 'signout');
+      const idle = s && idleMs > 0 && now - s.last_seen > idleMs + IDLE_GRACE_MS;
+      if (idle && !s.ended_at) { db.endSession(s.id, ENDED_IDLE); ended = true; }
+      // reason 'idle': the app says the person was signed out for inactivity (not "from another device").
+      const why = s && (idle || s.ended_by === ENDED_IDLE) ? { reason: 'idle' } : {};
+      if (!s || s.ended_at || s.expires_at < now || idle || !u || u.status !== 'active') closeConn(c, 'signout', why);
     }
     if (ended) { ws.touchSessions(); broadcast(); }
   }
@@ -570,8 +574,14 @@ export function createApp(config = {}) {
   const downloadsOf = (it) => (it.link?.downloads || 0) + (linkLogQueue.get(it.id)?.downloads || 0);
   /** linkStatus(), counting downloads not written yet. */
   const statusOf = (it) => linkStatus({ org: ws.org }, it?.link ? { ...it, link: { ...it.link, downloads: downloadsOf(it) } } : it);
+  /**
+   * One entry of a link's activity. ip: the visitor's address as this server sees it (behind a trusted proxy, from
+   * X-Forwarded-For; see lib/proxy.js), never one the browser reports. vid: a short id for counting visitors that
+   * isn't their address (a keyed hash of the visitor cookie, see visitorOf), the same for every visit they make.
+   */
   const logEntry = (req, la, event, extra = {}) => ({
     id: `la_${randomToken(6)}`, at: Date.now(), event, ip: ipOf(req), device: deviceOf(req.headers['user-agent']),
+    vid: sign(secret, `visitor|${visitorOf(req, la)}`).slice(0, 12),
     who: la.who ? { name: la.who.user.name, email: la.who.user.email } : null, ...extra,
   });
   /**
@@ -739,7 +749,7 @@ export function createApp(config = {}) {
     const a = setup ? null : sessionOf(req);
     // mail: "Forgot password" can email a link. Admins also get details (disk, backups, email queue, version).
     send(res, 200, {
-      ok: true, mode: 'server', setup, setupTokenRequired: setup && !!setupToken, signedIn: !!a, maxUploadMb: Math.round(maxUpload / 1048576), mail: ops.resetAvailable(),
+      ok: true, mode: 'server', setup, setupTokenRequired: setup && !!setupToken, signedIn: !!a, ...(a || setup ? {} : signedOutWhy(req)), maxUploadMb: Math.round(maxUpload / 1048576), mail: ops.resetAvailable(),
       ...(a?.user.role === 'Admin' ? { details: ops.healthDetails() } : {}),
     });
   });
@@ -848,7 +858,7 @@ export function createApp(config = {}) {
 
   route('GET', '/api/me', (req, res) => {
     const a = sessionOf(req);
-    if (!a) { send(res, 401, { error: 'Not signed in', setup: db.userCount() === 0 }); return; }
+    if (!a) { send(res, 401, { error: 'Not signed in', setup: db.userCount() === 0, ...signedOutWhy(req) }); return; }
     send(res, 200, { user: meOf(a.user), sessionId: a.session.id, mustChangePassword: mustChange(a.user), needs2fa: needs2fa(a.user) });
   });
 

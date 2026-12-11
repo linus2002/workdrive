@@ -97,6 +97,9 @@ export async function detectMode() {
   if (demoRequested()) return mode; // an admin switched this tab to the demo on purpose
   mode = 'server';
   boot = { ...boot, setup: !!h.data.setup, setupTokenRequired: !!h.data.setupTokenRequired, maxUploadMb: Number(h.data.maxUploadMb) || 1024, mail: !!h.data.mail };
+  // This browser's session ended while the app was closed because it went unused too long: the sign-in page says so
+  // (SIGNOUT_REASON_KEY in src/store/DriveStore.jsx).
+  if (h.data.reason === 'idle') { try { sessionStorage.setItem('workvault-drive:signout-reason', 'idle'); } catch { /* storage unavailable */ } }
   // The real organization's name, look and policy links for signed-out pages (asked alongside the rest).
   const pub = getJson('/api/public-info', 5000).then((r) => (r.ok ? r.data : null), () => null);
   try {

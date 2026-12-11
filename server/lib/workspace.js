@@ -157,7 +157,31 @@ export const defaultOrg = (name = '') => JSON.parse(JSON.stringify({
 // JSON of each stored item without the fields that differ from person to person, cached until the item changes
 // (stored items are replaced, never changed in place). A sign-in then mostly glues cached text together.
 const jsonCache = new WeakMap();
-const PER_VIEW = new Set(['favoriteBy', 'openedBy', 'favorite', 'lastOpened', 'space', 'parentId', '_bytes']);
+const PER_VIEW = new Set(['favoriteBy', 'openedBy', 'favorite', 'lastOpened', 'space', 'parentId', '_bytes', 'linkLog']);
+
+/**
+ * Share-link visitors' addresses (linkLog[].ip, recorded by the server) are shown in full only to the item's
+ * owner, the people who manage its sharing and org admins; anyone else who can open the item sees them with the
+ * last part hidden ("203.0.113.*", "2001:db8:85a3:*").
+ */
+export function maskIp(ip) {
+  const a = String(ip || '');
+  if (!a) return '';
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(a)) return a.replace(/\.\d+$/, '.*');
+  if (a.includes(':')) return `${a.split(':').filter(Boolean).slice(0, 3).join(':')}:*`;
+  return '*';
+}
+// linkLog array -> { full, masked } JSON text and the masked list (stored lists are replaced, never changed).
+const logCache = new WeakMap();
+function linkLogView(log) {
+  let c = logCache.get(log);
+  if (!c) {
+    const masked = arr(log).map((e) => (e.ip ? { ...e, ip: maskIp(e.ip) } : e));
+    c = { masked, fullJson: JSON.stringify(log), maskedJson: JSON.stringify(masked) };
+    logCache.set(log, c);
+  }
+  return c;
+}
 /**
  * A file's contents (document HTML, workbook, deck, text, preview values, embedded data). A file whose contents are
  * large is sent without them, with LAZY_FIELD = { sig, size } instead: browsers fetch them (GET
@@ -524,8 +548,13 @@ export class Workspace {
     else if (isTeamSpace(it.space) && !teamRoleOf(S, it.space, userId)) v.space = 'user'; // shared with someone outside the team
     if (it.parentId && !(visible ? visible.has(it.parentId) : this.items[it.parentId] && accessOf(S, this.items[it.parentId]) !== 'none')) v.parentId = null;
     if (it.link?.secretHash) v.link = { ...it.link, secretHash: HIDDEN_SECRET };
+    if (Array.isArray(it.linkLog) && it.linkLog.length && !this.seesVisitorIps(it, S, userId)) v.linkLog = linkLogView(it.linkLog).masked;
     v[BYTES_FIELD] = this.bytesOf(it.id);
     return v;
+  }
+  /** May userId see share-link visitors' full addresses on this item (see maskIp)? */
+  seesVisitorIps(it, S, userId) {
+    return it.ownerId === userId || this.isAdmin(userId) || canManage(accessOf(S, it));
   }
 
   /** viewItem() as JSON text, built from the cached shared part plus this person's own fields. */
@@ -543,6 +572,10 @@ export class Workspace {
     parts.push(`"favorite":${!!it.favoriteBy?.[userId]}`, `"lastOpened":${JSON.stringify(it.openedBy?.[userId] ?? null)}`);
     const space = (it.space === 'my' && this.driveOwner(it) !== userId) || (isTeamSpace(it.space) && !teamRoleOf(S, it.space, userId)) ? 'user' : it.space;
     if (space !== undefined) parts.push(`"space":${JSON.stringify(space)}`);
+    if (it.linkLog !== undefined) {
+      const lv = Array.isArray(it.linkLog) && it.linkLog.length ? linkLogView(it.linkLog) : null;
+      parts.push(`"linkLog":${!lv ? JSON.stringify(it.linkLog) : this.seesVisitorIps(it, S, userId) ? lv.fullJson : lv.maskedJson}`);
+    }
     let parentId = it.parentId;
     if (parentId && !(visible ? visible.has(parentId) : this.items[parentId] && accessOf(S, this.items[parentId]) !== 'none')) parentId = null;
     if (parentId !== undefined) parts.push(`"parentId":${JSON.stringify(parentId)}`);

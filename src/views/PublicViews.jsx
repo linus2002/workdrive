@@ -13,7 +13,7 @@ import { accessOf, canEdit, quotaError, isTrashedDeep, folderRoute, parentRoute,
 import { getFileType } from '../utils/fileTypes';
 import { formatSize, formatDate, formatDateTime, splitName } from '../utils/format';
 import { saveBlob, makeZip } from '../utils/exporters';
-import { linkStatus, requestStatus, deviceLabel, sessionIp } from '../utils/sharing';
+import { linkStatus, requestStatus, deviceLabel } from '../utils/sharing';
 import { verifySecret, hasSecret, storedSecret } from '../data/storage/secrets';
 import { checkShare, scanPending } from '../dlp/dlp';
 import { isServerMode, bootInfo } from '../data/storage/mode';
@@ -253,7 +253,7 @@ export function PublicLinkView() {
 
   const [zipping, setZipping] = useState(null); // Download all: { done, total }
 
-  const visitor = useMemo(() => ({ who: me ? { name: me.name, email: me.email } : null, device: deviceLabel(), ip: sessionIp() }), [me]);
+  const visitor = useMemo(() => ({ who: me ? { name: me.name, email: me.email } : null, device: deviceLabel() }), [me]); // the server records the visitor's address itself
   const [openedAt] = useState(Date.now); // when the watermark says the link was opened
   const logged = useRef({});
   const logOnce = (key, entry) => {

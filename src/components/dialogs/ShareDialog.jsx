@@ -5,7 +5,7 @@ import { useDrive } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { effectiveShares, accessOf, canManage } from '../../store/selectors';
 import { formatDate, formatDateTime } from '../../utils/format';
-import { LINK_EVENTS, linkStatus, linkPath, withLinkToken } from '../../utils/sharing';
+import { LINK_EVENTS, linkStatus, linkPath, withLinkToken, shownIp } from '../../utils/sharing';
 import { hashSecret, hasSecret } from '../../data/storage/secrets';
 import { checkShare, summarize, isExternalUser } from '../../dlp/dlp';
 import { isServerMode } from '../../data/storage/mode';
@@ -267,7 +267,8 @@ export default function ShareDialog({ id, onClose }) {
     views: log.filter((e) => e.event === 'viewed').length,
     downloads: log.filter((e) => e.event === 'downloaded').length,
     failed: log.filter((e) => e.event === 'password-failed').length,
-    visitors: new Set(log.filter((e) => e.event === 'viewed').map((e) => e.who?.email || `${e.ip}|${e.device}`)).size,
+    // Told apart by account, else the visitor id the server records (older entries: their address and browser).
+    visitors: new Set(log.filter((e) => e.event === 'viewed').map((e) => e.who?.email || e.vid || `${e.ip}|${e.device}`)).size,
   };
 
   const ROLE_HELP = { viewer: t('Can view and download'), commenter: t('Can view and comment'), editor: t('Can view and edit') }; // only the owner (or a manager) changes sharing
@@ -575,7 +576,7 @@ export default function ShareDialog({ id, onClose }) {
                   <span className={`log-dot tone-${ev.tone}`} />
                   <div className="grow min0">
                     <div className="truncate"><strong>{e.who ? e.who.name : t('Anonymous visitor')}</strong> <span className="muted">· {t(ev.label).toLowerCase()}{e.file && e.file !== item.name ? ` “${e.file}”` : ''}{e.via ? ` ${VIA[e.via] ? t(VIA[e.via]) : ''}` : ''}</span></div>
-                    <div className="muted small truncate">{formatDateTime(e.at)} · {e.device}{e.ip ? ` · ${e.ip}` : ''}{e.who?.email ? ` · ${e.who.email}` : ''}</div>
+                    <div className="muted small truncate">{formatDateTime(e.at)} · {e.device}{shownIp(e.ip) ? ` · ${shownIp(e.ip)}` : ''}{e.who?.email ? ` · ${e.who.email}` : ''}</div>
                   </div>
                 </li>
               );

@@ -8,7 +8,7 @@ import { clearIndex } from '../search/searchIndex';
 import { nextBatch, exitBodies, MAX_BATCH_OPS } from './opBatches';
 import { withAudit, withNotification, withJournal } from './listLimits';
 import { descendantIds, childIds, lockedInside, isTrashedDeep, uniqueName, ancestors, lockedByOther, canForceUnlock, canManage, holdOn, blocksPermanentDelete, accessOf, canEdit, teamRoleOf, quotaError, activeHolds, canDownload } from './selectors';
-import { deviceLabel, sessionIp, newLinkToken } from '../utils/sharing';
+import { deviceLabel, browserVisitorId, newLinkToken } from '../utils/sharing';
 import { DEFAULT_OFFBOARD } from '../offboard/offboard';
 import { canShareItem } from '../sharing/canShare';
 
@@ -25,8 +25,11 @@ function rememberSessionId(id, remember) {
   } catch { /* storage unavailable */ }
 }
 let pendingSid = null;
+/** Why the server ended this browser's session (its 401 answer or signout event): 'idle' or 'revoked'. */
+const endedWhy = (data) => (data?.reason === 'idle' ? 'idle' : 'revoked');
+const parseJson = (text) => { try { return JSON.parse(text); } catch { return null; } };
 export { newLinkToken }; // lives in utils/sharing (the Share dialog makes one before the link exists)
-const newSession = (userId) => ({ id: uid('ss'), userId, device: deviceLabel(), location: 'This browser', ip: sessionIp(), startedAt: Date.now(), lastActive: Date.now(), endedAt: null, endedBy: null });
+const newSession = (userId) => ({ id: uid('ss'), userId, device: deviceLabel(), location: 'This browser', ip: '', startedAt: Date.now(), lastActive: Date.now(), endedAt: null, endedBy: null });
 // All saved data (workspace state + file bytes) is read and written through the data access layer.
 // It is browser-only today; a server-backed stateStore/fileStore can replace it without touching screens.
 import { stateStore, fileStore, requestPersistence, hashSecret, isServerMode, bootInfo, serverApi, fileUrl } from '../data/storage';
@@ -1161,7 +1164,7 @@ export function DriveStoreProvider({ children }) {
       if (e.status === 401 || e.status === 403) {
         // Signed out elsewhere, or the account was deactivated. Unsent changes stay in this browser and are sent
         // after the next sign-in (keepUnsent).
-        if (e.status === 401 || /not active/i.test(e.serverMessage || e.message)) { keepUnsent(); endLocal('revoked'); return; }
+        if (e.status === 401 || /not active/i.test(e.serverMessage || e.message)) { keepUnsent(); endLocal(endedWhy(e.data)); return; }
       }
       const step = authStep(e);
       if (step) {
@@ -1266,10 +1269,10 @@ export function DriveStoreProvider({ children }) {
       me.addEventListener('room', mine((e) => { alive(); roomBus.dispatch(JSON.parse(e.data)); })); // live co-editing (src/data/sync/room.js)
       me.addEventListener('delta', mine((e) => { alive(); takeChanges(normalizeChanges(JSON.parse(e.data).changes)); }));
       me.addEventListener('ping', mine(alive));
-      me.addEventListener('signout', mine(() => { closed = true; me.close(); keepUnsent(); endLocal('revoked'); }));
+      me.addEventListener('signout', mine((e) => { closed = true; me.close(); keepUnsent(); endLocal(endedWhy(parseJson(e.data))); }));
       me.onerror = () => {
         if (closed || es !== me || me.readyState !== 2) return; // 2 = CLOSED; otherwise the browser reconnects by itself
-        serverApi.me().then(() => { if (es === me) timer = setTimeout(open, retryIn(3000)); }, (err) => { if (err.status === 401) { keepUnsent(); endLocal('revoked'); } else if (es === me) timer = setTimeout(open, retryIn(5000)); });
+        serverApi.me().then(() => { if (es === me) timer = setTimeout(open, retryIn(3000)); }, (err) => { if (err.status === 401) { keepUnsent(); endLocal(endedWhy(err.data)); } else if (es === me) timer = setTimeout(open, retryIn(5000)); });
       };
     };
     open();
@@ -1961,7 +1964,9 @@ export function DriveStoreProvider({ children }) {
         return live.length;
       },
       touchSession(id) {
-        if (isServerMode()) return; // the server keeps track of when each session was last used
+        // On a server, the session's idle time counts from its last request: someone reading or scrolling makes
+        // none, so their input is reported (at most once a minute, see useIdleTimeout) to keep it alive.
+        if (isServerMode()) { serverApi.me().catch(() => {}); return; }
         update((s) => ({ ...s, sessions: (s.sessions || []).map((x) => (x.id === id ? { ...x, lastActive: Date.now() } : x)) }));
       },
       /** Make sure this browser has a live session record (e.g. data saved before sessions existed). */
@@ -2461,9 +2466,10 @@ export function DriveStoreProvider({ children }) {
       // ---- Shared links: access log ----
       /**
        * Record one visit to a shared link. event: viewed | downloaded | password-failed | blocked-expired | blocked-limit
-       * who: { name, email } for signed-in visitors, null for anonymous ones.
+       * who: { name, email } for signed-in visitors, null for anonymous ones. The browser never says the visitor's
+       * address: on a server, the server records it (and a visitor id); in the browser-only app there is none.
        */
-      logLinkAccess(id, { event, who = null, device = '', ip = '', file = null, via = null }) {
+      logLinkAccess(id, { event, who = null, device = '', file = null, via = null }) {
         if (isServerMode()) {
           // The server records visits (with the visitor's real address) and counts downloads.
           const token = get().items[id]?.link?.token;
@@ -2473,7 +2479,8 @@ export function DriveStoreProvider({ children }) {
         update((s) => {
           const it = s.items[id];
           if (!it) return s;
-          const entry = { id: uid('la'), at: Date.now(), event, who, device, ip, ...(file ? { file } : {}), ...(via ? { via } : {}) };
+          const vid = browserVisitorId();
+          const entry = { id: uid('la'), at: Date.now(), event, who, device, ...(vid ? { vid } : {}), ...(file ? { file } : {}), ...(via ? { via } : {}) };
           const patch = { linkLog: [entry, ...(it.linkLog || [])].slice(0, 300) };
           if (event === 'downloaded' && it.link) patch.link = { ...it.link, downloads: (it.link.downloads || 0) + 1 };
           return patchItems(s, { [id]: patch });

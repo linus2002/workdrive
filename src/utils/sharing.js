@@ -55,14 +55,23 @@ export function deviceLabel(ua = navigator.userAgent) {
   return `${browser} on ${os}`;
 }
 
-/** A stable placeholder IP for this browser session (there is no server to see the real one). */
-export function sessionIp() {
+/**
+ * A random id for this browser, so a link's activity can count visitors when there is no server (in the browser-only
+ * app). It is not an address: only a server sees a visitor's real IP address, and records it itself.
+ */
+export function browserVisitorId() {
   try {
-    let ip = sessionStorage.getItem('workvault-drive:ip');
-    if (!ip) { ip = `198.51.100.${10 + Math.floor(Math.random() * 230)}`; sessionStorage.setItem('workvault-drive:ip', ip); }
-    return ip;
-  } catch { return '198.51.100.1'; }
+    let v = localStorage.getItem('workvault-drive:visitor');
+    if (!v) { v = newLinkToken().slice(0, 12); localStorage.setItem('workvault-drive:visitor', v); }
+    return v;
+  } catch { return ''; }
 }
+
+/**
+ * A link-activity address as shown: older versions of the browser-only app made up an address in 198.51.100.0/24
+ * (a range set aside for documentation, never a real visitor) for each browser session; those aren't shown.
+ */
+export const shownIp = (ip) => (typeof ip === 'string' && ip && !/^198\.51\.100\.\d+$/.test(ip) ? ip : '');
 
 export const LINK_EVENTS = {
   viewed: { label: 'Viewed', tone: 'blue' },
