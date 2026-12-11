@@ -478,9 +478,11 @@ export function createApp(config = {}) {
    * previous bytes when nothing else does: the app normally copies them to the old version's key first (id@vN), but
    * a browser that skipped that (an old app version, an interrupted step, a script calling the API) would lose them.
    * They are moved aside (an instant rename) to `<id>@prior<time>`, recorded with item_id `~prior:<id>` (so they
-   * never show up as the file's bytes, aren't reachable through the file routes and count against nobody's
-   * storage) and removed after PRIOR_BYTES_KEEP_DAYS (default 7; 0 = off), at most PRIOR_MAX_PER_ITEM (3) per file,
-   * and with the file when it is deleted for good. An admin can recover them from the data folder or a backup
+   * never show up as the file's bytes and aren't reachable through the file routes) and removed after
+   * PRIOR_BYTES_KEEP_DAYS (default 7; 0 = off), at most PRIOR_MAX_PER_ITEM (3) per file, and with the file when it is
+   * deleted for good. They count against the storage of whoever uploaded those bytes (else the file's owner); kept
+   * bytes that would take that person over the storage limit go first, oldest first (they are a safety net, and
+   * must never stop anyone from uploading). An admin can recover them from the data folder or a backup
    * (the blobs table names the stored file).
    *
    * keepPrior(key, newEtag) returns the place() options that do it (see files.js): nothing is kept when the bytes
@@ -504,11 +506,25 @@ export function createApp(config = {}) {
       asideFailed: () => { aside = null; },
       recordPrior: () => {
         if (!aside || !cur) return;
-        db.putBlob({ key: aside, itemId: priorOf(id), size: cur.size, mime: cur.mime, etag: cur.etag, uploader: null });
+        const by = cur.uploader || ws.items[id]?.ownerId || null;
+        db.putBlob({ key: aside, itemId: priorOf(id), size: cur.size, mime: cur.mime, etag: cur.etag, uploader: by });
         const priors = db.blobsOfItem(priorOf(id)).sort((a, b) => b.created_at - a.created_at);
         for (const b of priors.slice(PRIOR_MAX_PER_ITEM)) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); }
+        // Once the new bytes are recorded too (this runs inside the transaction that records them).
+        if (by && userQuota > 0) setImmediate(() => safely('Trimming kept previous bytes', () => trimPriors(by)));
       },
     };
+  }
+  /** Kept previous bytes (see keepPrior) that take this person over the storage limit go, oldest first. */
+  function trimPriors(userId) {
+    let over = db.bytesOfUploader(userId) - userQuota;
+    if (over <= 0) return;
+    const theirs = db.blobsOfUploader(userId).filter((b) => b.item_id.startsWith('~prior:')).sort((a, b) => a.created_at - b.created_at);
+    for (const b of theirs) {
+      if (over <= 0) break;
+      db.deleteBlob(b.key); files.remove(b.key).catch(() => {});
+      over -= b.size;
+    }
   }
   /** Remove kept previous bytes older than the retention (and those of files deleted for good: removeItemBlobs). */
   function cleanPriors() {
@@ -1182,9 +1198,12 @@ export function createApp(config = {}) {
   /**
    * Refuse when storing `adding` more bytes would take this person over the storage limit (USER_QUOTA_MB), counting
    * what they have stored and what is still arriving (except `own`: the reservation of the upload being checked).
+   * key: the bytes replace what is stored there, which (when theirs) stops counting.
    */
-  const checkQuota = (userId, adding, own = null) => {
-    if (userQuota > 0 && db.bytesOfUploader(userId) + reservedOf(userId, own) + Math.max(0, adding) > userQuota) {
+  const checkQuota = (userId, adding, own = null, key = null) => {
+    const old = key ? db.blob(key) : null;
+    const replaced = old && old.uploader === userId ? old.size : 0;
+    if (userQuota > 0 && db.bytesOfUploader(userId) - replaced + reservedOf(userId, own) + Math.max(0, adding) > userQuota) {
       throw new HttpError(413, `You’ve used your storage space (${Math.round(userQuota / MB)} MB). Delete some files or ask your admin for more.`, { code: 'quota_exceeded' });
     }
   };
@@ -1285,7 +1304,7 @@ export function createApp(config = {}) {
     refuseIfDiskFull(total);
     checkWrite(user.id, key, total);
     settledFirst(key);
-    checkQuota(user.id, total);
+    checkQuota(user.id, total, null, key);
     if (!key.includes('@')) quotaFor(key, total);
     if ([...uploads.values()].filter((x) => x.userId === user.id).length >= 50) throw new HttpError(429, 'Too many uploads at once. Wait for some to finish.');
     const id = randomToken(18);
@@ -1325,7 +1344,7 @@ export function createApp(config = {}) {
     // Checked again now: access, locks and holds may have changed, and other uploads may have used the space since.
     try {
       checkWrite(user.id, u.key);
-      checkQuota(user.id, u.total, u.hold);
+      checkQuota(user.id, u.total, u.hold, u.key);
       if (!u.key.includes('@')) quotaFor(u.key, u.total);
     } catch (e) { await dropUpload(p.id, u); throw e; }
     settledFirst(u.key); // (busy: the upload stays, to finish again in a moment)
@@ -1362,7 +1381,7 @@ export function createApp(config = {}) {
     if (!fileKeyOk(key)) { req.resume(); throw new HttpError(400, 'Invalid file key'); }
     const len = declaredLength(req);
     if (len > maxUpload) { req.resume(); throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`); }
-    try { refuseIfDiskFull(len); checkWrite(user.id, key, len); settledFirst(key); checkQuota(user.id, len); if (!key.includes('@')) quotaFor(key, len); } catch (e) { req.resume(); throw e; }
+    try { refuseIfDiskFull(len); checkWrite(user.id, key, len); settledFirst(key); checkQuota(user.id, len, null, key); if (!key.includes('@')) quotaFor(key, len); } catch (e) { req.resume(); throw e; }
     const mime = String(req.headers['content-type'] || 'application/octet-stream').slice(0, 200);
     // While it streams in, its declared size counts against the storage limit; checked again with the real size.
     const hold = reserve(user.id, len);
@@ -1399,7 +1418,7 @@ export function createApp(config = {}) {
     checkWrite(user.id, p.key, src.size);
     settledFirst(p.key);
     refuseIfDiskFull(src.size);
-    checkQuota(user.id, src.size);
+    checkQuota(user.id, src.size, null, p.key);
     if (!p.key.includes('@')) quotaFor(p.key, src.size);
     const hold = reserve(user.id, src.size);
     const kp = keepPrior(p.key, src.etag);

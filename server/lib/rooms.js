@@ -18,6 +18,7 @@ import { applyDocOps, docHtml } from '../../src/editor/docCollab.js';
 import { accessOf, canEdit, blocksPermanentDelete } from '../../src/store/selectors.js';
 import { trimVersions } from '../../src/data/versionTrim.js';
 import { itemSizeProblem, MAX_FIELD_BYTES } from './validate.js';
+import { hashValue } from '../../src/data/sync/core.js';
 
 const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 const RAW_TAGS = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'noscript']);
@@ -168,6 +169,12 @@ const MAX_VERSIONS = 25;
 // Changes per batch. Browsers send bigger edits (a sort, a long fill) in several batches (src/data/sync/room.js).
 const MAX_OPS = 20000;
 const MEDIA_RE = /wdmedia:([\w-]+)/g;
+// Bounds on who is in rooms (each member is memory, and every change and cursor is sent to each): open files per
+// live connection (a browser tab: one editor, a few previews; generous for a tab whose "leave" got lost), people
+// per room, and joins per connection per minute.
+export const MEMBERS_PER_CONN = 20;
+export const MEMBERS_PER_ROOM = 200;
+export const JOINS_PER_MINUTE = 30;
 
 export class RoomError extends Error {
   constructor(msg, status = 400, extra = {}) { super(msg); this.status = status; this.extra = extra; }
@@ -195,6 +202,7 @@ let epochN = 0;
  */
 export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log = console }) {
   const rooms = new Map(); // itemId -> room
+  const joins = new Map(); // connection -> times of its recent joins (see JOINS_PER_MINUTE)
 
   const access = (userId, itemId) => {
     const it = ws.items[itemId];
@@ -247,6 +255,7 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
       saveError: null, // why the last save failed ('disk' | 'quota' | 'too_large'), told to everyone in the room
       media: new Set(), // presentation media the content refers to (see usesMedia)
       block: lockState(it),
+      loads: ws.loads, // which load of the workspace savedRef is from (see recheck)
     };
     if (content && want === 'deck') mediaIn(JSON.stringify(content), room.media);
     rooms.set(itemId, room);
@@ -376,7 +385,7 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
       });
     } catch (e) { room.dirty = true; throw e; }
     room.editors.clear();
-    if (next) room.savedRef = next[field];
+    if (next) { room.savedRef = next[field]; room.loads = ws.loads; }
     if (supersededNo != null || droppedKeys.length) bytesSuperseded(room.itemId, supersededNo, droppedKeys);
     changed();
   }
@@ -423,9 +432,21 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
     join(conn, cid, userId, itemId, kind, since = null, epoch = null) {
       const a = access(userId, itemId);
       if (a === 'none') throw new RoomError('You don’t have access to this file', 403);
+      const key = keyOf(conn, cid);
+      const already = rooms.get(itemId)?.members.get(key);
+      if (!already) {
+        // Joining again (same connection, same open file) is always fine; new members are bounded (see MEMBERS_PER_CONN).
+        const now = Date.now();
+        const recent = (joins.get(conn) || []).filter((t) => now - t < 60000);
+        if (recent.length >= JOINS_PER_MINUTE) throw new RoomError('Too many files opened at once. Try again in a minute.', 429, { code: 'busy' });
+        recent.push(now); joins.set(conn, recent);
+        let mine = 0;
+        for (const r of rooms.values()) for (const m of r.members.values()) if (m.conn === conn) mine += 1;
+        if (mine >= MEMBERS_PER_CONN) throw new RoomError('Too many files are open for live editing in this window. Close one and try again.', 429, { code: 'busy' });
+        if ((rooms.get(itemId)?.members.size || 0) >= MEMBERS_PER_ROOM) throw new RoomError('Too many people have this file open. Try again later.', 429, { code: 'busy' });
+      }
       const room = open(itemId, kind);
       clearTimeout(room.closeTimer);
-      const key = keyOf(conn, cid);
       const why = readOnlyReason(userId, itemId, a);
       room.members.set(key, { conn, cid, userId, cursor: null, at: Date.now(), canEdit: !why });
       relay(room, key, { type: 'join', conn, cid, userId });
@@ -486,7 +507,9 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
       if (!Array.isArray(ops) || ops.length > MAX_OPS) throw new RoomError('Invalid changes', 400);
       if (!ops.length) {
         // Only the preview / search values of the current state (sent after edits settle): no new change.
-        if (derived && typeof derived === 'object') { room.derived = pickDerived(derived); room.lastBy = room.lastBy || userId; room.editors.add(userId); schedule(room); }
+        // (Preview text holding sensitive data the policy keeps out of this file is not taken: see ops below.)
+        const d = derived && typeof derived === 'object' ? pickDerived(derived) : null;
+        if (d && !ws.dlpLiveProblem?.(itemId, d)) { room.derived = d; room.lastBy = room.lastBy || userId; room.editors.add(userId); schedule(room); }
         return { seq: room.seq, ops: [] };
       }
       const first = room.log[0]?.seq ?? room.seq + 1;
@@ -519,6 +542,15 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
         if (!room.k.size) room.growth = Math.max(0, room.growth - text.length);
         throw new RoomError('This file is too large to save. Remove some pictures or other content.', 413, { code: 'too_large' });
       }
+      // The data protection policy: while the file is public or shared outside, sensitive data can't be written into
+      // it (as with any other change to it). Only this batch is refused (taken back out; others' changes stay); the
+      // browser takes it back too and says why.
+      const dlp = ws.dlpLiveProblem?.(itemId, derived && typeof derived === 'object' ? [moved, pickDerived(derived)] : moved);
+      if (dlp) {
+        room.content = back;
+        if (!room.k.size) room.growth = Math.max(0, room.growth - text.length);
+        throw new RoomError(dlp, 400, { code: 'dlp' });
+      }
       room.seq += 1;
       room.log.push({ seq: room.seq, ops: moved, bid: bid || null });
       if (room.kind === 'deck') mediaIn(text, room.media);
@@ -550,6 +582,7 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
     leave,
     /** A live connection closed: it leaves every room it was in. */
     leaveAll(conn) {
+      joins.delete(conn);
       for (const room of [...rooms.values()]) for (const m of [...room.members.values()]) if (m.conn === conn) leave(conn, m.cid, room.itemId);
     },
     /** Write everything pending (shutdown). */
@@ -578,7 +611,15 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
       for (const room of [...rooms.values()]) {
         const it = ws.items[room.itemId];
         if (!it) { discard(room, 'closed'); continue; }
-        if (it[room.k.field] !== room.savedRef) { discard(room, 'reload'); continue; }
+        if (it[room.k.field] !== room.savedRef) {
+          // The workspace was read again from the database (a request's transaction failed and was undone): the
+          // stored content is a new copy of what this room last saved, not a change from outside. The room keeps its
+          // (unsaved) edits and goes on saving them.
+          if (room.loads !== ws.loads && hashValue(it[room.k.field] ?? null) === hashValue(room.savedRef ?? null)) {
+            room.savedRef = it[room.k.field];
+            room.loads = ws.loads;
+          } else { discard(room, 'reload'); continue; }
+        }
         const block = lockState(it);
         if (block !== room.block) {
           // Checked out just now: what was changed before that is saved (nothing from others is taken after it).
