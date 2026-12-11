@@ -28,7 +28,7 @@ import {
 import { CITE_STYLES, CAPTION_LABELS, TA_CATEGORIES, BIBLIO_TITLES, citeText, biblioEntry, sortKey, newId } from './refs';
 import { SourcesDialog } from './references';
 import { MARKUP_VIEWS, PROTECT_MODES, allowEdit, revisionsIn, revEl, trackDelete, markInserted, trackedInsertBlocks, settle as settleRev, revText, docAccessibility, grammarIn, compareTexts } from './docReview';
-import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, likeCase } from './docEdit';
+import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, likeCase, localLinks, textPoint, textOffset as textOffsetIn, textChange } from './docEdit';
 import {
   SpellingPane, ThesaurusPane, AccessibilityPane, ReviewingPane, ReadAloudBar, WordCountDialog, LanguageDialog, RestrictDialog, LockTrackingDialog,
   CompareResultDialog,
@@ -261,8 +261,9 @@ async function inlineWebPictures(html) {
 
 const HISTORY_STEPS = 300;
 const HISTORY_BYTES = 24 * 1024 * 1024; // as the presentation editor's undo (src/slides/history.js)
+const NO_PEERS = []; // one empty list: a new [] each render would set the carets (and render) again and again
 
-export default function DocEditor({ html, onChange, name = 'Document', onSave, toast = () => {}, author = 'You', onCreateDoc, flushRef, collab = null, peers = [], onPending, status = null, canManage = !collab }) {
+export default function DocEditor({ html, onChange, name = 'Document', onSave, toast = () => {}, author = 'You', onCreateDoc, flushRef, collab = null, peers = NO_PEERS, onPending, status = null, canManage = !collab }) {
   const drags = useDrags();
   usePageCss();
   const docTitle = name.replace(/\.[^.]+$/, '') || 'Document';
@@ -357,6 +358,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const origBody = useRef(null);
   const cmpInput = useRef(null);
   const beforeInputRef = useRef(null);
+  const composing = useRef(null); // an input method composing under Track Changes or Restrict Editing (see onCompStart)
   const proofIgnore = useRef({ once: new Set(), all: new Set() });
   const wordsMod = useRef(null);
   const [showComments, setShowComments] = useState(false);
@@ -774,28 +776,74 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       beforeInputRef.current?.(e); // Track Changes and Restrict Editing
     };
     el.addEventListener('beforeinput', onBefore);
-    // Track Changes with an input method (Android keyboards, Chinese/Japanese IMEs): composition can't be stopped
-    // while it runs, so a selection it replaces is struck through first and the composed text is marked afterwards.
+    // Input methods (Android keyboards, Chinese/Japanese IMEs): composition can't be stopped or marked while it runs.
+    // With Track Changes or Restrict Editing, the paragraphs it touches are kept as they were when it starts; when it
+    // ends they are put back, and (Track Changes) what changed goes in as a tracked deletion and insertion, side by
+    // side (a word composed again from a collapsed caret: only the new letters). Protected: nothing is kept.
+    const topOf = (n) => { while (n && n.parentNode !== el) n = n.parentNode; return n; };
+    const point = (p) => { const r = document.createRange(); r.setStart(p.node, p.offset); r.collapse(true); return r; };
     const onCompStart = () => {
-      if (!setupRef.current.review.track) return;
+      composing.current = null;
+      const rvw = setupRef.current.review;
+      const blocked = !allowEdit(rvw, 'text');
+      if (!blocked && !rvw.track) return;
       const sel = document.getSelection();
-      if (!sel.rangeCount || sel.getRangeAt(0).collapsed) return;
-      const res = trackDelete(sel.getRangeAt(0), authorRef.current, el);
-      if (res) collapseTo(res.last, true);
+      const r = sel.rangeCount ? sel.getRangeAt(0) : null;
+      if (!r || !el.contains(r.commonAncestorContainer)) return;
+      let first = topOf(r.startContainer); let last = topOf(r.endContainer);
+      if (!first || !last) { first = el.firstChild; last = el.lastChild; } // the caret between paragraphs: all of them
+      if (!first) return;
+      const nodes = [];
+      for (let n = first; n; n = n.nextSibling) { nodes.push(n); if (n === last) break; }
+      composing.current = {
+        blocked, prev: first.previousSibling, next: last.nextSibling, clones: nodes.map((n) => n.cloneNode(true)),
+        text: nodes.map((n) => n.textContent).join(''), at: textOffsetIn(nodes, r.startContainer, r.startOffset),
+      };
     };
-    const onCompEnd = (e) => {
-      if (!setupRef.current.review.track || !e.data) return;
+    const onCompEnd = () => {
+      const c = composing.current;
+      composing.current = null;
+      if (!c || (c.prev && c.prev.parentNode !== el) || (c.next && c.next.parentNode !== el)) return;
+      const region = [];
+      for (let n = c.prev ? c.prev.nextSibling : el.firstChild; n && n !== c.next; n = n.nextSibling) region.push(n);
+      const now = region.map((n) => n.textContent).join('');
+      if (!c.blocked && now === c.text) return;
+      const { at, gone, added } = textChange(c.text, now);
+      region.forEach((n) => n.remove());
+      if (c.next) c.next.before(...c.clones); else el.append(...c.clones);
       const sel = document.getSelection();
-      if (!sel.rangeCount) return;
-      const r = sel.getRangeAt(0);
-      const node = r.endContainer; const off = r.endOffset;
-      if (node.nodeType !== 3 || off < e.data.length || node.nodeValue.slice(off - e.data.length, off) !== e.data) return;
-      const own = node.parentElement?.closest('ins.rev-ins');
-      if (own && own.dataset.author === authorRef.current) return; // already inside my own insertion
-      const wr = document.createRange(); wr.setStart(node, off - e.data.length); wr.setEnd(node, off);
-      const ins = revEl(document, 'ins', authorRef.current);
-      try { wr.surroundContents(ins); } catch { return; }
-      collapseTo(ins, true);
+      if (c.blocked) { // put back as it was, nothing reported
+        const p = textPoint(c.clones, c.at);
+        if (p) { const r = point(p); sel.removeAllRanges(); sel.addRange(r); rangeRef.current = r.cloneRange(); }
+        return;
+      }
+      const a = textPoint(c.clones, at); const b = textPoint(c.clones, at + gone);
+      if (!a || !b) return;
+      pushHistory();
+      const me = authorRef.current;
+      let r = point(a);
+      if (gone) {
+        r.setEnd(b.node, b.offset);
+        const res = trackDelete(r, me, el);
+        r = res?.last?.isConnected ? (() => { const x = document.createRange(); x.setStartAfter(res.last); x.collapse(true); return x; })() : point(a);
+      }
+      let caret = r;
+      if (added) {
+        const here = elOf(r.startContainer);
+        const own = here?.closest('ins.rev-ins');
+        const inDel = here?.closest('del.rev-del');
+        let node;
+        if (own && own.dataset.author === me && !inDel) node = document.createTextNode(added); // typing on in my own insertion
+        else {
+          if (inDel) r.setStartAfter(inDel);
+          node = revEl(document, 'ins', me);
+          node.textContent = added;
+        }
+        r.insertNode(node);
+        caret = document.createRange(); caret.setStartAfter(node); caret.collapse(true);
+      }
+      sel.removeAllRanges(); sel.addRange(caret); rangeRef.current = caret.cloneRange();
+      el.normalize();
       changed();
     };
     el.addEventListener('compositionstart', onCompStart);
@@ -1335,7 +1383,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!restoreSel()) return;
     pushHistory();
     document.execCommand('styleWithCSS', false, true);
-    document.execCommand('insertHTML', false, html);
+    // Footnote references and other fixed pieces (contenteditable=false) are put out of the paragraph by insertHTML
+    // at its end: they go in marked, and are made fixed again once in place.
+    document.execCommand('insertHTML', false, html.replace(/(\s)contenteditable\s*=\s*(["']?)false\2/gi, '$1data-wd-ce="false"'));
+    ed.current?.querySelectorAll('[data-wd-ce]').forEach((n) => { n.removeAttribute('data-wd-ce'); n.setAttribute('contenteditable', 'false'); });
     saveRange();
     changed();
   };
@@ -3000,6 +3051,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* ----- Events in the page ----- */
   const onInput = () => {
+    if (composing.current) return; // put right (and reported) when the composition ends
     saveRange();
     if (ed.current && !ed.current.firstChild) ed.current.innerHTML = '<p><br></p>';
     clearTimeout(typingTimer.current);
@@ -3123,6 +3175,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       try { web = await inlineWebPictures(html); } finally { pasting.current = false; }
       html = await shrinkHtmlPictures(web.html);
       if (at && ed.current?.contains(at.startContainer)) { rangeRef.current = at; }
+      // Links within this document come off the clipboard as whole addresses: make them "#id" again.
+      html = localLinks(html, window.location, (id) => noteOrphans.current.has(id) || !!ed.current && [...ed.current.querySelectorAll('[id]')].some((n) => n.id === id));
       // Word adds a lot of its own markup; only the formatting the editor understands is kept.
       insertHtmlInline(sanitizeHtml(html.replace(/<!--\[if[\s\S]*?endif\]-->/g, '').replace(/^[\s\S]*<!--StartFragment-->|<!--EndFragment-->[\s\S]*$/g, '')));
       if (web.failed) toast(`${web.failed} picture${web.failed === 1 ? '' : 's'} from the web couldn’t be pasted (the website doesn’t allow copying ${web.failed === 1 ? 'it' : 'them'}). Save ${web.failed === 1 ? 'it' : 'them'} to your computer, then use Insert → Pictures.`, { type: 'warning', duration: 8000 });

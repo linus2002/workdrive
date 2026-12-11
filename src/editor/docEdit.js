@@ -156,6 +156,9 @@ export function retagEl(el, tag) {
 
 /* ----- Footnotes and endnotes ----- */
 
+/** The id a link's # part names ("f%201" → "f 1"). */
+const hashId = (h) => { try { return decodeURIComponent(h); } catch { return h; } };
+
 /**
  * Footnotes (1, 2, 3) and endnotes (i, ii, iii) follow their references in `root`, their notes in order at the end.
  * A note whose reference is gone (cut, to be pasted elsewhere) is kept in `orphans` (id → note) for the session,
@@ -183,8 +186,11 @@ export function syncNotes(root, orphans = new Map()) {
       const label = kind === 'fn' ? String(i + 1) : toRoman(i + 1);
       const a = r.querySelector('a');
       setText(a, label);
-      let id = (a?.getAttribute('href') || '').slice(1);
+      // Browsers copy in-page links as whole addresses (https://host/files/x#f1): only the part after # names the note.
+      const href = a?.getAttribute('href') || '';
+      let id = href.includes('#') ? hashId(href.slice(href.lastIndexOf('#') + 1)) : '';
       if (!id) return;
+      if (href !== `#${id}` || a.hasAttribute('target')) { a.setAttribute('href', `#${id}`); a.removeAttribute('target'); a.removeAttribute('rel'); dirty = true; }
       if (!r.id) { r.id = `${id}r`; dirty = true; } // pasting can drop it: the note's back link needs it
       let note = byId(id) || orphans.get(id) || null;
       if (note && keep.has(note)) {
@@ -212,6 +218,74 @@ export function syncNotes(root, orphans = new Map()) {
     [...box.children].forEach((c) => { if (!keep.has(c)) stash(c); });
   }
   return dirty;
+}
+
+/**
+ * Pasted HTML with links into this document made local again. Browsers put in-page links on the clipboard as whole
+ * addresses ("#f1" becomes "https://host/files/doc1#f1"), which would turn footnote references, the table of
+ * contents, cross-references and bookmark links into links to a web page. A link on this site whose address is this
+ * page, or whose # part names something in the document (`hasId`), becomes "#id" again.
+ */
+export function localLinks(html, here, hasId = () => false) {
+  return String(html || '').replace(/(\shref\s*=\s*)("([^"]*)"|'([^']*)')/gi, (m, pre, _q, dq, sq) => {
+    const v = (dq ?? sq ?? '').replace(/&amp;/g, '&').trim();
+    if (!v.includes('#') || v.startsWith('#')) return m;
+    let u;
+    try { u = new URL(v, here.href); } catch { return m; }
+    const id = hashId(u.hash.slice(1));
+    if (!id || u.origin !== here.origin) return m;
+    if (u.pathname !== here.pathname && !hasId(id)) return m;
+    return `${pre}"#${id.replace(/["&<>]/g, '')}"`;
+  });
+}
+
+/* ----- Text positions ----- */
+
+/**
+ * Where `offset` characters into the text of `nodes` (siblings, in order) is: { node, offset } for a Range. At the
+ * end of a text node rather than the start of the next (typing goes on in the same run), but never inside a fixed
+ * piece (a footnote reference): after it instead.
+ */
+export function textPoint(nodes, offset) {
+  let left = Math.max(0, offset);
+  let after = null;
+  for (const root of nodes) {
+    const doc = root.ownerDocument;
+    const w = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
+    for (let t = root.nodeType === 3 ? root : w.nextNode(); t; t = root.nodeType === 3 ? null : w.nextNode()) {
+      const lock = t.parentElement?.closest('[contenteditable="false"]');
+      const fixed = lock && root.contains(lock) ? lock : null;
+      if (left < t.length || (left === t.length && !fixed)) return { node: t, offset: left };
+      left -= t.length;
+      after = left === 0 && fixed ? fixed : null;
+    }
+  }
+  if (after) return { node: after.parentNode, offset: [...after.parentNode.childNodes].indexOf(after) + 1 };
+  const first = nodes[0];
+  return first ? { node: first, offset: 0 } : null;
+}
+
+/** How many characters of the text of `nodes` (siblings, in order) come before the point (`node`, `offset`). */
+export function textOffset(nodes, node, offset) {
+  if (!nodes.length) return 0;
+  const r = nodes[0].ownerDocument.createRange();
+  r.setStartBefore(nodes[0]);
+  try { r.setEnd(node, offset); } catch { return 0; }
+  return r.toString().length;
+}
+
+/**
+ * What changed between two texts, as the shortest middle part: { at, gone, added } (characters from `at` removed,
+ * `added` put there). A space and a no-break space count as the same (browsers swap them while typing).
+ */
+export function textChange(before, after) {
+  const same = (x, y) => x === y || (/[ \u00a0]/.test(x) && /[ \u00a0]/.test(y));
+  const max = Math.min(before.length, after.length);
+  let p = 0;
+  while (p < max && same(before[p], after[p])) p++;
+  let s = 0;
+  while (s < max - p && same(before[before.length - 1 - s], after[after.length - 1 - s])) s++;
+  return { at: p, gone: before.length - p - s, added: after.slice(p, after.length - s) };
 }
 
 /* ----- Words ----- */
