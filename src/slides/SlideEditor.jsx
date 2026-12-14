@@ -712,6 +712,8 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     e.stopPropagation();
     if (e.key === 'F5') e.preventDefault();
     if (grid) { if (e.key === 'Escape' || e.key === '-') { e.preventDefault(); setGrid(false); } return; }
+    // Enter or Space on a focused control (End show, the pen menu, Pause, Exit Reading View...) presses that control.
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.closest?.('button, a[href], input, textarea, select, [role=menuitem], [role=button]')) return;
     if (/^\d$/.test(e.key)) { setTyped((t) => (t + e.key).slice(-4)); return; }
     if (e.key === 'Enter' && typed) { e.preventDefault(); const n = Number(typed) - 1; setTyped(''); const p = order.indexOf(n); if (p >= 0) toSlide(p, p < pos); return; }
     const key = e.key.toLowerCase();
@@ -980,7 +982,7 @@ const touchK = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)
 /** Outside services used this session (Smart Lookup / Translate send text to Bing; subtitles send audio to the browser's speech service). */
 const consent = { web: false, speech: false };
 
-export default function SlideEditor({ deck: initial, onChange, name = 'Presentation', onSave, toast = () => {}, readOnly = false, author = 'You', flushRef, collab = null, peers = [], onPending }) {
+export default function SlideEditor({ deck: initial, onChange, name = 'Presentation', onSave, toast = () => {}, readOnly = false, author = 'You', flushRef, collab = null, peers = [], onPending, importNotes = null }) {
   const drags = useDrags();
   useSlideCss();
   useEditorCss();
@@ -989,7 +991,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   if (!deckRef.current) {
     deckRef.current = normalizeDeck(cloneDeck(initial));
     // what an opened .pptx shows differently (pptxToDeck): a one-time notice, never saved with the deck
-    importNotesRef.current = Array.isArray(initial?.importNotes) ? initial.importNotes : null;
+    // (a live deck's come separately: they are not part of the shared deck)
+    importNotesRef.current = Array.isArray(initial?.importNotes) ? initial.importNotes : Array.isArray(importNotes) ? importNotes : null;
   }
   const deck = deckRef.current;
   // Live co-editing (server mode): each change is sent as operations (./collab.js); `lastRef` is the deck as last
@@ -1053,7 +1056,6 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const stageRef = useRef(null);
   const canvasRef = useRef(null);
   const textRef = useRef(null);
-  const draftRef = useRef(null);
   const rangeRef = useRef(null);
   const fileInput = useRef(null);
   const clip = useRef(null);
@@ -1304,15 +1306,17 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     if (!notesTimer.current) setPending(false);
     if (!id) return;
     const el = textRef.current;
-    const html = el ? sanitizeHtml(el.innerHTML.replace(/[\u200B\uFEFF]/g, '')) : draftRef.current;
     setEditing(null);
-    draftRef.current = null;
+    // No text box on screen (the view it was in has closed): there is nothing to read, so the shape keeps its text
+    // rather than being emptied.
+    if (!el) return;
+    const html = sanitizeHtml(el.innerHTML.replace(/[\u200B\uFEFF]/g, ''));
     // The shape's slide is found by the shape itself: in a co-edited deck, others may have added or removed slides
     // since typing started, so the slide's position can't be trusted.
     const holder = (d) => (d.master?.shapes?.some((x) => x.id === id) ? d.master : d.slides.find((sl) => sl.shapes.some((x) => x.id === id)));
     const sh = holder(deckRef.current)?.shapes.find((s) => s.id === id);
-    if (!sh) { if (collabRef.current && html && el?.textContent.trim()) toast('Someone else deleted the slide or shape you were typing in.', { type: 'warning' }); return; }
-    const clean = html === '<p><br></p>' || html === '<ul><li><br></li></ul>' || !el?.textContent.trim() && !/<img|<table/.test(html) ? '' : html;
+    if (!sh) { if (collabRef.current && html && el.textContent.trim()) toast('Someone else deleted the slide or shape you were typing in.', { type: 'warning' }); return; }
+    const clean = html === '<p><br></p>' || html === '<ul><li><br></li></ul>' || !el.textContent.trim() && !/<img|<table/.test(html) ? '' : html;
     if (clean !== (sh.html || '')) mutate((d) => { const sl = holder(d); if (sl) sl.shapes = sl.shapes.map((s) => (s.id === id ? { ...s, html: clean } : s)); });
   };
   // Save / Cancel / close commit the text box and speaker notes being typed in first.
@@ -3412,7 +3416,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     </div>
   );
   const openMaster = () => { commitText(); setSel([]); setMasterView(true); setTab('master'); setPane(null); };
-  const closeMaster = () => { setSel([]); setMasterView(false); setTab('home'); };
+  const closeMaster = () => { commitText(); setSel([]); setMasterView(false); setTab('home'); };
   const masterTab = (
     <>
       <Group label="Edit Master">
@@ -3729,7 +3733,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const viewTab = (
     <>
       <Group label="Presentation Views">
-        <Btn big icon={Square} label="Normal" active={!sorter && viewMode === 'normal'} onClick={() => { setSorter(false); setViewMode('normal'); }} />
+        <Btn big icon={Square} label="Normal" active={!sorter && viewMode === 'normal'} onClick={() => { commitText(); setSorter(false); setViewMode('normal'); }} />
         <Btn big icon={ListTree} label="Outline View" active={!sorter && viewMode === 'outline'} onClick={() => { commitText(); setSorter(false); setViewMode('outline'); }} />
         <Btn big icon={LayoutGrid} label="Slide Sorter" active={sorter} onClick={() => { commitText(); setSorter(true); }} />
         <Btn big icon={NotebookText} label="Notes Page" active={!sorter && viewMode === 'notes'} onClick={() => { commitText(); setSorter(false); setViewMode('notes'); }} />
@@ -4438,7 +4442,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         {readOnly && <span className="sx-ro">Read-only</span>}
         <span className="grow" />
         <button type="button" className={`wd-status-btn ${notesOpen ? 'on' : ''}`} onClick={() => setNotesOpen(!notesOpen)} aria-pressed={notesOpen} aria-label="Notes"><StickyNote size={14} /> <span className="hide-narrow">Notes</span></button>
-        <button type="button" className={`wd-status-btn ${!sorter ? 'on' : ''}`} onClick={() => setSorter(false)} aria-label="Normal view" data-tip="Normal"><Square size={14} /></button>
+        <button type="button" className={`wd-status-btn ${!sorter ? 'on' : ''}`} onClick={() => { commitText(); setSorter(false); }} aria-label="Normal view" data-tip="Normal"><Square size={14} /></button>
         <button type="button" className={`wd-status-btn ${sorter ? 'on' : ''}`} onClick={() => { commitText(); setSorter(true); }} aria-label="Slide Sorter view" data-tip="Slide Sorter"><LayoutGrid size={14} /></button>
         <button type="button" className="wd-status-btn" onClick={() => startShow({})} aria-label="Slide Show" data-tip="Slide Show"><Play size={14} /></button>
         <button type="button" className="wd-status-btn" onClick={() => setZoom(Math.max(0.1, Math.round(((zoom === 'fit' ? fit : zoom) - 0.1) * 10) / 10))} aria-label="Zoom out"><Minus size={14} /></button>

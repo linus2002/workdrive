@@ -486,10 +486,11 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
       if (room.kind === 'deck') mediaIn(JSON.stringify(prepared), room.media);
       room.seq += 1;
       room.log.push({ seq: room.seq, ops: [], reset: true });
-      room.lastBy = userId;
-      room.editors.add(userId);
       relay(room, keyOf(conn, cid), { type: 'reset', seq: room.seq, content: room.content });
-      schedule(room);
+      // Opening a file never writes to it: the seed is only the file as the editor reads it (an uploaded .pptx or
+      // .xlsx converted in the browser). It is saved, over the file's own bytes, with the first real change.
+      room.seedOnly = true;
+      room.seedVersion = ws.items[itemId]?.version || 1;
       return { seq: room.seq, content: room.content, epoch: room.epoch };
     },
 
@@ -509,7 +510,7 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
         // Only the preview / search values of the current state (sent after edits settle): no new change.
         // (Preview text holding sensitive data the policy keeps out of this file is not taken: see ops below.)
         const d = derived && typeof derived === 'object' ? pickDerived(derived) : null;
-        if (d && !ws.dlpLiveProblem?.(itemId, d)) { room.derived = d; room.lastBy = room.lastBy || userId; room.editors.add(userId); schedule(room); }
+        if (d && !ws.dlpLiveProblem?.(itemId, d)) { room.derived = d; room.lastBy = room.lastBy || userId; room.editors.add(userId); if (!room.seedOnly) schedule(room); }
         return { seq: room.seq, ops: [] };
       }
       const first = room.log[0]?.seq ?? room.seq + 1;
@@ -562,6 +563,7 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
       room.editors.add(userId);
       if (derived && typeof derived === 'object') room.derived = pickDerived(derived);
       relay(room, keyOf(conn, cid), { type: 'ops', seq: room.seq, ops: moved, conn, cid, userId, bid: bid || null });
+      room.seedOnly = false;
       schedule(room);
       const result = { seq: room.seq, ops: moved };
       if (bid) { room.bids.set(bid, result); if (room.bids.size > 500) room.bids.delete(room.bids.keys().next().value); }
@@ -620,6 +622,9 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
             room.loads = ws.loads;
           } else { discard(room, 'reload'); continue; }
         }
+        // Not saved yet, and the file got new contents meanwhile (a new version uploaded): the copy made from the old
+        // ones is out of date.
+        if (room.seedOnly && (it.version || 1) !== room.seedVersion) { discard(room, 'reload'); continue; }
         const block = lockState(it);
         if (block !== room.block) {
           // Checked out just now: what was changed before that is saved (nothing from others is taken after it).
