@@ -1890,12 +1890,38 @@ export class Workspace {
       by('createdBy');
       if (!Array.isArray(v.signers) || v.signers.length > 100 || !v.signers.every(isObj)) throw new Reject('Invalid signature request', 400);
       if (!admin) {
-        v.signers = v.signers.map((x) => ({ ...x, status: x.status === 'waiting' ? 'waiting' : 'sent', signedAt: null, declinedAt: null }));
+        // Nobody has opened it yet: no signer's address either (see signerAddresses).
+        v.signers = v.signers.map((x) => { const y = { ...x, status: x.status === 'waiting' ? 'waiting' : 'sent', signedAt: null, declinedAt: null }; delete y.ip; return y; });
         v.fields = arr(v.fields).map((f) => ({ ...f, value: null }));
         v.status = 'sent'; v.completedAt = null; v.signedFileId = null;
       }
     }
     return v;
+  }
+
+  /**
+   * Signature requests: a signer's network address (signers[].ip, shown in the signed copy's certificate) is the one
+   * the server sees when that signer opens, signs or declines their step; it is never taken from a browser (others'
+   * stay as they were, except that an admin may change anything).
+   */
+  signerAddresses(ctx, cur, next) {
+    if (!Array.isArray(next.signers)) return next;
+    const was = new Map(arr(cur.signers).filter(isObj).map((s) => [s.id, s]));
+    const me = this.signerOf(cur, ctx.userId);
+    let touched = false;
+    const signers = next.signers.map((x) => {
+      if (!isObj(x)) return x;
+      const old = was.get(x.id);
+      let ip = old?.ip;
+      if (me && old && x.id === me.id && x.status !== old.status && ['viewed', 'signed', 'declined'].includes(x.status) && ctx.ip) ip = ctx.ip;
+      else if (ctx.admin) return x;
+      if ((x.ip || '') === (ip || '')) return x;
+      touched = true;
+      const y = { ...x };
+      if (ip) y.ip = ip; else delete y.ip;
+      return y;
+    });
+    return touched ? { ...next, signers } : next;
   }
 
   /**
@@ -1905,6 +1931,7 @@ export class Workspace {
   listPatch(ctx, c, cur, next, S) {
     const { userId, admin } = ctx;
     if (c === 'approvals' && hashValue(cur.remindedAt) !== hashValue(next.remindedAt)) this.checkReminder(cur, next);
+    if (c === 'signRequests') next = this.signerAddresses(ctx, cur, next);
     if (admin) return next;
     const changed = [...new Set([...Object.keys(cur), ...Object.keys(next)])].filter((k) => hashValue(cur[k]) !== hashValue(next[k]));
     const only = (keys, why = 'You can’t change this') => { if (changed.some((k) => !keys.includes(k))) throw new Reject(why, 403); };

@@ -121,6 +121,8 @@ export function gridRowCol(m, op, rect) {
   const { r0, r1, c0, c1 } = rect;
   if (op === 'rowAbove') { const add = gridInsertRow(m, r0, r0); return cellAt(m, r0, c0) || add[0] || null; }
   if (op === 'rowBelow') { const add = gridInsertRow(m, r1 + 1, r1); return cellAt(m, r1 + 1, c0) || add[0] || null; }
+  // Tab in the last cell: a row below, the caret in its first cell (as in Word).
+  if (op === 'rowEnd') { const add = gridInsertRow(m, r1 + 1, r1); return cellAt(m, r1 + 1, 0) || add[0] || null; }
   if (op === 'colLeft') { const add = gridInsertCol(m, c0, c0); return cellAt(m, r0, c0) || add[0] || null; }
   if (op === 'colRight') { const add = gridInsertCol(m, c1 + 1, c1); return cellAt(m, r0, c1 + 1) || add[0] || null; }
   if (op === 'delRow') {
@@ -352,4 +354,16 @@ export function likeCase(like, word) {
   if (letters.length > 1 && letters.every((c) => c === c.toUpperCase())) return w.toUpperCase();
   if (letters[0] === letters[0].toUpperCase()) return w.charAt(0).toUpperCase() + w.slice(1);
   return w;
+}
+
+/**
+ * Spelling → Change All: the word picked for the misspelling found, written for each occurrence the way that
+ * occurrence is ("Teh" → "The", "TEH" → "THE", "teh" → "the"), whichever of them was found first. Suggestions come
+ * in the found word's capitals; a word with capitals of its own (a name) keeps them in lower-case occurrences.
+ */
+export function spellingFor(found, picked) {
+  const word = String(picked || '');
+  const lower = word.toLowerCase();
+  const base = likeCase(found, lower) === word ? lower : word;
+  return (occurrence) => likeCase(occurrence, base);
 }

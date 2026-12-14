@@ -165,11 +165,43 @@ export function settle(el, accept) {
   if (!block?.isConnected) return;
   if (block.querySelector('ins.rev-ins')) return; // other insertions in it are still waiting
   const empty = !block.textContent.replace(/[\s\u200B\u00A0]/g, '') && !block.querySelector('img, svg, hr, iframe, video, [contenteditable="false"]');
+  const after = block.nextSibling;
   // Rejected: the whole inserted table / list goes, not just its text (no empty table left behind).
-  if (!accept && empty) { block.remove(); return; }
+  if (!accept && empty) { block.remove(); settleSplit(after, false); return; }
   block.classList.remove('rev-block');
   block.querySelectorAll('.rev-block').forEach((b) => b.classList.remove('rev-block'));
   if (!block.classList.length) block.removeAttribute('class');
+  settleSplit(block.nextSibling, true);
+}
+
+/** Marks the second half of a paragraph split by a tracked paste of several paragraphs (see trackedInsertBlocks). */
+const SPLIT = 'rev-split';
+const dropClass = (el, cls) => { el.classList.remove(cls); if (!el.classList.length) el.removeAttribute('class'); };
+
+/**
+ * A pasted block was just settled at the place before `after` in `parent`. Once none of the blocks pasted between the
+ * two halves of a split paragraph is waiting any more: if one of them was kept, the split stays (its mark goes); if
+ * all were rejected, the halves join again, as the paragraph was before the paste.
+ */
+function settleSplit(after, kept) {
+  // Forward to the split half, over the other pasted blocks (rejected: one still waiting there, nothing to do yet).
+  let tail = after;
+  while (tail && !(tail.nodeType === 1 && tail.classList.contains(SPLIT))) {
+    if (tail.nodeType === 1 && (!kept || !tail.classList.contains('rev-block'))) return;
+    tail = tail.nextSibling;
+  }
+  if (!tail) return;
+  // A pasted paragraph is kept: the paragraph stays split.
+  if (kept) { dropClass(tail, SPLIT); return; }
+  // Back to the first half: any block between them is a pasted one still waiting.
+  let head = tail.previousSibling;
+  while (head && head.nodeType !== 1) head = head.previousSibling;
+  if (head?.classList.contains('rev-block')) return;
+  if (!head || head.tagName !== tail.tagName) { dropClass(tail, SPLIT); return; }
+  // All rejected: the halves join again (a placeholder line break at the end of the first half goes).
+  if (head.lastChild?.nodeName === 'BR') head.lastChild.remove();
+  head.append(...tail.childNodes);
+  tail.remove();
 }
 
 /**
@@ -301,6 +333,8 @@ export function trackedInsertBlocks(range, html, author, root) {
     const tail = top.cloneNode(false);
     tail.removeAttribute('id');
     tail.removeAttribute('data-bid');
+    // The split is part of the insertion: rejecting every pasted paragraph joins the two halves again (see settle).
+    tail.classList.add(SPLIT);
     tail.append(...restEl.childNodes);
     last.after(tail);
     const r = doc.createRange(); r.setStart(tail, 0); r.collapse(true);
