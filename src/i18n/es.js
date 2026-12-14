@@ -1223,7 +1223,7 @@ export default {
   "On legal hold:": "En retención legal:",
   "It can't be permanently deleted while the hold is active.": "No se puede eliminar de forma permanente mientras la retención esté activa.",
   "Version": "Versión",
-  "{n} earlier": "{n} anteriores",
+  "{n} earlier": "{n, plural, one {# anterior} other {# anteriores}}",
   "Uploaded by": "Subido por",
   "via file request": "mediante solicitud de archivos",
   "Opened": "Abierto",

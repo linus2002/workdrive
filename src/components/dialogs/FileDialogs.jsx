@@ -438,8 +438,9 @@ export function CreateDocDialog({ kind = 'docx', template, stay = false, onClose
     const slides = template?.slides || (kind === 'pptx' ? [{ title: '', body: '' }] : null); // empty placeholders show their prompts
     const content = body;
     const size = (content?.length || 0) + JSON.stringify(sheet || slides || '').length + 4096;
-    const created = api.createFile({ name: `${name.trim()}.${k.ext}`, ext: k.ext, parentId: d.parentId, space: d.space, content, sheet, slides, size });
-    api.logEvent(template ? 'Created from template' : 'File created', created.name, template ? template.name : '', { itemId: created.id });
+    // One audit entry: createFile logs 'File created' itself, unless this is from a template (logged here instead).
+    const created = api.createFile({ name: `${name.trim()}.${k.ext}`, ext: k.ext, parentId: d.parentId, space: d.space, content, sheet, slides, size, silent: !!template });
+    if (template) api.logEvent('Created from template', created.name, template.name, { itemId: created.id, teamId: d.space?.startsWith('t') ? d.space : undefined });
     announceWhenSaved(ui, api.whenItemSaved(created.id), { saving: t('Saving "{name}"… It will be retried until the server confirms it.', { name: created.name }), done: t(k.created, { name: created.name }) });
     // Also close the template picker underneath, if this was opened from it.
     ui.closeAllDialogs();
