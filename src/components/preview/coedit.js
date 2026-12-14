@@ -14,7 +14,7 @@ const PALETTE = ['#E5484D', '#0EA5A4', '#7C3AED', '#EA7A1A', '#16A34A', '#D946EF
  */
 export function useCoEdit({ itemId, kind, loadModel, seed, enabled }) {
   const { state } = useDrive();
-  const [room, setRoom] = useState({ ready: false, content: null, canEdit: false, error: null, closed: false });
+  const [room, setRoom] = useState({ ready: false, content: null, canEdit: false, error: null, closed: false, importNotes: null });
   const [members, setMembers] = useState([]);
   const [status, setStatus] = useState({ saving: false });
   const [gen, setGen] = useState(0); // bumped to open the file again (its content changed from outside)
@@ -43,11 +43,14 @@ export function useCoEdit({ itemId, kind, loadModel, seed, enabled }) {
         rc.current = client;
         const joined = await client.open();
         let content = joined.content;
+        let importNotes = null;
         if (!content) {
-          const start = await seedRef.current();
+          let start = await seedRef.current();
+          // What an opened .pptx shows differently: told to the person who opened it, never stored with the deck.
+          if (kind === 'deck' && start?.importNotes) { ({ importNotes, ...start } = start); }
           content = joined.canEdit ? await client.seed(start) : start;
         }
-        if (alive) setRoom({ ready: true, content, canEdit: joined.canEdit, error: null, closed: false });
+        if (alive) setRoom({ ready: true, content, canEdit: joined.canEdit, error: null, closed: false, importNotes: Array.isArray(importNotes) && importNotes.length ? importNotes : null });
       } catch (e) {
         if (alive) setRoom({ ready: false, content: null, canEdit: false, error: e.message || 'error', closed: false });
       }

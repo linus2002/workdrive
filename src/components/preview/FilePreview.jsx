@@ -355,7 +355,14 @@ function FilePreviewInner() {
       if (liveKind === 'deck') {
         const dm = await loadDeck();
         if (item.deck) return item.deck;
-        if (isLegacyBinary) { const deck = await dm.pptxToDeck(await fileBlob(item)); await (await import('../../slides/media')).persistDeckMedia(deck).catch(() => 0); return dm.normalizeDeck(deck); }
+        if (isLegacyBinary) {
+          // Converted in memory: the file keeps its own bytes until someone changes the presentation (see rooms.seed).
+          const deck = await dm.pptxToDeck(await fileBlob(item));
+          await (await import('../../slides/media')).persistDeckMedia(deck).catch(() => 0);
+          const out = dm.normalizeDeck(deck);
+          if (deck.importNotes?.length) out.importNotes = deck.importNotes; // shown once to this person (useCoEdit)
+          return out;
+        }
         return dm.deckFromSlides(sampleSlides(item));
       }
       // A file without its own workbook yet (uploaded .xlsx / .csv, or a new one): start from what it shows.

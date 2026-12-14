@@ -353,7 +353,7 @@ export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast, 
     if (co.error) return <NoPreview item={item} text={t('This presentation couldn’t be opened: {error}', { error: co.error })} />;
     if (co.closed) return <NoPreview item={item} text={t('You no longer have access to this file.')} />;
     if (!co.ready) return <Loading />;
-    return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={co.content} name={item.name} toast={toast} author={author} collab={co.collab} peers={othersOf(co.peers, state.meId)} readOnly={!co.canEdit} flushRef={co.canEdit ? flushRef : undefined} onPending={onPending} /></Suspense>;
+    return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={co.content} importNotes={co.importNotes} name={item.name} toast={toast} author={author} collab={co.collab} peers={othersOf(co.peers, state.meId)} readOnly={!co.canEdit} flushRef={co.canEdit ? flushRef : undefined} onPending={onPending} /></Suspense>;
   }
   if (editing) return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={slides} onChange={setSlides} name={item.name} onSave={onSave} toast={toast} author={author} flushRef={flushRef} /></Suspense>;
   if (pptx && pptxDeck === undefined) return <Loading />;
