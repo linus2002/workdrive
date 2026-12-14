@@ -50,3 +50,17 @@ export function uploadErrorText(t, e, maxSize) {
   if (e.serverMessage && e.status >= 400 && e.status < 500) return translateServerError(e.serverMessage);
   return t('Couldn’t be uploaded. Try again.');
 }
+
+/**
+ * Which files of the last attempt failed and why, kept per file (the File object itself), not per name: two files
+ * called "report.pdf" from different folders each keep their own result. failures: [[file, reason]].
+ */
+export function failureList(failures) {
+  const reasons = new Map(failures);
+  return {
+    files: [...reasons.keys()],
+    reasonOf: (f) => reasons.get(f) || '',
+    failed: (f) => reasons.has(f),
+    distinctReasons: [...new Set(reasons.values())],
+  };
+}

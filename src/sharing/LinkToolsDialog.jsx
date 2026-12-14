@@ -6,7 +6,7 @@ import { accessOf, canEdit } from '../store/selectors';
 import { linkStatus, linkUrl, requestUrl, requestStatus } from '../utils/sharing';
 import { saveBlob } from '../utils/exporters';
 import { checkShare, summarize } from '../dlp/dlp';
-import { Modal, Switch } from '../components/common';
+import { Modal, Switch, Tabs, tabIds } from '../components/common';
 import { hasSecret } from '../data/storage/secrets';
 import { qrCanvas, qrSvg, logoInfo } from './qr';
 import { brandingOf, DEFAULT_LOGO, isHex, contrast } from './branding';
@@ -320,13 +320,15 @@ export default function LinkToolsDialog({ itemId, requestId, tab: initialTab = '
   return (
     <Modal title={item ? (embedOk ? t('QR code & embed') : t('QR code')) : t('QR code for upload link')} subtitle={title} onClose={onClose} width={720} icon={<QrCode size={20} />}
       footer={<><button className="btn btn-secondary" onClick={() => copyText(item ? linkUrl(item) : url, toast, t('Link copied'))}><Copy size={14} /> {t('Copy link')}</button><span className="grow" /><button className="btn btn-primary" onClick={onClose}>{t('Done')}</button></>}>
-      {item && embedOk && (
-        <div className="tabs small" role="tablist">
-          <button role="tab" aria-selected={showTab === 'qr'} className={showTab === 'qr' ? 'active' : ''} onClick={() => setTab('qr')}><QrCode size={14} /> {t('QR code')}</button>
-          <button role="tab" aria-selected={showTab === 'embed'} className={showTab === 'embed' ? 'active' : ''} onClick={() => setTab('embed')}><Code2 size={14} /> {t('Embed on a website')}</button>
-        </div>
-      )}
-      {showTab === 'qr' ? <QrPanel url={url} title={title} notice={notice} /> : <EmbedPanel item={item} />}
+      {item && embedOk ? (
+        <>
+          <Tabs className="tabs small" idPrefix="linktools" label={t('Share the link as')} value={showTab} onChange={setTab}
+            tabs={[{ id: 'qr', label: t('QR code'), icon: QrCode }, { id: 'embed', label: t('Embed on a website'), icon: Code2 }]} />
+          <div role="tabpanel" id={tabIds('linktools').panel} aria-labelledby={tabIds('linktools', showTab).tab}>
+            {showTab === 'qr' ? <QrPanel url={url} title={title} notice={notice} /> : <EmbedPanel item={item} />}
+          </div>
+        </>
+      ) : <QrPanel url={url} title={title} notice={notice} />}
     </Modal>
   );
 }

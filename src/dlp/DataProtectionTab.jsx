@@ -20,6 +20,24 @@ const ACTIONS = [
   ['warn', 'Warn', 'Ask people to confirm before sharing sensitive files publicly or externally. Overrides are logged.'],
   ['block', 'Block', 'Refuse public links and external sharing for sensitive files. Existing public links stop working for outsiders.'],
 ];
+/**
+ * What the Data protection report offers for a public link: 'limit' it (the admin can share every item it's set
+ * on), 'open-folder' (it's on a folder above that the admin can open), or 'explain' why there's nothing to press
+ * (the link belongs to something only its owner can change). Never a row with no action and no reason.
+ */
+export function publicLinkAction({ canLimit, parentIds = [], hasFolder = () => false }) {
+  if (canLimit) return 'limit';
+  if (parentIds.length && hasFolder(parentIds[0])) return 'open-folder';
+  return 'explain';
+}
+
+/** The reason shown when a public link can't be limited from the report. */
+export function publicLinkExplanation(t, { folderName, ownerName }) {
+  if (folderName) return t('This link is on the folder “{folder}”, which you can’t change. Ask its owner to limit the link.', { folder: folderName });
+  return ownerName ? t('Only people who can share this file can change its link. Ask {name}, the owner, to limit it.', { name: ownerName })
+    : t('Only people who can share this file can change its link. Ask its owner to limit it.');
+}
+
 const pillTone = (sev) => (SEVERITY[sev].tone === 'red' ? 'pill-red' : SEVERITY[sev].tone === 'amber' ? 'pill-amber' : 'pill-gray');
 
 /** Admin Console → Data protection: policy, detectors, and a report of files holding sensitive data. */
@@ -143,9 +161,13 @@ export default function DataProtectionTab() {
                         {!isExposed({ exp }) && <span className="expo"><Building2 size={13} /> {t('Internal only')}</span>}
                       </td>
                       <td className="row-actions">
-                        {exp.publicLink && (canLimit
-                          ? <button className="btn btn-secondary btn-sm" onClick={() => limitExposure({ state, api, ui, t, item, exp, log })}>{parents.length ? t('Limit “{folder}” link', { folder: parents[0].name }) : t('Limit link')}</button>
-                          : parents.length > 0 && state.items[parents[0].id] && <button className="btn btn-secondary btn-sm" onClick={() => navigate(folderRoute(state.items[parents[0].id]))}>{t('Open folder')}</button>)}
+                        {exp.publicLink && (() => {
+                          const how = publicLinkAction({ canLimit, parentIds: parents.map((x) => x.id), hasFolder: (id) => !!state.items[id] });
+                          if (how === 'limit') return <button className="btn btn-secondary btn-sm" onClick={() => limitExposure({ state, api, ui, t, item, exp, log })}>{parents.length ? t('Limit “{folder}” link', { folder: parents[0].name }) : t('Limit link')}</button>;
+                          if (how === 'open-folder') return <button className="btn btn-secondary btn-sm" onClick={() => navigate(folderRoute(state.items[parents[0].id]))}>{t('Open folder')}</button>;
+                          const ownerName = item.ownerName || state.users.find((u) => u.id === item.ownerId)?.name;
+                          return <span className="muted small">{publicLinkExplanation(t, { folderName: parents[0]?.name, ownerName })}</span>;
+                        })()}
                         {exp.external.length > 0 && !far && <button className="btn btn-secondary btn-sm" onClick={() => ui.openDialog('share', { id: item.id })}>{t('Review sharing')}</button>}
                       </td>
                     </tr>

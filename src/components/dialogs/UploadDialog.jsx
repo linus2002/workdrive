@@ -252,7 +252,7 @@ export function UploadPanel() {
       <header className="up-head">
         {active.length ? <Loader2 size={16} className="spin text-primary" /> : failed ? <AlertCircle size={16} className="text-danger" /> : <CheckCircle2 size={16} className="text-success" />}
         <strong className="grow">{title}</strong>
-        {active.length > 0 && <button className="link-btn" onClick={u.cancelAll}>{t('Cancel all')}</button>}
+        {active.length > 0 && <button className="link-btn" onClick={() => u.cancelAll({ announce: true })}>{t('Cancel all')}</button>}
         <button className="icon-btn sm" onClick={() => u.setMinimized(!u.minimized)} aria-label={u.minimized ? t('Expand') : t('Minimize')}>{u.minimized ? <ChevronUp size={16} /> : <ChevronDown size={16} />}</button>
         <button className="icon-btn sm" aria-label={t('Close upload panel')} onClick={() => {
           if (!active.length) { u.closePanel(); return; }

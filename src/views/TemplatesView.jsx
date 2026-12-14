@@ -3,7 +3,7 @@ import { LayoutTemplate } from 'lucide-react';
 import { TEMPLATES } from '../data/defaults';
 import { useUI } from '../store/UIContext';
 import PageHeader from '../components/layout/PageHeader';
-import { FileGlyph } from '../components/common';
+import { FileGlyph, Tabs, tabIds } from '../components/common';
 import { useT } from '../i18n';
 
 const CATS = ['All', 'Documents', 'Spreadsheets', 'Presentations'];
@@ -39,11 +39,9 @@ export default function TemplatesView() {
   return (
     <div className="page">
       <PageHeader title={t('Templates')} subtitle={t('Start new documents, spreadsheets and presentations from a ready-made layout.')}>
-        <div className="tabs" role="tablist">
-          {CATS.map((c) => <button key={c} role="tab" aria-selected={cat === c} className={cat === c ? 'active' : ''} onClick={() => setCat(c)}>{t(c)}</button>)}
-        </div>
+        <Tabs idPrefix="templates" label={t('Template types')} value={cat} onChange={setCat} tabs={CATS.map((c) => ({ id: c, label: t(c) }))} />
       </PageHeader>
-      <div className="page-scroll">
+      <div className="page-scroll" role="tabpanel" id={tabIds('templates').panel} aria-labelledby={tabIds('templates', cat).tab}>
         <div className="tpl-grid">
           <button className="tpl-card blank" onClick={() => openDialog('createDoc', { kind: blank.kind })}>
             <div className="tpl-preview blank"><LayoutTemplate size={32} strokeWidth={1.4} /></div>

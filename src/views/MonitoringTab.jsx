@@ -11,6 +11,12 @@ const duration = (sec, t) => {
   return d ? t('{d} d {h} h', { d, h }) : h ? t('{h} h {m} min', { h, m }) : t('{m} min', { m });
 };
 
+/**
+ * A server warning in the person's language. The server sends the English sentence (`text`, also used for the
+ * alert emails) and, for translation, its pattern and values (`msg`, `vars`); an older server sends only `text`.
+ */
+export const warningText = (t, w) => (w.msg ? t(w.msg, w.vars) : w.text);
+
 /** Shown when a refresh fails but older figures are still on screen. */
 export const staleNote = (t, error, loadedAt) => t('Couldn’t refresh ({error}). Showing figures from {date}.', { error, date: formatDateTime(loadedAt) });
 
@@ -25,7 +31,7 @@ export default function MonitoringTab() {
   if (error && !h) return <Section title={t('Monitoring')}><EmptyState compact icon={AlertTriangle} title={t('Couldn’t load the server status')} text={error} /></Section>;
   if (!h) return <Section title={t('Monitoring')}><p className="muted">{t('Loading…')}</p></Section>;
   const warn = h.warnings.filter((w) => !w.quiet);
-  const disk = (d) => (d ? `${formatSize(d.free)} ${t('free of')} ${formatSize(d.total)}` : t('Unknown'));
+  const disk = (d) => (d ? t('{free} free of {total}', { free: formatSize(d.free), total: formatSize(d.total) }) : t('Unknown'));
   const used = (d) => (d && d.total ? 100 - (d.free / d.total) * 100 : 0);
   return (
     <>
@@ -33,7 +39,7 @@ export default function MonitoringTab() {
         actions={<button className="btn btn-secondary" onClick={load}><RefreshCw size={15} /> {t('Refresh')}</button>}>
         {error && <div className="field-error" role="alert" style={{ display: 'flex', gap: 6, alignItems: 'center', margin: '4px 0' }}><AlertTriangle size={16} /> {staleNote(t, error, loadedAt)}</div>}
         {warn.length ? warn.map((w) => (
-          <div key={w.key} className="field-error" role="alert" style={{ display: 'flex', gap: 6, alignItems: 'center', margin: '4px 0' }}><AlertTriangle size={16} /> {w.text}</div>
+          <div key={w.key} className="field-error" role="alert" style={{ display: 'flex', gap: 6, alignItems: 'center', margin: '4px 0' }}><AlertTriangle size={16} /> {warningText(t, w)}</div>
         )) : <p style={{ display: 'flex', gap: 6, alignItems: 'center' }}><CheckCircle2 size={16} /> {t('No problems found.')}</p>}
       </Section>
       <Section title={t('Disk space')}>

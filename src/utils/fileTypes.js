@@ -1,4 +1,6 @@
 // File type metadata: label, brand color, category used for filters & previews
+import { t } from '../i18n/core.js';
+
 export const FILE_TYPES = {
   pdf: { label: 'PDF', color: '#E5484D', category: 'pdf', name: 'PDF Document' },
   doc: { label: 'DOC', color: '#2B6CE6', category: 'document', name: 'Word Document' },
@@ -49,7 +51,7 @@ export const FILE_TYPES = {
   ...code(['sh', 'bash', 'zsh'], 'SH', '#16A34A', 'Shell script', 'sh'),
   ...code(['sql'], 'SQL', '#0E7490', 'SQL', 'sql'),
   ...code(['css', 'scss'], 'CSS', '#2563EB', 'Stylesheet', 'css'),
-  ...code(['html', 'htm', 'xml'], 'HTML', '#EA580C', 'Markup', 'html'),
+  ...code(['html', 'htm', 'xml'], 'HTML', '#EA580C', 'Markup language', 'html'),
   ...code(['yml', 'yaml'], 'YAML', '#64748B', 'YAML', 'yaml'),
   ...code(['toml', 'ini', 'env', 'conf'], 'CONF', '#64748B', 'Config file', 'yaml'),
 };
@@ -63,6 +65,12 @@ export const langOf = (ext) => FILE_TYPES[(ext || '').toLowerCase()]?.lang || nu
 
 export const getFileType = (ext) =>
   FILE_TYPES[(ext || '').toLowerCase()] || { label: (ext || 'FILE').toUpperCase().slice(0, 4), color: '#94A3B8', category: 'other', name: 'File' };
+
+/**
+ * A file type's name for people to read ("Word Document", "Spreadsheet"…) in the current language. Names of
+ * languages and formats (Python, JavaScript, YAML) have no catalog entry and stay as they are.
+ */
+export const typeName = (ext) => t(getFileType(ext).name);
 
 export const CATEGORY_FILTERS = [
   { id: 'all', label: 'All types' },

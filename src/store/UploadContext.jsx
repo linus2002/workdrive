@@ -13,6 +13,25 @@ export const MAX_FILE_SIZE = 250 * 1024 * 1024; // per-file upload limit in the 
 export const maxFileSize = () => (isServerMode() ? (bootInfo().maxUploadMb || 1024) * 1024 * 1024 : MAX_FILE_SIZE);
 // File bytes are kept in IndexedDB; only short text is also kept inline (see INLINE_TEXT_MAX).
 
+/**
+ * What "Cancel all" stops: every upload still waiting or on its way, including one whose bytes have arrived but
+ * that hasn't been added to the folder yet (it still shows as uploading, so it must not appear afterwards). Uploads
+ * that already finished are saved files and stay. statusOf: { entryId: status }; batchOf: { entryId: batchId }.
+ * Returns { ids: entries to cancel, kept: finished files of the same uploads, which stay }.
+ */
+export function cancelAllPlan(statusOf, batchOf = {}) {
+  const ids = Object.keys(statusOf).filter((id) => statusOf[id] === 'uploading' || statusOf[id] === 'queued');
+  const batches = new Set(ids.map((id) => batchOf[id]).filter(Boolean));
+  const kept = Object.keys(statusOf).filter((id) => statusOf[id] === 'done' && batches.has(batchOf[id])).length;
+  return { ids, kept };
+}
+
+/** The message after "Cancel all": what was stopped, and (truthfully) that files already uploaded were kept. */
+export function cancelAllMessage(cancelled, kept) {
+  const stopped = tr('{n, plural, one {Cancelled # upload.} other {Cancelled # uploads.}}', { n: cancelled });
+  return kept ? `${stopped} ${tr('{n, plural, one {# file had already finished uploading and was kept.} other {# files had already finished uploading and were kept.}}', { n: kept })}` : stopped;
+}
+
 const UploadCtx = createContext(null);
 // The actions alone (they never change) and whether anything is on its way: most of the app only needs these, so
 // it doesn't render again on every progress tick of the queue.
@@ -370,11 +389,15 @@ export function UploadProvider({ children }) {
     enqueue([{ ...e, retrying: true }]);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- reads the queue through its ref, so it stays the same function
 
-  /** Cancel everything that hasn't finished, including files still waiting their turn. */
-  const cancelAll = useCallback(() => {
-    const ids = new Set([...Object.keys(timers.current), ...Object.keys(starts.current)]);
+  /**
+   * Cancel everything that hasn't finished, including files still waiting their turn and files whose bytes have
+   * arrived but that are still waiting to be added (see cancelAllPlan). Files that finished stay; `announce` says so.
+   */
+  const cancelAll = useCallback(({ announce = false } = {}) => {
+    const { ids, kept } = cancelAllPlan({ ...statusOf.current }, batchOf.current);
     ids.forEach(cancel);
-  }, [cancel]);
+    if (announce && ids.length) toast(cancelAllMessage(ids.length, kept), { type: 'info' });
+  }, [cancel, toast]);
 
   /** Remove the folders a finished folder upload created that ended up empty (every file cancelled or failed). */
   const tidyFolders = () => {

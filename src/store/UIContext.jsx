@@ -42,8 +42,10 @@ export function UIProvider({ children }) {
   const timers = useRef({});
 
   const remaining = useRef({}); // id -> { left, started }
+  const live = useRef(new Set()); // ids of the toasts on screen (read synchronously by updateToast)
 
   const dismissToast = useCallback((id) => {
+    live.current.delete(id);
     setToasts((t) => t.filter((x) => x.id !== id));
     clearTimeout(timers.current[id]);
     delete timers.current[id];
@@ -59,6 +61,7 @@ export function UIProvider({ children }) {
   const toast = useCallback((message, opts = {}) => {
     const id = uid('t');
     const t = { id, message, type: opts.type || 'info', action: opts.action || null };
+    live.current.add(id);
     setToasts((prev) => {
       const next = [...prev, t];
       // Keep at most 4. Drop plain messages first so an Undo isn't pushed out by later notices.
@@ -66,6 +69,7 @@ export function UIProvider({ children }) {
         const i = next.findIndex((x) => !x.action && x.id !== id);
         const gone = next.splice(i >= 0 ? i : 0, 1)[0];
         clearTimeout(timers.current[gone.id]);
+        live.current.delete(gone.id);
       }
       return next;
     });
@@ -73,10 +77,15 @@ export function UIProvider({ children }) {
     return id;
   }, [startTimer]);
 
-  /** Change the text of a toast that's on screen (e.g. progress). Its countdown starts again. */
+  /**
+   * Change the text of a toast that's on screen (e.g. progress). Its countdown starts again. Returns false (and
+   * changes nothing) when that toast is no longer on screen, e.g. the person closed it: see settleToast.
+   */
   const updateToast = useCallback((id, message, opts = {}) => {
+    if (!live.current.has(id)) return false;
     setToasts((prev) => prev.map((x) => (x.id === id ? { ...x, message, ...(opts.type ? { type: opts.type } : {}) } : x)));
     if (timers.current[id]) startTimer(id, opts.duration || 20000);
+    return true;
   }, [startTimer]);
 
   /** Hovering or focusing a toast keeps it on screen; leaving resumes the countdown. */

@@ -13,7 +13,7 @@ import { Link } from 'react-router-dom';
 import { accessOf, canEdit } from '../store/selectors';
 import { formatDate, formatDateTime } from '../utils/format';
 import { saveBlob } from '../utils/exporters';
-import { Modal, Avatar } from '../components/common';
+import { Modal, Avatar, Tabs, tabIds } from '../components/common';
 import { ItemChip, DueChip } from '../components/files/Workflow';
 import {
   FIELD_KINDS, REQUEST_STATUS, SIGNER_STATUS, SIGNATURE_FONTS, displayStatus, fontCss, initialsOf, isActive, signingLink, signedCopyBlob, signRequestsFor, eventText,
@@ -300,12 +300,9 @@ export function AdoptSignature({ kind, name, onAdopt, onClose }) {
   return (
     <Modal title={isInitials ? t('Adopt your initials') : t('Adopt your signature')} subtitle={t('This is how your signature will appear on the document.')} onClose={onClose} width={560} icon={<PenTool size={18} />}
       footer={<><button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button><button className="btn btn-primary" disabled={!value} onClick={() => onAdopt(value)}>{t('Adopt and sign')}</button></>}>
-      <div className="tabs small" role="tablist">
-        <button role="tab" aria-selected={tab === 'type'} className={tab === 'type' ? 'active' : ''} onClick={() => setTab('type')}>{t('Type')}</button>
-        <button role="tab" aria-selected={tab === 'draw'} className={tab === 'draw' ? 'active' : ''} onClick={() => setTab('draw')}>{t('Draw')}</button>
-        <button role="tab" aria-selected={tab === 'upload'} className={tab === 'upload' ? 'active' : ''} onClick={() => setTab('upload')}>{t('Upload')}</button>
-      </div>
-      <div role="tabpanel" hidden={tab !== 'type'}>
+      <Tabs className="tabs small" idPrefix="adopt" panelPerTab label={isInitials ? t('How to make your initials') : t('How to make your signature')} value={tab} onChange={setTab}
+        tabs={[{ id: 'type', label: t('Type') }, { id: 'draw', label: t('Draw') }, { id: 'upload', label: t('Upload') }]} />
+      <div role="tabpanel" id={tabIds('adopt', 'type').ownPanel} aria-labelledby={tabIds('adopt', 'type').tab} hidden={tab !== 'type'}>
           <label className="field"><span className="field-label">{isInitials ? t('Initials') : t('Full name')}</span>
             <input className="input" value={text} onChange={(e) => setText(e.target.value)} maxLength={isInitials ? 5 : 60} data-autofocus /></label>
           <div className="sig-fonts" role="radiogroup" aria-label={t('Style')}>
@@ -318,8 +315,8 @@ export function AdoptSignature({ kind, name, onAdopt, onClose }) {
           </div>
       </div>
       {/* All tabs stay mounted, so what you see on the active tab is exactly what gets adopted. */}
-      <div role="tabpanel" hidden={tab !== 'draw'}><DrawPad onChange={setDrawn} /></div>
-      <div role="tabpanel" hidden={tab !== 'upload'}><UploadPad onChange={setUploaded} /></div>
+      <div role="tabpanel" id={tabIds('adopt', 'draw').ownPanel} aria-labelledby={tabIds('adopt', 'draw').tab} hidden={tab !== 'draw'}><DrawPad onChange={setDrawn} /></div>
+      <div role="tabpanel" id={tabIds('adopt', 'upload').ownPanel} aria-labelledby={tabIds('adopt', 'upload').tab} hidden={tab !== 'upload'}><UploadPad onChange={setUploaded} /></div>
       <p className="muted small">{isInitials
         ? t('By selecting “Adopt and sign”, you agree that this mark is the electronic representation of your initials, with the same effect as a handwritten one.')
         : t('By selecting “Adopt and sign”, you agree that this mark is the electronic representation of your signature, with the same effect as a handwritten one.')}</p>

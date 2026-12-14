@@ -2,7 +2,7 @@ import { Suspense, useContext, useEffect, useMemo, useState } from 'react';
 import { Film, FileArchive, FileQuestion, Download } from 'lucide-react';
 import { blobRegistry, useDrive } from '../../store/DriveStore';
 import { PdfPages, usePdfDocument, FindContext } from '../../viewing/PdfPages';
-import { genThumb, langOf, getFileType } from '../../utils/fileTypes';
+import { genThumb, langOf, typeName } from '../../utils/fileTypes';
 import Markdown from '../../viewing/Markdown';
 import { CodeViewer } from '../../viewing/CodeView';
 import AudioPlayer from '../../viewing/AudioPlayer';
@@ -189,7 +189,7 @@ export function TextViewer({ item, editing, draft, setDraft, mono = true }) {
       </div>
     );
   }
-  if (lang) return <CodeViewer code={lang === 'json' ? prettyJson(text) : text} lang={lang} langName={getFileType(item.ext).name} />;
+  if (lang) return <CodeViewer code={lang === 'json' ? prettyJson(text) : text} lang={lang} langName={typeName(item.ext)} />;
   return (
     <div className="viewer-scroll" tabIndex={0} role="region" aria-label={t('File contents')}>
       <pre className="text-view">{text}</pre>
