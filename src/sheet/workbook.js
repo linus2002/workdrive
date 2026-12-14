@@ -98,8 +98,21 @@ export function setRaw(s, r, c, raw) {
   const row = s.data[r];
   while (row.length <= c) row.push('');
   if (row[c] !== raw && s.xv?.[`${r},${c}`] !== undefined) { const xv = { ...s.xv }; delete xv[`${r},${c}`]; s.xv = xv; } // Excel's saved result no longer applies
+  if (row[c] !== raw) dropArray(s, r, c);
   row[c] = raw;
   if (raw === '') trim(s);
+}
+/**
+ * A changed cell is no longer the array formula an .xlsx file had there (fmt.arr): the new formula is worked out
+ * as any other one.
+ */
+export function dropArray(s, r, c) {
+  const k = `${r},${c}`;
+  const f = s.fmt?.[k];
+  if (!f?.arr) return;
+  const rest = { ...f };
+  delete rest.arr;
+  if (Object.keys(rest).length) s.fmt[k] = rest; else delete s.fmt[k];
 }
 export function usedRange(s) {
   let cols = 0;
@@ -672,7 +685,9 @@ export function bookToXlsx(bookIn) {
   const overrides = []; // [partName, contentType]
   let chartN = 0; let imageN = 0;
   const colors = themeOf(book).colors;
-  const styleId = (f) => {
+  const styleId = (f0) => {
+    let f = f0;
+    if (f?.arr) { f = { ...f }; delete f.arr; } // (an array formula's mark, not a style)
     if (!f || !Object.keys(f).length) return 0;
     const k = JSON.stringify(f);
     if (xfCache.has(k)) return xfCache.get(k);
@@ -705,10 +720,13 @@ export function bookToXlsx(bookIn) {
     // Spilling formulas (UNIQUE, FILTER, SEQUENCE…): the anchor is written as a dynamic array formula over the
     // spill range (t="array" ref="…" cm="1", as Excel 365 does) and the cells it fills get its results as values.
     const spillRef = new Map(); const spillVal = new Map();
+    const fixedArr = new Set(); // classic Ctrl+Shift+Enter arrays: written back as such (no dynamic-array cm)
     for (const a of engine.hasSpills(si) ? engine.anchors(si) : []) {
       const sp = engine.spillOf(si, a.r, a.c);
+      const area = engine.arrayArea(si, a.r, a.c);
+      if (area && !area.dyn && (sp || area.h * area.w === 1)) fixedArr.add(key(a.r, a.c));
       const h = sp?.rows?.length || 0; const w = h ? Math.max(...sp.rows.map((row) => row.length)) : 0;
-      if (h * w <= 1) continue;
+      if (h * w <= 1) { if (fixedArr.has(key(a.r, a.c))) spillRef.set(key(a.r, a.c), cellName(a.r, a.c)); continue; }
       spillRef.set(key(a.r, a.c), `${cellName(a.r, a.c)}:${cellName(a.r + h - 1, a.c + w - 1)}`);
       sp.rows.forEach((row, y) => row.forEach((v, x) => { if ((y || x) && getRaw(s, a.r + y, a.c + x) === '') spillVal.set(key(a.r + y, a.c + x), v); }));
       for (let y = 0; y < h; y++) if ((fmtWidth.get(a.r + y) || 0) < a.c + w) fmtWidth.set(a.r + y, a.c + w);
@@ -735,9 +753,10 @@ export function bookToXlsx(bookIn) {
         if (raw[0] === '=' && raw.length > 1 && !s.fmt[key(r, c)]?.q) {
           const v = engine.value(si, r, c);
           const spill = spillRef.get(key(r, c));
-          if (spill) dynamic = true;
+          const legacy = fixedArr.has(key(r, c));
+          if (spill && !legacy) dynamic = true;
           const formula = spill ? `<f t="array" ref="${spill}">${xmlEsc(toFileFormula(raw.slice(1)))}</f>` : `<f>${xmlEsc(toFileFormula(raw.slice(1)))}</f>`;
-          if (spill) { // cm="1": the dynamic-array cell metadata in xl/metadata.xml
+          if (spill && !legacy) { // cm="1": the dynamic-array cell metadata in xl/metadata.xml
             const vv = isErr(v) ? (EXCEL_ERRORS.has(v.code) ? `<v>${xmlEsc(v.code)}</v>` : '') : typeof v === 'boolean' ? `<v>${v ? 1 : 0}</v>` : v == null ? '' : `<v>${xmlEsc(v)}</v>`;
             const tt = isErr(v) && EXCEL_ERRORS.has(v.code) ? ' t="e"' : typeof v === 'boolean' ? ' t="b"' : typeof v === 'string' ? ' t="str"' : '';
             cells.push(`<c r="${ref}"${sAttr}${tt} cm="1">${formula}${vv}</c>`);
@@ -1003,8 +1022,11 @@ export async function xlsxToBook(blob) {
     if (!doc) { sheets.push(s); continue; }
     const shared = {};
     // Cells an array formula fills (Excel 365's UNIQUE, FILTER, SORT… and older Ctrl+Shift+Enter arrays): Excel saves
-    // their results as plain values; kept, they would block the formula from spilling (#SPILL!). They stay empty.
+    // their results as plain values; kept, they would block the formula from spilling (#SPILL!). They stay empty
+    // (the formula fills them again: its cell is marked fmt.arr, see Engine.arrayArea), with Excel's values kept
+    // as saved results (xv) for when the formula can't be worked out here.
     const spillArea = new Set();
+    const arrays = []; // [r, c, arr] marks set once the cell's formula is in place
     const saved = {}; // Excel's results of formula cells (used when a formula can't be calculated here)
     let rIdx = -1;
     for (const row of doc.getElementsByTagNameNS(S, 'row')) {
@@ -1036,11 +1058,18 @@ export async function xlsxToBook(blob) {
             raw = base ? (base.r === r && base.c === c ? `=${base.text}` : shiftFormula(`=${base.text}`, r - base.r, c - base.c)) : '';
           } else if (fEl.textContent) raw = `=${fromFileFormula(fEl.textContent)}`;
           if (fEl.getAttribute('t') === 'array' && raw) {
-            const am = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(fEl.getAttribute('ref') || '');
-            if (am && am[3]) {
+            const am = /^\$?([A-Z]+)\$?(\d+)(?::\$?([A-Z]+)\$?(\d+))?$/.exec(fEl.getAttribute('ref') || '');
+            // cm (cell metadata) marks an Excel 365 dynamic array, which spills whatever size it comes to; without
+            // it, a classic Ctrl+Shift+Enter array over its fixed area.
+            const dyn = cell.hasAttribute('cm');
+            if (am) {
               const col = (x) => [...x].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
-              const r1 = Number(am[2]) - 1; const r2 = Math.min(Number(am[4]) - 1, MAX_IMPORT_ROWS - 1); const c1 = col(am[1]); const c2 = Math.min(col(am[3]), MAX_IMPORT_COLS - 1);
-              if ((r2 - r1 + 1) * (c2 - c1 + 1) <= 1_000_000) for (let y = r1; y <= r2; y++) for (let x = c1; x <= c2; x++) if (y !== r || x !== c) spillArea.add(key(y, x));
+              const r1 = Number(am[2]) - 1; const c1 = col(am[1]);
+              const r2 = am[3] ? Math.min(Number(am[4]) - 1, MAX_IMPORT_ROWS - 1) : r1; const c2 = am[3] ? Math.min(col(am[3]), MAX_IMPORT_COLS - 1) : c1;
+              if (r1 === r && c1 === c && r2 >= r1 && c2 >= c1 && (r2 - r1 + 1) * (c2 - c1 + 1) <= 1_000_000) {
+                for (let y = r1; y <= r2; y++) for (let x = c1; x <= c2; x++) if (y !== r || x !== c) spillArea.add(key(y, x));
+                arrays.push([r, c, dyn ? 'dyn' : `${r2 - r1 + 1}x${c2 - c1 + 1}`]);
+              }
             }
           }
           // Keep Excel's own result: shown if the formula uses something we can't calculate (a structured
@@ -1051,7 +1080,14 @@ export async function xlsxToBook(blob) {
             if (v !== null && !(typeof v === 'number' && Number.isNaN(v))) saved[key(r, c)] = v;
           }
         }
-        if (!raw && spillArea.has(key(r, c))) continue; // filled by an array formula above / to the left
+        if (!raw && spillArea.has(key(r, c))) { // filled by an array formula above / to the left
+          const tx = vEl?.textContent;
+          if (tx != null) {
+            const v = t === 'e' ? { e: tx } : t === 'b' ? tx === '1' : t === 's' ? strings[Number(tx)] ?? '' : t === 'str' || t === 'inlineStr' ? tx : tx === '' ? null : Number(tx);
+            if (v !== null && !(typeof v === 'number' && Number.isNaN(v))) saved[key(r, c)] = v;
+          }
+          continue;
+        }
         if (!raw) {
           if (t === 's') raw = strings[Number(vEl?.textContent)] ?? '';
           else if (t === 'inlineStr') raw = [...cell.getElementsByTagNameNS(S, 't')].map((x) => x.textContent).join('');
@@ -1072,6 +1108,7 @@ export async function xlsxToBook(blob) {
         if (raw !== '') { setRaw(s, r, c, raw); cells += 1; }
       }
     }
+    for (const [r, c, arr] of arrays) if (getRaw(s, r, c)[0] === '=') s.fmt[key(r, c)] = { ...(s.fmt[key(r, c)] || {}), arr };
     if (Object.keys(saved).length) s.xv = saved;
     for (const col of doc.getElementsByTagNameNS(S, 'col')) {
       const min = Number(col.getAttribute('min')) - 1; const max = Math.min(Number(col.getAttribute('max')) - 1, MAX_IMPORT_COLS - 1);
