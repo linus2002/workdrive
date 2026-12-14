@@ -3,12 +3,12 @@ import { Table2, LineChart, Copy, Clock3, HardDrive, RefreshCw } from 'lucide-re
 import { useDrive } from '../store/DriveStore';
 import { useItemActions } from '../store/useItemActions';
 import { locationOf, isTrashedDeep, spaceLabel } from '../store/selectors';
-import { formatSize, formatDate, formatDateTime } from '../utils/format';
+import { formatSize, formatDate, formatDateTime, formatMonth } from '../utils/format';
 import { getFileType } from '../utils/fileTypes';
 import { FileIcon, Avatar, EmptyState } from '../components/common';
 import { isServerMode, serverApi } from '../data/storage';
 import { Section } from './SettingsView';
-import { useT } from '../i18n';
+import { useT, formatNumber } from '../i18n';
 
 const DAY = 86400000;
 const CATEGORY_LABEL = { document: 'Documents', spreadsheet: 'Spreadsheets', presentation: 'Presentations', pdf: 'PDFs', image: 'Images', video: 'Videos', archive: 'Archives', text: 'Text', other: 'Other' };
@@ -62,7 +62,7 @@ const serverRow = (state, r) => ({ ...r, location: [r.spaceName || spaceLabel(st
 
 /** The dashboard's figures from the server's (all of the workspace). */
 function statsFromServer(st, state, staleDays) {
-  const months = st.growth.map((g) => ({ ...g, label: new Date(g.t).toLocaleDateString(undefined, { month: 'short', year: '2-digit' }) }));
+  const months = st.growth;
   const quota = new Map(state.teams.map((tm) => [tm.id, tm]));
   const teams = st.teams.filter((x) => quota.has(x.id)).map((x) => ({ id: x.id, name: quota.get(x.id).name, quota: quota.get(x.id).quota, used: x.stored })).sort((a, b) => b.used / b.quota - a.used / a.quota);
   const stale = st.stale.files.filter((f) => Date.now() - (f.lastActivity || 0) >= staleDays * DAY).map((f) => serverRow(state, f));
@@ -98,7 +98,7 @@ export function useStorageStats(fullState, staleDays, server) {
     const now = new Date();
     const months = Array.from({ length: 12 }, (_, k) => {
       const end = new Date(now.getFullYear(), now.getMonth() - (11 - k) + 1, 1).getTime() - 1;
-      return { t: end, label: new Date(end).toLocaleDateString(undefined, { month: 'short', year: '2-digit' }), value: live.filter((i) => i.createdAt <= end).reduce((s, i) => s + i.size, 0) };
+      return { t: end, value: live.filter((i) => i.createdAt <= end).reduce((s, i) => s + i.size, 0) };
     });
 
     const byType = {};
@@ -163,12 +163,14 @@ function byteAxis(maxBytes) {
   return {
     max: n * step * size,
     ticks: Array.from({ length: n + 1 }, (_, k) => k * step * size),
-    label: (b) => `${(b / size).toLocaleString(undefined, { maximumFractionDigits: 2 })} ${name}`,
+    label: (b) => `${formatNumber(b / size, { maximumFractionDigits: 2 })} ${name}`,
   };
 }
 
-function GrowthChart({ points }) {
+function GrowthChart({ points: given }) {
   const t = useT();
+  // Month names in the app's language (worked out on each render, so they follow a language change).
+  const points = given.map((p) => ({ ...p, label: formatMonth(p.t) }));
   const wrap = useRef(null);
   const [w, setW] = useState(640);
   const [hover, setHover] = useState(null);

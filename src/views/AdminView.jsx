@@ -24,6 +24,7 @@ import PageHeader from '../components/layout/PageHeader';
 import { Avatar, AvatarStack, Modal, Switch, ProgressBar, EmptyState, FolderGlyph } from '../components/common';
 import { Section, SettingRow, scrollActiveTab } from './SettingsView';
 import { useT } from '../i18n';
+import { labelName, localizeDataTemplate } from '../data/builtinText';
 import { featureAvailable } from '../components/common/availability';
 
 const ImportUsersDialog = lazy(() => import('../users/ImportUsersDialog'));
@@ -478,7 +479,7 @@ function OrganizeTab() {
   const t = useT();
   const navigate = useNavigate();
   const labels = state.org.labels || [];
-  const templates = state.org.dataTemplates || [];
+  const templates = useMemo(() => (state.org.dataTemplates || []).map((x) => localizeDataTemplate(x, t)), [state.org.dataTemplates, t]); // built-in names in the app's language
   const stats = useAdminStats();
   // On a server, counted there over every item (this browser only has what the admin can open). Here: one pass over
   // the items when they change, not one per label and template on every render.
@@ -489,7 +490,7 @@ function OrganizeTab() {
   const removeLabel = (l) => {
     const n = labelUse(l.id);
     ui.openDialog('confirm', {
-      title: t('Delete label “{name}”?', { name: l.name }), message: n ? t('It will be removed from {n, plural, one {# item} other {# items}}. Files themselves are not affected.', { n }) : t('This label is not used on any items.'),
+      title: t('Delete label “{name}”?', { name: labelName(l, t) }), message: n ? t('It will be removed from {n, plural, one {# item} other {# items}}. Files themselves are not affected.', { n }) : t('This label is not used on any items.'),
       confirmLabel: t('Delete label'), danger: true, onConfirm: () => { api.deleteLabel(l.id); ui.toast(t('Label deleted'), { type: 'success' }); },
     });
   };
@@ -516,8 +517,8 @@ function OrganizeTab() {
                     <td><LabelChip label={l} /></td>
                     <td>{n ? <button className="link-btn" onClick={() => navigate(`/search?label=${l.id}`)}>{t('{n, plural, one {# item} other {# items}}', { n })}</button> : <span className="muted">{t('Not used')}</span>}</td>
                     <td className="row-actions">
-                      <button className="icon-btn" onClick={() => ui.openDialog('labelEdit', { labelId: l.id })} aria-label={t('Edit {name}', { name: l.name })} data-tip={t('Edit')}><PenLine size={15} /></button>
-                      <button className="icon-btn" onClick={() => removeLabel(l)} aria-label={t('Delete {name}', { name: l.name })} data-tip={t('Delete')}><Trash2 size={15} /></button>
+                      <button className="icon-btn" onClick={() => ui.openDialog('labelEdit', { labelId: l.id })} aria-label={t('Edit {name}', { name: labelName(l, t) })} data-tip={t('Edit')}><PenLine size={15} /></button>
+                      <button className="icon-btn" onClick={() => removeLabel(l)} aria-label={t('Delete {name}', { name: labelName(l, t) })} data-tip={t('Delete')}><Trash2 size={15} /></button>
                     </td>
                   </tr>
                 );

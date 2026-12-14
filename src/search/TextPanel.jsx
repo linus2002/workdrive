@@ -9,6 +9,7 @@ import { indexKey, sameKey } from './Indexer';
 import { suggestFor } from './suggest';
 import { LabelChip } from '../components/dialogs/OrganizeDialogs';
 import { useT, t as tr } from '../i18n';
+import { labelName, localizeDataTemplate } from '../data/builtinText';
 
 const SOURCE = { ocr: 'Read from the image (OCR)', pdf: 'PDF text', document: 'Document text', spreadsheet: 'Spreadsheet cells', slides: 'Slide text', text: 'File text', archive: 'Files inside the archive' };
 
@@ -28,6 +29,7 @@ export default function TextPanel({ item }) {
   const text = fresh ? entry.text : '';
   const mode = state.org.policies.smartLabels || 'suggest';
   const sug = fresh && mode !== 'off' && canModify(state, item) ? suggestFor(state, item, text) : { labels: [], template: null };
+  const shownTpl = sug.template ? localizeDataTemplate(sug.template.tpl, t) : null; // built-in names in the app's language
   if (!fresh && !working && cat === 'video') return null;
 
   const copy = async () => { try { await navigator.clipboard.writeText(text); ui.toast(tr('Text copied'), { type: 'success' }); } catch { ui.toast(tr('Copy failed'), { type: 'error' }); } };
@@ -60,20 +62,20 @@ export default function TextPanel({ item }) {
             <div key={label.id} className="sugg-row">
               <LabelChip label={label} small />
               <span className="muted small grow">{why}</span>
-              <button className="icon-btn xs" onClick={() => { api.applySuggestions(item.id, { labelIds: [label.id] }); ui.toast(tr('Label “{name}” added', { name: label.name }), { type: 'success' }); }} aria-label={t('Add label {name}', { name: label.name })} data-tip={t('Add')}><Plus size={14} /></button>
-              <button className="icon-btn xs" onClick={() => api.dismissSuggestion(item.id, `label:${label.id}`)} aria-label={t('Dismiss {name}', { name: label.name })} data-tip={t('Dismiss')}><X size={14} /></button>
+              <button className="icon-btn xs" onClick={() => { api.applySuggestions(item.id, { labelIds: [label.id] }); ui.toast(tr('Label “{name}” added', { name: labelName(label, t) }), { type: 'success' }); }} aria-label={t('Add label {name}', { name: labelName(label, t) })} data-tip={t('Add')}><Plus size={14} /></button>
+              <button className="icon-btn xs" onClick={() => api.dismissSuggestion(item.id, `label:${label.id}`)} aria-label={t('Dismiss {name}', { name: labelName(label, t) })} data-tip={t('Dismiss')}><X size={14} /></button>
             </div>
           ))}
           {sug.template && (
             <div className="suggest-tpl">
-              <div className="small"><ListPlus size={13} /> <strong>{sug.template.tpl.name}</strong> {t('fields')} <span className="muted">· {sug.template.why}</span></div>
+              <div className="small"><ListPlus size={13} /> <strong>{shownTpl.name}</strong> {t('fields')} <span className="muted">· {sug.template.why}</span></div>
               <dl className="info-list compact">
-                {sug.template.tpl.fields.filter((f) => sug.template.values[f.id] !== undefined).map((f) => (
+                {shownTpl.fields.filter((f) => sug.template.values[f.id] !== undefined).map((f) => (
                   <Fragment key={f.id}><dt>{f.name}</dt><dd>{formatFieldValue(f, sug.template.values[f.id])}</dd></Fragment>
                 ))}
               </dl>
               <div className="btn-row">
-                <button className="btn btn-primary btn-sm" onClick={() => { api.applySuggestions(item.id, { meta: { templateId: sug.template.tpl.id, values: sug.template.values } }); ui.toast(tr('{name} fields filled in', { name: sug.template.tpl.name }), { type: 'success' }); }}>{t('Apply fields')}</button>
+                <button className="btn btn-primary btn-sm" onClick={() => { api.applySuggestions(item.id, { meta: { templateId: sug.template.tpl.id, values: sug.template.values } }); ui.toast(tr('{name} fields filled in', { name: shownTpl.name }), { type: 'success' }); }}>{t('Apply fields')}</button>
                 <button className="btn btn-secondary btn-sm" onClick={() => ui.openDialog('metadata', { id: item.id, suggested: { templateId: sug.template.tpl.id, values: sug.template.values } })}>{t('Review…')}</button>
                 <button className="btn btn-ghost btn-sm" onClick={() => api.dismissSuggestion(item.id, `tpl:${sug.template.tpl.id}`)}>{t('Dismiss')}</button>
               </div>

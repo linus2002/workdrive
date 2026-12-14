@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { LayoutTemplate } from 'lucide-react';
 import { TEMPLATES } from '../data/defaults';
 import { useUI } from '../store/UIContext';
 import PageHeader from '../components/layout/PageHeader';
 import { FileGlyph, Tabs, tabIds } from '../components/common';
 import { useT } from '../i18n';
+import { localizeTemplate } from '../data/builtinText';
 
 const CATS = ['All', 'Documents', 'Spreadsheets', 'Presentations'];
 
@@ -12,7 +13,9 @@ const CATS = ['All', 'Documents', 'Spreadsheets', 'Presentations'];
 export const blankFor = (cat) => (cat === 'Spreadsheets' ? { kind: 'xlsx', label: 'Blank spreadsheet' }
   : cat === 'Presentations' ? { kind: 'pptx', label: 'Blank presentation' } : { kind: 'docx', label: 'Blank document' });
 
-export function TemplatePreview({ t }) {
+export function TemplatePreview({ t: given }) {
+  const tr = useT();
+  const t = useMemo(() => localizeTemplate(given, tr), [given, tr]); // the text in the app's language
   return (
     <div className={`tpl-preview tpl-${t.ext}`}>
       {t.ext === 'xlsx' ? (

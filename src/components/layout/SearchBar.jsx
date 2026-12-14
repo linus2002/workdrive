@@ -10,6 +10,7 @@ import Snippet from '../../search/Snippet';
 import { itemCategory } from '../../utils/fileTypes';
 import { FileIcon, Highlight, usePopover } from '../common';
 import { useT } from '../../i18n';
+import { labelName } from '../../data/builtinText';
 
 const QUICK = [
   { type: 'folder', label: 'Folders', icon: Folder },
@@ -184,7 +185,7 @@ export default function SearchBar() {
                   <div className="chip-row">
                     {state.org.labels.map((l) => (
                       <button key={l.id} className="chip" onClick={() => { pop.setOpen(false); inputRef.current?.blur(); navigate(`/search?label=${l.id}`); }}>
-                        <span className="label-dot" style={{ background: l.color }} />{l.name}
+                        <span className="label-dot" style={{ background: l.color }} />{labelName(l, t)}
                       </button>
                     ))}
                   </div>

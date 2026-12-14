@@ -16,6 +16,11 @@ import { typeName } from '../../utils/fileTypes';
 import { Avatar, EmptyState, FileIcon, thumbUrl, FolderGlyph, Tabs } from '../common';
 import { usePdfThumb } from './usePdfThumb';
 import { useT } from '../../i18n';
+import { localizeDataTemplate } from '../../data/builtinText';
+
+// Activity details the app writes itself (who a link is for), shown in the app's language; any other detail is
+// people's own text (names, file names) and stays as written.
+const SYSTEM_DETAILS = new Set(['Organization', 'Anyone with the link']);
 import { canShareItem } from '../../sharing/canShare';
 import { linkStatus } from '../../utils/sharing';
 
@@ -104,7 +109,7 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
   const linkNote = item.link?.enabled ? (link.ok ? (link.passwordProtected ? t('Password protected') : '') : LINK_PROBLEM[link.reason]?.() || '') : '';
   const comments = openCommentCount(item);
   const labels = labelsOf(state, item);
-  const tpl = templateOf(state, item);
+  const tpl = localizeDataTemplate(templateOf(state, item), t); // built-in names in the app's language
   const hold = holdOn(state, item.id);
   const owner = state.users.find((u) => u.id === item.ownerId);
   const modBy = state.users.find((u) => u.id === item.modifiedBy);
@@ -260,7 +265,7 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
                   <Avatar user={u} size={26} />
                   <div className="min0">
                     <div><strong>{u?.id === state.meId ? t('You') : u?.name}</strong> · {t(a.action)}</div>
-                    {a.details && <div className="muted small truncate">{a.details}</div>}
+                    {a.details && <div className="muted small truncate">{SYSTEM_DETAILS.has(a.details) ? t(a.details) : a.details}</div>}
                     <div className="muted small">{formatDate(a.at)}</div>
                   </div>
                 </li>

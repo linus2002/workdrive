@@ -11,6 +11,7 @@ import FileBrowser from '../components/files/FileBrowser';
 import PageHeader from '../components/layout/PageHeader';
 import { FilterDropdown } from '../components/files/FileToolbar';
 import { useT } from '../i18n';
+import { labelName, localizeDataTemplate } from '../data/builtinText';
 
 /** Menu icon that renders a label's colour dot. */
 const dotIcon = (color) => function LabelDot({ className }) { return <span className={`label-dot lg ${className || ''}`} style={{ background: color }} />; };
@@ -113,7 +114,7 @@ export default function SearchView() {
   const label = labels.find((l) => l.id === f.label);
   const tpl = templates.find((x) => x.id === f.tpl);
   const typeLabel = CATEGORY_FILTERS.find((c) => c.id === f.type)?.label;
-  const title = q ? t('Results for “{q}”', { q }) : label && active.length === 1 ? t('Label: {name}', { name: label.name }) : tpl && active.length === 1 ? tpl.name : f.type !== 'all' && active.length === 1 ? t(typeLabel) : active.length ? t('Filtered results') : t('Search');
+  const title = q ? t('Results for “{q}”', { q }) : label && active.length === 1 ? t('Label: {name}', { name: labelName(label, t) }) : tpl && active.length === 1 ? localizeDataTemplate(tpl, t).name : f.type !== 'all' && active.length === 1 ? t(typeLabel) : active.length ? t('Filtered results') : t('Search');
   const owners = useMemo(() => state.users.filter((u) => u.id !== state.meId && Object.values(state.items).some((i) => i.ownerId === u.id && canSee(state, i))), [state]);
 
   return (
@@ -145,10 +146,10 @@ export default function SearchView() {
             <FilterDropdown label="Size" value={f.size} onChange={(v) => setParam('size', v)} options={SIZES} />
             <FilterDropdown label="Label" value={f.label} onChange={(v) => setParam('label', v)}
               options={[{ id: 'any', label: 'Any label' }, { id: 'none', label: 'No label' }, ...(labels.length ? [{ header: 'Labels' }] : []),
-                ...labels.map((l) => ({ id: l.id, label: l.name, icon: dotIcon(l.color) }))]} />
+                ...labels.map((l) => ({ id: l.id, label: labelName(l, t), icon: dotIcon(l.color) }))]} />
             {templates.length > 0 && (
               <FilterDropdown label="Custom fields" value={f.tpl} onChange={(v) => setParam('tpl', v)}
-                options={[{ id: 'any', label: 'Any' }, { id: 'with', label: 'Has custom fields' }, { header: 'Data template' }, ...templates.map((x) => ({ id: x.id, label: x.name }))]} />
+                options={[{ id: 'any', label: 'Any' }, { id: 'with', label: 'Has custom fields' }, { header: 'Data template' }, ...templates.map((x) => ({ id: x.id, label: localizeDataTemplate(x, t).name }))]} />
             )}
             {state.org.policies.dlp?.enabled && (
               <FilterDropdown label="Sensitive data" value={f.dlp} onChange={(v) => setParam('dlp', v)}

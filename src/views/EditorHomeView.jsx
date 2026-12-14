@@ -12,7 +12,8 @@ import { getFileType } from '../utils/fileTypes';
 import { formatDate } from '../utils/format';
 import { EmptyState, FileGlyph } from '../components/common';
 import CardPreview from '../components/files/CardPreview';
-import { useT } from '../i18n';
+import { useT, currentLanguage } from '../i18n';
+import { localizeTemplate } from '../data/builtinText';
 
 const KINDS = {
   docs: { ext: 'docx', cat: 'document', title: 'Documents', start: 'Start a new document', recent: 'Recent documents', blank: 'Blank document', base: 'Untitled document', tplCat: 'Documents', none: 'No documents yet' },
@@ -147,8 +148,10 @@ function TemplateSlider({ label, children }) {
 }
 
 /** A template drawn the way it will look, using the same first-page renderer as file cards. */
-function TemplateThumb({ tpl, ext }) {
-  const fake = useMemo(() => ({ id: `tpl-${tpl.id}`, ext, content: tpl.content, sheet: tpl.sheet, slides: tpl.slides }), [tpl, ext]);
+function TemplateThumb({ tpl: given, ext }) {
+  const t = useT();
+  const tpl = useMemo(() => localizeTemplate(given, t), [given, t]); // drawn in the app's language
+  const fake = useMemo(() => ({ id: `tpl-${tpl.id}-${currentLanguage()}`, ext, content: tpl.content, sheet: tpl.sheet, slides: tpl.slides }), [tpl, ext]);
   return <div className="eh-thumb"><CardPreview item={fake} /></div>;
 }
 
