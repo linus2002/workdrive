@@ -13,7 +13,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD = 8;
 const COUNTRY_CODES = ['+63', '+91', '+1', '+44', '+61', '+65', '+971'];
 
-import { safeNext } from '../utils/safeNext';
+import { safeNext, clearUserSignOut } from '../utils/safeNext';
 
 export { safeNext };
 
@@ -151,6 +151,8 @@ export default function LoginView() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const next = safeNext(params.get('next'));
+  // On the sign-in page now: a later visit to a page while signed out keeps it in ?next= again.
+  useEffect(() => { clearUserSignOut(); }, []);
 
   // Server mode: real accounts (email + password, checked by the server); no demo account, phone or SSO.
   const server = isServerMode();

@@ -27,3 +27,13 @@ export function announceWhenSaved(ui, saved, { saving, done }, { delay = 800 } =
     return ok;
   });
 }
+
+/**
+ * Show the workspace's current problem (a failed save being retried, storage trouble…) as a warning toast, and take
+ * the previous one down as soon as it is resolved or replaced: a retry that succeeded used to leave "The server had
+ * a problem saving your changes…" up for seconds next to "Folder created". Returns the toast now showing (or null).
+ */
+export function showProblem(ui, shownId, message) {
+  if (shownId) ui.dismissToast(shownId);
+  return message ? ui.toast(message, { type: 'warning' }) : null;
+}

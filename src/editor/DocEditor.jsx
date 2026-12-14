@@ -3133,7 +3133,12 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       if (painter) { e.preventDefault(); e.stopPropagation(); setPainter(null); return; }
       if (find.open) { e.preventDefault(); e.stopPropagation(); closeFind(); return; }
     }
-    if (e.key === 'Escape') { escTab.current = true; return; }
+    if (e.key === 'Escape' && !e.nativeEvent?.isComposing) {
+      // The first Esc is the editor's (Esc, Tab moves focus out of the page), so it's marked as used. A second Esc
+      // in a row isn't: it reaches the preview, which closes the document as Escape does for other files.
+      if (escTab.current) { escTab.current = false; return; }
+      escTab.current = true; e.preventDefault(); return;
+    }
     if (e.key === 'Tab' && escTab.current) { escTab.current = false; return; } // Esc, Tab: move focus out of the page
     if (e.key !== 'Shift') escTab.current = false;
     if (e.key === 'Tab' && !mod && !e.altKey) {
@@ -5108,12 +5113,13 @@ export function RichDocView({ html, item, fallbackText = '', zoom = 1 }) {
   };
   useEffect(() => {
     if (!cmt) return undefined;
-    const close = (e) => { if (e.type === 'keydown' && e.key !== 'Escape') return; if (e.type === 'pointerdown' && e.target.closest?.('.wd-cmt-pop, span.doc-comment')) return; setCmt(null); };
-    window.addEventListener('keydown', close);
+    // Escape here only closes the comment card (taken first, in the capture phase, so the preview stays open).
+    const close = (e) => { if (e.type === 'keydown' && e.key !== 'Escape') return; if (e.type === 'keydown') e.preventDefault(); if (e.type === 'pointerdown' && e.target.closest?.('.wd-cmt-pop, span.doc-comment')) return; setCmt(null); };
+    window.addEventListener('keydown', close, true);
     window.addEventListener('pointerdown', close, true);
     box.current?.addEventListener('scroll', close, { passive: true });
     const b = box.current;
-    return () => { window.removeEventListener('keydown', close); window.removeEventListener('pointerdown', close, true); b?.removeEventListener('scroll', close); };
+    return () => { window.removeEventListener('keydown', close, true); window.removeEventListener('pointerdown', close, true); b?.removeEventListener('scroll', close); };
   }, [cmt]);
   useEffect(() => {
     // Highlighted comments can be reached with the keyboard too (Tab, then Enter shows the comment).

@@ -93,10 +93,13 @@ function PaperPages({ title, text, zoom, page, setPage }) {
 
 /**
  * Most phone browsers show a blank box (or a lone "Open" button) for a PDF inside an iframe, so on touch devices
- * and small screens real PDFs are drawn page by page on canvases instead.
+ * and small screens real PDFs are drawn page by page on canvases instead. So is the dark theme: the browser's viewer
+ * follows the browser's theme, not ours (an iframe's color-scheme doesn't reach it), and stayed light in dark mode.
+ * Drawn here, the pages stay white (readable) on the preview's dark backdrop.
  */
 export const pdfNeedsCanvas = () => {
   if (typeof window === 'undefined') return false;
+  if (typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'dark') return true;
   const coarse = window.matchMedia?.('(pointer: coarse)').matches;
   return !!coarse || window.innerWidth < 760;
 };

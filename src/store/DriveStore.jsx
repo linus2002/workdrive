@@ -11,6 +11,7 @@ import { descendantIds, childIds, lockedInside, isTrashedDeep, uniqueName, ances
 import { deviceLabel, browserVisitorId, newLinkToken } from '../utils/sharing';
 import { DEFAULT_OFFBOARD } from '../offboard/offboard';
 import { canShareItem } from '../sharing/canShare';
+import { markUserSignOut } from '../utils/safeNext';
 
 // ---- This browser's sign-in session id (localStorage when "keep me signed in", else this tab session) ----
 const SID_KEY = 'workvault-drive:sid';
@@ -3137,6 +3138,7 @@ export function DriveStoreProvider({ children }) {
       },
       /** reason: '' (user clicked Sign out) | 'idle' | 'revoked' — shown on the sign-in page. */
       signOut(reason = '') {
+        if (!reason) markUserSignOut(); // clicked Sign out: the sign-in page doesn't keep this user's page in ?next=
         if (isServerMode()) {
           // Send any unsaved change first, then end the session on the server.
           const base = baseRef.current; const cur = get();

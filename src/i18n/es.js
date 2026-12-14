@@ -3657,4 +3657,7 @@ export default {
   "The second copy of the last backup failed: {error}": "La segunda copia de la última copia de seguridad falló: {error}",
   "Email is failing: {error}": "El correo está fallando: {error}",
   "Backups are on the same disk as the data.": "Las copias de seguridad están en el mismo disco que los datos.",
+  "No team folders shared with you": "No hay carpetas de equipo compartidas contigo",
+  "When someone adds you to a team folder, it appears here.": "Cuando alguien te añada a una carpeta de equipo, aparecerá aquí.",
+  "Comma-separated. Leave empty to allow any domain. Applied when you press Enter or leave the field.": "Separados por comas. Déjalo vacío para permitir cualquier dominio. Se aplica al pulsar Intro o al salir del campo.",
 };

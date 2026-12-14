@@ -1526,6 +1526,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (k === 'End' && mod) { e.preventDefault(); const to = { r: Math.max(0, used.rows - 1), c: Math.max(0, used.cols - 1) }; if (e.shiftKey) select(act, to); else select(to); return; }
     if (k === 'Escape') {
       // Keep Escape only when it dismisses something here; otherwise let it reach the preview (which closes the viewer).
+      if (dvOpen || ctxMenu || tabMenu) { e.preventDefault(); e.stopPropagation(); setDvOpen(false); setCtxMenu(null); setTabMenu(null); return; } // an open list or menu closes first
       if (!marquee && !painter && !find.open) return;
       if (marquee) { setMarquee(null); clip.current = clip.current && { ...clip.current, cut: false }; } if (painter) setPainter(null); if (find.open) setFind((f) => ({ ...f, open: false }));
       e.stopPropagation(); return;

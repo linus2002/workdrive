@@ -3657,4 +3657,7 @@ export default {
   "The second copy of the last backup failed: {error}": "Pumalya ang pangalawang kopya ng huling backup: {error}",
   "Email is failing: {error}": "Pumapalya ang email: {error}",
   "Backups are on the same disk as the data.": "Nasa parehong disk ng data ang mga backup.",
+  "No team folders shared with you": "Walang team folder na ibinahagi sa iyo",
+  "When someone adds you to a team folder, it appears here.": "Kapag may nagdagdag sa iyo sa isang team folder, lalabas ito rito.",
+  "Comma-separated. Leave empty to allow any domain. Applied when you press Enter or leave the field.": "Pinaghihiwalay ng kuwit. Iwanang blangko para payagan ang anumang domain. Inilalapat kapag pinindot mo ang Enter o umalis ka sa field.",
 };

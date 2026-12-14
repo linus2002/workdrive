@@ -448,7 +448,9 @@ function Storage() {
         <SettingRow title={t('Trash')} desc={t('{size} in Trash still counts toward your storage.', { size: formatSize(trash) })}><button className="btn btn-secondary btn-sm" onClick={() => navigate('/trash')}>{t('Review Trash')}</button></SettingRow>
         <div className="largest">
           <div className="setting-title">{t('Largest files')}</div>
-          {largest.map((f) => <div key={f.id} className="access-row"><span className="grow truncate">{f.name}</span><span className="muted small">{formatSize(f.size)}</span></div>)}
+          {largest.length
+            ? largest.map((f) => <div key={f.id} className="access-row"><span className="grow truncate">{f.name}</span><span className="muted small">{formatSize(f.size)}</span></div>)
+            : <p className="muted small">{t('No files yet')}</p>}
         </div>
       </Section>
     </>

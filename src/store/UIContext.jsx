@@ -154,14 +154,16 @@ export function UIProvider({ children }) {
     openingRef.current = { id, from: loc.key };
     navigate({ pathname: loc.pathname, search: withParam(loc.search, 'preview', id) }, { state: { previewPushed: true } });
   }, [navigate]);
+  /** Close the preview. Returns true when this call closed it (false: nothing open, or already closing). */
   const closePreview = useCallback(() => {
     const loc = locRef.current;
     const id = new URLSearchParams(loc.search).get('preview');
-    if (!id || closingRef.current === loc.key) return;
+    if (!id || closingRef.current === loc.key) return false;
     closingRef.current = loc.key;
     // If we pushed the preview entry, step back so Back doesn't reopen it; otherwise just drop the param.
     if (loc.state?.previewPushed) navigate(-1);
     else navigate({ pathname: loc.pathname, search: withParam(loc.search, 'preview', null) }, { replace: true });
+    return true;
   }, [navigate]);
   /** Switch the previewed file in place (prev/next) without adding history entries. */
   const setPreview = useCallback((p) => {

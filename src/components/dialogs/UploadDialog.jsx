@@ -111,12 +111,17 @@ export function UploadDialog({ onClose, initialFiles = [] }) {
   );
 }
 
+/** The starting choice per clashing file: Replace (old contents stay in version history) where allowed, else Keep both. */
+export const defaultConflictChoices = (conflicts) => Object.fromEntries(conflicts.map((c) => [c.index, c.canReplace ? 'replace' : 'keep']));
+
 /** Shown before uploading when some names already exist in the destination. */
 export function UploadConflictDialog({ files, parentId, space, conflicts, onClose }) {
   const uploads = useUploadActions();
   const { state } = useDrive();
   const t = useT();
-  const [choice, setChoice] = useState(() => Object.fromEntries(conflicts.map((c) => [c.index, 'keep'])));
+  // Replace is the default where it is allowed: it keeps the existing file and saves the old contents as a
+  // version (see uploadVersion), so nothing is lost; "Keep both" only where replacing isn't possible.
+  const [choice, setChoice] = useState(() => defaultConflictChoices(conflicts));
   const setAll = (v) => setChoice(Object.fromEntries(conflicts.map((c) => [c.index, v === 'replace' && !c.canReplace ? 'keep' : v])));
   const counts = Object.values(choice).reduce((a, v) => ({ ...a, [v]: (a[v] || 0) + 1 }), {});
   const sending = files.length - (counts.skip || 0);
