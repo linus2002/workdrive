@@ -11,6 +11,7 @@ import { validSources, CITE_STYLES, toRoman } from './refs';
 import { DEFAULT_MERGE, validMerge, mfLabel } from './mail';
 import { DEFAULT_DESIGN, validDesign, isDefaultDesign, designVars, designClass, cssVarText, watermarkSize, COLOR_SETS, FONT_SETS, SPACING, BORDERS } from './design';
 import { shrinkPicture, dataUrlBytes } from './images';
+import { t } from '../i18n/core';
 
 /* ---------------- Page setup ---------------- */
 
@@ -584,7 +585,7 @@ export async function docxToHtml(blob) {
   });
   const get = (p) => entries.find((e) => e.path === p);
   const docEntry = get('word/document.xml');
-  if (!docEntry) throw new Error('This file doesn’t look like a Word document.');
+  if (!docEntry) throw new Error(t('This file doesn’t look like a Word document.'));
   // A damaged part parses to a <parsererror> document holding only what came before the damage: opening that (and
   // saving it over the original) would silently lose the rest, so refuse the file with a clear message instead.
   const xml = (e) => {

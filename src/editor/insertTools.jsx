@@ -6,6 +6,7 @@ import { useDialogFocus } from '../utils/useDialogFocus';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SHAPES, ICONS } from '../sheet/objects';
 import { ChartSvg, CHART_KINDS, CHART_COLORS } from '../sheet/charts';
+import { t } from '../i18n/core';
 
 export { SHAPES, ICONS };
 
@@ -36,7 +37,7 @@ export function svgToPng(svg, w, h, scale = 2) {
       URL.revokeObjectURL(url);
       resolve(cv.toDataURL('image/png'));
     };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('The picture couldn’t be drawn.')); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error(t('The picture couldn’t be drawn.'))); };
     img.src = url;
   });
 }
@@ -358,7 +359,7 @@ export const eqHtml = (src) => `<span class="doc-eq" style="font-family: 'Cambri
 /* ---------------- Dialogs ---------------- */
 
 /** Dimmed backdrop, title, body and buttons (the spreadsheet editor's dialog look). */
-export function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', okDisabled, extra }) {
+export function Shell({ title, width, children, onCancel, onOk, okLabel = t('OK'), okDisabled, extra }) {
   const dlgRef = useRef(null);
   useDialogFocus(dlgRef, onCancel);
   return (
@@ -371,7 +372,7 @@ export function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', 
         <div className="sx-dialog-actions">
           {extra}
           <span className="grow" />
-          <button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>{onOk ? 'Cancel' : 'Close'}</button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>{onOk ? t('Cancel') : t('Close')}</button>
           {onOk && <button type="submit" className="btn btn-primary btn-sm" disabled={okDisabled}>{okLabel}</button>}
         </div>
       </form>
@@ -386,18 +387,18 @@ export function SmartArtDialog({ onOk, onCancel }) {
   const items = text.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 10);
   const art = useMemo(() => smartArt(layout, items), [layout, text]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <Shell title="Choose a SmartArt Graphic" width={760} onCancel={onCancel} onOk={() => onOk(layout, items)} okDisabled={!items.length}>
+    <Shell title={t('Choose a SmartArt Graphic')} width={760} onCancel={onCancel} onOk={() => onOk(layout, items)} okDisabled={!items.length}>
       <div className="wd-sa">
-        <div className="wd-sa-list" role="listbox" aria-label="Layouts">
+        <div className="wd-sa-list" role="listbox" aria-label={t('Layouts')}>
           {Object.entries(SMARTART).map(([k, v]) => (
             <button key={k} type="button" role="option" aria-selected={layout === k} className={`wd-menu-item ${layout === k ? 'on' : ''}`} onClick={() => setLayout(k)}>
-              <span className="wd-mi-text"><span>{v.label}</span><small>{v.group}</small></span>
+              <span className="wd-mi-text"><span>{t(v.label)}</span><small>{t(v.group)}</small></span>
             </button>
           ))}
         </div>
         <div className="wd-sa-main">
           <div className="wd-sa-preview" aria-hidden="true">{art.el}</div>
-          <label className="wd-dlg-field">Text (one item per line{layout === 'hierarchy' ? '; the first is the top box' : ''})
+          <label className="wd-dlg-field">{layout === 'hierarchy' ? t('Text (one item per line; the first is the top box)') : t('Text (one item per line)')}
             <textarea className="input" rows={5} value={text} onChange={(e) => setText(e.target.value)} />
           </label>
         </div>
@@ -413,17 +414,17 @@ export function ChartDialog({ onOk, onCancel }) {
   const [text, setText] = useState(CHART_SAMPLE);
   const data = useMemo(() => parseChartData(text), [text]);
   return (
-    <Shell title="Insert Chart" width={760} onCancel={onCancel} onOk={() => onOk({ kind, title, data })} okDisabled={!data.series.length}>
+    <Shell title={t('Insert Chart')} width={760} onCancel={onCancel} onOk={() => onOk({ kind, title, data })} okDisabled={!data.series.length}>
       <div className="wd-sa">
-        <div className="wd-sa-list" role="listbox" aria-label="Chart types">
+        <div className="wd-sa-list" role="listbox" aria-label={t('Chart types')}>
           {Object.entries(CHART_KINDS).filter(([k]) => k !== 'scatter').map(([k, v]) => (
-            <button key={k} type="button" role="option" aria-selected={kind === k} className={`wd-menu-item ${kind === k ? 'on' : ''}`} onClick={() => setKind(k)}>{v}</button>
+            <button key={k} type="button" role="option" aria-selected={kind === k} className={`wd-menu-item ${kind === k ? 'on' : ''}`} onClick={() => setKind(k)}>{t(v)}</button>
           ))}
         </div>
         <div className="wd-sa-main">
           <div className="wd-sa-preview" aria-hidden="true"><ChartSvg chart={{ kind, title }} data={data} w={460} h={250} /></div>
-          <label className="wd-dlg-field">Chart title<input className="input" value={title} onChange={(e) => setTitle(e.target.value)} /></label>
-          <label className="wd-dlg-field">Data (first line: series names; then one category per line, values separated by commas)
+          <label className="wd-dlg-field">{t('Chart title')}<input className="input" value={title} onChange={(e) => setTitle(e.target.value)} /></label>
+          <label className="wd-dlg-field">{t('Data (first line: series names; then one category per line, values separated by commas)')}
             <textarea className="input mono" rows={5} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
           </label>
         </div>
@@ -437,16 +438,16 @@ export function EquationDialog({ onOk, onCancel }) {
   const [src, setSrc] = useState('');
   const add = (s) => setSrc((v) => v + s);
   return (
-    <Shell title="Insert New Equation" width={520} onCancel={onCancel} onOk={() => onOk(src)} okDisabled={!src.trim()}>
-      <label className="wd-dlg-field">Equation (x^2 for superscripts, a_n for subscripts, \pi, \sqrt, \sum…)
+    <Shell title={t('Insert New Equation')} width={520} onCancel={onCancel} onOk={() => onOk(src)} okDisabled={!src.trim()}>
+      <label className="wd-dlg-field">{t('Equation (x^2 for superscripts, a_n for subscripts, \\pi, \\sqrt, \\sum…)')}
         <input className="input mono" value={src} autoFocus onChange={(e) => setSrc(e.target.value)} placeholder="E = mc^2" />
       </label>
       <div className="wd-eq-syms">
-        {EQ_SYMBOLS.map((s) => <button key={s} type="button" className="wd-sym" onClick={() => add(s)} aria-label={`Add ${s}`}>{s}</button>)}
+        {EQ_SYMBOLS.map((s) => <button key={s} type="button" className="wd-sym" onClick={() => add(s)} aria-label={t('Add {symbol}', { symbol: s })}>{s}</button>)}
         <button type="button" className="wd-sym wide" onClick={() => add('^{}')}>x<sup>y</sup></button>
         <button type="button" className="wd-sym wide" onClick={() => add('_{}')}>x<sub>y</sub></button>
       </div>
-      <div className="wd-eq-preview" aria-label="Preview">{src ? <span style={{ fontFamily: "'Cambria Math', Cambria, serif" }} dangerouslySetInnerHTML={{ __html: eqToHtml(src) }} /> : <span className="muted">Type an equation</span>}</div>
+      <div className="wd-eq-preview" aria-label={t('Preview')}>{src ? <span style={{ fontFamily: "'Cambria Math', Cambria, serif" }} dangerouslySetInnerHTML={{ __html: eqToHtml(src) }} /> : <span className="muted">{t('Type an equation')}</span>}</div>
     </Shell>
   );
 }
@@ -458,20 +459,20 @@ export function BookmarkDialog({ names, onAdd, onGo, onDelete, onCancel }) {
   const valid = /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(name);
   const cur = picked || (names.includes(name) ? name : null);
   return (
-    <Shell title="Bookmark" width={400} onCancel={onCancel} okLabel={names.includes(name) ? 'Move here' : 'Add'} onOk={() => onAdd(name)} okDisabled={!valid}
+    <Shell title={t('Bookmark')} width={400} onCancel={onCancel} okLabel={names.includes(name) ? t('Move here') : t('Add')} onOk={() => onAdd(name)} okDisabled={!valid}
       extra={<>
-        <button type="button" className="btn btn-secondary btn-sm" disabled={!cur} onClick={() => onGo(cur)}>Go To</button>
-        <button type="button" className="btn btn-secondary btn-sm" disabled={!cur} onClick={() => { onDelete(cur); setPicked(null); }}>Delete</button>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={!cur} onClick={() => onGo(cur)}>{t('Go To')}</button>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={!cur} onClick={() => { onDelete(cur); setPicked(null); }}>{t('Delete')}</button>
       </>}>
-      <label className="wd-dlg-field">Bookmark name
-        <input className="input" value={name} autoFocus onChange={(e) => { setName(e.target.value.replace(/\s/g, '_')); setPicked(null); }} placeholder="Introduction" />
+      <label className="wd-dlg-field">{t('Bookmark name')}
+        <input className="input" value={name} autoFocus onChange={(e) => { setName(e.target.value.replace(/\s/g, '_')); setPicked(null); }} placeholder={t('Introduction')} />
       </label>
-      {name && !valid && <p className="wd-dlg-note warn">Names start with a letter and use only letters, numbers and _ (up to 40).</p>}
-      <div className="wd-dlg-list" role="listbox" aria-label="Bookmarks">
+      {name && !valid && <p className="wd-dlg-note warn">{t('Names start with a letter and use only letters, numbers and _ (up to 40).')}</p>}
+      <div className="wd-dlg-list" role="listbox" aria-label={t('Bookmarks')}>
         {names.length ? names.map((n) => (
           <button key={n} type="button" role="option" aria-selected={cur === n} className={`wd-menu-item ${cur === n ? 'on' : ''}`}
             onClick={() => { setPicked(n); setName(n); }} onDoubleClick={() => onGo(n)}>{n}</button>
-        )) : <p className="wd-dlg-note">No bookmarks yet.</p>}
+        )) : <p className="wd-dlg-note">{t('No bookmarks yet.')}</p>}
       </div>
     </Shell>
   );
@@ -484,42 +485,41 @@ export function CrossRefDialog({ headings, bookmarks, captions = {}, onInsert, o
   const [link, setLink] = useState(true);
   const list = type === 'heading' ? headings : type === 'bookmark' ? bookmarks : captions[type] || [];
   return (
-    <Shell title="Cross-reference" width={440} okLabel="Insert" onCancel={onCancel} onOk={() => onInsert(type, list[idx], link)} okDisabled={!list[idx]}>
-      <label className="wd-dlg-field">Reference type
+    <Shell title={t('Cross-reference')} width={440} okLabel={t('Insert')} onCancel={onCancel} onOk={() => onInsert(type, list[idx], link)} okDisabled={!list[idx]}>
+      <label className="wd-dlg-field">{t('Reference type')}
         <select className="input" value={type} onChange={(e) => { setType(e.target.value); setIdx(0); }}>
-          <option value="heading">Heading</option><option value="bookmark">Bookmark</option>{Object.keys(captions).map((k) => <option key={k} value={k}>{k}</option>)}
+          <option value="heading">{t('Heading')}</option><option value="bookmark">{t('Bookmark')}</option>{Object.keys(captions).map((k) => <option key={k} value={k}>{t(k)}</option>)}
         </select>
       </label>
-      <div className="wd-dlg-list" role="listbox" aria-label={type === 'heading' ? 'Headings' : 'Bookmarks'}>
+      <div className="wd-dlg-list" role="listbox" aria-label={type === 'heading' ? t('Headings') : t('Bookmarks')}>
         {list.length ? list.map((x, i) => (
           <button key={`${x.label}${i}`} type="button" role="option" aria-selected={i === idx} className={`wd-menu-item ${i === idx ? 'on' : ''}`} onClick={() => setIdx(i)} onDoubleClick={() => onInsert(type, x, link)}
             style={{ paddingLeft: 10 + (x.level ? (x.level - 1) * 14 : 0) }}>{x.label}</button>
-        )) : <p className="wd-dlg-note">{type === 'heading' ? 'There are no headings yet. Use the Heading styles on the Home tab.' : type === 'bookmark' ? 'There are no bookmarks yet.' : `There are no ${type.toLowerCase()} captions yet (References → Insert Caption).`}</p>}
+        )) : <p className="wd-dlg-note">{type === 'heading' ? t('There are no headings yet. Use the Heading styles on the Home tab.') : type === 'bookmark' ? t('There are no bookmarks yet.') : t('There are no {label} captions yet (References → Insert Caption).', { label: t(type).toLowerCase() })}</p>}
       </div>
-      <label className="wd-dlg-check"><input type="checkbox" checked={link} onChange={(e) => setLink(e.target.checked)} /> Insert as hyperlink</label>
+      <label className="wd-dlg-check"><input type="checkbox" checked={link} onChange={(e) => setLink(e.target.checked)} /> {t('Insert as hyperlink')}</label>
     </Shell>
   );
 }
 
 /** Header / footer editing: text with fields, and its alignment. */
 export function HeaderFooterDialog({ which, text, align, onOk, onRemove, onCancel }) {
-  const [t, setT] = useState(text || '');
+  const [txt, setT] = useState(text || '');
   const [a, setA] = useState(align || 'center');
-  const label = which === 'header' ? 'Header' : 'Footer';
   const add = (f) => setT((v) => `${v}${v && !v.endsWith(' ') ? ' ' : ''}${f}`);
   return (
-    <Shell title={`Edit ${label}`} width={460} onCancel={onCancel} onOk={() => onOk(t, a)}
-      extra={text ? <button type="button" className="btn btn-secondary btn-sm" onClick={onRemove}>Remove {label}</button> : null}>
-      <label className="wd-dlg-field">{label} text<input className="input" value={t} autoFocus maxLength={300} onChange={(e) => setT(e.target.value)} placeholder={`Type the ${label.toLowerCase()}`} /></label>
+    <Shell title={which === 'header' ? t('Edit Header') : t('Edit Footer')} width={460} onCancel={onCancel} onOk={() => onOk(txt, a)}
+      extra={text ? <button type="button" className="btn btn-secondary btn-sm" onClick={onRemove}>{which === 'header' ? t('Remove Header') : t('Remove Footer')}</button> : null}>
+      <label className="wd-dlg-field">{which === 'header' ? t('Header text') : t('Footer text')}<input className="input" value={txt} autoFocus maxLength={300} onChange={(e) => setT(e.target.value)} placeholder={which === 'header' ? t('Type the header') : t('Type the footer')} /></label>
       <div className="wd-hf-fields">
-        <span>Insert:</span>
-        <button type="button" className="link-btn" onClick={() => add('{PAGE}')}>Page Number</button>
-        <button type="button" className="link-btn" onClick={() => add('{NUMPAGES}')}>Number of Pages</button>
-        <button type="button" className="link-btn" onClick={() => add('{DATE}')}>Date</button>
-        <button type="button" className="link-btn" onClick={() => add('{TITLE}')}>Document Title</button>
+        <span>{t('Insert:')}</span>
+        <button type="button" className="link-btn" onClick={() => add('{PAGE}')}>{t('Page Number')}</button>
+        <button type="button" className="link-btn" onClick={() => add('{NUMPAGES}')}>{t('Number of Pages')}</button>
+        <button type="button" className="link-btn" onClick={() => add('{DATE}')}>{t('Date')}</button>
+        <button type="button" className="link-btn" onClick={() => add('{TITLE}')}>{t('Document Title')}</button>
       </div>
-      <label className="wd-dlg-field">Alignment
-        <select className="input" value={a} onChange={(e) => setA(e.target.value)}><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select>
+      <label className="wd-dlg-field">{t('Alignment')}
+        <select className="input" value={a} onChange={(e) => setA(e.target.value)}><option value="left">{t('Left')}</option><option value="center">{t('Center')}</option><option value="right">{t('Right')}</option></select>
       </label>
     </Shell>
   );
@@ -536,7 +536,7 @@ export function FieldsDialog({ title, fields, okLabel, onOk, onCancel, note, val
           {f.type === 'checkbox'
             ? <><input type="checkbox" checked={!!v[f.key]} onChange={(e) => setV({ ...v, [f.key]: e.target.checked })} /> {f.label}</>
             : f.type === 'select'
-              ? <>{f.label}<select className="input" value={v[f.key]} onChange={(e) => setV({ ...v, [f.key]: e.target.value })}>{f.options.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></>
+              ? <>{f.label}<select className="input" value={v[f.key]} onChange={(e) => setV({ ...v, [f.key]: e.target.value })}>{f.options.map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}</select></>
               : <>{f.label}<input className="input" type={f.type || 'text'} value={v[f.key]} autoFocus={i === 0} placeholder={f.placeholder} min={f.min} max={f.max} step={f.step}
                 onChange={(e) => setV({ ...v, [f.key]: e.target.value })} /></>}
         </label>

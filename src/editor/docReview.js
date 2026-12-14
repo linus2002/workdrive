@@ -348,7 +348,7 @@ export function trackedInsertBlocks(range, html, author, root) {
 /** Plain-text summary of a revision for the Reviewing Pane. */
 export const revText = (el) => {
   if (isBreak(el.parentElement)) return t(el.parentElement.classList.contains('col-break') ? '[column break]' : '[page break]');
-  return (el.textContent || (el.querySelector('img') ? '[picture]' : '')).replace(/\s+/g, ' ').trim();
+  return (el.textContent || (el.querySelector('img') ? t('[picture]') : '')).replace(/\s+/g, ' ').trim();
 };
 
 /* ---------------- Accessibility ---------------- */
@@ -360,24 +360,24 @@ export function docAccessibility(root) {
   root.querySelectorAll('img').forEach((img, i) => {
     const alt = (img.getAttribute('alt') || '').trim();
     if (!alt || /^(picture|image|img|screenshot|untitled)(\.\w+)?$/i.test(alt) || /\.(png|jpe?g|gif|webp|bmp)$/i.test(alt)) {
-      out.push({ level: 'error', group: 'Missing alternative text', title: `Picture ${i + 1}`, why: 'Alternative text helps people who use screen readers understand what the picture shows.', el: img, fix: 'alt' });
+      out.push({ level: 'error', group: 'Missing alternative text', title: t('Picture {n}', { n: i + 1 }), why: t('Alternative text helps people who use screen readers understand what the picture shows.'), el: img, fix: 'alt' });
     }
-    if (img.matches('.wrap-left,.wrap-right,.wrap-behind,.wrap-front')) out.push({ level: 'warning', group: 'Object not inline', title: alt || `Picture ${i + 1}`, why: 'Objects that text wraps around are hard for screen readers to follow. Put the picture in line with text.', el: img, fix: 'inline' });
+    if (img.matches('.wrap-left,.wrap-right,.wrap-behind,.wrap-front')) out.push({ level: 'warning', group: 'Object not inline', title: alt || t('Picture {n}', { n: i + 1 }), why: t('Objects that text wraps around are hard for screen readers to follow. Put the picture in line with text.'), el: img, fix: 'inline' });
   });
-  root.querySelectorAll('table').forEach((t, i) => {
-    if (t.classList.contains('label-sheet')) return;
-    if (!t.rows[0]?.querySelector('th')) out.push({ level: 'error', group: 'Missing table header', title: `Table ${i + 1}`, why: 'A header row tells screen readers what each column holds.', el: t, fix: 'header' });
-    if (t.querySelector('td[colspan],td[rowspan],th[colspan],th[rowspan]')) out.push({ level: 'warning', group: 'Merged or split cells', title: `Table ${i + 1}`, why: 'Merged cells make tables hard to navigate with a screen reader.', el: t });
+  root.querySelectorAll('table').forEach((tb, i) => {
+    if (tb.classList.contains('label-sheet')) return;
+    if (!tb.rows[0]?.querySelector('th')) out.push({ level: 'error', group: 'Missing table header', title: t('Table {n}', { n: i + 1 }), why: t('A header row tells screen readers what each column holds.'), el: tb, fix: 'header' });
+    if (tb.querySelector('td[colspan],td[rowspan],th[colspan],th[rowspan]')) out.push({ level: 'warning', group: 'Merged or split cells', title: t('Table {n}', { n: i + 1 }), why: t('Merged cells make tables hard to navigate with a screen reader.'), el: tb });
   });
   root.querySelectorAll('a[href]').forEach((a) => {
-    const t = a.textContent.trim();
-    if (!a.closest('.doc-toc,.doc-tof,.fn-ref,.en-ref,.fn-note') && (VAGUE.test(t) || /^(https?:\/\/|www\.)\S+$/i.test(t))) out.push({ level: 'warning', group: 'Unclear hyperlink text', title: t.slice(0, 50), why: 'Link text should say where the link goes, not just “click here” or the address.', el: a, fix: 'link' });
+    const tx = a.textContent.trim();
+    if (!a.closest('.doc-toc,.doc-tof,.fn-ref,.en-ref,.fn-note') && (VAGUE.test(tx) || /^(https?:\/\/|www\.)\S+$/i.test(tx))) out.push({ level: 'warning', group: 'Unclear hyperlink text', title: tx.slice(0, 50), why: t('Link text should say where the link goes, not just “click here” or the address.'), el: a, fix: 'link' });
   });
   let prev = 0;
   root.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach((h) => {
     const lv = Number(h.tagName[1]);
-    if (prev && lv > prev + 1) out.push({ level: 'warning', group: 'Skipped heading levels', title: h.textContent.trim().slice(0, 50) || `Heading ${lv}`, why: `Heading ${lv} follows heading ${prev}. Use heading levels in order so the outline makes sense.`, el: h });
-    if (!h.textContent.trim()) out.push({ level: 'warning', group: 'Empty heading', title: `Heading ${lv}`, why: 'An empty heading is read out as a blank heading.', el: h });
+    if (prev && lv > prev + 1) out.push({ level: 'warning', group: 'Skipped heading levels', title: h.textContent.trim().slice(0, 50) || t('Heading {n}', { n: lv }), why: t('Heading {n} follows heading {prev}. Use heading levels in order so the outline makes sense.', { n: lv, prev }), el: h });
+    if (!h.textContent.trim()) out.push({ level: 'warning', group: 'Empty heading', title: t('Heading {n}', { n: lv }), why: t('An empty heading is read out as a blank heading.'), el: h });
     prev = lv;
   });
   root.querySelectorAll('[style*="color"]').forEach((el) => {
@@ -386,14 +386,14 @@ export function docAccessibility(root) {
     const hex = c.startsWith('#') ? c : `#${c.match(/\d+/g).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('')}`;
     const bgRaw = el.closest('[style*="background"]')?.style.backgroundColor;
     const bg = bgRaw ? `#${(bgRaw.match(/\d+/g) || [255, 255, 255]).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('')}` : '#ffffff';
-    if (contrast(hex, bg) < 4.5) out.push({ level: 'warning', group: 'Hard-to-read text contrast', title: el.textContent.trim().slice(0, 50), why: 'The text colour is too close to its background for many readers.', el });
+    if (contrast(hex, bg) < 4.5) out.push({ level: 'warning', group: 'Hard-to-read text contrast', title: el.textContent.trim().slice(0, 50), why: t('The text colour is too close to its background for many readers.'), el });
   });
   let blanks = 0; let reported = false;
   [...root.children].forEach((b) => {
-    if (b.tagName === 'P' && !b.textContent.trim() && !b.querySelector('img')) { blanks += 1; if (blanks >= 3 && !reported) { out.push({ level: 'warning', group: 'Repeated blank characters', title: 'Empty paragraphs', why: 'Several empty paragraphs in a row are read out one by one. Use paragraph spacing instead.', el: b }); reported = true; } } else blanks = 0;
+    if (b.tagName === 'P' && !b.textContent.trim() && !b.querySelector('img')) { blanks += 1; if (blanks >= 3 && !reported) { out.push({ level: 'warning', group: 'Repeated blank characters', title: t('Empty paragraphs'), why: t('Several empty paragraphs in a row are read out one by one. Use paragraph spacing instead.'), el: b }); reported = true; } } else blanks = 0;
   });
   const words = (root.textContent.match(/\S+/g) || []).length;
-  if (words > 400 && !root.querySelector('h1,h2,h3')) out.push({ level: 'tip', group: 'No headings', title: 'Document', why: 'Headings help everyone find their way around a long document.', el: root.firstElementChild });
+  if (words > 400 && !root.querySelector('h1,h2,h3')) out.push({ level: 'tip', group: 'No headings', title: t('Document'), why: t('Headings help everyone find their way around a long document.'), el: root.firstElementChild });
   return out;
 }
 
@@ -403,15 +403,16 @@ export function docAccessibility(root) {
 export function grammarIn(text) {
   const out = [];
   const push = (m, kind, message, suggestions) => out.push({ start: m.index, end: m.index + m[0].length, text: m[0], kind, message, suggestions });
-  for (const m of text.matchAll(/\b(\w+)\s+\1\b/gi)) if (!/^\d+$/.test(m[1]) && !/^(that|had|is|ha|bye|no|yes|very|so)$/i.test(m[1])) push(m, 'Repeated word', `“${m[1]}” is repeated.`, [m[1]]);
-  for (const m of text.matchAll(/\S( {2,})(?=\S)/g)) out.push({ start: m.index + 1, end: m.index + 1 + m[1].length, text: m[1], kind: 'Spacing', message: 'There are extra spaces between words.', suggestions: [' '] });
+  for (const m of text.matchAll(/\b(\w+)\s+\1\b/gi)) if (!/^\d+$/.test(m[1]) && !/^(that|had|is|ha|bye|no|yes|very|so)$/i.test(m[1])) push(m, 'Repeated word', t('“{word}” is repeated.', { word: m[1] }), [m[1]]);
+  for (const m of text.matchAll(/\S( {2,})(?=\S)/g)) out.push({ start: m.index + 1, end: m.index + 1 + m[1].length, text: m[1], kind: 'Spacing', message: t('There are extra spaces between words.'), suggestions: [' '] });
   for (const m of text.matchAll(/(?:^|[.!?]\s+)([a-z])(\w*)/g)) {
     const at = m.index + m[0].length - m[1].length - m[2].length;
-    out.push({ start: at, end: at + m[1].length + m[2].length, text: m[1] + m[2], kind: 'Capitalization', message: 'Sentences usually start with a capital letter.', suggestions: [m[1].toUpperCase() + m[2]] });
+    out.push({ start: at, end: at + m[1].length + m[2].length, text: m[1] + m[2], kind: 'Capitalization', message: t('Sentences usually start with a capital letter.'), suggestions: [m[1].toUpperCase() + m[2]] });
   }
-  for (const m of text.matchAll(/(?<=\s|^)i(?=\s|[’']|$)/g)) push(m, 'Capitalization', '“I” is always a capital letter.', ['I']);
-  for (const m of text.matchAll(/\b(a)\s+([aeiou]\w+)/gi)) if (!/^(u[bcfhjkqrstn]|eu|one|once|uni|use|usu)/i.test(m[2])) push(m, 'Article', `Use “an” before a word that starts with a vowel sound.`, [`${m[1] === 'A' ? 'An' : 'an'} ${m[2]}`]);
-  for (const m of text.matchAll(/ ([,.;:!?])/g)) out.push({ start: m.index, end: m.index + 2, text: m[0], kind: 'Punctuation', message: 'There’s a space before the punctuation.', suggestions: [m[1]] });
+  for (const m of text.matchAll(/(?<=\s|^)i(?=\s|[’']|$)/g)) push(m, 'Capitalization', t('“I” is always a capital letter.'), ['I']);
+  for (const m of text.matchAll(/\b(a)\s+([aeiou]\w+)/gi)) if (!/^(u[bcfhjkqrstn]|eu|one|once|uni|use|usu)/i.test(m[2])) push(m, 'Article', t('Use “an” before a word that starts with a vowel sound.'), [`${m[1] === 'A' ? 'An' : 'an'} ${m[2]}`]);
+  for (const m of text.matchAll(/ ([,.;:!?])/g)) out.push({ start: m.index, end: m.index + 2, text: m[0], kind: 'Punctuation', message: t('There’s a space before the punctuation.'), suggestions
+: [m[1]] });
   return out.sort((a, b) => a.start - b.start);
 }
 
