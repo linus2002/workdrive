@@ -36,3 +36,16 @@ describe('legal holds read defensively', () => {
     expect(holdOn(st([{ id: 'h4', active: true, spaces: 't_my' }]), 'a')).toBe(null);
   });
 });
+
+describe('S16 in the share dialog: allowed domains are exceptions when external sharing is off', () => {
+  const st = (policies) => ({ org: { domain: 'acme.com', policies: { externalSharing: false, allowedDomains: '', ...policies } } });
+  it('lets the allowed domains through and refuses others, like the server', async () => {
+    const { sharingPolicyBlock } = await import('../../src/sharing/guests.js');
+    const s = st({ allowedDomains: '@Partner.com; other.org' });
+    expect(sharingPolicyBlock(s, 'someone@partner.com')).toBeNull();
+    expect(sharingPolicyBlock(s, 'a@other.org')).toBeNull();
+    expect(sharingPolicyBlock(s, 'x@else.com')).toMatch(/disabled/i);
+    expect(sharingPolicyBlock(s, 'me@acme.com')).toBeNull();
+    expect(sharingPolicyBlock(st({}), 'someone@partner.com')).toMatch(/disabled/i);
+  });
+});

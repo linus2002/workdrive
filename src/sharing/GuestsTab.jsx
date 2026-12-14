@@ -280,7 +280,7 @@ export default function GuestsTab() {
             {[7, 14, 30, 60, 90, 180, 0].map((d) => <option key={d} value={d}>{d ? t('{n, plural, one {# day} other {# days}}', { n: d }) : t('Never expires')}</option>)}
           </select>
         </SettingRow>
-        <SettingRow title={t('External sharing')} desc={p.externalSharing ? (p.allowedDomains.trim() ? t('Allowed · only {domains}', { domains: p.allowedDomains }) : t('Allowed with any domain')) : t('Turned off: members can’t add new guests.')}>
+        <SettingRow title={t('External sharing')} desc={p.externalSharing ? (p.allowedDomains.trim() ? t('Allowed · only {domains}', { domains: p.allowedDomains }) : t('Allowed with any domain')) : (p.allowedDomains.trim() ? t('Turned off, except {domains}', { domains: p.allowedDomains }) : t('Turned off: members can’t add new guests.'))}>
           <button className="btn btn-secondary btn-sm" onClick={() => navigate('/admin/policies')}><Globe2 size={14} /> {t('Sharing policies')}</button>
         </SettingRow>
       </Section>

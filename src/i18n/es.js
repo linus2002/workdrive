@@ -3660,4 +3660,5 @@ export default {
   "No team folders shared with you": "No hay carpetas de equipo compartidas contigo",
   "When someone adds you to a team folder, it appears here.": "Cuando alguien te añada a una carpeta de equipo, aparecerá aquí.",
   "Comma-separated. Leave empty to allow any domain. Applied when you press Enter or leave the field.": "Separados por comas. Déjalo vacío para permitir cualquier dominio. Se aplica al pulsar Intro o al salir del campo.",
+  "Turned off, except {domains}": "Desactivado, excepto {domains}",
 };

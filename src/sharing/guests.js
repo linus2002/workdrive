@@ -20,9 +20,13 @@ export const domainOf = (email) => String(email || '').split('@')[1]?.toLowerCas
 export function sharingPolicyBlock(state, email) {
   const policies = state.org.policies;
   const domain = domainOf(email);
-  if (domain === String(state.org.domain || '').toLowerCase()) return null;
-  if (!policies.externalSharing) return t('External sharing is disabled by your administrator');
-  const allowed = String(policies.allowedDomains || '').split(/[\s,;]+/).map((d) => d.trim().toLowerCase().replace(/^@+/, '')).filter(Boolean);
+  // Same rules as the server (checkSharePolicy): domains written as "partner.com" or "@partner.com", any case,
+  // separated by commas, semicolons or spaces; the organization's own domain is always allowed.
+  const list = (s) => String(s || '').split(/[\s,;]+/).map((d) => d.trim().toLowerCase().replace(/^@+/, '')).filter(Boolean);
+  if (list(state.org.domain).includes(domain)) return null;
+  const allowed = list(policies.allowedDomains);
+  // External sharing off: only the allowed domains (the exceptions) may still be given access.
+  if (!policies.externalSharing) return allowed.includes(domain) ? null : t('External sharing is disabled by your administrator');
   if (allowed.length && !allowed.includes(domain)) return t('Sharing with @{domain} is not allowed by policy', { domain });
   return null;
 }

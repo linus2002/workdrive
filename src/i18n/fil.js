@@ -3660,4 +3660,5 @@ export default {
   "No team folders shared with you": "Walang team folder na ibinahagi sa iyo",
   "When someone adds you to a team folder, it appears here.": "Kapag may nagdagdag sa iyo sa isang team folder, lalabas ito rito.",
   "Comma-separated. Leave empty to allow any domain. Applied when you press Enter or leave the field.": "Pinaghihiwalay ng kuwit. Iwanang blangko para payagan ang anumang domain. Inilalapat kapag pinindot mo ang Enter o umalis ka sa field.",
+  "Turned off, except {domains}": "Naka-off, maliban sa {domains}",
 };
