@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { uid } from '../utils/format';
+import { currentOpener } from '../utils/focusReturn';
 
 /** Returns location.search with `key` set (or removed when value is null). */
 function withParam(search, key, value) {
@@ -127,8 +128,13 @@ export function UIProvider({ children }) {
     pendingEdit.current = null;
     return true;
   }, []);
+  // What had focus when the preview was opened (the file row or card, or the list): it gets focus back on close.
+  // Opening another file from inside the preview keeps the first opener.
+  const previewOpener = useRef(null);
+  const takePreviewOpener = useCallback(() => { const el = previewOpener.current; previewOpener.current = null; return el; }, []);
   const openPreview = useCallback((id, sibs = [], { edit = false } = {}) => {
     pendingEdit.current = edit ? id : null;
+    if (!document.querySelector('.preview-overlay') && !new URLSearchParams(locRef.current.search).get('preview')) previewOpener.current = currentOpener();
     setMenu(null);
     setSiblings(sibs);
     const loc = locRef.current;
@@ -162,12 +168,12 @@ export function UIProvider({ children }) {
   const value = useMemo(() => ({
     toasts, toast, dismissToast, updateToast, pauseToast, resumeToast,
     dialog, dialogs, openDialog, pushDialog, closeDialog, closeAllDialogs,
-    preview, openPreview, closePreview, setPreview, takePendingEdit,
+    preview, openPreview, closePreview, setPreview, takePendingEdit, takePreviewOpener,
     menu, showMenu, hideMenu,
     detailsId, setDetailsId, detailsTab, requestDetailsTab,
     mobileNav, setMobileNav,
     cwd, setCwd,
-  }), [cwd, toasts, toast, dismissToast, updateToast, pauseToast, resumeToast, dialog, dialogs, openDialog, pushDialog, closeDialog, closeAllDialogs, preview, openPreview, closePreview, setPreview, takePendingEdit, menu, showMenu, hideMenu, detailsId, detailsTab, requestDetailsTab, mobileNav]);
+  }), [cwd, toasts, toast, dismissToast, updateToast, pauseToast, resumeToast, dialog, dialogs, openDialog, pushDialog, closeDialog, closeAllDialogs, preview, openPreview, closePreview, setPreview, takePendingEdit, takePreviewOpener, menu, showMenu, hideMenu, detailsId, detailsTab, requestDetailsTab, mobileNav]);
 
   return <UICtx.Provider value={value}>{children}</UICtx.Provider>;
 }

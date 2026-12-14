@@ -55,7 +55,8 @@ export default function DataProtectionTab() {
       }
     }
     return local.sort((a, b) => SEVERITY[b.sev].rank - SEVERITY[a.sev].rank || Number(b.exp.publicLink) - Number(a.exp.publicLink));
-  }, [state, indexVersion, remote]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Only what these rows read: a store update elsewhere (an audit entry, a notification) doesn't rescan every file.
+  }, [state.items, state.users, state.teams, state.org, indexVersion, remote]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const minRank = SEVERITY[p.minSeverity || 'medium'].rank;
   const policyRows = rows.filter((r) => SEVERITY[r.sev].rank >= minRank);

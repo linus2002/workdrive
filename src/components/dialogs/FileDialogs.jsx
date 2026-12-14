@@ -11,6 +11,7 @@ import { TEMPLATES } from '../../data/defaults';
 import { destinationGone } from '../../store/UploadContext';
 import { TemplatePreview } from '../../views/TemplatesView';
 import { t, useT } from '../../i18n';
+import { announceWhenSaved } from '../../utils/saveNotice';
 
 const INVALID = /[\\/:*?"<>|]/;
 
@@ -151,7 +152,8 @@ const parseDest = (v) => { const [space, id] = v.split('|'); return { space, par
 
 export function CreateFolderDialog({ parentId, space = 'my', onClose }) {
   const { state, api } = useDrive();
-  const { toast } = useUI();
+  const ui = useUI();
+  const { toast } = ui;
   const navigate = useNavigate();
   const t = useT();
   const [name, setName] = useState(() => t('Untitled folder'));
@@ -169,7 +171,11 @@ export function CreateFolderDialog({ parentId, space = 'my', onClose }) {
     if (destinationGone(state, d.parentId)) { toast(t('That folder was deleted or moved to Trash. Choose another folder.'), { type: 'error' }); return; }
     const finalName = uniqueName(state, name.trim(), d.parentId || null, d.space);
     const id = api.createFolder(name.trim(), d.parentId, d.space);
-    toast(finalName === name.trim() ? t('Folder "{name}" created', { name: finalName }) : t('Folder "{name}" created: a folder named "{original}" already exists here', { name: finalName, original: name.trim() }), { type: 'success' });
+    // "Created" only once the server has it; meanwhile (a failing or unreachable server: it is retried) "Saving…".
+    announceWhenSaved(ui, api.whenItemSaved(id), {
+      saving: t('Saving folder "{name}"… It will be retried until the server confirms it.', { name: finalName }),
+      done: finalName === name.trim() ? t('Folder "{name}" created', { name: finalName }) : t('Folder "{name}" created: a folder named "{original}" already exists here', { name: finalName, original: name.trim() }),
+    });
     onClose();
     if (openAfter) navigate(folderRoute({ id, space: d.space }));
     else if (d.parentId !== (parentId || null) || d.space !== space) navigate(d.parentId ? folderRoute({ id: d.parentId, space: d.space }) : spaceRoute(d.space));
@@ -434,7 +440,7 @@ export function CreateDocDialog({ kind = 'docx', template, stay = false, onClose
     const size = (content?.length || 0) + JSON.stringify(sheet || slides || '').length + 4096;
     const created = api.createFile({ name: `${name.trim()}.${k.ext}`, ext: k.ext, parentId: d.parentId, space: d.space, content, sheet, slides, size });
     api.logEvent(template ? 'Created from template' : 'File created', created.name, template ? template.name : '', { itemId: created.id });
-    ui.toast(t(k.created, { name: created.name }), { type: 'success' });
+    announceWhenSaved(ui, api.whenItemSaved(created.id), { saving: t('Saving "{name}"… It will be retried until the server confirms it.', { name: created.name }), done: t(k.created, { name: created.name }) });
     // Also close the template picker underneath, if this was opened from it.
     ui.closeAllDialogs();
     api.markOpened(created.id);

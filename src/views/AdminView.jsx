@@ -353,10 +353,11 @@ function StorageTab() {
   const { toast } = useUI();
   const t = useT();
   const stats = useAdminStats();
-  const total = stats.data ? stats.data.totals.stored : usageByOwner(state).total;
-  // My Folders only (trash included on a server): the same bytes the per-user quota counts.
-  const users = [...state.users].map((u) => ({ u, used: userUsage(state, u.id, stats.data).my })).sort((a, b) => b.used - a.used);
   const waiting = stats.server && !stats.data; // a partial count from what this browser has would mislead
+  // While waiting for the server's figures nothing below is shown, so don't count this browser's items for it.
+  const total = stats.data ? stats.data.totals.stored : waiting ? 0 : usageByOwner(state).total;
+  // My Folders only (trash included on a server): the same bytes the per-user quota counts.
+  const users = waiting ? [] : [...state.users].map((u) => ({ u, used: userUsage(state, u.id, stats.data).my })).sort((a, b) => b.used - a.used);
   return (
     <>
       <StatsStatus stats={stats} />
@@ -438,6 +439,18 @@ function OrgTab() {
   );
 }
 
+/** How many items carry each label and each data template, from one pass over the items. */
+export function localOrganizeUse(items) {
+  const labels = new Map();
+  const templates = new Map();
+  for (const i of Object.values(items)) {
+    for (const l of new Set(Array.isArray(i.labels) ? i.labels : [])) labels.set(l, (labels.get(l) || 0) + 1);
+    const tpl = i.meta?.templateId;
+    if (tpl) templates.set(tpl, (templates.get(tpl) || 0) + 1);
+  }
+  return { labels, templates };
+}
+
 const FIELD_TYPE_LABEL = { text: 'Text', number: 'Number', date: 'Date', select: 'Dropdown' };
 
 function OrganizeTab() {
@@ -448,10 +461,11 @@ function OrganizeTab() {
   const labels = state.org.labels || [];
   const templates = state.org.dataTemplates || [];
   const stats = useAdminStats();
-  const all = Object.values(state.items);
-  // On a server, counted there over every item (this browser only has what the admin can open).
-  const labelUse = (id) => (stats.data ? stats.data.labels[id] || 0 : all.filter((i) => i.labels?.includes(id)).length);
-  const tplUse = (id) => (stats.data ? stats.data.templates[id] || 0 : all.filter((i) => i.meta?.templateId === id).length);
+  // On a server, counted there over every item (this browser only has what the admin can open). Here: one pass over
+  // the items when they change, not one per label and template on every render.
+  const local = useMemo(() => (stats.data ? null : localOrganizeUse(state.items)), [state.items, stats.data]);
+  const labelUse = (id) => (stats.data ? stats.data.labels[id] || 0 : local.labels.get(id) || 0);
+  const tplUse = (id) => (stats.data ? stats.data.templates[id] || 0 : local.templates.get(id) || 0);
 
   const removeLabel = (l) => {
     const n = labelUse(l.id);
@@ -597,20 +611,20 @@ function AuditTab() {
         <input className="input" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label={t('To date')} />
       </div>
       <p className="muted small" aria-live="polite">{t('{n, plural, one {# event} other {# events}}', { n: list.length })}{list.length > shown ? ` · ${t('showing the newest {n}', { n: shown })}` : ''}</p>
+      {/* Fits a laptop screen (1366 px) without scrolling sideways: Target and Details wrap, the IP sits under the user. */}
       <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Table')}>
-        <table className="table">
-          <thead><tr><th>{t('Time')}</th><th>{t('User')}</th><th>{t('Action')}</th><th>{t('Target')}</th><th className="hide-sm">{t('Details')}</th><th className="hide-sm">{t('IP address')}</th></tr></thead>
+        <table className="table audit-table">
+          <thead><tr><th>{t('Time')}</th><th>{t('User')}<span className="hide-sm"> · {t('IP address')}</span></th><th>{t('Action')}</th><th>{t('Target')}</th><th className="hide-sm">{t('Details')}</th></tr></thead>
           <tbody>
             {list.slice(0, shown).map((a) => {
               const u = state.users.find((x) => x.id === a.actorId);
               return (
                 <tr key={a.id}>
-                  <td className="nowrap muted">{formatDateTime(a.at)}</td>
-                  <td><span className="cell-owner"><Avatar user={u} size={28} /><span className="truncate">{u?.name || t('Removed user')}</span></span></td>
-                  <td><span className="pill pill-gray">{a.action}</span></td>
-                  <td className="truncate-cell">{a.target}</td>
-                  <td className="hide-sm muted truncate-cell">{a.details}</td>
-                  <td className="hide-sm muted mono">{a.ip}</td>
+                  <td className="muted audit-time">{formatDateTime(a.at)}</td>
+                  <td className="audit-user"><span className="cell-owner"><Avatar user={u} size={28} /><span className="min0"><span className="truncate block">{u?.name || t('Removed user')}</span>{a.ip && <span className="hide-sm block small muted mono truncate">{a.ip}</span>}</span></span></td>
+                  <td><span className="pill pill-gray audit-action">{a.action}</span></td>
+                  <td className="audit-text" title={a.target}><div className="audit-clamp">{a.target}</div></td>
+                  <td className="hide-sm muted audit-text" title={a.details || undefined}><div className="audit-clamp">{a.details}</div></td>
                 </tr>
               );
             })}

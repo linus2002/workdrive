@@ -2175,3 +2175,17 @@ main .tabs, main .settings-nav {
   .account-link:active { background: var(--bg-hover); }
   .account-links-gap { margin: 6px 16px; }
 }
+
+/* ---------- Admin → Sessions and Audit logs: fit a 1366 px laptop screen without scrolling sideways ---------- */
+.sessions-table th, .sessions-table td, .audit-table th, .audit-table td { padding-left: 10px; padding-right: 10px; }
+.sessions-table .cell-owner, .audit-table .cell-owner { max-width: 170px; }
+.sessions-device { min-width: 120px; }
+.sessions-device .pill { margin-top: 2px; }
+.sessions-where { max-width: 180px; overflow-wrap: anywhere; }
+.sessions-table .row-actions { width: 1%; }
+.audit-time { min-width: 88px; max-width: 120px; }
+.audit-user { max-width: 180px; }
+.audit-action { white-space: normal; max-width: 170px; }
+/* Long targets and details wrap (up to three lines; the full text is in the tooltip) instead of pushing columns off. */
+.audit-text { min-width: 110px; overflow-wrap: anywhere; }
+.audit-clamp { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
