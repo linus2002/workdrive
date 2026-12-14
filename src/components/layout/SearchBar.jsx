@@ -20,6 +20,9 @@ const QUICK = [
   { type: 'video', label: 'Videos', icon: Video },
 ];
 
+/** "Budget 2026.xlsx" → "Budget 2026" (a leading dot, as in ".env", is part of the name). */
+const nameWithoutExt = (name) => { const dot = name.lastIndexOf('.'); return dot > 0 ? name.slice(0, dot) : name; };
+
 /**
  * Items matching `q`, best first. Matching is cheap and runs on everything; the costlier checks (in the trash?
  * can you see it?) run only on matches, in ranked order, and stop once `limit` results are found.
@@ -33,10 +36,13 @@ export function searchItems(state, q, limit = Infinity) {
   const words = query.split(' ').filter(Boolean);
   const allIn = (text) => words.every((w) => text.includes(w));
   const multi = words.length > 1;
+  // A file's extension isn't part of its name for matching ("x" used to find every .docx, .xlsx and .txt), unless the
+  // query has a dot (".xlsx", "report.pdf"). Typing just the extension ("docx") still finds those files (below).
+  const withExt = query.includes('.');
   const scored = [];
   for (const i of Object.values(state.items)) {
     if (i.trashed) continue;
-    const name = i.name.toLowerCase();
+    const name = withExt || i.type !== 'file' ? i.name.toLowerCase() : nameWithoutExt(i.name).toLowerCase();
     let score = 0;
     if (name === query) score = 100;
     else if (name.startsWith(query)) score = 60;

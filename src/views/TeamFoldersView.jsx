@@ -8,6 +8,7 @@ import { formatSize, formatDate } from '../utils/format';
 import PageHeader from '../components/layout/PageHeader';
 import { AvatarStack, Avatar, FolderGlyph, ProgressBar, EmptyState } from '../components/common';
 import { useT } from '../i18n';
+import { useListView } from '../utils/listView';
 
 export default function TeamFoldersView() {
   const t = useT();
@@ -18,7 +19,9 @@ export default function TeamFoldersView() {
   const ui = useUI();
   const navigate = useNavigate();
   const [scope, setScope] = useState('mine');
-  const view = state.settings.defaultView;
+  const [view, setView] = useListView('wd-view:team-folders', state.settings.defaultView);
+  // Guests are only sent the team folders they belong to (the server filters the rest), so "none" means none of theirs.
+  const guest = orgRole === 'Guest';
 
   const teams = useMemo(() => state.teams.filter((tm) => scope === 'all' || tm.members.some((m) => m.userId === state.meId)), [state.teams, scope, state.meId]);
   // Role only while the membership is active (an expired membership gives no access).
@@ -52,20 +55,24 @@ export default function TeamFoldersView() {
       <PageHeader title={t('Team Folders')} subtitle={t('Shared spaces where teams store, organize and collaborate on files.')}
         actions={canCreate && <button className="btn btn-primary" onClick={() => ui.openDialog('teamCreate')} aria-label={t('Create team folder')} data-tip={t('Create team folder')}><Plus size={16} /> <span className="btn-text">{t('Create team folder')}</span></button>}>
         <div className="file-toolbar plain">
-          <div className="seg" role="radiogroup" aria-label={t('Scope')}>
-            <button role="radio" aria-checked={scope === 'mine'} className={scope === 'mine' ? 'active' : ''} onClick={() => setScope('mine')}>{t('My team folders')}</button>
-            <button role="radio" aria-checked={scope === 'all'} className={scope === 'all' ? 'active' : ''} onClick={() => setScope('all')}>{t('All in organization')}</button>
-          </div>
+          {!guest && (
+            <div className="seg" role="radiogroup" aria-label={t('Scope')}>
+              <button role="radio" aria-checked={scope === 'mine'} className={scope === 'mine' ? 'active' : ''} onClick={() => setScope('mine')}>{t('My team folders')}</button>
+              <button role="radio" aria-checked={scope === 'all'} className={scope === 'all' ? 'active' : ''} onClick={() => setScope('all')}>{t('All in organization')}</button>
+            </div>
+          )}
           <div className="toolbar-right">
             <div className="view-switch" role="radiogroup" aria-label={t('Layout')}>
-              <button role="radio" aria-checked={view === 'list'} className={view === 'list' ? 'active' : ''} onClick={() => api.updateSettings({ defaultView: 'list' })} aria-label={t('List view')} data-tip={t('List view')}><List size={16} /></button>
-              <button role="radio" aria-checked={view === 'grid'} className={view === 'grid' ? 'active' : ''} onClick={() => api.updateSettings({ defaultView: 'grid' })} aria-label={t('Grid view')} data-tip={t('Grid view')}><LayoutGrid size={16} /></button>
+              <button role="radio" aria-checked={view === 'list'} className={view === 'list' ? 'active' : ''} onClick={() => setView('list')} aria-label={t('List view')} data-tip={t('List view')}><List size={16} /></button>
+              <button role="radio" aria-checked={view === 'grid'} className={view === 'grid' ? 'active' : ''} onClick={() => setView('grid')} aria-label={t('Grid view')} data-tip={t('Grid view')}><LayoutGrid size={16} /></button>
             </div>
           </div>
         </div>
       </PageHeader>
       <div className="page-scroll">
-        {teams.length === 0 && (scope === 'mine' && state.teams.length > 0
+        {teams.length === 0 && (guest
+          ? <EmptyState icon={Users} title={t('No team folders shared with you')} text={t('When someone adds you to a team folder, it appears here.')} />
+          : scope === 'mine' && state.teams.length > 0
           // Other teams exist, you're just not in one: point to them (and offer Create only when you may).
           ? <EmptyState icon={Users} title={t('You’re not in any team folders yet')} text={t('See the team folders in your organization, and ask a team admin to add you.')}
             action={<div className="btn-row center"><button className="btn btn-primary" onClick={() => setScope('all')}>{t('All in organization')}</button>{canCreate && <button className="btn btn-secondary" onClick={() => ui.openDialog('teamCreate')}>{t('Create team folder')}</button>}</div>} />

@@ -6,6 +6,7 @@ import { useUI } from '../../store/UIContext';
 import { useItemActions } from '../../store/useItemActions';
 import { accessOf, canEdit, lockedByOther, shortcutTarget } from '../../store/selectors';
 import { itemCategory } from '../../utils/fileTypes';
+import { useListView } from '../../utils/listView';
 import { EmptyState, SkeletonRows } from '../common';
 import FileToolbar from './FileToolbar';
 import { FileRow, FileListHeader } from './FileList';
@@ -119,6 +120,20 @@ export function sortStorageKey({ sortScope, inFolder = false, context = 'browse'
   return `wd-sort:${sortScope || (inFolder ? 'browse' : context !== 'browse' ? context : `list:${columns.join(',')}`)}`;
 }
 
+/** Where a list's list/grid view is remembered: the same kinds of list as the sort. */
+export const viewStorageKey = (o) => sortStorageKey(o).replace(/^wd-sort:/, 'wd-view:');
+
+/**
+ * What Shift+F10 / the context-menu key acts on: the row holding keyboard focus (e.g. its ⋮ button), else the row
+ * the arrow keys last moved to, else the first selected item.
+ */
+export function keyboardMenuTarget(activeEl, root, processed, focusId, selectedItems) {
+  const rowEl = activeEl?.closest?.('[data-id]');
+  const rowId = rowEl && root?.contains(rowEl) ? rowEl.getAttribute('data-id') : null;
+  const byId = (id) => (id ? processed.find((i) => i.id === id) : null);
+  return byId(rowId) || byId(focusId) || selectedItems[0] || null;
+}
+
 /**
  * Sort a list for display. Each item's sort value is worked out once (not again in every comparison), then the
  * pairs are sorted. With foldersFirst, folders come before everything else; files and shortcuts sort together.
@@ -160,8 +175,8 @@ export default function FileBrowser({
   const location = useLocation();
   const navigate = useNavigate();
   const actions = useItemActions();
-  const view = state.settings.defaultView;
-  const setView = (v) => api.updateSettings({ defaultView: v });
+  // List/grid is remembered per kind of list, like the sort below (Settings → Default view for lists never switched).
+  const [view, setView] = useListView(viewStorageKey({ sortScope, inFolder, context, columns }), state.settings.defaultView);
   const detailsOpen = state.settings.showDetailsPanel;
   const closeDetails = () => api.updateSettings({ showDetailsPanel: false });
   const kbMenuAt = useRef(0); // when the keyboard opened a context menu (to ignore the native contextmenu that follows)
@@ -406,10 +421,12 @@ export default function FileBrowser({
         e.preventDefault(); setSelected(new Set(processed.map((i) => i.id)));
       } else if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
         // Keyboard context menu for the focused (or selected) item.
-        const target = (idx >= 0 && processed[idx]) || selectedItems[0];
-        if (!target || !rootRef.current?.contains(document.activeElement)) return;
+        if (!rootRef.current?.contains(document.activeElement)) return;
+        const target = keyboardMenuTarget(document.activeElement, rootRef.current, processed, focusId, selectedItems);
+        if (!target) return;
         e.preventDefault();
         kbMenuAt.current = Date.now();
+        setFocusId(target.id);
         if (!selected.has(target.id)) { setSelected(new Set([target.id])); setAnchor(target.id); }
         const el = rootRef.current.querySelector(`[data-id="${target.id}"]`);
         const r = el?.getBoundingClientRect();

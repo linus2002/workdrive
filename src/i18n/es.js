@@ -3604,4 +3604,7 @@ export default {
   "The server had a problem saving your changes. Saving again shortly; your work is kept in this browser.": "El servidor tuvo un problema al guardar tus cambios. Se volverá a intentar en breve; tu trabajo se conserva en este navegador.",
   "Saving folder \"{name}\"… It will be retried until the server confirms it.": "Guardando la carpeta \"{name}\"… Se reintentará hasta que el servidor lo confirme.",
   "Saving \"{name}\"… It will be retried until the server confirms it.": "Guardando \"{name}\"… Se reintentará hasta que el servidor lo confirme.",
+  "No team folders shared with you": "No hay carpetas de equipo compartidas contigo",
+  "When someone adds you to a team folder, it appears here.": "Cuando alguien te añada a una carpeta de equipo, aparecerá aquí.",
+  "Comma-separated. Leave empty to allow any domain. Applied when you press Enter or leave the field.": "Separados por comas. Déjalo vacío para permitir cualquier dominio. Se aplica al pulsar Intro o al salir del campo.",
 };

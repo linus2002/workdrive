@@ -143,6 +143,8 @@ function FindBar({ value, onChange, result, index, unavailable, onNext, onPrev, 
 const typingIn = (el) => !!el && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable);
 // The spreadsheet grid keeps focus in a hidden textarea (.sx-sink) to catch keys; for Escape that's the grid, not a text field.
 const gridSink = (el) => !!el?.classList?.contains('sx-sink');
+/** A document's page: its first Esc is the editor's (Esc, Tab leaves the page); one it leaves unused closes. */
+const docBody = (el) => !!el?.classList?.contains('wd-body') && !!el.isContentEditable;
 const NARROW = '(max-width: 480px)';
 
 function useNarrow() {
@@ -497,13 +499,14 @@ function FilePreviewInner() {
       if (ui.dialog || ui.menu) return;
       const typing = typingIn(document.activeElement);
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f' && canFind) { e.preventDefault(); openFind(); return; }
-      if (e.key === 'Escape' && (!typing || gridSink(document.activeElement))) {
-        const taken = e.defaultPrevented; // something inside (a menu, a dialog) already used this Escape
+      if (e.key === 'Escape' && !e.isComposing && (!typing || gridSink(document.activeElement) || docBody(document.activeElement))) {
+        const taken = e.defaultPrevented; // something inside (a menu, a dialog, a cell edit) already used this Escape
         e.preventDefault();
         if (keysOpen) setKeysOpen(false); else if (findOpen) closeFind(); else if (m.active) cancelMarkup();
-        // like Office, Esc never closes a file being edited (live files are always being edited) — except a
-        // presentation: the slide editor keeps Escape for itself while a text box, shape or tool is active.
-        else if (!inEditor || (cat === 'presentation' && !taken)) close();
+        // Files open in an editor (documents, spreadsheets, presentations) close like any other file, but only on
+        // an Escape the editor left unused: cancelling a cell edit, closing a menu or the find bar keep theirs.
+        // Closing goes through the unsaved-changes check (live files are flushed first).
+        else if (!inEditor || !taken) close();
         return;
       }
       // Live files save by themselves: Ctrl+S only keeps the browser's own "save page" away.
@@ -530,7 +533,9 @@ function FilePreviewInner() {
 
   const gone = preview && (!item || item.type !== 'file' || accessOf(state, item) === 'none' || (isTrashedDeep(state.items, item.id) && !item.trashed));
   // Say why it closed (a link to a deleted file, or one you can't open, would otherwise just do nothing).
-  useEffect(() => { if (gone) { closePreview(); ui.toast(t("This file was deleted or you don't have access."), { type: 'error' }); } }, [gone, closePreview]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Said once: only by the call that actually closes it (the effect can run again before the URL changes, e.g. a
+  // remount, and a second toast with the same words used to appear).
+  useEffect(() => { if (gone && closePreview()) ui.toast(t("This file was deleted or you don't have access."), { type: 'error' }); }, [gone, closePreview]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Markup saved on a different version may not line up with this one.
   const annots = item?.annotations || [];

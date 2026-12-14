@@ -19,6 +19,7 @@ import { toCsv } from '../utils/csv';
 import { useUI } from '../store/UIContext';
 import { teamUsage, itemList } from '../store/selectors';
 import { formatSize, formatDate, formatDateTime } from '../utils/format';
+import { softBreaks } from '../utils/softBreaks';
 import PageHeader from '../components/layout/PageHeader';
 import { Avatar, AvatarStack, Modal, Switch, ProgressBar, EmptyState, FolderGlyph } from '../components/common';
 import { Section, SettingRow, scrollActiveTab } from './SettingsView';
@@ -541,7 +542,9 @@ function PoliciesTab() {
   const t = useT();
   const p = state.org.policies;
   const set = (k, v) => { api.updateOrg({ policies: { [k]: v } }); toast(t('Policy updated'), { type: 'success' }); };
-  const [domains, setDomains] = useState(p.allowedDomains);
+  const [domains, setDomains] = useState(p.allowedDomains || '');
+  useEffect(() => { setDomains(p.allowedDomains || ''); }, [p.allowedDomains]); // changed elsewhere (another admin or tab)
+  const saveDomains = () => { const v = domains.trim(); setDomains(v); if (v !== (p.allowedDomains || '').trim()) set('allowedDomains', v); };
   return (
     <>
       <Section title={t('Sharing policies')} desc={t('Control how members can share files inside and outside the organization.')}>
@@ -560,8 +563,11 @@ function PoliciesTab() {
         <SettingRow title={t('Restrict downloads for viewers')} desc={t('Viewers can preview files but not download them.')}><Switch checked={p.downloadRestriction} onChange={(v) => set('downloadRestriction', v)} label={t('Restrict downloads for viewers')} /></SettingRow>
         <SettingRow title={t('Watermark public links')} desc={t('Always overlay a watermark on files opened through “Anyone with the link” shares.')}><Switch checked={!!p.watermarkPublicLinks} onChange={(v) => set('watermarkPublicLinks', v)} label={t('Watermark public links')} /></SettingRow>
         {featureAvailable('fileRequests') && <SettingRow title={t('Allow file requests')} desc={t('Members can create upload-only links that let anyone send files into a folder.')}><Switch checked={p.fileRequests !== false} onChange={(v) => set('fileRequests', v)} label={t('Allow file requests')} /></SettingRow>}
-        <SettingRow title={t('Allowed external domains')} desc={t('Comma-separated. Leave empty to allow any domain.')}>
-          <div className="inline-form"><input className="input" aria-label={t('Allowed external domains')} value={domains} onChange={(e) => setDomains(e.target.value)} /><button className="btn btn-secondary btn-sm" disabled={domains === p.allowedDomains} onClick={() => set('allowedDomains', domains)}>{t('Save')}</button></div>
+        <SettingRow title={t('Allowed external domains')} desc={t('Comma-separated. Leave empty to allow any domain. Applied when you press Enter or leave the field.')}>
+          {/* Applied like every other policy on this page (no Save button): on Enter or when you leave the field. */}
+          <input className="input" aria-label={t('Allowed external domains')} value={domains} onChange={(e) => setDomains(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); saveDomains(); } else if (e.key === 'Escape' && domains !== (p.allowedDomains || '')) { e.preventDefault(); setDomains(p.allowedDomains || ''); } }}
+            onBlur={saveDomains} />
         </SettingRow>
       </Section>
       <Section title={t('Security policies')}>
@@ -623,8 +629,8 @@ function AuditTab() {
                   <td className="muted audit-time">{formatDateTime(a.at)}</td>
                   <td className="audit-user"><span className="cell-owner"><Avatar user={u} size={28} /><span className="min0"><span className="truncate block">{u?.name || t('Removed user')}</span>{a.ip && <span className="hide-sm block small muted mono truncate">{a.ip}</span>}</span></span></td>
                   <td><span className="pill pill-gray audit-action">{a.action}</span></td>
-                  <td className="audit-text" title={a.target}><div className="audit-clamp">{a.target}</div></td>
-                  <td className="hide-sm muted audit-text" title={a.details || undefined}><div className="audit-clamp">{a.details}</div></td>
+                  <td className="audit-text" title={a.target}><div className="audit-clamp">{softBreaks(a.target)}</div></td>
+                  <td className="hide-sm muted audit-text" title={a.details || undefined}><div className="audit-clamp">{softBreaks(a.details)}</div></td>
                 </tr>
               );
             })}

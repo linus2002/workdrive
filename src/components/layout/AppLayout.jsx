@@ -16,6 +16,7 @@ import { useUI } from '../../store/UIContext';
 import { useUploadActions, useUploadsBusy } from '../../store/UploadContext';
 import { readDrop } from '../../utils/dropFiles';
 import { returnFocus } from '../../utils/focusReturn';
+import { showProblem } from '../../utils/saveNotice';
 import useLiveNotifications from '../../notifications/useLiveNotifications';
 import { twoFactorMissing } from '../../store/account';
 import { useT, t as tr } from '../../i18n';
@@ -232,7 +233,7 @@ export default function AppLayout() {
   useIdleTimeout();
   useLiveNotifications();
   const { state, api, persistError } = useDrive();
-  const { setMobileNav, hideMenu, closeAllDialogs, closePreview, toast, preview, takePreviewOpener } = useUI();
+  const { setMobileNav, hideMenu, closeAllDialogs, closePreview, toast, dismissToast, preview, takePreviewOpener } = useUI();
   const location = useLocation();
   const t = useT();
   useActiveTabInView(location);
@@ -278,7 +279,9 @@ export default function AppLayout() {
 
   // Leaving a page closes anything floating over it (menus, mobile nav, every open dialog, not just the top one).
   useEffect(() => { setMobileNav(false); hideMenu(); closeAllDialogs(); }, [location.pathname]); // eslint-disable-line
-  useEffect(() => { if (persistError) toast(persistError, { type: 'warning' }); }, [persistError]); // eslint-disable-line
+  // The warning goes away once the problem is solved (e.g. the retried save went through), not seconds later.
+  const problemToast = useRef(null);
+  useEffect(() => { problemToast.current = showProblem({ toast, dismissToast }, problemToast.current, persistError); }, [persistError]); // eslint-disable-line
 
   return (
     <div className={`app ${state.settings.sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>

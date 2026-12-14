@@ -11,7 +11,7 @@ import AppLayout from './components/layout/AppLayout';
 import FolderView from './views/FolderView';
 import { MyFilesView, SharedWithMeView, SharedByMeView, RecentView, FavoritesView, TrashView } from './views/ListViews';
 import { EmptyState } from './components/common';
-import { safeNext } from './utils/safeNext';
+import { safeNext, loginRedirect } from './utils/safeNext';
 import { lazyNamed } from './utils/lazy';
 import ErrorBoundary from './components/common/ErrorBoundary';
 import { featureAvailable, NotAvailablePage } from './components/common/availability';
@@ -93,8 +93,8 @@ function Shell() {
     );
   }
   if (state.signedOut && !onLogin) {
-    const here = location.pathname + location.search;
-    return <Navigate to={here === '/' ? '/login' : `/login?next=${encodeURIComponent(here)}`} replace />;
+    // A deliberate sign-out drops the page (the next person must not land there); an ended session keeps it.
+    return <Navigate to={loginRedirect(location.pathname + location.search)} replace />;
   }
   if (!state.signedOut && onLogin) {
     const next = new URLSearchParams(location.search).get('next');

@@ -3604,4 +3604,7 @@ export default {
   "The server had a problem saving your changes. Saving again shortly; your work is kept in this browser.": "Nagkaproblema ang server sa pag-save ng iyong mga pagbabago. Susubukang i-save muli sa ilang sandali; nakatago ang iyong gawa sa browser na ito.",
   "Saving folder \"{name}\"… It will be retried until the server confirms it.": "Sine-save ang folder na \"{name}\"… Uulitin ito hanggang kumpirmahin ng server.",
   "Saving \"{name}\"… It will be retried until the server confirms it.": "Sine-save ang \"{name}\"… Uulitin ito hanggang kumpirmahin ng server.",
+  "No team folders shared with you": "Walang team folder na ibinahagi sa iyo",
+  "When someone adds you to a team folder, it appears here.": "Kapag may nagdagdag sa iyo sa isang team folder, lalabas ito rito.",
+  "Comma-separated. Leave empty to allow any domain. Applied when you press Enter or leave the field.": "Pinaghihiwalay ng kuwit. Iwanang blangko para payagan ang anumang domain. Inilalapat kapag pinindot mo ang Enter o umalis ka sa field.",
 };
