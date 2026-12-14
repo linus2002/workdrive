@@ -5,7 +5,7 @@ import { useDrive } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { useItemActions } from '../../store/useItemActions';
 import { accessOf, canEdit, canModify, canForceUnlock, effectiveShares, folderRoute, folderSize, itemCount, locationOf, spaceRoute, openCommentCount, versionNo, labelsOf, templateOf, formatFieldValue, shortcutTarget, holdOn } from '../../store/selectors';
-import { LabelChip } from '../dialogs/OrganizeDialogs';
+import { LabelChip } from '../dialogs/labels';
 import { WorkflowSection } from './Workflow';
 import { SignSection } from '../../signatures/SignUI';
 import TextPanel from '../../search/TextPanel';

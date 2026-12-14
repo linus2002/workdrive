@@ -5,9 +5,9 @@ import { useUI } from '../store/UIContext';
 import { canModify, formatFieldValue } from '../store/selectors';
 import { getFileType } from '../utils/fileTypes';
 import { getEntry, indexStatus, useSearchIndex } from './searchIndex';
-import { indexKey, sameKey } from './Indexer';
+import { indexKey, sameKey } from './indexKeys';
 import { suggestFor } from './suggest';
-import { LabelChip } from '../components/dialogs/OrganizeDialogs';
+import { LabelChip } from '../components/dialogs/labels';
 import { useT, t as tr } from '../i18n';
 
 const SOURCE = { ocr: 'Read from the image (OCR)', pdf: 'PDF text', document: 'Document text', spreadsheet: 'Spreadsheet cells', slides: 'Slide text', text: 'File text', archive: 'Files inside the archive' };

@@ -8,7 +8,6 @@
 import { versionKey } from '../store/DriveStore';
 import { fileBlob } from '../store/useItemActions';
 import { isTrashedDeep } from '../store/selectors';
-import { flattenPdf, textPagesCanvas } from '../viewing/pdfWriter';
 import { computeStatus, SIGNER_COLORS } from './status';
 
 export { computeStatus, SIGNER_COLORS };
@@ -167,6 +166,7 @@ export async function signedCopyBlob(state, r) {
     console.warn('Signed copy: could not edit the original PDF, flattening it instead.', e); // eslint-disable-line no-console
   }
   // Fallback (encrypted or damaged PDFs): pages rendered to images. `flattened` lets callers mention it.
+  const { flattenPdf, textPagesCanvas } = await import('../viewing/pdfWriter');
   const cert = textPagesCanvas('Certificate of completion', blocks, { subtitle: 'Electronic signature record' });
   const blob = await flattenPdf(src, async (ctx, page, w, h) => {
     for (const f of r.fields.filter((x) => x.page === page)) {

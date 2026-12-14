@@ -45,6 +45,19 @@ const hex = (c) => {
 const E = (px) => Math.round(px * EMU);
 const ptOf = (v) => { const m = /^([\d.]+)(pt|px)?$/.exec(String(v || '').trim()); return m ? (m[2] === 'px' ? Number(m[1]) * 0.75 : Number(m[1])) : null; };
 
+/**
+ * <a:lnSpc> for a CSS line height: a plain multiple ("1.5") or a percentage is a percentage of single spacing, a
+ * length ("18pt", "24px") is exact points. Anything else ("normal", empty) writes nothing.
+ */
+export function lnSpcXml(v) {
+  const t = String(v ?? '').trim();
+  let m = /^(\d+(?:\.\d+)?|\.\d+)(%)?$/.exec(t);
+  if (m) { const n = Number(m[1]) / (m[2] ? 100 : 1); return n > 0 ? `<a:lnSpc><a:spcPct val="${Math.round(n * 100000)}"/></a:lnSpc>` : ''; }
+  m = /^(\d+(?:\.\d+)?)(pt|px)$/.exec(t);
+  if (m) { const n = Number(m[1]) * (m[2] === 'px' ? 0.75 : 1); return n > 0 ? `<a:lnSpc><a:spcPts val="${Math.round(n * 100)}"/></a:lnSpc>` : ''; }
+  return '';
+}
+
 /* ================================================================ Reading a package */
 
 /** What one opened package may unpack in total (all parts, media included) before it is refused as unsafe. */
@@ -146,7 +159,7 @@ async function copyPart(out, src, path, ctx, seen = new Set()) {
 function txBodyXml(shape, theme, link = () => '') {
   const d = textDefaults(shape, theme);
   const anchor = { top: 't', middle: 'ctr', bottom: 'b' }[d.valign] || 't';
-  const lnSpc = shape.text?.lh ? `<a:lnSpc><a:spcPct val="${Math.round(Number(shape.text.lh) * 100000)}"/></a:lnSpc>` : '';
+  const lnSpc = lnSpcXml(shape.text?.lh);
   const wrapAttr = shape.text?.wrap === false ? 'none' : 'square';
   // inner margins (px each side) and Shrink text on overflow / Resize shape to fit text
   const insX = Number(shape.text?.padX) >= 0 && shape.text?.padX != null ? Math.round(Number(shape.text.padX) * EMU) : 91440;
@@ -164,11 +177,12 @@ function txBodyXml(shape, theme, link = () => '') {
   const endPara = `<a:endParaRPr lang="en-US" sz="${Math.round(d.size * 100)}" dirty="0"/>`;
   const base = { size: d.size, color: d.color, font: d.font, b: d.b, i: d.i, u: d.u };
   const spc = (tag, v) => { const n = ptOf(v || ''); return n > 0 ? `<a:${tag}><a:spcPts val="${Math.round(n * 100)}"/></a:${tag}>` : ''; };
-  const paraXml = (inner, { bullet, lvl = 0, align, before, after } = {}) => {
+  // A paragraph's own line spacing (set on part of the text) wins over the text box's.
+  const paraXml = (inner, { bullet, lvl = 0, align, before, after, lh } = {}) => {
     const al = { left: 'l', center: 'ctr', right: 'r', justify: 'just' }[align || d.align] || 'l';
     const indent = bullet ? ` marL="${342900 + lvl * 457200}" indent="-342900"` : '';
     const bu = bullet === 'ul' ? `<a:buFont typeface="Arial"/><a:buChar char="${lvl % 2 ? '–' : '•'}"/>` : bullet === 'ol' ? '<a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod"/>' : '<a:buNone/>';
-    return `<a:p><a:pPr${indent}${lvl ? ` lvl="${Math.min(8, lvl)}"` : ''} algn="${al}">${lnSpc}${spc('spcBef', before)}${spc('spcAft', after)}${bu}</a:pPr>${inner}${endPara}</a:p>`;
+    return `<a:p><a:pPr${indent}${lvl ? ` lvl="${Math.min(8, lvl)}"` : ''} algn="${al}">${(lh && lnSpcXml(lh)) || lnSpc}${spc('spcBef', before)}${spc('spcAft', after)}${bu}</a:pPr>${inner}${endPara}</a:p>`;
   };
   // slide number and date fields stay fields (PowerPoint keeps them up to date)
   const FLD = { sn: ['slidenum', '{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}'], dt: ['datetime1', '{8AF2B7C4-1B1D-4C5B-9E36-3C1E4F6B2A10}'] };
@@ -185,7 +199,7 @@ function txBodyXml(shape, theme, link = () => '') {
       if (t) {
         const tag = t[2].toLowerCase();
         if (tag === 'ul' || tag === 'ol') { if (t[1]) lists.pop(); else lists.push(tag); } else if (tag === 'br') paras.push({ parts: [], bullet: null });
-        else if (!t[1]) block = { before: styleOf(tok, 'margin-top'), after: styleOf(tok, 'margin-bottom') };
+        else if (!t[1]) block = { before: styleOf(tok, 'margin-top'), after: styleOf(tok, 'margin-bottom'), lh: styleOf(tok, 'line-height') };
         continue;
       }
       const parts = tok.split(/(<span class="pp-fld-(?:sn|dt)"[^>]*>[\s\S]*?<\/span>)/).map((x) => {
@@ -194,7 +208,7 @@ function txBodyXml(shape, theme, link = () => '') {
       }).filter((x) => x.text);
       if (parts.some((x) => x.fld || x.text.trim())) paras.push({ parts, bullet: lists[lists.length - 1] || null, lvl: Math.max(0, lists.length - 1), ...block });
     }
-    for (const p of paras.splice(0)) paras.push(paraXml(p.parts.map((x) => (x.fld ? fieldXml(x.fld, base, x.text) : `<a:r>${runProps(base)}<a:t>${xmlEsc(x.text)}</a:t></a:r>`)).join(''), { bullet: p.bullet, lvl: p.lvl, before: p.before, after: p.after }));
+    for (const p of paras.splice(0)) paras.push(paraXml(p.parts.map((x) => (x.fld ? fieldXml(x.fld, base, x.text) : `<a:r>${runProps(base)}<a:t>${xmlEsc(x.text)}</a:t></a:r>`)).join(''), { bullet: p.bullet, lvl: p.lvl, before: p.before, after: p.after, lh: p.lh }));
   } else {
     const doc = new DOMParser().parseFromString(`<body>${shape.html || ''}</body>`, 'text/html');
     const runs = (node, f) => {
@@ -226,7 +240,7 @@ function txBodyXml(shape, theme, link = () => '') {
       }
       return out;
     };
-    const para = (el, opts = {}) => paras.push(paraXml(runs(el, base), { ...opts, align: el.style?.textAlign, before: el.style?.marginTop, after: el.style?.marginBottom }));
+    const para = (el, opts = {}) => paras.push(paraXml(runs(el, base), { ...opts, align: el.style?.textAlign, before: el.style?.marginTop, after: el.style?.marginBottom, lh: el.style?.lineHeight }));
     const walk = (node, lvl = 0) => {
       let loose = null;
       const flush = () => { if (loose) { para(loose); loose = null; } };
@@ -1165,8 +1179,17 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
         if (pPr && kid(pPr, 'buNone')) bullet = null;
         if (pPr && (kid(pPr, 'buChar') || kid(pPr, 'buBlip'))) bullet = 'ul';
         if (pPr && kid(pPr, 'buAutoNum')) bullet = 'ol';
-        const pct = kid(kid(pPr, 'lnSpc'), 'spcPct')?.getAttribute('val');
-        if (pct && lh == null) lh = Math.round(Number(pct) / 1000) / 100;
+        // Line spacing: the first paragraph's percentage is the text box's; any paragraph whose own spacing differs
+        // (another percentage, exact points, or none when the box has one) keeps it as its own line-height.
+        const lnSpc = kid(pPr, 'lnSpc');
+        const pct = kid(lnSpc, 'spcPct')?.getAttribute('val');
+        const pts = kid(lnSpc, 'spcPts')?.getAttribute('val');
+        const own = pct && Number(pct) > 0 ? Math.round(Number(pct) / 1000) / 100 : null;
+        if (own != null && lh == null && !items.length) lh = own;
+        let lineCss = null;
+        if (pts && Number(pts) > 0) lineCss = `${pt2((Number(pts) / 100) * kk)}pt`;
+        else if (own != null && own !== lh) lineCss = String(own);
+        else if (own == null && lh != null) lineCss = '1';
         const spc = (tag) => { const v = kid(kid(pPr, tag), 'spcPts')?.getAttribute('val'); return v != null ? pt2((Number(v) / 100) * kk) : null; };
         const before = spc('spcBef'); const after = spc('spcAft');
         let inner = '';
@@ -1204,7 +1227,7 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
           else if (lk?.slidePath && idOfPath.has(lk.slidePath)) hh = `<a href="#slide-${idOfPath.get(lk.slidePath)}">${hh}</a>`;
           inner += st.length ? `<span style="${st.join('; ')}">${hh}</span>` : hh;
         }
-        const css = [algn && `text-align: ${algn}`, before != null && `margin-top: ${before}pt`, after != null && `margin-bottom: ${after}pt`].filter(Boolean).join('; ');
+        const css = [algn && `text-align: ${algn}`, lineCss && `line-height: ${lineCss}`, before != null && `margin-top: ${before}pt`, after != null && `margin-bottom: ${after}pt`].filter(Boolean).join('; ');
         items.push({ tag: bullet && inner ? bullet : null, lvl, html: inner, style: css ? ` style="${css}"` : '' });
       }
       const html = listHtml(items);

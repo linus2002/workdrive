@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MessageSquare, Send, CheckCircle2, RotateCcw, Trash2, PenLine, Reply, History, Upload, Download, Lock, Unlock, Eye, GitCompare } from 'lucide-react';
-import { comparable } from '../../viewing/CompareDialog';
+import { comparable } from '../../viewing/comparable';
 import { useDrive, versionKey, withVersionContent } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { fileBlob } from '../../store/useItemActions';

@@ -82,7 +82,7 @@ function DialogFallback({ error, onClose }) {
 
 /**
  * Catches render errors in its children and shows a friendly fallback instead of a blank app.
- * variant: 'screen' (default) | 'public' | 'app' | 'preview' | 'dialog'.
+ * variant: 'screen' (default) | 'public' | 'app' | 'preview' | 'dialog' | 'silent' (background parts: show nothing).
  * resetKey: when it changes (e.g. the route path or previewed file), a shown error is cleared.
  * onClose: for 'preview' and 'dialog' — closes the thing that crashed.
  */
@@ -113,6 +113,7 @@ export default class ErrorBoundary extends Component {
     const { error } = this.state;
     if (!error) return this.props.children ?? null;
     const { variant = 'screen', onClose } = this.props;
+    if (variant === 'silent') return null;
     if (variant === 'dialog') return <DialogFallback error={error} onClose={onClose} />;
     if (variant === 'preview') return <PreviewFallback error={error} reset={this.reset} onClose={onClose} />;
     if (variant === 'public') return <ScreenFallback error={error} reset={this.reset} home={false} title={t('Something went wrong on this page')} />;

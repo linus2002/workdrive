@@ -6,8 +6,7 @@ import { isServerMode } from '../data/storage/mode';
 import { loadIndex, getEntry, setEntry, removeEntry, allEntries, setStatus, indexStatus, useSearchIndex } from './searchIndex';
 import { suggestFor } from './suggest';
 import { shutdownOcr } from './ocr';
-
-const OCR_TYPES = new Set(['image', 'pdf']);
+import { OCR_TYPES, ocrIndexing, indexKey, sameKey } from './indexKeys';
 
 // Server mode: the index is built in this browser from files on the server, so it is kept gentle. Files are
 // read one at a time with a pause between downloads, at most this many bytes are downloaded per session
@@ -16,21 +15,7 @@ const OCR_TYPES = new Set(['image', 'pdf']);
 export const SERVER_INDEX_BUDGET = 200 * 1024 * 1024;
 const SERVER_PAUSE_MS = 400;
 
-/** Read text out of images and scanned PDFs for the search index? */
-export const ocrIndexing = (state) => state.org.policies.ocr !== false && (!isServerMode() || state.settings?.indexOcr === true);
-
-/** Bytes are available for the item (here, or on the server in server mode). */
-const bytesThere = (item) => (isServerMode() ? blobRegistry.known(item.id) : blobRegistry.has(item.id));
-
-/** Changes whenever the file's content (or whether OCR applies to it) changes, so it gets re-indexed. */
-export function indexKey(item, ocrOn) {
-  const cat = getFileType(item.ext).category;
-  // The third part is a placeholder (it was the modified time, which renames change too); see sameKey.
-  return `${item.version || 1}|${item.size}|0|${bytesThere(item) ? 'b' : ''}${OCR_TYPES.has(cat) && ocrOn ? '|o' : ''}`;
-}
-
-/** Same contents and flags, ignoring the third part (old keys had the modified time there). */
-export const sameKey = (a, b) => { if (!a || !b) return false; const x = a.split('|'); const y = b.split('|'); x[2] = y[2] = ''; return x.join('|') === y.join('|'); };
+export { ocrIndexing, indexKey, sameKey } from './indexKeys';
 
 const RETRY_AFTER = 60_000;
 const MAX_TRIES = 3;

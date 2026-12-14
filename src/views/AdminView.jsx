@@ -5,7 +5,7 @@ import { Users, FolderKanban, HardDrive, Building2, ShieldCheck, ScrollText, Use
 import GuestsTab from '../sharing/GuestsTab';
 import { useMailOn } from '../sharing/guests';
 import BrandingTab from '../sharing/BrandingTab';
-import { LabelChip } from '../components/dialogs/OrganizeDialogs';
+import { LabelChip } from '../components/dialogs/labels';
 import { RetentionTab, SessionsTab, SearchTab } from './AdminSecurity';
 import StorageAnalytics, { useAdminStats, StatsStatus } from './StorageAnalytics';
 import DataProtectionTab from '../dlp/DataProtectionTab';

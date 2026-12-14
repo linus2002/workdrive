@@ -514,6 +514,23 @@ export function MarkupToolbar({ m, onCancel, onSave, saving }) {
 /* ------------------------------------------------------------------ */
 /* Viewers with markup                                                  */
 /* ------------------------------------------------------------------ */
+/**
+ * A picture's on-screen size: fitted into the stage (never enlarged past its own size), then times the zoom. The
+ * picture is sized rather than scaled with a transform, so the stage's scroll area grows with it.
+ */
+export function zoomedImageSize(nat, stage, zoom = 1) {
+  const fit = Math.min(1, stage.w / nat.w, stage.h / nat.h);
+  const z = Number(zoom) > 0 ? Number(zoom) : 1;
+  return { width: Math.round(nat.w * fit * z), height: Math.round(nat.h * fit * z) };
+}
+
+/** Where to scroll a stage when the zoom goes from `prev` to `next`, so the point in the middle stays there. */
+export function scrollForZoom(view, prev, next) {
+  const k = next / prev;
+  const cx = view.scrollLeft + view.clientWidth / 2; const cy = view.scrollTop + view.clientHeight / 2;
+  return { left: Math.max(0, cx * k - view.clientWidth / 2), top: Math.max(0, cy * k - view.clientHeight / 2) };
+}
+
 /** Image with an annotation overlay sized to the rendered image. */
 export function MarkedImage({ item, zoom, m, show }) {
   const url = realUrl(item) || (item.thumb?.startsWith('gen:') ? genThumb(item.thumb.slice(4)) : genThumb(1));
@@ -540,7 +557,41 @@ export function MarkedImage({ item, zoom, m, show }) {
   }, []);
   const nat = natural?.url === url ? natural : null; // ignore the previous image's size while a new one loads
   const fit = stage && nat ? Math.min(1, stage.w / natural.w, stage.h / natural.h) : null;
-  const imgStyle = fit ? { width: Math.round(nat.w * fit), height: Math.round(nat.h * fit), maxWidth: 'none', maxHeight: 'none' } : undefined;
+  // Zoom sizes the picture itself rather than scaling it with a transform: a transform doesn't grow the scroll
+  // area, so a zoomed picture was cut off at the top and left with no way to scroll there.
+  const z = Number(zoom) > 0 ? Number(zoom) : 1;
+  const imgStyle = fit ? { ...zoomedImageSize(nat, stage, z), maxWidth: 'none', maxHeight: 'none' } : undefined;
+  const pannable = !!fit && z > 1 && !m?.active; // while marking up, a drag draws instead
+  // Keep the point in the middle of the view where it is when the zoom changes.
+  const lastZoom = useRef(z);
+  useLayoutEffect(() => {
+    const el = stageRef.current; const prev = lastZoom.current;
+    lastZoom.current = z;
+    if (!el || !fit || prev === z) return;
+    const at = scrollForZoom(el, prev, z);
+    el.scrollLeft = at.left; el.scrollTop = at.top;
+  }, [z, fit]);
+  // Drag to pan a zoomed picture (mouse and pen; touch already scrolls natively).
+  const pan = useRef(null);
+  const onPanDown = (e) => {
+    if (!pannable || e.button !== 0 || e.pointerType === 'touch') return;
+    const el = stageRef.current;
+    pan.current = { x: e.clientX, y: e.clientY, l: el.scrollLeft, t: el.scrollTop, id: e.pointerId, moved: false };
+  };
+  const onPanMove = (e) => {
+    const p = pan.current;
+    if (!p || p.id !== e.pointerId) return;
+    const el = stageRef.current;
+    if (!p.moved) {
+      // a click (on a note, say) stays a click: panning starts once the pointer really moves
+      if (Math.abs(e.clientX - p.x) + Math.abs(e.clientY - p.y) < 4) return;
+      p.moved = true;
+      try { el.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
+    }
+    el.scrollLeft = p.l - (e.clientX - p.x);
+    el.scrollTop = p.t - (e.clientY - p.y);
+  };
+  const onPanEnd = (e) => { if (pan.current?.id === e.pointerId) pan.current = null; };
   useEffect(() => {
     const el = imgRef.current;
     if (!el) return undefined;
@@ -551,8 +602,9 @@ export function MarkedImage({ item, zoom, m, show }) {
   }, [url]);
   const list = m?.active ? m.list : (show ? item.annotations || [] : []);
   return (
-    <div className="viewer-center checker" ref={stageRef}>
-      <div className="markup-wrap" style={{ transform: `scale(${zoom})` }}>
+    <div className={`viewer-center checker image-stage${pannable ? ' pannable' : ''}`} ref={stageRef}
+      onPointerDown={onPanDown} onPointerMove={onPanMove} onPointerUp={onPanEnd} onPointerCancel={onPanEnd}>
+      <div className="markup-wrap">
         <img ref={imgRef} src={url} alt={item.name} className="preview-img markup-img" style={imgStyle} draggable={false}
           onLoad={() => {
             const img = imgRef.current;

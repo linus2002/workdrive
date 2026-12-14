@@ -8,7 +8,7 @@ import { teamRoleOf } from '../../store/selectors';
 import { isGuest, sharingPolicyBlock, defaultGuestExpiry } from '../../sharing/guests';
 import { checkSpaceShare } from '../../dlp/dlp';
 import { Modal, Avatar, RoleSelect, EmptyState } from '../common';
-import { colourName } from './OrganizeDialogs';
+import { colourName } from './labels';
 import { useT } from '../../i18n';
 import { isServerMode } from '../../data/storage';
 

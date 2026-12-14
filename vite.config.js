@@ -46,13 +46,17 @@ export default defineConfig({
   build: {
     // .vite/manifest.json lists every chunk; the service worker (public/sw.js) precaches them all at install.
     manifest: true,
+    // The entry chunk (the file list) is about 480 kB; warn if it grows well past that.
+    chunkSizeWarningLimit: 550,
     rollupOptions: {
       output: {
-        // Libraries change rarely: separate files stay cached across app updates.
+        // React and the router change rarely: a separate file stays cached across app updates. Icons are left to
+        // Rollup: each icon goes with the code that draws it, so the first page doesn't download the editors' icons
+        // (one shared icon chunk was 163 kB, all of it loaded up front). Big libraries (pdf.js, pdf-lib, OCR) are
+        // only ever imported on demand and get their own chunks that way.
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
           if (/[\\/]node_modules[\\/](react|react-dom|scheduler|react-router|react-router-dom|cookie|set-cookie-parser)[\\/]/.test(id)) return 'vendor-react';
-          if (id.includes('lucide-react')) return 'vendor-icons';
           return undefined;
         },
       },

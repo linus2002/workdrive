@@ -5,30 +5,12 @@ import { useUI } from '../store/UIContext';
 import PageHeader from '../components/layout/PageHeader';
 import { FileGlyph, Tabs, tabIds } from '../components/common';
 import { useT } from '../i18n';
+import { blankFor, TemplatePreview } from './TemplatePreview';
 
 const CATS = ['All', 'Documents', 'Spreadsheets', 'Presentations'];
 
-/** The "start from scratch" tile for a tab: a blank sheet on Spreadsheets, a blank deck on Presentations, else a document. */
-export const blankFor = (cat) => (cat === 'Spreadsheets' ? { kind: 'xlsx', label: 'Blank spreadsheet' }
-  : cat === 'Presentations' ? { kind: 'pptx', label: 'Blank presentation' } : { kind: 'docx', label: 'Blank document' });
-
-export function TemplatePreview({ t }) {
-  return (
-    <div className={`tpl-preview tpl-${t.ext}`}>
-      {t.ext === 'xlsx' ? (
-        <div className="tpl-sheet">
-          {(t.sheet || []).slice(0, 5).map((r, i) => (
-            <div key={i} className={`tpl-sheet-row ${i === 0 ? 'head' : ''}`}>{r.slice(0, 4).map((c, j) => <span key={j}>{c}</span>)}</div>
-          ))}
-        </div>
-      ) : t.ext === 'pptx' ? (
-        <div className="tpl-slide"><strong>{t.slides?.[0]?.title}</strong><span>{t.slides?.[0]?.body}</span></div>
-      ) : (
-        <div className="tpl-doc"><strong>{t.content.split('\n')[0]}</strong>{t.content.split('\n').slice(1, 9).filter(Boolean).map((l, i) => <span key={i}>{l}</span>)}</div>
-      )}
-    </div>
-  );
-}
+// In their own file so the New-file dialog can show previews without loading this screen.
+export { blankFor, TemplatePreview } from './TemplatePreview';
 
 export default function TemplatesView() {
   const t = useT();

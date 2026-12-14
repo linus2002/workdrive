@@ -8,7 +8,7 @@ import { formatSize, formatDate, formatDateTime } from '../utils/format';
 import { getFileType } from '../utils/fileTypes';
 import PageHeader from '../components/layout/PageHeader';
 import { Avatar, Switch, ProgressBar } from '../components/common';
-import { colourName } from '../components/dialogs/OrganizeDialogs';
+import { colourName } from '../components/dialogs/labels';
 import { lazyNamed } from '../utils/lazy';
 import LanguagePicker from '../i18n/LanguagePicker';
 import { useT } from '../i18n';

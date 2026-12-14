@@ -9,7 +9,7 @@ import { splitName } from '../../utils/format';
 import { Modal, FolderGlyph } from '../common';
 import { TEMPLATES } from '../../data/defaults';
 import { destinationGone } from '../../store/UploadContext';
-import { TemplatePreview } from '../../views/TemplatesView';
+import { TemplatePreview } from '../../views/TemplatePreview';
 import { t, useT } from '../../i18n';
 import { announceWhenSaved } from '../../utils/saveNotice';
 

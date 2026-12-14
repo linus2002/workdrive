@@ -1,4 +1,4 @@
-import { useEffect, Suspense } from 'react';
+import { useEffect, useState, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Link, useLocation } from 'react-router-dom';
 import { Compass } from 'lucide-react';
 import { DriveStoreProvider, useDrive } from './store/DriveStore';
@@ -6,7 +6,6 @@ import { takeDemoEntry } from './data/storage';
 import { UIProvider } from './store/UIContext';
 import { UploadProvider } from './store/UploadContext';
 import { setDateMode, setTimeZone } from './utils/format';
-import Indexer from './search/Indexer';
 import AppLayout from './components/layout/AppLayout';
 import FolderView from './views/FolderView';
 import { MyFilesView, SharedWithMeView, SharedByMeView, RecentView, FavoritesView, TrashView } from './views/ListViews';
@@ -36,6 +35,23 @@ const PublicSignView = lazyNamed(() => import('./signatures/SignaturesView'), 'P
 const EmbedView = lazyNamed(() => import('./sharing/EmbedView'));
 const PasswordResetView = lazyNamed(() => import('./views/PasswordResetView'));
 const AccountView = lazyNamed(() => import('./views/AccountView'));
+// The background search indexer (and the text extractors it brings) isn't needed to show the file list.
+const Indexer = lazyNamed(() => import('./search/Indexer'));
+
+/** Mounts the search indexer once the browser is idle after the first paint, so it doesn't delay the file list. */
+function IdleIndexer() {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(() => setReady(true), { timeout: 2000 });
+      return () => window.cancelIdleCallback?.(id);
+    }
+    const id = setTimeout(() => setReady(true), 200);
+    return () => clearTimeout(id);
+  }, []);
+  // A failure here (its code couldn't load) only costs search by contents, never the app.
+  return ready ? <ErrorBoundary variant="silent"><Suspense fallback={null}><Indexer /></Suspense></ErrorBoundary> : null;
+}
 
 /** Shown for the moment a screen's code is loading. */
 function ScreenLoading() {
@@ -152,7 +168,7 @@ export default function App() {
         <UIProvider>
           <UploadProvider>
             <ThemeSync />
-            <Indexer />
+            <IdleIndexer />
             <Shell />
           </UploadProvider>
         </UIProvider>

@@ -198,10 +198,29 @@ const BLANK_PDF = Object.freeze({ doc: null, sizes: null, error: null, file: nul
  */
 export const pdfFileOf = (key) => String(key ?? '').split('@')[0];
 
+/**
+ * Lays pdf.js's text layer over a page: the page's words as transparent text, placed over the canvas, so they can be
+ * selected and copied and screen readers can read them. Positions are in page units times the layer's
+ * --scale-factor, so a zoom only changes that variable (see PdfPage) and the text is laid out once.
+ * Returns the TextLayer (cancel() stops it), or null when pdf.js has none.
+ */
+export function renderTextLayer(lib, page, container) {
+  if (!lib?.TextLayer || !page || !container) return null;
+  container.replaceChildren();
+  const layer = new lib.TextLayer({
+    textContentSource: page.streamTextContent ? page.streamTextContent({ includeMarkedContent: true, disableNormalization: true }) : page.getTextContent(),
+    container,
+    viewport: page.getViewport({ scale: 1 }),
+  });
+  return layer;
+}
+
 function PdfPage({ doc, no, cssW, cssH, onMeasure, children }) {
   const t = useT();
   const canvasRef = useRef(null);
   const boxRef = useRef(null);
+  const textRef = useRef(null);
+  const [pageW, setPageW] = useState(null); // the page's own width at scale 1 (sizes of later pages are estimates)
   // Pages are drawn when they come near the screen and released again when they're far away: a canvas holds
   // about 16 MB at phone pixel density, so keeping every page of a 300-page PDF crashed mobile browsers.
   const [visible, setVisible] = useState(no <= 2);
@@ -236,9 +255,25 @@ function PdfPage({ doc, no, cssW, cssH, onMeasure, children }) {
     })();
     return () => { cancelled = true; task?.cancel?.(); };
   }, [visible, doc, no, Math.round(cssW)]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The text layer: built only for pages near the screen (like the canvas) and dropped again when they move far
+  // away, so a long PDF doesn't hold every page's words in the DOM. A zoom doesn't rebuild it (--scale-factor).
+  useEffect(() => {
+    const box = textRef.current;
+    if (!visible || !doc || !box) return undefined;
+    let layer = null; let cancelled = false;
+    (async () => {
+      const [lib, page] = await Promise.all([loadPdfjs(), doc.getPage(no)]);
+      if (cancelled) return;
+      setPageW(page.getViewport({ scale: 1 }).width);
+      layer = renderTextLayer(lib, page, box);
+      await layer?.render();
+    })().catch(() => { /* no text layer: the page still shows */ });
+    return () => { cancelled = true; try { layer?.cancel(); } catch { /* already done */ } box.replaceChildren(); };
+  }, [visible, doc, no]);
   return (
     <div className="pdf-page" ref={boxRef} style={{ width: cssW, height: cssH }} data-page={no}>
-      <canvas ref={canvasRef} style={{ width: cssW, height: cssH }} aria-label={t('Page {n}', { n: no })} />
+      <canvas ref={canvasRef} style={{ width: cssW, height: cssH }} aria-hidden="true" />
+      <div ref={textRef} className="textLayer pdf-text-layer" style={pageW ? { '--scale-factor': cssW / pageW } : undefined} role="region" aria-label={t('Page {n}', { n: no })} />
       {children}
       <span className="pdf-page-no">{no}</span>
     </div>

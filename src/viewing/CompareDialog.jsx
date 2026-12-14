@@ -266,5 +266,4 @@ export default function CompareDialog({ itemId, left, right, onClose }) {
   );
 }
 
-/** Whether a file type has a meaningful comparison view. */
-export const comparable = (item) => ['text', 'document', 'pdf', 'spreadsheet', 'presentation', 'image'].includes(getFileType(item?.ext).category);
+export { comparable } from './comparable';

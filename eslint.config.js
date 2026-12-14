@@ -6,7 +6,15 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import globals from 'globals';
 
 export default [
-  { ignores: ['dist/**', 'node_modules/**', 'tests/e2e/shots/**', '**/scratchpad/**', 'build-*/**'] },
+  // Global ignores. `npx eslint .` and `npm run lint` must look at the same code: leave out agent worktrees (whole
+  // copies of the repo under .claude/), the multi-MB generated OCR bundle copied into public/ocr, server data and
+  // build output.
+  {
+    ignores: [
+      'dist/**', '**/node_modules/**', 'tests/e2e/shots/**', '**/scratchpad/**', 'build-*/**',
+      '.claude/**', 'public/ocr/**', 'data/**', 'coverage/**', 'design/**',
+    ],
+  },
   js.configs.recommended,
   { linterOptions: { reportUnusedDisableDirectives: 'off' } },
   {
@@ -43,7 +51,7 @@ export default [
   },
   {
     // Config files, scripts and tests run in Node.
-    files: ['*.config.js', 'tests/**/*.{js,jsx,mjs}', 'server/**/*.js'],
+    files: ['*.config.js', 'tests/**/*.{js,jsx,mjs}', 'server/**/*.js', 'scripts/**/*.{js,mjs}'],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },
 ];

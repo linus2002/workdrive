@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { useDrive } from '../../store/DriveStore';
@@ -16,9 +16,21 @@ import { COLUMNS, nameSort } from './columns';
 // Date columns need room for "Yesterday, 12:00 PM"; the others can shrink further before the name does.
 const DATE_COLS = new Set(['modified', 'lastOpened', 'sharedOn', 'deletedOn']);
 const NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-import FileDetailsPanel from './FileDetailsPanel';
 import { useDropTarget } from './dnd';
 import { useT } from '../../i18n';
+import { lazyNamed } from '../../utils/lazy';
+
+// The details panel (with sharing, versions, comments, signatures and workflow) loads the first time it opens,
+// and is fetched in the background once the list is up so opening it doesn't wait.
+const loadDetails = () => import('./FileDetailsPanel');
+const FileDetailsPanel = lazyNamed(loadDetails);
+let detailsPrefetched = false;
+const prefetchDetails = () => {
+  if (detailsPrefetched || typeof window === 'undefined') return;
+  detailsPrefetched = true;
+  const go = () => { loadDetails().catch(() => { detailsPrefetched = false; }); };
+  if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(go, { timeout: 4000 }); else setTimeout(go, 1500);
+};
 
 const PAGE = 40;
 // Sorts whose value comes from the item alone (no other part of the workspace).
@@ -196,6 +208,7 @@ export default function FileBrowser({
   const location = useLocation();
   const navigate = useNavigate();
   const actions = useItemActions();
+  useEffect(() => { prefetchDetails(); }, []);
   // List/grid is remembered per kind of list, like the sort below (Settings → Default view for lists never switched).
   const [view, setView] = useListView(viewStorageKey({ sortScope, inFolder, context, columns }), state.settings.defaultView);
   const detailsOpen = state.settings.showDetailsPanel;
@@ -633,7 +646,9 @@ export default function FileBrowser({
       </div>
       {detailsOpen && <div className="details-scrim" onClick={closeDetails} aria-hidden="true" />}
       {detailsOpen && (
-        <FileDetailsPanel item={detailsItem} onClose={closeDetails} selectionCount={selectedItems.length} />
+        <Suspense fallback={<aside className="details-panel slide-in" aria-label={t('Details')} aria-busy="true" />}>
+          <FileDetailsPanel item={detailsItem} onClose={closeDetails} selectionCount={selectedItems.length} />
+        </Suspense>
       )}
     </div>
   );
