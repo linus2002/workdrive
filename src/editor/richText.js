@@ -1549,10 +1549,12 @@ function styleMap(el) {
 export function docxParts(html, { title = '' } = {}) {
   const { setup, body } = splitDoc(html);
   let bmId = 0;
-  /** Word bookmark around an element's runs (bookmarks and headings a cross-reference points to). */
+  const bmNames = new Set();
+  /** Word bookmark around an element's runs (bookmarks and headings a cross-reference points to); one per name. */
   const bm = (el, runs) => {
     const id = el.getAttribute?.('id');
-    if (!id) return runs;
+    if (!id || bmNames.has(id.slice(0, 40))) return runs;
+    bmNames.add(id.slice(0, 40));
     const n = bmId++;
     // A point bookmark (links and cross-references only need the place), read back as the editor's bookmark mark.
     return `<w:bookmarkStart w:id="${n}" w:name="${xmlEsc(id.slice(0, 40))}"/><w:bookmarkEnd w:id="${n}"/>${runs}`;

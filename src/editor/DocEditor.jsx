@@ -28,7 +28,7 @@ import {
 import { CITE_STYLES, CAPTION_LABELS, TA_CATEGORIES, BIBLIO_TITLES, citeText, biblioEntry, sortKey, newId } from './refs';
 import { SourcesDialog } from './references';
 import { MARKUP_VIEWS, PROTECT_MODES, allowEdit, revisionsIn, revEl, trackDelete, markInserted, trackedInsertBlocks, settle as settleRev, revText, BREAK_SEL, isBreak, breakNextTo, docAccessibility, grammarIn, compareTexts } from './docReview';
-import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, importNotes, likeCase, spellingFor, localLinks, clipboardHtml, textPoint, textOffset as textOffsetIn, textChange } from './docEdit';
+import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, importNotes, fixDupIds, fixSplit, likeCase, spellingFor, localLinks, clipboardHtml, textPoint, textOffset as textOffsetIn, textChange } from './docEdit';
 import {
   SpellingPane, ThesaurusPane, AccessibilityPane, ReviewingPane, ReadAloudBar, WordCountDialog, LanguageDialog, RestrictDialog, LockTrackingDialog,
   CompareResultDialog,
@@ -208,6 +208,8 @@ function isLocalFont(name) {
 /* ---------------- Small helpers ---------------- */
 
 const elOf = (node) => (node?.nodeType === 1 ? node : node?.parentElement) || null;
+/** The caret (or the selection's start) is in a footnote or endnote. */
+const caretInNote = () => !!elOf(document.getSelection()?.anchorNode)?.closest('.doc-notes .fn-note');
 const ptOfPx = (px) => Math.round(parseFloat(px) * 0.75 * 2) / 2;
 const firstFont = (ff) => (ff || '').split(',')[0].replace(/['"]/g, '').trim();
 /** CSS length (px, pt, in, cm, mm) → points; 0 when empty. */
@@ -275,6 +277,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const typingTimer = useRef(0);
   const syncTimer = useRef(0);
   const noteOrphans = useRef(new Map()); // footnote id -> note whose reference is gone for now (cut, not yet pasted)
+  const knownIds = useRef(new Map()); // id -> the element that has it: which half of a split paragraph keeps it (fixDupIds)
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const [setup, setSetupState] = useState(() => splitDoc(html).setup);
@@ -747,6 +750,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     rangeRef.current = r.cloneRange();
     hist.current = { stack: [snapOf({ text: [0, 0], path: null })], i: 0 };
     origBody.current = el.innerHTML; // Review → Compare with the version you opened
+    el.querySelectorAll('[id]').forEach((n) => { if (n.id && !knownIds.current.has(n.id)) knownIds.current.set(n.id, n); }); // which element has which id
     // Small screens start zoomed to fit the page's width.
     const avail = (canvasRef.current?.clientWidth || 0) - 16;
     const pw = pageInches(setupRef.current).w * pxPerIn;
@@ -774,6 +778,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       if (e.inputType === 'historyUndo') { e.preventDefault(); undo(); return; }
       if (e.inputType === 'historyRedo') { e.preventDefault(); redo(); return; }
       beforeInputRef.current?.(e); // Track Changes and Restrict Editing
+      // A footnote or endnote is one paragraph: Enter there starts a new line (a second paragraph would be a second
+      // note with the same id).
+      if (!e.defaultPrevented && e.inputType === 'insertParagraph' && caretInNote()) { e.preventDefault(); document.execCommand('insertLineBreak'); }
     };
     el.addEventListener('beforeinput', onBefore);
     // Input methods (Android keyboards, Chinese/Japanese IMEs): composition can't be stopped or marked while it runs.
@@ -1902,6 +1909,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     let dirty = false;
     const setText = (node, t) => { if (node && node.textContent !== t) { node.textContent = t; dirty = true; } };
     // Notes whose reference was cut wait (out of the page) for it to be pasted back: see syncNotes.
+    // Ids made twice (a paragraph split or pasted with its id) are made unique first; split notes are joined again.
+    if (fixDupIds(el, knownIds.current).length) dirty = true;
     if (syncNotes(el, noteOrphans.current)) dirty = true;
     const counts = {};
     el.querySelectorAll('p.doc-caption').forEach((c) => {
@@ -2071,7 +2080,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       pushHistory();
       const res = trackDelete(sel.getRangeAt(0), author, ed.current);
       if (res) collapseTo(res.last, true);
-      document.execCommand(t === 'insertParagraph' ? 'insertParagraph' : 'insertLineBreak');
+      document.execCommand(t === 'insertParagraph' && !caretInNote() ? 'insertParagraph' : 'insertLineBreak');
       changed();
       return;
     }
@@ -3110,8 +3119,14 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   /* ----- Events in the page ----- */
-  const onInput = () => {
+  const onInput = (e) => {
     if (composing.current) return; // put right (and reported) when the composition ends
+    // Enter, a paste or a drop copied a paragraph with what identifies it: put right before it's sent to co-editors.
+    const it = e?.nativeEvent?.inputType || '';
+    if (ed.current && (it === 'insertParagraph' || it.startsWith('insertFrom'))) {
+      fixDupIds(ed.current, knownIds.current);
+      if (it === 'insertParagraph') fixSplit(elOf(document.getSelection()?.anchorNode)?.closest('p,h1,h2,h3,h4,h5,h6,li'));
+    }
     saveRange();
     if (ed.current && !ed.current.firstChild) ed.current.innerHTML = '<p><br></p>';
     clearTimeout(typingTimer.current);

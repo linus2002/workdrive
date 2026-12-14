@@ -156,10 +156,111 @@ export function retagEl(el, tag) {
   return n;
 }
 
+/* ----- Splitting a paragraph -----
+   Enter, a paste or a drop splits a paragraph by copying it with all its attributes, so the new half claims what
+   identifies the old one: its id (a cross-reference, contents or bookmark target), a caption's marker. Formatting (classes, inline styles, the inline elements around the text) is the paragraph's
+   styling and carries over; what identifies it stays with one half only. */
+
+/** Text, a picture or a fixed piece (a footnote reference, a field): the element isn't an empty paragraph. */
+const hasContent = (el) => !!(el.textContent.replace(/[\u200B\s]/g, '') || el.querySelector('img,svg,[contenteditable="false"]'));
+
+/**
+ * Make ids in `root` unique again: of the elements sharing one, the one that had it before (`known`: id → element,
+ * filled in by the previous call) keeps it, else the first with content (Enter at the start of a heading puts the
+ * empty copy first), else the first. The others lose the id; a caption's copy without its number next to the caption
+ * stops being a caption (it isn't counted or listed in the table of figures). Footnotes and endnotes (notes and
+ * references) are left to syncNotes, which joins a split note again and gives a copied reference a note of its own.
+ * `known` is refilled with every id in `root`. Returns the elements that lost their id.
+ */
+export function fixDupIds(root, known = new Map()) {
+  const groups = new Map();
+  for (const el of root.querySelectorAll('[id]')) {
+    if (!el.id || el.matches('.doc-notes > .fn-note, sup.fn-ref, sup.en-ref')) continue;
+    if (!groups.has(el.id)) groups.set(el.id, []);
+    groups.get(el.id).push(el);
+  }
+  const lost = [];
+  for (const [id, list] of groups) {
+    if (list.length < 2) continue;
+    const prev = known.get(id);
+    const keep = (prev && list.includes(prev) && prev) || list.find((el) => el.querySelector('.cap-num')) || list.find(hasContent) || list[0];
+    for (const el of list) {
+      if (el === keep) continue;
+      el.removeAttribute('id');
+      lost.push(el);
+      const nextTo = el.previousElementSibling === keep || el.nextElementSibling === keep;
+      if (nextTo && el.matches('p.doc-caption') && !el.querySelector('.cap-num')) dropCaption(el);
+    }
+  }
+  known.clear();
+  for (const el of root.querySelectorAll('[id]')) if (el.id && !known.has(el.id)) known.set(el.id, el);
+  return lost;
+}
+
+/** A caption's classes off a paragraph: it's an ordinary paragraph (in the caption's place and formatting otherwise). */
+function dropCaption(el) {
+  [...el.classList].filter((c) => c === 'doc-caption' || c.startsWith('cap-')).forEach((c) => el.classList.remove(c));
+  if (!el.classList.length) el.removeAttribute('class');
+}
+
+/**
+ * After Enter split a paragraph: `block` (where the caret is) and the paragraph before it are the two halves. A
+ * caption's marker stays with the half holding its number, so the other half isn't counted as one more caption (also
+ * for a caption without an id). Ids are fixDupIds' (it knows which half had it). Returns true when it changed anything.
+ */
+export function fixSplit(block) {
+  const prev = block?.previousElementSibling;
+  if (!prev || prev.tagName !== block.tagName) return false;
+  let dirty = false;
+  if (block.matches('p.doc-caption') && prev.matches('p.doc-caption') && block.className === prev.className) {
+    const a = !!prev.querySelector('.cap-num');
+    const b = !!block.querySelector('.cap-num');
+    if (a !== b) { dropCaption(a ? block : prev); dirty = true; }
+  }
+  return dirty;
+}
+
 /* ----- Footnotes and endnotes ----- */
 
 /** The id a link's # part names ("f%201" → "f 1"). */
 const hashId = (h) => { try { return decodeURIComponent(h); } catch { return h; } };
+
+/**
+ * A note is one paragraph. Pieces of one in a notes area (Enter in a note in an older editor, a co-editor's, a paste)
+ * are joined to it again, a line break between them: a copy with the same id to the first note with it, a piece with
+ * no id (or anything that isn't a note) to the note before it, or to the first note when it comes before them all.
+ * An empty piece is dropped. Nothing with text is removed for sharing a note's id. Returns true when it changed anything.
+ */
+export function joinSplitNotes(box) {
+  const doc = box.ownerDocument;
+  let dirty = false;
+  const join = (into, piece, atStart = false) => {
+    dirty = true;
+    if (!hasContent(piece)) { piece.remove(); return; }
+    if (!hasContent(into)) { into.replaceChildren(...piece.childNodes); piece.remove(); return; }
+    if (atStart) into.prepend(...piece.childNodes, doc.createElement('br'));
+    else {
+      if (into.lastChild?.nodeName !== 'BR') into.append(doc.createElement('br')); // a last <br> holds the line already
+      into.append(...piece.childNodes);
+    }
+    piece.remove();
+  };
+  const seen = new Map();
+  let prev = null;
+  const before = [];
+  for (const c of [...box.children]) {
+    const note = c.matches('.fn-note') && c.id ? c : null;
+    if (note && !seen.has(note.id)) {
+      seen.set(note.id, note);
+      if (!prev) before.reverse().forEach((p) => join(note, p, true));
+      prev = note;
+      continue;
+    }
+    const into = (note && seen.get(note.id)) || prev;
+    if (into) join(into, c); else before.push(c);
+  }
+  return dirty;
+}
 
 /**
  * Footnotes (1, 2, 3) and endnotes (i, ii, iii) follow their references in `root`, their notes in order at the end.
@@ -176,6 +277,7 @@ export function syncNotes(root, orphans = new Map()) {
   for (const kind of ['fn', 'en']) {
     const refs = [...root.querySelectorAll(`sup.${kind}-ref`)].filter((r) => !r.closest('.doc-notes'));
     let box = root.querySelector(`:scope > div.doc-notes.${kind}-notes`);
+    if (box && joinSplitNotes(box)) dirty = true;
     if (!refs.length) { if (box) { [...box.children].forEach(stash); box.remove(); dirty = true; } continue; }
     if (!box) {
       box = Object.assign(doc.createElement('div'), { className: `doc-notes ${kind}-notes` });
