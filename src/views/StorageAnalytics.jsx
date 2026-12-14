@@ -75,9 +75,15 @@ function statsFromServer(st, state, staleDays) {
   };
 }
 
-/** Everything the dashboard shows, derived from the current drive (or the server's figures, when given). */
-function useStorageStats(state, staleDays, server) {
+/**
+ * Everything the dashboard shows, derived from the current drive (or the server's figures, when given). Worked out
+ * again only when the items, the teams, the stale cut-off or the server's figures change, not on every store update
+ * (a notification, an audit entry, someone's presence): a pass over a big drive is slow.
+ */
+export function useStorageStats(fullState, staleDays, server) {
+  const { items, teams: teamList } = fullState;
   return useMemo(() => {
+    const state = { items, teams: teamList }; // all the selectors below read (locationOf, spaceLabel, isTrashedDeep)
     if (server) return statsFromServer(server, state, staleDays);
     const local = (i) => ({ ...i, location: locationOf(state, i), item: i });
     const all = Object.values(state.items).filter((i) => i.type === 'file');
@@ -122,7 +128,7 @@ function useStorageStats(state, staleDays, server) {
       stale, staleCount: staleAll.length, staleSize: staleAll.reduce((a, f) => a + f.size, 0),
       dupes, dupeCount: dupeAll.length, dupeWaste: dupeAll.reduce((a, g) => a + g[0].size * (g.length - 1), 0),
     };
-  }, [state, staleDays, server]);
+  }, [items, teamList, staleDays, server]);
 }
 
 /* ------------------------------------------------------------------ */

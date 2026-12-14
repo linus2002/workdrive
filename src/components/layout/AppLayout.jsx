@@ -15,6 +15,7 @@ import { useDrive, currentSessionId } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { useUploadActions, useUploadsBusy } from '../../store/UploadContext';
 import { readDrop } from '../../utils/dropFiles';
+import { returnFocus } from '../../utils/focusReturn';
 import useLiveNotifications from '../../notifications/useLiveNotifications';
 import { twoFactorMissing } from '../../store/account';
 import { useT, t as tr } from '../../i18n';
@@ -231,7 +232,7 @@ export default function AppLayout() {
   useIdleTimeout();
   useLiveNotifications();
   const { state, api, persistError } = useDrive();
-  const { setMobileNav, hideMenu, closeAllDialogs, closePreview, toast, preview } = useUI();
+  const { setMobileNav, hideMenu, closeAllDialogs, closePreview, toast, preview, takePreviewOpener } = useUI();
   const location = useLocation();
   const t = useT();
   useActiveTabInView(location);
@@ -246,12 +247,19 @@ export default function AppLayout() {
 
   // While a file preview covers the page, the page behind it is inert: Tab can't wander into the sidebar or the
   // file list, and screen readers don't read them. (Dialogs, menus and toasts stay usable.)
+  // Closing gives focus back to what opened the preview (the file row or card): only here, once the page is no longer
+  // inert, can it take focus (the preview's own cleanup runs while the page is still inert).
+  const previewOpen = !!preview;
   useEffect(() => {
+    if (!previewOpen) return undefined;
     // Everything in the page except the toasts, which show above the preview (their Undo / View buttons stay usable).
     const behind = [...document.querySelectorAll('.app > :not(.toasts)')];
-    behind.forEach((el) => { el.inert = !!preview; });
-    return () => behind.forEach((el) => { el.inert = false; });
-  }, [preview]);
+    behind.forEach((el) => { el.inert = true; });
+    return () => {
+      behind.forEach((el) => { el.inert = false; });
+      returnFocus(takePreviewOpener());
+    };
+  }, [previewOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A file opened from a link (?preview=…) counts as opened too, as one opened from the list does.
   const previewId = preview?.id;

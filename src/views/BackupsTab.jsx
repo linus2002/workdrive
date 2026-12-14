@@ -10,6 +10,31 @@ import { useT } from '../i18n';
 const PHASES = { starting: 'Starting…', database: 'Copying the database…', files: 'Copying files…', checking: 'Checking the backup…', 'second copy': 'Making the second copy…' };
 
 /**
+ * Ask for the backup status every second until the backup is no longer running; resolves with the last status, or
+ * null when the page went away first. One failed check (a dropped request, a server busy with the backup) must not
+ * end it or throw the page away: onFailure is told, the last good status stays on screen, and it asks again, waiting
+ * a little longer after each failure in a row (up to 10 s).
+ */
+export async function pollBackup({ getStatus, alive = () => true, onStatus, onFailure = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  let failures = 0;
+  for (;;) {
+    await sleep(failures ? Math.min(1000 * 2 ** failures, 10000) : 1000); // eslint-disable-line no-await-in-loop
+    if (!alive()) return null;
+    let r;
+    try { r = await getStatus(); } catch (e) { // eslint-disable-line no-await-in-loop
+      if (!alive()) return null;
+      failures += 1;
+      onFailure(e, failures);
+      continue; // eslint-disable-line no-continue
+    }
+    if (!alive()) return null;
+    failures = 0;
+    onStatus(r);
+    if (!r.running) return r;
+  }
+}
+
+/**
  * Admin Console → Backups (server only): the nightly snapshots the server makes, and "Back up now". The backup
  * runs in the background on the server (people keep working); this page follows its progress.
  */
@@ -19,30 +44,27 @@ export default function BackupsTab() {
   const [s, setS] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [pollError, setPollError] = useState(''); // the last status check failed; the page keeps its last good state
   const watching = useRef(false);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
 
-  /** Ask for the status every second while a backup runs; say how it ended when this page started it. */
+  /** Follow a running backup; say how it ended when this page started it. */
   const follow = async (announce) => {
     if (watching.current) return;
     watching.current = true;
     try {
-      for (;;) {
-        await new Promise((r) => setTimeout(r, 1000)); // eslint-disable-line no-await-in-loop
-        if (!alive.current) return;
-        const r = await serverApi.backupStatus(); // eslint-disable-line no-await-in-loop
-        if (!alive.current) return;
-        setS(r);
-        if (!r.running) {
-          if (announce) {
-            if (r.last?.ok) toast(t('Backup made'), { type: 'success' });
-            else toast(t('Backup failed: {error}', { error: r.last?.error || '' }), { type: 'error', duration: 9000 });
-          }
-          return;
-        }
+      const r = await pollBackup({
+        getStatus: () => serverApi.backupStatus(),
+        alive: () => alive.current,
+        onStatus: (x) => { setPollError(''); setS(x); },
+        onFailure: (e) => setPollError(e?.message || String(e)),
+      });
+      if (r && announce) {
+        if (r.last?.ok) toast(t('Backup made'), { type: 'success' });
+        else toast(t('Backup failed: {error}', { error: r.last?.error || '' }), { type: 'error', duration: 9000 });
       }
-    } catch (e) { if (alive.current) setError(e.message); } finally { watching.current = false; setBusy(false); }
+    } finally { watching.current = false; if (alive.current) setBusy(false); }
   };
   useEffect(() => {
     serverApi.backupStatus().then((r) => { setS(r); if (r.running) follow(false); }, (e) => setError(e.message));
@@ -67,6 +89,12 @@ export default function BackupsTab() {
           <div className="field-error" role="alert" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', margin: '4px 0 10px' }}>
             <AlertTriangle size={18} style={{ flex: 'none' }} />
             <span>{t('Backups are on the same disk as the data. If that disk fails, the backups are lost too. Set BACKUP_DIR on the server to a folder on another disk, and restart it.')}</span>
+          </div>
+        )}
+        {pollError && (
+          <div className="muted small" role="status" style={{ display: 'flex', gap: 6, alignItems: 'center', margin: '4px 0 10px' }}>
+            <AlertTriangle size={14} style={{ flex: 'none' }} />
+            <span>{t('Couldn’t check the backup status ({error}). Trying again…', { error: pollError })}</span>
           </div>
         )}
         {s.running && (

@@ -3596,4 +3596,10 @@ export default {
   "Respond by {date}": "Responder antes del {date}",
   "Ask {name} to share it with you.": "Pide a {name} que lo comparta contigo.",
   "the requester": "el solicitante",
+  "Couldn’t check the backup status ({error}). Trying again…": "No se pudo comprobar el estado de la copia ({error}). Reintentando…",
+  "Uploads go to {place}": "Los archivos se suben a {place}",
+  "Signed in {date}": "Sesión iniciada el {date}",
+  "The server had a problem saving your changes. Saving again shortly; your work is kept in this browser.": "El servidor tuvo un problema al guardar tus cambios. Se volverá a intentar en breve; tu trabajo se conserva en este navegador.",
+  "Saving folder \"{name}\"… It will be retried until the server confirms it.": "Guardando la carpeta \"{name}\"… Se reintentará hasta que el servidor lo confirme.",
+  "Saving \"{name}\"… It will be retried until the server confirms it.": "Guardando \"{name}\"… Se reintentará hasta que el servidor lo confirme.",
 };

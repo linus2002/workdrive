@@ -10,6 +10,12 @@ import PageHeader from '../components/layout/PageHeader';
 import { EmptyState, Switch, FileIcon } from '../components/common';
 import { useT } from '../i18n';
 
+/**
+ * Where a request's uploads land: the request's folder itself, with the path to it ("My Folders / Clients / Intake"),
+ * not the folder that contains it.
+ */
+export const requestDestination = (state, folder) => `${locationOf(state, folder)} / ${folder.name}`;
+
 const STATUS = { active: ['Active', 'pill-green'], expired: ['Expired', 'pill-gray'], closed: ['Closed', 'pill-amber'] };
 
 export default function FileRequestsView() {
@@ -69,7 +75,7 @@ export default function FileRequestsView() {
                     <div className="grow min0">
                       <div className="strong truncate">{r.title}</div>
                       <div className="muted small truncate">
-                        {gone ? t('Folder deleted') : <Link to={folderRoute(folder)} className="cell-loc-link">{locationOf(state, folder)}</Link>}
+                        {gone ? t('Folder deleted') : <Link to={folderRoute(folder)} className="cell-loc-link" title={t('Uploads go to {place}', { place: requestDestination(state, folder) })}>{requestDestination(state, folder)}</Link>}
                         {' · '}{t('{n, plural, one {# file received} other {# files received}}', { n: files })}
                         {r.expires && <> · <CalendarClock size={12} /> {st === 'expired' ? t('closed {date}', { date: formatDate(r.expires) }) : t('closes {date}', { date: formatDate(r.expires) })}</>}
                         {(r.secretHash || r.secret) && <> · <KeyRound size={12} /> {t('password')}</>}

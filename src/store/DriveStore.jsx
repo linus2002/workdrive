@@ -646,6 +646,17 @@ function unregisterBlob(id) {
 }
 
 /**
+ * What to say while changes wait to be sent again after a request failed. Only a request that never got an answer
+ * means the server can't be reached; an answer with an error (500, 503, a timeout) means it is there but failed.
+ */
+export function syncRetryMessage(e) {
+  if (e?.status === 507) return tr('The server is out of storage space, so changes can’t be saved right now. Your admin needs to free up space on the server. Your work is kept in this browser until then.');
+  if (e?.status === 429) return tr('The server is busy. Your changes will be saved in a moment.');
+  if (!e?.status) return tr('Can’t reach the WorkDrive server. Your changes will be saved when the connection is back.');
+  return tr('The server had a problem saving your changes. Saving again shortly; your work is kept in this browser.');
+}
+
+/**
  * Server mode: callbacks waiting for an item change to be accepted. itemId -> [{ ready(sentItem), ok, fail }].
  * After each request, entries whose change (ready() true for the state the request was made from) was
  * accepted run ok(); refused ones run fail().
@@ -1255,7 +1266,7 @@ export function DriveStoreProvider({ children }) {
         sy.retry++;
         again = Math.min(30000, 1000 * 2 ** sy.retry);
         if (e.status === 507) sy.retry = Math.min(sy.retry, 4); // out of space: keep trying every ~30 s, never faster
-        setSyncError(e.status === 507 ? tr('The server is out of storage space, so changes can’t be saved right now. Your admin needs to free up space on the server. Your work is kept in this browser until then.') : e.status === 429 ? tr('The server is busy. Your changes will be saved in a moment.') : tr('Can’t reach the WorkDrive server. Your changes will be saved when the connection is back.'));
+        setSyncError(syncRetryMessage(e));
       }
     } finally {
       sy.inFlight = false;
@@ -1574,6 +1585,15 @@ export function DriveStoreProvider({ children }) {
         setState(next);
         setBlobsVersion((v) => v + 1);
         setPersistError(r.slim ? tr('Some uploaded file contents are too large to keep after reload.') : null);
+      },
+
+      /**
+       * Resolves true once the server has accepted the item a change just created (straight away in the browser-only
+       * demo), false when it refused it (the change is undone and the sync message says why). While the server
+       * can't be reached or fails, the change is retried and this keeps waiting: say "Saving…", not "created".
+       */
+      whenItemSaved(id) {
+        return new Promise((resolve) => { whenSaved(id, (sentItem) => !!sentItem, () => resolve(true), () => resolve(false)); });
       },
 
       /** opts.silent: not logged (the caller logs one entry for a whole batch, e.g. a folder upload). */

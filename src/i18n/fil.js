@@ -3596,4 +3596,10 @@ export default {
   "Respond by {date}": "Tumugon bago ang {date}",
   "Ask {name} to share it with you.": "Hilingin kay {name} na ibahagi ito sa iyo.",
   "the requester": "ang humiling",
+  "Couldn’t check the backup status ({error}). Trying again…": "Hindi masuri ang status ng backup ({error}). Sinusubukang muli…",
+  "Uploads go to {place}": "Napupunta ang mga upload sa {place}",
+  "Signed in {date}": "Nag-sign in noong {date}",
+  "The server had a problem saving your changes. Saving again shortly; your work is kept in this browser.": "Nagkaproblema ang server sa pag-save ng iyong mga pagbabago. Susubukang i-save muli sa ilang sandali; nakatago ang iyong gawa sa browser na ito.",
+  "Saving folder \"{name}\"… It will be retried until the server confirms it.": "Sine-save ang folder na \"{name}\"… Uulitin ito hanggang kumpirmahin ng server.",
+  "Saving \"{name}\"… It will be retried until the server confirms it.": "Sine-save ang \"{name}\"… Uulitin ito hanggang kumpirmahin ng server.",
 };

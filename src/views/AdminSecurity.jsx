@@ -36,11 +36,12 @@ export function RetentionTab() {
   const p = state.org.policies;
   const [creating, setCreating] = useState(false);
   const folderOptions = useMemo(() => Object.values(state.items).filter((i) => i.type === 'folder' && !isTrashedDeep(state.items, i.id))
-    .map((i) => ({ id: i.id, path: locationOf(state, i) + ' / ' + i.name })).sort((a, b) => a.path.localeCompare(b.path)), [state]);
+    .map((i) => ({ id: i.id, path: locationOf(state, i) + ' / ' + i.name })).sort((a, b) => a.path.localeCompare(b.path)), [state.items, state.teams]); // eslint-disable-line react-hooks/exhaustive-deps
   const [restoreTarget, setRestoreTarget] = useState(() => defaultRestoreTarget(state.teams, folderOptions));
   // Only what this admin's cleanup can really delete is counted (the same check the cleanup and the server use).
   const deletable = (c) => ({ ...c, due: c.due.filter((i) => canDeleteTree(state, i.id)) });
-  const { due, held } = deletable(api.retentionCandidates());
+  // Worked out when the items, people or policies change, not on each keystroke in the forms below.
+  const { due, held } = useMemo(() => deletable(api.retentionCandidates()), [state.items, state.users, state.teams, state.org, state.meId]); // eslint-disable-line react-hooks/exhaustive-deps
   const lastRun = state.audit.find((a) => a.action === 'Retention cleanup');
   const holds = state.org.legalHolds || [];
 
@@ -233,13 +234,14 @@ export function SearchTab() {
   const { state, api } = useDrive();
   const t = useT();
   const ui = useUI();
-  useSearchIndex();
+  const indexVersion = useSearchIndex();
   const p = state.org.policies;
-  const files = Object.values(state.items).filter((i) => i.type === 'file' && !i.trashed);
-  const entries = files.map((f) => getEntry(f.id)).filter(Boolean);
-  const withText = entries.filter((e) => e.text).length;
-  const ocrd = entries.filter((e) => e.source === 'ocr' && e.text).length;
-  const errors = entries.filter((e) => e.source === 'error');
+  // Counted again when the items or the index change, not on every store update or render.
+  const { files, withText, ocrd, errors } = useMemo(() => {
+    const list = Object.values(state.items).filter((i) => i.type === 'file' && !i.trashed);
+    const entries = list.map((f) => getEntry(f.id)).filter(Boolean);
+    return { files: list, withText: entries.filter((e) => e.text).length, ocrd: entries.filter((e) => e.source === 'ocr' && e.text).length, errors: entries.filter((e) => e.source === 'error') };
+  }, [state.items, indexVersion]); // eslint-disable-line react-hooks/exhaustive-deps -- getEntry reads the index
   const st = indexStatus();
   const current = st.current ? state.items[st.current] : null;
   const set = (patch, msg) => { api.updateOrg({ policies: patch }); ui.toast(msg, { type: 'success' }); };
@@ -323,9 +325,10 @@ export function SessionsTab() {
           </select>
           {person && rows.length > 0 && <button className="btn btn-danger-outline btn-sm" onClick={endAll}><LogOut size={14} /> {t('Sign out everywhere')}</button>}
         </div>}>
+        {/* Fits a laptop screen (1366 px) without scrolling sideways: cells wrap, and "Signed in" sits under "Last active". */}
         <div className="table-wrap">
-          <table className="table">
-            <thead><tr><th>{t('Person')}</th><th>{t('Device')}</th><th className="hide-sm">{t('Location / IP')}</th><th className="hide-sm">{t('Signed in')}</th><th>{t('Last active')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
+          <table className="table sessions-table">
+            <thead><tr><th>{t('Person')}</th><th>{t('Device')}</th><th className="hide-sm">{t('Location / IP')}</th><th>{t('Last active')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
             <tbody>
               {rows.map((s) => {
                 const u = state.users.find((x) => x.id === s.userId);
@@ -333,10 +336,9 @@ export function SessionsTab() {
                 return (
                   <tr key={s.id}>
                     <td><span className="cell-owner"><Avatar user={u} size={26} /><span className="truncate">{u?.name || t('Removed user')}</span></span></td>
-                    <td className="nowrap"><Icon size={14} className="muted" /> {s.device} {s.id === sid && <span className="pill pill-green">{t('This device')}</span>}</td>
-                    <td className="hide-sm muted">{s.location}<span className="block small mono">{s.ip}</span></td>
-                    <td className="hide-sm muted nowrap">{formatDate(s.startedAt)}</td>
-                    <td className="muted nowrap">{Date.now() - s.lastActive < 5 * 60000 ? t('Now') : formatDate(s.lastActive)}</td>
+                    <td className="sessions-device"><Icon size={14} className="muted" /> {s.device} {s.id === sid && <span className="pill pill-green">{t('This device')}</span>}</td>
+                    <td className="hide-sm muted sessions-where">{s.location}<span className="block small mono">{s.ip}</span></td>
+                    <td className="muted"><span className="nowrap">{Date.now() - s.lastActive < 5 * 60000 ? t('Now') : formatDate(s.lastActive)}</span><span className="block small">{t('Signed in {date}', { date: formatDate(s.startedAt) })}</span></td>
                     <td className="row-actions"><button className="btn btn-secondary btn-sm" onClick={() => end(s)}><LogOut size={13} /> {t('Sign out')}</button></td>
                   </tr>
                 );
