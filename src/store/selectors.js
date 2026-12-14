@@ -1,5 +1,6 @@
 // Pure helpers that derive information from store state.
-import { t } from '../i18n/core.js';
+import { t, currentLocale } from '../i18n/core.js';
+import { labelName, localizeDataTemplate, optionLabel } from '../data/builtinText.js';
 
 export const itemList = (state) => Object.values(state.items);
 
@@ -372,21 +373,27 @@ export const templateOf = (state, item) => (item?.meta ? (state.org.dataTemplate
 /** Display string for one custom-field value. */
 export function formatFieldValue(field, value) {
   if (value === '' || value == null) return '';
-  if (field.type === 'number') return Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  if (field.type === 'number') return Number(value).toLocaleString(currentLocale(), { maximumFractionDigits: 2 });
   if (field.type === 'date') {
     const d = new Date(`${value}T00:00:00`);
-    return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleDateString(currentLocale(), { year: 'numeric', month: 'short', day: 'numeric' });
   }
+  if (field.type === 'select') return String(optionLabel(field, value)); // a built-in option in the app's language
   return String(value);
 }
 
 /** Searchable text from an item's labels and custom field values. */
 export function organizeText(state, item) {
-  const parts = labelsOf(state, item).map((l) => l.name);
+  // Starter labels and templates are found by their stored English names and by the names shown in the app's language.
+  const parts = labelsOf(state, item).flatMap((l) => [l.name, labelName(l)]);
   const tpl = templateOf(state, item);
   if (tpl) {
-    parts.push(tpl.name);
-    for (const f of tpl.fields) { const v = item.meta.values?.[f.id]; if (v !== '' && v != null) parts.push(String(v)); }
+    const shown = localizeDataTemplate(tpl);
+    parts.push(tpl.name, shown.name);
+    for (const f of shown.fields) {
+      const v = item.meta.values?.[f.id];
+      if (v !== '' && v != null) parts.push(String(v), String(optionLabel(f, v)));
+    }
   }
   return parts.join(' ').toLowerCase();
 }

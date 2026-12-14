@@ -6,6 +6,7 @@ import { useUI } from '../../store/UIContext';
 import { uid } from '../../utils/format';
 import { Modal, FolderGlyph } from '../common';
 import { useT } from '../../i18n';
+import { labelName, labelNameToStore, localizeDataTemplate, delocalizeDataTemplate, optionLabel } from '../../data/builtinText';
 import { PALETTE, colourName, LabelChip } from './labels';
 
 // Shared with screens that load up front; they import them from ./labels so this file (dialogs only) stays lazy.
@@ -25,8 +26,10 @@ export function LabelsDialog({ ids, onClose }) {
   const [q, setQ] = useState('');
   const [newColor, setNewColor] = useState(PALETTE[7]);
   const labels = state.org.labels || [];
-  const shown = labels.filter((l) => l.name.toLowerCase().includes(q.trim().toLowerCase()));
-  const exact = labels.some((l) => l.name.toLowerCase() === q.trim().toLowerCase());
+  const needle = q.trim().toLowerCase();
+  // Found by the name shown (a starter label's translation) or the stored one.
+  const shown = labels.filter((l) => labelName(l, t).toLowerCase().includes(needle) || l.name.toLowerCase().includes(needle));
+  const exact = labels.some((l) => labelName(l, t).toLowerCase() === needle || l.name.toLowerCase() === needle);
 
   const stateOf = (l) => {
     const n = items.filter((i) => i.labels?.includes(l.id)).length;
@@ -60,7 +63,7 @@ export function LabelsDialog({ ids, onClose }) {
               <button role="option" aria-selected={st === 'all'} className="label-pick-row" onClick={() => toggle(l)}>
                 <span className={`pick-box ${st}`}>{st === 'all' ? <Check size={12} /> : st === 'some' ? '–' : null}</span>
                 <span className="label-dot lg" style={{ background: l.color }} />
-                <span className="grow truncate">{l.name}</span>
+                <span className="grow truncate">{labelName(l, t)}</span>
               </button>
             </li>
           );
@@ -112,7 +115,7 @@ export function FieldInput({ field, value, onChange, id }) {
     return (
       <select id={id} className="select full" value={value ?? ''} onChange={(e) => onChange(e.target.value)}>
         <option value="">—</option>
-        {(field.options || []).map((o) => <option key={o} value={o}>{o}</option>)}
+        {(field.options || []).map((o) => <option key={o} value={o}>{optionLabel(field, o)}</option>)}
       </select>
     );
   }
@@ -127,7 +130,7 @@ export function MetadataDialog({ id, suggested, onClose }) {
   const ui = useUI();
   const t = useT();
   const item = state.items[id];
-  const templates = state.org.dataTemplates || [];
+  const templates = useMemo(() => (state.org.dataTemplates || []).map((x) => localizeDataTemplate(x, t)), [state.org.dataTemplates, t]);
   // `suggested` pre-fills values found in the file's text (the user reviews them before saving).
   const [tplId, setTplId] = useState(item?.meta?.templateId || suggested?.templateId || templates[0]?.id || '');
   const [values, setValues] = useState(item?.meta?.values || suggested?.values || {});
@@ -187,14 +190,16 @@ export function LabelEditDialog({ labelId, onClose }) {
   const ui = useUI();
   const t = useT();
   const label = labelId ? state.org.labels.find((l) => l.id === labelId) : null;
-  const [name, setName] = useState(label?.name || '');
+  const [name, setName] = useState(label ? labelName(label, t) : '');
   const [color, setColor] = useState(label?.color || PALETTE[7]);
-  const dup = state.org.labels.some((l) => l.id !== labelId && l.name.toLowerCase() === name.trim().toLowerCase());
+  const typed = name.trim().toLowerCase();
+  const dup = state.org.labels.some((l) => l.id !== labelId && (l.name.toLowerCase() === typed || labelName(l, t).toLowerCase() === typed));
   const err = !name.trim() ? t('Enter a name') : dup ? t('A label with this name already exists') : null;
   const submit = (e) => {
     e.preventDefault();
     if (err) return;
-    if (label) api.updateLabel(label.id, { name: name.trim(), color }); else api.createLabel({ name, color });
+    // A starter label's name left as shown keeps its stored English, so it goes on following the language.
+    if (label) api.updateLabel(label.id, { name: labelNameToStore(label, name.trim(), t), color }); else api.createLabel({ name, color });
     ui.toast(label ? t('Label updated') : t('Label created'), { type: 'success' });
     onClose();
   };
@@ -224,15 +229,17 @@ export function DataTemplateDialog({ templateId, inUse: counted, onClose }) {
   const ui = useUI();
   const t = useT();
   const existing = templateId ? state.org.dataTemplates.find((x) => x.id === templateId) : null;
-  const [name, setName] = useState(existing?.name || '');
-  const [description, setDescription] = useState(existing?.description || '');
-  const [fields, setFields] = useState(() => (existing?.fields || [{ id: uid('f'), name: '', type: 'text' }]).map((f) => ({ ...f, optionsText: (f.options || []).join(', ') })));
+  // Shown (and edited) in the app's language; text left as shown is saved back as the stored built-in English.
+  const [shownTpl] = useState(() => localizeDataTemplate(existing, t));
+  const [name, setName] = useState(shownTpl?.name || '');
+  const [description, setDescription] = useState(shownTpl?.description || '');
+  const [fields, setFields] = useState(() => (shownTpl?.fields || [{ id: uid('f'), name: '', type: 'text' }]).map(({ optionLabels, ...f }) => ({ ...f, optionsText: (f.options || []).map((o) => (optionLabels?.[o] ?? o)).join(', ') })));
   const localUse = useMemo(() => (counted === undefined ? Object.values(state.items).filter((i) => i.meta?.templateId === templateId).length : 0), [state.items, templateId, counted]);
   const inUse = counted ?? localUse;
 
   const patch = (i, p) => setFields((fs) => fs.map((f, k) => (k === i ? { ...f, ...p } : f)));
   const named = fields.filter((f) => f.name.trim());
-  const dupName = state.org.dataTemplates.some((x) => x.id !== templateId && x.name.toLowerCase() === name.trim().toLowerCase());
+  const dupName = state.org.dataTemplates.some((x) => x.id !== templateId && [x.name, localizeDataTemplate(x, t).name].some((n) => n.toLowerCase() === name.trim().toLowerCase()));
   const badSelect = named.some((f) => f.type === 'select' && !f.optionsText.split(',').map((x) => x.trim()).filter(Boolean).length);
   const err = !name.trim() ? t('Enter a template name') : dupName ? t('A template with this name already exists') : !named.length ? t('Add at least one field') : badSelect ? t('Dropdown fields need at least one option') : null;
 
@@ -243,7 +250,7 @@ export function DataTemplateDialog({ templateId, inUse: counted, onClose }) {
       id: existing?.id || uid('dt'), name: name.trim(), description: description.trim(),
       fields: named.map(({ optionsText, ...f }) => ({ ...f, name: f.name.trim(), ...(f.type === 'select' ? { options: optionsText.split(',').map((x) => x.trim()).filter(Boolean) } : { options: undefined }) })),
     };
-    api.saveDataTemplate(tpl);
+    api.saveDataTemplate(delocalizeDataTemplate(existing, tpl, t));
     ui.toast(existing ? t('Data template updated') : t('Data template created'), { type: 'success' });
     onClose();
   };

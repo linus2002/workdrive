@@ -64,6 +64,9 @@ export function formatDate(ts) {
   return fmt('dt', { month: 'short', day: 'numeric', year: d.getFullYear() !== now.getFullYear() ? 'numeric' : undefined }).format(d);
 }
 
+/** A month as chart axes show it, in the app's language: "Feb 26" (en), "feb 26" (es). */
+export const formatMonth = (ts) => fmt('dt', { month: 'short', year: '2-digit' }).format(new Date(ts));
+
 export function formatDateTime(ts) {
   if (!ts) return '—';
   const d = zoned(ts);

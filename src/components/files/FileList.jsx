@@ -16,7 +16,7 @@ export function RowLabels({ item, state, max = 3 }) {
   const navigate = useNavigate();
   const labels = labelsOf(state, item);
   if (!labels.length || item.trashed) return null;
-  const names = labels.map((l) => l.name).join(', ');
+  const names = labels.map((l) => labelName(l, t)).join(', ');
   return (
     <span className="row-dots" title={t('Labels: {names}', { names })} aria-label={t('Labels: {names}', { names })} role="img">
       {labels.slice(0, max).map((l) => (
@@ -53,6 +53,7 @@ export function CollabBadges({ item, state }) {
 }
 import { COLUMNS } from './columns';
 import { useT } from '../../i18n';
+import { labelName } from '../../data/builtinText';
 import { formatDate, formatSize } from '../../utils/format';
 import { getFileType } from '../../utils/fileTypes';
 import { useDropTarget, dragSourceProps } from './dnd';

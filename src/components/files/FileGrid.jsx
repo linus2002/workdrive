@@ -13,6 +13,7 @@ import CardPreview from './CardPreview';
 import { useImageThumb } from './useImageThumb';
 import { blobRegistry } from '../../store/DriveStore';
 import { useT } from '../../i18n';
+import { labelName } from '../../data/builtinText';
 
 function CardThumb({ item }) {
   const t = useT();
@@ -39,7 +40,7 @@ export const FolderTile = memo(function FolderTile({ item, state, selected, focu
         <div className="card-name-row">
           <div className="tile-name truncate" title={`${item.name} · ${countLabel}`}><Highlight text={item.name} query={query} /></div>
           {labelsOf(state, item).length > 0 && (
-            <span className="label-dots" title={labelsOf(state, item).map((l) => l.name).join(', ')}>
+            <span className="label-dots" title={labelsOf(state, item).map((l) => labelName(l, t)).join(', ')}>
               {labelsOf(state, item).slice(0, 4).map((l) => <span key={l.id} className="label-dot" style={{ background: l.color }} />)}
             </span>
           )}
@@ -75,7 +76,7 @@ export const FileCard = memo(function FileCard({ item, state, selected, focused,
           <div className="card-name truncate" title={`${item.name}
 ${meta}`}><Highlight text={item.name} query={query} /></div>
           {!item.trashed && labelsOf(state, item).length > 0 && (
-            <span className="label-dots" title={labelsOf(state, item).map((l) => l.name).join(', ')}>
+            <span className="label-dots" title={labelsOf(state, item).map((l) => labelName(l, t)).join(', ')}>
               {labelsOf(state, item).slice(0, 4).map((l) => <span key={l.id} className="label-dot" style={{ background: l.color }} />)}
             </span>
           )}

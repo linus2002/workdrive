@@ -8,6 +8,7 @@ import { writableFolders, descendantIds, folderRoute, spaceRoute, uniqueName, lo
 import { splitName } from '../../utils/format';
 import { Modal, FolderGlyph } from '../common';
 import { TEMPLATES } from '../../data/defaults';
+import { localizeTemplate } from '../../data/builtinText';
 import { destinationGone } from '../../store/UploadContext';
 import { TemplatePreview } from '../../views/TemplatePreview';
 import { t, useT } from '../../i18n';
@@ -429,12 +430,14 @@ const KIND = {
   pptx: { title: 'New Presentation', created: 'Presentation "{name}" created', icon: Presentation, ext: 'pptx', base: 'Untitled presentation' },
 };
 
-export function CreateDocDialog({ kind = 'docx', template, stay = false, onClose }) {
+export function CreateDocDialog({ kind = 'docx', template: given, stay = false, onClose }) {
   const { api, state } = useDrive();
   const ui = useUI();
   const navigate = useNavigate();
   const t = useT();
   const k = KIND[kind] || KIND.docx;
+  // The template in the app's language: its name, and the text the new file starts with.
+  const template = useMemo(() => localizeTemplate(given, t), [given, t]);
   const [name, setName] = useState(() => (template ? template.name : t(k.base)));
   // Default to the current folder when you can write there, otherwise My Folders.
   const [dest, setDest] = useState(ui.cwd.writable ? `${ui.cwd.space}|${ui.cwd.parentId || ''}` : 'my|');
@@ -451,7 +454,7 @@ export function CreateDocDialog({ kind = 'docx', template, stay = false, onClose
     const size = (content?.length || 0) + JSON.stringify(sheet || slides || '').length + 4096;
     // One audit entry: createFile logs 'File created' itself, unless this is from a template (logged here instead).
     const created = api.createFile({ name: `${name.trim()}.${k.ext}`, ext: k.ext, parentId: d.parentId, space: d.space, content, sheet, slides, size, silent: !!template });
-    if (template) api.logEvent('Created from template', created.name, template.name, { itemId: created.id, teamId: d.space?.startsWith('t') ? d.space : undefined });
+    if (template) api.logEvent('Created from template', created.name, template.source.name, { itemId: created.id, teamId: d.space?.startsWith('t') ? d.space : undefined });
     announceWhenSaved(ui, api.whenItemSaved(created.id), { saving: t('Saving "{name}"… It will be retried until the server confirms it.', { name: created.name }), done: t(k.created, { name: created.name }) });
     // Also close the template picker underneath, if this was opened from it.
     ui.closeAllDialogs();
@@ -496,7 +499,7 @@ export function TemplatePickerDialog({ onClose }) {
         {TEMPLATES.map((tpl) => (
           <button key={tpl.id} className="tpl-card" onClick={() => pushDialog('createDoc', { kind: tpl.ext, template: tpl })}>
             <TemplatePreview t={tpl} />
-            <div className="tpl-info"><div className="min0"><div className="tpl-name">{tpl.name}</div><div className="tpl-desc">{t(tpl.category)}</div></div></div>
+            <div className="tpl-info"><div className="min0"><div className="tpl-name">{t(tpl.name)}</div><div className="tpl-desc">{t(tpl.category)}</div></div></div>
           </button>
         ))}
       </div>

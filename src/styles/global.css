@@ -636,7 +636,15 @@ a.crumb:hover { background: var(--bg-hover); color: var(--text); }
 .view-switch button:hover { background: var(--bg-hover); color: var(--text); }
 .view-switch button.active { background: var(--primary-soft); color: var(--primary); }
 .sel-count { font-weight: 600; font-size: 13.5px; white-space: nowrap; }
-.sel-actions { display: flex; align-items: center; gap: 2px; margin-left: 8px; flex-wrap: wrap; }
+.sel-actions { display: flex; align-items: center; gap: 2px; margin-left: 8px; flex-wrap: nowrap; min-width: 0; }
+/* U2: the buttons stay on one line. FileToolbar's useFittedActions drops the labels, then the last buttons (all are
+   in "More actions"), when they don't fit; "More actions" sits outside the clipped row so its menu isn't cut off. */
+.sel-buttons { display: flex; align-items: center; gap: 2px; flex-wrap: nowrap; min-width: 0; overflow: hidden; }
+.sel-buttons .tool-btn { flex: none; white-space: nowrap; }
+.file-toolbar.selection-mode.icons-only .sel-buttons .tool-label { display: none; }
+.file-toolbar.selection-mode .sel-count, .file-toolbar.selection-mode .link-btn, .file-toolbar.selection-mode > .icon-btn, .file-toolbar.selection-mode .toolbar-right { flex: none; }
+/* On one line the selection bar has the filter bar's height (both hold the same 34 px icon buttons), so selecting
+   never moves the list under the pointer. */
 .tool-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: var(--radius-sm); font-size: 13px; font-weight: 500; color: var(--text); }
 .tool-btn:hover { background: rgba(22,134,217,0.1); }
 .tool-btn.danger { color: var(--danger); }
@@ -2062,8 +2070,7 @@ main .tabs, main .settings-nav {
 .file-toolbar.selection-mode { flex-wrap: nowrap; }
 .file-toolbar.selection-mode .sel-count, .file-toolbar.selection-mode .link-btn { white-space: nowrap; }
 /* Labels drop to icon-only (with tooltips) when a translated bar would otherwise wrap. */
-.file-toolbar.selection-mode .sel-actions { min-width: 0; overflow: hidden; }
-@media (max-width: 1366px) { :root[lang='es'] .file-toolbar.selection-mode .tool-label, :root[lang='tl'] .file-toolbar.selection-mode .tool-label, :root[lang='fil'] .file-toolbar.selection-mode .tool-label { display: none; } }
+.file-toolbar.selection-mode .sel-actions { min-width: 0; }
 
 /* M34: Admin → Users fits laptop widths: dates and sizes never wrap; less important columns drop out first. */
 .users-table td.col-joined, .users-table td.col-storage, .users-table .pill { white-space: nowrap; }
@@ -2158,6 +2165,7 @@ main .tabs, main .settings-nav {
   .file-toolbar.selection-mode { flex-wrap: wrap; row-gap: 6px; padding: 8px 12px; }
   .file-toolbar.selection-mode .toolbar-right { order: 2; margin-left: auto; }
   .file-toolbar.selection-mode .sel-actions { order: 3; width: 100%; margin-left: 0; flex-wrap: nowrap; justify-content: space-between; overflow: visible; gap: 0; }
+  .file-toolbar.selection-mode .sel-buttons { display: contents; }
   .file-toolbar.selection-mode .sel-actions .tool-label { display: none; }
   .file-toolbar.selection-mode .sel-actions .tool-btn { width: 44px; height: 40px; padding: 0; justify-content: center; }
   .file-toolbar.selection-mode .sel-actions .tool-btn svg { width: 20px; height: 20px; }

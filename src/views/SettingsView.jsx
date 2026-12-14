@@ -209,7 +209,7 @@ function Language() {
   const t = useT();
   return (
     <Section title={t('Language & region')} desc={t('Display language and formatting preferences.')}>
-      <SettingRow title={t('Display language')} desc={t('Menus, the file list, sign-in and common messages are translated. Other screens are still in English.')}>
+      <SettingRow title={t('Display language')} desc={t('The app is shown in this language. Some tools in the document, spreadsheet and presentation editors are still in English.')}>
         <LanguagePicker />
       </SettingRow>
       <SettingRow title={t('Time zone')} desc={t('Used for dates and activity timestamps.')}>

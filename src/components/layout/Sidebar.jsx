@@ -15,6 +15,7 @@ import { formatSize } from '../../utils/format';
 import { FolderGlyph, FileIcon, ProgressBar } from '../common';
 import { useDropTarget } from '../files/dnd';
 import { useT } from '../../i18n';
+import { labelName } from '../../data/builtinText';
 import { appName, orgName } from './brand';
 import { featureAvailable } from '../common/availability';
 
@@ -330,7 +331,7 @@ export default function Sidebar() {
                 {labels.map((l) => (
                   <li key={l.id}>
                     <NavLink to={`/search?label=${l.id}`} className={() => `nav-mini ${location.pathname === '/search' && activeLabel === l.id ? 'active' : ''}`} onClick={onNavigate}
-                      aria-label={`${t('Label: {name}', { name: l.name })}${labelCounts[l.id] ? ` (${labelCounts[l.id]})` : ''}`} data-tip={l.name} data-tip-pos="right">
+                      aria-label={`${t('Label: {name}', { name: labelName(l, t) })}${labelCounts[l.id] ? ` (${labelCounts[l.id]})` : ''}`} data-tip={labelName(l, t)} data-tip-pos="right">
                       <Tag size={16} style={{ color: l.color }} aria-hidden="true" />
                     </NavLink>
                   </li>
@@ -352,7 +353,7 @@ export default function Sidebar() {
                       <li key={l.id}>
                         <NavLink to={`/search?label=${l.id}`} className={() => `tree-row tree-link label-nav-row ${active ? 'active' : ''}`} style={{ paddingLeft: 14 }} onClick={onNavigate}>
                           <span className="label-dot lg" style={{ background: l.color }} />
-                          <span className="truncate grow">{l.name}</span>
+                          <span className="truncate grow">{labelName(l, t)}</span>
                           {labelCounts[l.id] ? <span className="nav-count">{labelCounts[l.id]}</span> : null}
                         </NavLink>
                       </li>
