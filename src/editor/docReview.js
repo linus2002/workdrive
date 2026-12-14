@@ -161,7 +161,11 @@ export function settle(el, accept) {
   // The outermost block (table, list, paragraph…) inserted as a whole while tracking, if any.
   let block = null;
   for (let b = el.parentElement?.closest('.rev-block'); b; b = b.parentElement?.closest('.rev-block')) block = b;
+  // Blocks deleted as a whole while tracking (a table row, a table, a cover page), innermost first.
+  const gone = [];
+  for (let g = el.parentElement?.closest('.rev-gone'); g; g = g.parentElement?.closest('.rev-gone')) gone.push(g);
   if (keep) el.replaceWith(...el.childNodes); else el.remove();
+  if (gone.length) settleGone(gone, el.matches('del.rev-del') && accept);
   if (!block?.isConnected) return;
   if (block.querySelector('ins.rev-ins')) return; // other insertions in it are still waiting
   const empty = !block.textContent.replace(/[\s\u200B\u00A0]/g, '') && !block.querySelector('img, svg, hr, iframe, video, [contenteditable="false"]');
@@ -172,6 +176,31 @@ export function settle(el, accept) {
   block.querySelectorAll('.rev-block').forEach((b) => b.classList.remove('rev-block'));
   if (!block.classList.length) block.removeAttribute('class');
   settleSplit(block.nextSibling, true);
+}
+
+/**
+ * A deletion inside blocks deleted as a whole (class rev-gone: table rows, columns' cells, tables, a cover page) was
+ * just settled. Once no deletion is waiting in such a block any more: if the deletions were accepted and nothing else
+ * is left in it, the block goes (a row left without cells, a table without rows too); otherwise it stays and loses its
+ * mark. Empty cells and rows deleted with them (nothing in them to mark) follow once the table has none waiting.
+ */
+function settleGone(gone, accepted) {
+  const tables = new Set(gone.map((g) => g.closest('table')).filter(Boolean));
+  const one = (g) => {
+    if (!g.isConnected || g.querySelector('del.rev-del')) return;
+    const empty = !g.textContent.replace(/[\s\u200B\u00A0]/g, '') && !g.querySelector('img, svg, hr, iframe, video, [contenteditable="false"]');
+    if (accepted && empty) {
+      const row = /^T[DH]$/.test(g.tagName) ? g.parentElement : null;
+      const table = /^(TR|TD|TH)$/.test(g.tagName) ? g.closest('table') : null;
+      g.remove();
+      if (row?.isConnected && !row.cells.length) row.remove();
+      if (table?.isConnected && !table.querySelector('tr')) table.remove();
+    } else dropClass(g, 'rev-gone');
+  };
+  gone.forEach(one);
+  for (const tb of tables) {
+    if (tb.isConnected && !tb.querySelector('.rev-gone del.rev-del')) tb.querySelectorAll('tr.rev-gone, td.rev-gone, th.rev-gone').forEach(one);
+  }
 }
 
 /** Marks the second half of a paragraph split by a tracked paste of several paragraphs (see trackedInsertBlocks). */

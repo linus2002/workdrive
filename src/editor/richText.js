@@ -239,7 +239,7 @@ const CLASSES = new Set(['no-spacing', 'doc-conflict', 'doc-title', 'doc-subtitl
   // Mailings tab: merge fields and label sheets.
   'doc-mf', 'label-sheet', 'lbl-gap',
   // Review tab: tracked insertions and deletions.
-  'rev-ins', 'rev-del', 'rev-block', 'rev-split',
+  'rev-ins', 'rev-del', 'rev-block', 'rev-split', 'rev-gone',
   // Presentation tables: table styles and Table Style Options.
   'pp-tbl', 'ts-plain', 'ts-light1', 'ts-light2', 'ts-medium2', 'ts-medium2b', 'ts-medium4', 'ts-dark1', 'ts-themed', 'tb-hdr', 'tb-total', 'tb-band', 'tb-first', 'tb-last', 'tb-bandc']);
 // Generated blocks and fields are kept whole; only the References commands change them.

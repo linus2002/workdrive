@@ -4,7 +4,9 @@
 
 /* ---------- Find in file (file preview) ---------- */
 ::highlight(wd-find) { background-color: rgba(250, 204, 21, 0.45); }
+::highlight(pv-find) { background-color: rgba(250, 204, 21, 0.45); }
 ::highlight(wd-find-current) { background-color: #f97316; color: #fff; }
+::highlight(pv-find-current) { background-color: #f97316; color: #fff; }
 
 .find-bar {
   position: absolute; top: 10px; right: 16px; z-index: 30;

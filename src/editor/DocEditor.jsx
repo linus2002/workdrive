@@ -1136,6 +1136,14 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const e = t === r.endContainer ? r.endOffset : t.nodeValue.length;
       if (e > s) segs.push({ t, s, e });
     }
+    // Track Changes: text already marked deleted and fixed pieces (fields, references) keep their case.
+    const tracking = setupRef.current.review.track;
+    if (tracking) {
+      for (let k = segs.length - 1; k >= 0; k -= 1) {
+        const p = segs[k].t.parentElement;
+        if (p?.closest('del.rev-del') || (p?.closest('[contenteditable="false"]') && p.closest('[contenteditable="false"]') !== ed.current)) segs.splice(k, 1);
+      }
+    }
     const whole = segs.map((g) => g.t.nodeValue.slice(g.s, g.e)).join('');
     let out = '';
     let sentenceStart = true;
@@ -1154,6 +1162,39 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       if (/[.!?]/.test(c)) sentenceStart = true;
     }
     let i = 0;
+    if (tracking) {
+      // Each changed run is marked deleted, with its new text inserted beside it (as Word does); text still waiting
+      // in the person's own insertion just changes.
+      let first = null; let last = null;
+      for (const g of segs) {
+        const len = g.e - g.s;
+        const was = g.t.nodeValue.slice(g.s, g.e);
+        const now = out.slice(i, i + len);
+        i += len;
+        if (was === now) continue;
+        let a = 0; while (was[a] === now[a]) a += 1;
+        let b = len; while (b > a && was[b - 1] === now[b - 1]) b -= 1;
+        if (g.t.parentElement?.closest('ins.rev-ins')?.getAttribute('data-author') === author) {
+          g.t.nodeValue = g.t.nodeValue.slice(0, g.s) + now + g.t.nodeValue.slice(g.e);
+          first = first || g.t; last = g.t;
+          continue;
+        }
+        const dr = document.createRange();
+        dr.setStart(g.t, g.s + a); dr.setEnd(g.t, g.s + b);
+        const res = trackDelete(dr, author, ed.current);
+        if (!res?.last?.isConnected) continue;
+        const n = document.createTextNode(now.slice(a, b));
+        res.last.after(n);
+        const [ins] = markInserted([n], author);
+        first = first || res.first || res.last; last = ins;
+      }
+      if (first?.isConnected && last?.isConnected) {
+        const nr = document.createRange(); nr.setStartBefore(first); nr.setEndAfter(last);
+        const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(nr); rangeRef.current = nr.cloneRange();
+      }
+      changed();
+      return;
+    }
     for (const g of segs) {
       const len = g.e - g.s;
       g.t.nodeValue = g.t.nodeValue.slice(0, g.s) + out.slice(i, i + len) + g.t.nodeValue.slice(g.e);
@@ -1298,7 +1339,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   const sortParas = (desc) => {
-    if (!canEdit('format')) return;
+    if (!canEdit('format') || trackRefused('sort')) return;
     const blocks = selectedBlocks();
     if (blocks.length < 2) { toast('Select two or more paragraphs or list items to sort', { type: 'info' }); return; }
     const parent = blocks[0].parentElement;
@@ -1356,6 +1397,32 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     return false;
   };
   const protectedNow = () => !canEdit('text');
+  /** Commands Track Changes can't mark (sorting, moving paragraphs, making a new label sheet) wait until it is off. */
+  const trackRefused = (what) => {
+    if (!setupRef.current.review.track) return false;
+    const msg = what === 'sort' ? t('Turn off Track Changes to sort: sorting can’t be marked as tracked changes.')
+      : what === 'move' ? t('Turn off Track Changes to move paragraphs: moves can’t be marked as tracked changes.')
+        : what === 'update' ? t('Turn off Track Changes to update labels: every label is written again.')
+          : t('Turn off Track Changes to set up labels or envelopes: they replace the whole document.');
+    toast(msg, { type: 'info' });
+    return true;
+  };
+  /**
+   * Track Changes: `el` (a table row, a column's cell, a table, the cover page) deleted as a whole. Its contents are
+   * marked deleted and it goes once they are accepted (see settle in docReview); with nothing to mark, it goes now,
+   * unless `keep` (an empty cell or row deleted with others that have text: it goes with them).
+   */
+  const trackGone = (el, keep = false) => {
+    const r = document.createRange(); r.selectNodeContents(el);
+    trackDelete(r, author, ed.current);
+    if (keep || el.querySelector('del.rev-del')) { el.classList.add('rev-gone'); return; }
+    if (el.textContent.replace(/[\s\u200B\u00A0]/g, '') || el.querySelector('img, svg, hr, iframe, video, [contenteditable="false"]')) return;
+    const row = /^T[DH]$/.test(el.tagName) ? el.parentElement : null;
+    const table = /^(TR|TD|TH)$/.test(el.tagName) ? el.closest('table') : null;
+    el.remove();
+    if (row?.isConnected && !row.cells.length) row.remove();
+    if (table?.isConnected && !table.querySelector('tr')) table.remove();
+  };
   /** Returns the nodes put in (null when nothing was: protected, or no place for them). */
   const insertBlock = (html, focusSel) => {
     if (protectedNow()) return null;
@@ -1510,8 +1577,15 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Pages */
   const removeCoverNodes = () => {
-    const c = ed.current.querySelector(':scope > .doc-cover');
+    const c = ed.current.querySelector(':scope > .doc-cover:not(.rev-gone)');
     if (!c) return false;
+    // Track Changes: the cover's text and the page break after it are marked deleted (it goes once accepted).
+    if (setupRef.current.review.track) {
+      const pb = c.nextElementSibling?.classList.contains('page-break') ? c.nextElementSibling : null;
+      trackGone(c);
+      if (pb) { const r = document.createRange(); r.selectNode(pb); trackDelete(r, author, ed.current); }
+      return true;
+    }
     if (c.nextElementSibling?.classList.contains('page-break')) c.nextElementSibling.remove();
     c.remove();
     return true;
@@ -1524,7 +1598,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     removeCoverNodes();
     const tpl = document.createElement('template');
     tpl.innerHTML = coverHtml(id, { title: docTitle, author, date: new Date().toLocaleDateString(undefined, { dateStyle: 'long' }) });
+    const fresh = [...tpl.content.childNodes];
     ed.current.prepend(tpl.content);
+    if (setupRef.current.review.track) markInserted(fresh, author); // Track Changes: the new cover shows as inserted
     selectNodeText(ed.current.querySelector(':scope > .doc-cover .doc-title'));
     canvasRef.current?.scrollTo({ top: 0 });
     changed();
@@ -2495,7 +2571,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   /** Start Mail Merge → Labels / Envelopes turn this document into the label sheet or envelope. */
   const startLabels = (pk) => {
-    if (!canEdit('format')) return;
+    if (!canEdit('format') || trackRefused('labels')) return;
     setDlg(null);
     if (!restoreSel()) return;
     pushHistory();
@@ -2507,7 +2583,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     toast('Type or insert merge fields in the first label, then choose Update Labels', { type: 'info' });
   };
   const startEnvelopes = ({ size, ret, omit }) => {
-    if (!canEdit('format')) return;
+    if (!canEdit('format') || trackRefused('labels')) return;
     setDlg(null);
     if (!restoreSel()) return;
     pushHistory();
@@ -2516,7 +2592,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     changed();
   };
   const updateLabels = () => {
-    if (!canEdit('format')) return;
+    if (!canEdit('format') || trackRefused('update')) return;
     const t = ed.current.querySelector('table.label-sheet');
     if (!t) { toast('Choose Start Mail Merge → Labels first', { type: 'info' }); return; }
     restoreSel();
@@ -2711,6 +2787,28 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     pushHistory();
     const table = cell.closest('table');
     let focus = null;
+    // Track Changes: deleted rows, columns and a deleted table stay, their text marked deleted; they go once that is
+    // accepted (see trackGone). Only empty ones really go now. In merged cells only the text is marked.
+    if (setupRef.current.review.track && ['delRow', 'delCol', 'delTable'].includes(op)) {
+      const s = op === 'delTable' ? null : selectedCells();
+      if (op !== 'delTable' && (!s || s.table !== table)) return;
+      const merged = [...table.querySelectorAll('td, th')].some((c) => c.rowSpan > 1 || c.colSpan > 1);
+      const { r0, r1, c0, c1 } = s?.rect || {};
+      const parts = op === 'delTable' ? [table]
+        : op === 'delRow' && !merged ? [...table.rows].slice(r0, r1 + 1)
+          : s.m.cells.filter((x) => (op === 'delRow' ? x.r >= r0 && x.r + x.rs - 1 <= r1 : x.c >= c0 && x.c + x.cs - 1 <= c1)).map((x) => x.el);
+      if (parts.some((p) => p.textContent.replace(/[\s\u200B\u00A0]/g, '') || p.querySelector('img, svg, hr, iframe, video, [contenteditable="false"]'))) {
+        if (op === 'delTable') trackGone(table);
+        else if (merged) parts.forEach((p) => { const pr = document.createRange(); pr.selectNodeContents(p); trackDelete(pr, author, ed.current); });
+        else parts.forEach((p) => trackGone(p, true));
+        const nr = document.createRange();
+        nr.setStart(cell.isConnected ? cell : ed.current, 0); nr.collapse(true);
+        const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(nr);
+        rangeRef.current = nr.cloneRange();
+        changed();
+        return;
+      }
+    }
     if (['rowAbove', 'rowBelow', 'rowEnd', 'colLeft', 'colRight', 'delRow', 'delCol'].includes(op)) {
       // On the grid (as merge / split): merged cells grow or shrink instead of being cut, every row stays as wide.
       const s = selectedCells();
@@ -3274,10 +3372,25 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     return out;
   };
 
+  const dragInside = useRef(false); // a drag started in the page (moving its own text): the browser moves it
   const onDrop = async (e) => {
     if (blockedEdit()) { e.preventDefault(); return; }
     const file = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith('image/'));
-    if (!file) return;
+    if (!file) {
+      // Content dragged in from another page or app goes in as a paste does: its pictures brought in (or said to be
+      // lost), Word and web markup cleaned up, links within this document made local again (see onPaste).
+      const dt = e.dataTransfer;
+      if (dragInside.current || !dt || ![...(dt.types || [])].includes('text/html')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const pos = document.caretRangeFromPoint?.(e.clientX, e.clientY);
+      if (pos && inEditor(pos.startContainer)) {
+        rangeRef.current = pos;
+        const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(pos.cloneRange());
+      }
+      await onPaste({ clipboardData: dt, preventDefault: () => {} });
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     const pos = document.caretRangeFromPoint?.(e.clientX, e.clientY);
@@ -3483,7 +3596,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   /** Outlining → Move Up / Move Down (a collapsed heading moves with what is folded under it). */
   const outlineMove = (dir) => {
-    if (!canEdit('format')) return;
+    if (!canEdit('format') || trackRefused('move')) return;
     let blocks = outlineSel();
     if (!blocks.length) return;
     const kids = [...ed.current.children];
@@ -4799,7 +4912,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           {printLike && <PageHF setup={setup} mar={mar} pages={counts.pages} pin={pin} title={docTitle} onEdit={openHF} />}
           <div ref={ed} className={`wd-body wd-editable ${designClass(design)}${setup.hyphenate ? ' hyph' : ''} mk-${markup.insdel ? markup.view : 'none'}${markup.comments ? '' : ' mk-nocomments'}`} lang={rv.lang} spellCheck={!rv.noProof} style={columnStyle(setup)} contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" tabIndex={0}
             aria-label={`Document body of ${name}`} onInput={onInput} onKeyDown={onKeyDown} onKeyUp={onKeyUp} onMouseUp={onMouseUp} onClick={onClickPage}
-            onPaste={onPaste} onDrop={onDrop}
+            onPaste={onPaste} onDrop={onDrop} onDragStart={() => { dragInside.current = true; }} onDragEnd={() => { dragInside.current = false; }}
             onCopy={() => { plainPaste.current = false; }}
             onKeyDownCapture={(e) => { if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'v') plainPaste.current = true; }} />
           {carets.map((c) => (

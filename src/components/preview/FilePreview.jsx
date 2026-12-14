@@ -95,15 +95,15 @@ function useTextFind(rootRef, enabled, query, index, report) {
   }, [enabled, query, rootRef]);
   useEffect(() => {
     const root = rootRef.current;
-    const clear = () => { if (hasHighlights()) { CSS.highlights.delete('wd-find'); CSS.highlights.delete('wd-find-current'); } };
+    const clear = () => { if (hasHighlights()) { CSS.highlights.delete('pv-find'); CSS.highlights.delete('pv-find-current'); } };
     if (!enabled || !root) { clear(); scrolled.current = ''; return undefined; }
     if (!query) { clear(); scrolled.current = ''; report({ count: 0, pending: false }); return clear; }
     const ranges = textMatches(root, query);
     report({ count: ranges.length, pending: false });
     const cur = ranges.length ? ranges[((index % ranges.length) + ranges.length) % ranges.length] : null;
     if (hasHighlights()) {
-      CSS.highlights.set('wd-find', new window.Highlight(...ranges));
-      if (cur) CSS.highlights.set('wd-find-current', new window.Highlight(cur)); else CSS.highlights.delete('wd-find-current');
+      CSS.highlights.set('pv-find', new window.Highlight(...ranges));
+      if (cur) CSS.highlights.set('pv-find-current', new window.Highlight(cur)); else CSS.highlights.delete('pv-find-current');
     } else if (cur) {
       const sel = window.getSelection();
       sel?.removeAllRanges(); sel?.addRange(cur);
@@ -388,6 +388,10 @@ function FilePreviewInner() {
   const liveEditing = !!liveKind && co.ready && co.canEdit && !lockedOther;
   const docEditing = (editing && ['document', 'spreadsheet', 'presentation'].includes(cat)) || liveEditing;
   const inEditor = editing || liveEditing;
+  // Live editors (server mode) have their own Find, with Replace: no second find bar over theirs (they would also
+  // clear each other's highlights).
+  const findHere = canFind && !liveEditing;
+  useEffect(() => { if (liveEditing) setFindOpen(false); }, [liveEditing]);
 
   const unsaved = dirty || m.dirty;
   const unsavedRef = useRef(unsaved);
@@ -505,7 +509,7 @@ function FilePreviewInner() {
     const onKey = (e) => {
       if (ui.dialog || ui.menu) return;
       const typing = typingIn(document.activeElement);
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f' && canFind) { e.preventDefault(); openFind(); return; }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f' && findHere && !e.defaultPrevented) { e.preventDefault(); openFind(); return; }
       if (e.key === 'Escape' && !e.isComposing && (!typing || gridSink(document.activeElement) || docBody(document.activeElement))) {
         const taken = e.defaultPrevented; // something inside (a menu, a dialog, a cell edit) already used this Escape
         e.preventDefault();
@@ -727,7 +731,7 @@ function FilePreviewInner() {
       out.push({ label: t('Zoom out'), icon: ZoomOut, onClick: () => setZoom((z) => Math.max(0.5, z - 0.25)) });
       if (zoom !== 1) out.push({ label: t('Reset zoom ({pct}%)', { pct: Math.round(zoom * 100) }), icon: RotateCcw, onClick: () => setZoom(1) });
     }
-    if (canFind) out.push({ label: t('Find in file'), icon: Search, onClick: openFind });
+    if (findHere) out.push({ label: t('Find in file'), icon: Search, onClick: openFind });
     if (canMarkup && !m.active) out.push({ label: t('Markup'), icon: Highlighter, onClick: () => { m.start(); setInfo(false); } });
     if (annotCount > 0 && !m.active) {
       out.push({ label: showMarkup ? t('Hide markup ({n})', { n: annotCount }) : t('Show markup ({n})', { n: annotCount }), icon: showMarkup ? EyeOff : Eye, onClick: () => setShowMarkup(!showMarkup) });
@@ -799,7 +803,7 @@ function FilePreviewInner() {
               <button className="icon-btn on-dark" onClick={() => setZoom((z) => Math.min(3, z + 0.25))} aria-label={t('Zoom in')} data-tip={t('Zoom in (+)')}><ZoomIn size={17} /></button>
             </div>
           )}
-          {!narrow && canFind && (
+          {!narrow && findHere && (
             <button className={`icon-btn on-dark ${findOpen ? 'active' : ''}`} onClick={() => (findOpen ? closeFind() : openFind())} aria-label={t('Find in file')} aria-pressed={findOpen} data-tip={t('Find in file (Ctrl+F)')}><Search size={18} /></button>
           )}
           {!narrow && canMarkup && !m.active && (
@@ -865,7 +869,7 @@ function FilePreviewInner() {
           )}
           <button className="icon-btn on-dark" onClick={more} aria-label={t('More actions')} data-tip={t('More actions')}><MoreVertical size={18} /></button>
         </div>
-        {keysOpen && <ShortcutsPopover cat={cat} markup={m.active} find={canFind} onClose={() => setKeysOpen(false)} />}
+        {keysOpen && <ShortcutsPopover cat={cat} markup={m.active} find={findHere} onClose={() => setKeysOpen(false)} />}
       </div>
       {item.trashed && (
         <div className="markup-stale" role="status">
@@ -903,7 +907,7 @@ function FilePreviewInner() {
       <div className="preview-body">
         <div className={`preview-stage ${showStrip ? 'with-strip' : ''} ${docEditing ? 'editing-doc' : ''}`} ref={stageRef}>
           <FindContext.Provider value={findCtx}>{viewer()}</FindContext.Provider>
-          {findOpen && canFind && (
+          {findOpen && findHere && (
             <FindBar value={findText} onChange={setFindText} result={findResult} index={findIdx} unavailable={findEngine === 'none'} inputRef={findInput}
               onNext={() => stepFind(1)} onPrev={() => stepFind(-1)} onClose={() => { closeFind(); stageRef.current?.closest('.preview-overlay')?.focus?.(); }} />
           )}
