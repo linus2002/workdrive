@@ -3669,4 +3669,5 @@ export default {
   "Invalid picture": "Hindi wastong larawan",
   "Only admins can transfer files": "Mga admin lang ang puwedeng maglipat ng mga file",
   "Choose an active person to receive the files": "Pumili ng aktibong tao na tatanggap ng mga file",
+  "To do this, all the merged cells need to be the same size.": "Para magawa ito, kailangang magkakapareho ng laki ang lahat ng pinagsamang cell.",
 };

@@ -3669,4 +3669,5 @@ export default {
   "Invalid picture": "Imagen no válida",
   "Only admins can transfer files": "Solo los administradores pueden transferir archivos",
   "Choose an active person to receive the files": "Elige una persona activa para recibir los archivos",
+  "To do this, all the merged cells need to be the same size.": "Para hacer esto, todas las celdas combinadas deben tener el mismo tamaño.",
 };

@@ -34,7 +34,7 @@ import { Engine, parsed, colName, cellName, parseRangeName, rangeName, MAX_ROWS,
 import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat, csvValue, defaultCurrency, safeColor } from './format';
 import {
   normalizeBook, cloneBook, newSheet, getRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis as shiftAxis0, renameSheet as renameSheet0, freshSheetName,
-  copyBlock, pasteBlock, fillRange, sortRows as sortRows0, currentRegion, filteredRows, shownRuns, textOf, cfFor, CF_STYLES, CF_PERIOD_LABELS, SCALES, bookToXlsx, valuesOf, csvValuesOf, toCsv,
+  copyBlock, pasteBlock, fillRange, sortRows as sortRows0, mergesBlockSort, MERGE_SORT_MSG, currentRegion, filteredRows, shownRuns, textOf, cfFor, CF_STYLES, CF_PERIOD_LABELS, SCALES, bookToXlsx, valuesOf, csvValuesOf, toCsv,
   printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt as deleteSheetAt0, xlsxExportGaps,
   isSheetHidden, visibleActive,
 } from './workbook';
@@ -50,7 +50,7 @@ const macroLog = { list: null };
 const shiftAxis = (book, si, axis, at, count) => { macroLog.list?.push({ t: 'shift', s: book.sheets[si]?.id, name: book.sheets[si]?.name, axis, at, count }); return shiftAxis0(book, si, axis, at, count); };
 const renameSheet = (book, si, name) => { macroLog.list?.push({ t: 'rename', s: book.sheets[si]?.id, name, from: book.sheets[si]?.name }); return renameSheet0(book, si, name); };
 // A sort goes as one reordering of rows (see 'perm' in ./collab.js): edits others make meanwhile follow their rows.
-const sortRows = (sh, ...args) => { const order = sortRows0(sh, ...args); const g = args[2]; macroLog.list?.push({ t: 'perm', s: sh.id, r1: g.r1, c1: g.c1, c2: g.c2, order }); return order; };
+const sortRows = (sh, ...args) => { const order = sortRows0(sh, ...args); const g = args[2]; if (order) macroLog.list?.push({ t: 'perm', s: sh.id, r1: g.r1, c1: g.c1, c2: g.c2, order }); return order; };
 // Remove Duplicates moves the rows it keeps up as one reordering too.
 const permuteLogged = (sh, r1, c1, c2, order) => { macroLog.list?.push({ t: 'perm', s: sh.id, r1, c1, c2, order }); permuteRows(sh, r1, c1, c2, order); };
 const deleteSheetAt = (book, si) => { macroLog.list?.push({ t: 'delSheet', s: book.sheets[si]?.id, name: book.sheets[si]?.name }); return deleteSheetAt0(book, si); };
@@ -1264,6 +1264,12 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (dir === 'right' && sel.c1 === sel.c2) { if (sel.c1 === 0) return; mutate((sh) => fillRange(sh, { ...clampRange(sh, sel), c1: sel.c1 - 1, c2: sel.c1 - 1 }, { ...clampRange(sh, sel), c1: sel.c1 - 1 }, filteredOut)); return; }
     fillDir(dir);
   };
+  /** Merged cells of different sizes in rows that would move: refused as in Excel (true), with its message. */
+  const mergeBlocks = (g) => {
+    if (!mergesBlockSort(s, g)) return false;
+    toast(tr(MERGE_SORT_MSG), { type: 'warning' });
+    return true;
+  };
   /** The block a sort applies to and whether its first row is a header. */
   const sortTarget = () => {
     if (s.filter && act.c >= s.filter.c1 && act.c <= s.filter.c2) return { g: { ...s.filter, r1: s.filter.r1 + 1, r2: Math.max(s.filter.r2, used.rows - 1) }, header: false };
@@ -1273,7 +1279,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   };
   const sort = (desc, col = act.c) => {
     const { g } = sortTarget();
-    if (g.r2 <= g.r1 || protectBlocks('sort')) return;
+    if (g.r2 <= g.r1 || protectBlocks('sort') || mergeBlocks(g)) return;
     mutate((sh) => sortRows(sh, engine, si, g, col, desc));
   };
   const toggleFilter = () => {
@@ -1285,6 +1291,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const g = sel.r1 !== sel.r2 || sel.c1 !== sel.c2 ? clampRange(s, sel) : currentRegion(s, act.r, act.c);
     const { header } = sortTarget();
     const start = header ? g.r1 + 1 : g.r1;
+    if (mergeBlocks({ ...g, r1: start })) return;
     let removed = 0;
     // The duplicate rows are taken out (the rows kept move up with their formulas, notes, comments and links).
     mutate((sh) => {
@@ -2818,7 +2825,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const g = header ? { ...xd.g, r1: xd.g.r1 + 1 } : xd.g;
     setXd(null);
     if (protectBlocks('sort')) return;
-    if (g.r2 <= g.r1) return;
+    if (g.r2 <= g.r1 || mergeBlocks(g)) return;
     mutate((sh) => sortRows(sh, engine, si, g, levels.map((l) => ({ c: l.c, desc: l.desc }))));
     focusGrid();
   };
@@ -2896,6 +2903,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const g = xd.g;
     setXd(null);
     const start = header ? g.r1 + 1 : g.r1;
+    if (mergeBlocks({ ...g, r1: start })) return;
     let removed = 0; let kept = 0;
     // The duplicate rows are taken out (the rows kept move up with their formulas, notes, comments and links).
     mutate((sh) => {
@@ -4584,7 +4592,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     };
     return <FilterPopover key={`${filterPop.c}`} phone={phone} pop={filterPop} sheet={fs} engine={engine} si={si} onClose={() => { setFilterPop(null); focusGrid(); }}
       personal={!!mine} together={together} onApplyMine={applyMine}
-      onSort={(desc) => { setFilterPop(null); if (protectBlocks('sort')) return; const g = { ...s.filter, r1: s.filter.r1 + 1, r2: Math.max(s.filter.r2, used.rows - 1) }; mutate((sh) => sortRows(sh, engine, si, g, filterPop.c, desc)); focusGrid(); }}
+      onSort={(desc) => { setFilterPop(null); if (protectBlocks('sort')) return; const g = { ...s.filter, r1: s.filter.r1 + 1, r2: Math.max(s.filter.r2, used.rows - 1) }; if (mergeBlocks(g)) return; mutate((sh) => sortRows(sh, engine, si, g, filterPop.c, desc)); focusGrid(); }}
       onApply={(hiddenVals) => { if (mine) { applyMine(hiddenVals); return; } setFilterPop(null); mutate((sh) => { const h = { ...(sh.filter.hide || {}) }; if (hiddenVals.length) h[filterPop.c] = hiddenVals; else delete h[filterPop.c]; sh.filter = { ...sh.filter, hide: h }; }); focusGrid(); }} />;
   };
 

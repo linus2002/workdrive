@@ -395,7 +395,8 @@ export function numText(n) {
   return p.toFixed(Math.min(100, 15 - Math.floor(Math.log10(a)))).replace(/\.?0+$/, '');
 }
 /** n rounded to the 15 significant digits Excel keeps (so 0.1 + 0.2 equals 0.3). */
-const r15 = (n) => (n === 0 || !Number.isFinite(n) ? n : Number(n.toPrecision(15)));
+// (Whole numbers below 10^15 already have at most 15 digits: kept as they are, without the slow toPrecision.)
+const r15 = (n) => (n === 0 || !Number.isFinite(n) || (Number.isInteger(n) && n < 1e15 && n > -1e15) ? n : Number(n.toPrecision(15)));
 /** A value as TRUE / FALSE the way IF reads it (throws #VALUE! for text that isn't TRUE or FALSE). */
 export const toBoolean = (v) => toBool(v);
 function toBool(v0) {
@@ -499,13 +500,30 @@ export class Engine {
     if (!list) {
       list = [];
       (this.book.sheets[si]?.data || []).forEach((row, r) => (row || []).forEach((raw, c) => {
-        if (typeof raw === 'string' && raw[0] === '=' && (spillsRaw(raw) || this.arrayArea(si, r, c))) list.push({ r, c });
+        if (typeof raw === 'string' && raw[0] === '=' && (this.spillsRaw(raw, si) || this.arrayArea(si, r, c))) list.push({ r, c });
       }));
       this.anchorCache.set(si, list);
     }
     return list;
   }
   hasSpills(si) { return this.anchors(si).length > 0; }
+  /**
+   * Can the formula `raw` on sheet si give an array (which then spills, as in Excel 365)? Any formula whose result
+   * can be a range or array: =A1:A3*2, =IF(A1:A3>1,…), =OFFSET(A1,0,0,3), =UNIQUE(…), a defined name for a range…
+   */
+  spillsRaw(raw, si) {
+    if (!this.book.names) return spillsRaw(raw, null);
+    const seen = new Set();
+    const named = (n, call) => {
+      const def = this.nameDef(n.v, si, n.sheet);
+      if (!def) return false;
+      if (call) return true; // a LAMBDA kept in a name: its result can be anything
+      if (seen.has(n.v)) return false;
+      seen.add(n.v);
+      return mayArray(parsed(String(def.ref).replace(/^=/, '')), named);
+    };
+    return spillsRaw(raw, named);
+  }
   /**
    * The cell holds an array formula from an .xlsx file (fmt.arr): { h, w } for a classic Ctrl+Shift+Enter array
    * over a fixed area (its result is fitted to that area, as Excel does), { dyn: true } for an Excel 365 dynamic
@@ -615,15 +633,16 @@ export class Engine {
       const ast = parseFormula(raw.slice(1));
       v = ast ? this.eval(ast, si) : ERR.name;
       const area = this.arrayArea(si, r, c);
-      const spills = !!area || spillsRaw(raw);
+      const spills = !!area || this.spillsRaw(raw, si);
       if (v instanceof Lambda) v = ERR.calc; // a LAMBDA that isn't called, as in Excel
       if (area && !area.dyn) v = this.fitArea(v, area, si, r, c);
       if (v instanceof ColView && !spills) v = v.at(0); // a range used as a value: its first cell
       if (isArr(v)) {
-        // Dynamic-array functions (and functions worked out over a range, =LEN(A1:A3)) spill their result into the
-        // empty cells below / right (#SPILL! if any is filled); other formulas that produce an array show its first value.
+        // A formula whose result is an array (=A1:A3*2, =UNIQUE(…), =LEN(A1:A3), =IF(A1:A3>1,…)) spills it into the
+        // empty cells below / right, as in Excel 365 (#SPILL! if any is filled, or the array runs past the sheet's edge).
         if (spills && (v.rows.length > 1 || (v.rows[0]?.length || 0) > 1)) {
-          let blocked = false;
+          const d = dims(v);
+          let blocked = r + d.h > MAX_ROWS || c + d.w > MAX_COLS;
           for (let i = 0; i < v.rows.length && !blocked; i++) {
             for (let j = 0; j < v.rows[i].length; j++) if ((i || j) && this.raw(si, r + i, c + j) !== '') { blocked = true; break; }
           }
@@ -822,10 +841,12 @@ export class Engine {
     // a.lo … a.hi: a block of rows known to be worked out (so a range growing by a row only works out that row).
     if (a.hi !== undefined && from >= a.lo && to <= a.hi) return true;
     const start = a.hi !== undefined && from >= a.lo && from <= a.hi + 1 ? a.hi + 1 : from;
-    const u = this.used(s);
+    // (The used area, which works out every spill of the sheet, only past the typed rows: see readRange.)
+    const typed = this.book.sheets[s]?.data?.length || 0;
+    let u = null;
     for (let r = start; r <= to; r++) {
       if (a[r] !== undefined) continue;
-      if (r >= u.rows || c >= u.cols) { a[r] = null; continue; }
+      if (r >= typed) { u ||= this.used(s); if (r >= u.rows || c >= u.cols) { a[r] = null; continue; } }
       if (this.busy.has(`${s}:${r}:${c}`)) return false;
       a[r] = this.value(s, r, c);
     }
@@ -950,7 +971,7 @@ export class Engine {
   spillRef(n, si) {
     const s = this.sheetOf(n.sheet, si);
     const raw = this.raw(s, n.r, n.c);
-    if (!(typeof raw === 'string' && raw.length > 1 && raw[0] === '=') || this.quoted(s, n.r, n.c) || !spillsRaw(raw)) return ERR.ref;
+    if (!(typeof raw === 'string' && raw.length > 1 && raw[0] === '=') || this.quoted(s, n.r, n.c) || !(this.spillsRaw(raw, s) || this.arrayArea(s, n.r, n.c)?.dyn)) return ERR.ref;
     const v = this.value(s, n.r, n.c);
     const sp = this.spills?.get(`${s}:${n.r}:${n.c}`);
     if (sp) {
@@ -962,8 +983,11 @@ export class Engine {
   }
   readRange(n, s) {
     const H = n.r2 - n.r1 + 1; const W = n.c2 - n.c1 + 1;
-    const u = this.used(s);
     const whole = H * W <= PAD_LIMIT;
+    // A small range is read cell by cell (each empty cell sees a spill over it): the used area isn't needed, and
+    // working it out here would calculate every spilling formula of the sheet in the middle of this one — one that
+    // reads this formula's own spill (=SUM(B1#)) would then wrongly see a circular reference.
+    const u = whole ? { rows: Infinity, cols: Infinity } : this.used(s);
     const r2 = whole ? n.r2 : Math.min(n.r2, Math.max(u.rows - 1, n.r1));
     const c2 = whole ? n.c2 : Math.min(n.c2, Math.max(u.cols - 1, n.c1));
     if ((r2 - n.r1 + 1) * (c2 - n.c1 + 1) > 2_000_000) throw ERR.num;
@@ -1025,7 +1049,10 @@ export class Engine {
         // SUM-like functions skip text and logicals in a referenced cell (=SUM(A1,B1) with A1 "N/A"), as they do in
         // ranges; only values typed into the formula are converted. A single-cell reference is passed as a 1×1 range.
         const asRange = REF_AS_RANGE.has(name);
-        const args = n.args.map((a, i) => (asRange && !lift?.includes(i) ? this.refArg(a, si) : this.eval(a, si)));
+        // SUMIF / AVERAGEIF with a sum range of another size (=SUMIF(A1:A4,">2",B1)): Excel uses the range of the
+        // criteria range's size that starts at the sum range's top-left cell.
+        const argNodes = (name === 'SUMIF' || name === 'AVERAGEIF') && n.args.length >= 3 ? this.fitSumRange(n.args, si) : n.args;
+        const args = argNodes.map((a, i) => (asRange && !lift?.includes(i) ? this.refArg(a, si) : this.eval(a, si)));
         // A range or array where the function takes one value: worked out item by item (=SUMPRODUCT(LEN(A1:A3))).
         if (lift) { const at = lift.filter((i) => isArr(args[i])); if (at.length) return liftCall(f.fn, args, at); }
         return f.fn(...args);
@@ -1047,6 +1074,25 @@ export class Engine {
       if (g && (g.t === 'ref' || g.t === 'range')) return { rows: [[v]] };
     }
     return v;
+  }
+  /**
+   * SUMIF / AVERAGEIF's arguments with the sum range (args[2]) resized to the criteria range's size from its
+   * top-left cell, as Excel does when they differ; the arguments unchanged when either isn't a reference.
+   */
+  fitSumRange(args, si) {
+    const isRefNode = (x) => x && (x.t === 'ref' || x.t === 'range' || x.t === 'name' || (x.t === 'bin' && x.op === ':') || (x.t === 'fn' && REF_FNS.has(stripXlfn(x.name))));
+    if (!isRefNode(args[0]) || !isRefNode(args[2])) return args;
+    let a; let b;
+    try { a = this.evalRef(args[0], si); b = this.evalRef(args[2], si); } catch (e) { passDeep(e); return args; }
+    if (!a || !b || isErr(a) || isErr(b)) return args;
+    const box = (g) => (g.t === 'ref' ? { r1: g.r, c1: g.c, r2: g.r, c2: g.c } : g);
+    const ga = box(a); const gb = box(b);
+    const h = ga.r2 - ga.r1 + 1; const w = ga.c2 - ga.c1 + 1;
+    if (gb.r2 - gb.r1 + 1 === h && gb.c2 - gb.c1 + 1 === w) return args;
+    const r2 = Math.min(MAX_ROWS - 1, gb.r1 + h - 1); const c2 = Math.min(MAX_COLS - 1, gb.c1 + w - 1);
+    const fitted = r2 === gb.r1 && c2 === gb.c1 ? { t: 'ref', sheet: b.sheet, r: gb.r1, c: gb.c1 } : { t: 'range', sheet: b.sheet, r1: gb.r1, c1: gb.c1, r2, c2 };
+    const out = args.slice(); out[2] = fitted;
+    return out;
   }
   /** A LAMBDA call's argument values (an empty argument, =F(1,), is left out: ISOMITTED is TRUE for it). */
   lambdaArgs(args, si) { return args.map((a) => (a.t === 'missing' ? OMITTED : this.eval(a, si))); }
@@ -1303,17 +1349,41 @@ function lift2(a, b, f) {
   const ra = isArr(a) ? a.rows : [[a]]; const rb = isArr(b) ? b.rows : [[b]];
   const R = Math.min(H, Math.max(da.h === 1 ? 1 : ra.length, db.h === 1 ? 1 : rb.length));
   const C = Math.min(W, Math.max(da.w === 1 ? 1 : ra[0]?.length || 0, db.w === 1 ? 1 : rb[0]?.length || 0));
-  const pick = (v, d, i, j) => itemAt(v, d.h === 1 ? 0 : i, d.w === 1 ? 0 : j);
-  const rows = [];
+  const pa = itemGetter(a, da); const pb = itemGetter(b, db);
+  const rows = new Array(R);
   for (let i = 0; i < R; i++) {
-    const row = [];
+    const row = new Array(C);
     for (let j = 0; j < C; j++) {
-      const x = pick(a, da, i, j); const y = pick(b, db, i, j);
-      row.push(x === undefined || y === undefined ? ERR.na : safe(() => f(x, y)));
+      const x = pa(i, j); const y = pb(i, j);
+      if (x === undefined || y === undefined) { row[j] = ERR.na; continue; }
+      try { row[j] = f(x, y); } catch (e) { passDeep(e); row[j] = isErr(e) ? e : ERR.value; }
     }
-    rows.push(row);
+    rows[i] = row;
   }
   return R === H && C === W ? { rows } : { rows, h: H, w: W };
+}
+/**
+ * (i, j) → item of v broadcast as Excel does (a single row / column repeats): the value, null for a blank past the
+ * part that was read, undefined outside v. The same as itemAt with the broadcasting, without its checks per item.
+ */
+function itemGetter(v, d) {
+  if (!isArr(v)) return () => v;
+  const oneRow = d.h === 1; const oneCol = d.w === 1;
+  if (v instanceof ColView) {
+    const { arr, from } = v; const n = v.n; const h = d.h;
+    return (i, j) => {
+      const y = oneRow ? 0 : i;
+      if ((oneCol ? 0 : j) !== 0 || y < 0 || y >= h) return undefined;
+      return y < n ? arr[from + y] ?? null : null;
+    };
+  }
+  const { rows } = v; const { h, w } = d;
+  return (i, j) => {
+    const y = oneRow ? 0 : i; const x = oneCol ? 0 : j;
+    const val = rows[y]?.[x];
+    if (val !== undefined) return val;
+    return y < h && x < w ? null : undefined;
+  };
 }
 /**
  * Function f called item by item over the arrays at argument positions `at` (positions where it takes a single
@@ -1340,28 +1410,114 @@ function liftCall(f, args, at) {
   }
   return R === H && C === W ? { rows } : { rows, h: H, w: W };
 }
-/** Does a formula's result spill because a function in it is worked out over a range or array (=LEN(A1:A3))? */
-function liftSpills(n) {
+/** Is the node a range or array constant of more than one cell? */
+const multiCell = (n) => (n?.t === 'range' ? n.r2 > n.r1 || n.c2 > n.c1 : n?.t === 'arr' ? n.rows.length > 1 || (n.rows[0]?.length || 0) > 1 : false);
+/** The size of a typed range or array constant ({ h, w }), null for anything else. */
+const shapeOf = (n) => (n?.t === 'range' ? { h: n.r2 - n.r1 + 1, w: n.c2 - n.c1 + 1 } : n?.t === 'arr' ? { h: n.rows.length, w: n.rows[0]?.length || 0 } : null);
+const given = (x) => !!x && x.t !== 'missing';
+/** The text constants inside an expression (to see whether INDIRECT's text can name a range). */
+const textsIn = (n, out = []) => {
+  if (!n || typeof n !== 'object') return out;
+  if (n.t === 'str') out.push(n.v);
+  for (const k of ['a', 'b']) if (n[k]) textsIn(n[k], out);
+  if (n.args) n.args.forEach((x) => textsIn(x, out));
+  return out;
+};
+const ONE_CELL_TEXT = /^(?:[^!]*!)?\$?[A-Za-z]{1,3}\$?\d{1,7}$/;
+/**
+ * Can expression n give an array of more than one cell (so that, as a formula's result, it spills as in Excel 365)?
+ * A range or array constant, an operator or a function worked out over one, IF / CHOOSE / IFERROR… passing one on,
+ * OFFSET / INDIRECT / INDEX / XLOOKUP returning a range, ROW / COLUMN of several rows / columns. `named(n, call)`
+ * says whether a defined name (or a LAMBDA kept in one, when call) can.
+ */
+function mayArray(n, named) {
   if (!n) return false;
-  if (n.t === 'bin') return n.op !== ':' && (liftSpills(n.a) || liftSpills(n.b));
-  if (n.t === 'un' || n.t === 'pct') return liftSpills(n.a);
-  if (n.t !== 'fn') return false;
-  const lift = LIFT[stripXlfn(n.name)];
-  return !!lift && lift.some((k) => arrayArg(n.args[k]));
+  switch (n.t) {
+    case 'range': case 'arr': return multiCell(n);
+    case 'spill': case 'call': return true;
+    case 'name': return !!named && named(n, false);
+    case 'bin': return n.op === ':' || mayArray(n.a, named) || mayArray(n.b, named);
+    case 'un': case 'pct': return mayArray(n.a, named);
+    case 'fn': return fnMayArray(n, named);
+    default: return false;
+  }
 }
-/** Does an argument give a range or array (directly, through operators or through a lifted function)? */
-function arrayArg(n) {
-  if (!n) return false;
-  if (n.t === 'range' || n.t === 'arr' || n.t === 'spill') return true;
-  if (n.t === 'bin') return n.op === ':' || arrayArg(n.a) || arrayArg(n.b);
-  if (n.t === 'un' || n.t === 'pct') return arrayArg(n.a);
-  return n.t === 'fn' && liftSpills(n);
+function fnMayArray(n, named) {
+  const name = stripXlfn(n.name);
+  const a = n.args;
+  const m = (x) => mayArray(x, named);
+  if (!FUNCS[name]) return !!named && named({ t: 'name', v: name }, true);
+  const lift = LIFT[name];
+  if (lift && lift.some((k) => m(a[k]))) return true;
+  switch (name) {
+    case 'IF': case 'IFS': case 'IFERROR': case 'IFNA': case 'SWITCH': case 'CHOOSE': case 'LET': return a.some(m);
+    case 'INDEX': {
+      // INDEX(range, 0, n) / INDEX(range, n, 0) / INDEX(2-D range, n): a whole column or row.
+      const zero = (x) => !given(x) || (x.t === 'num' && x.v === 0);
+      const d = shapeOf(a[0]);
+      if (!d) return m(a[0]) && (zero(a[1]) || zero(a[2]));
+      let ri = given(a[1]) ? (zero(a[1]) ? 0 : 1) : (d.h === 1 ? 1 : 0);
+      let ci = given(a[2]) ? (zero(a[2]) ? 0 : 1) : (d.w === 1 || d.h === 1 ? 1 : 0);
+      if (d.h === 1 && !given(a[2]) && given(a[1])) { ci = ri; ri = 1; }
+      return (ri === 0 && d.h > 1) || (ci === 0 && d.w > 1);
+    }
+    case 'OFFSET': return m(a[0]) || [a[3], a[4]].some((x) => given(x) && !(x.t === 'num' && x.v === 1));
+    case 'INDIRECT': {
+      const x = a[0];
+      if (!given(x)) return false;
+      if (x.t === 'str') return !ONE_CELL_TEXT.test(x.v.trim());
+      const texts = textsIn(x);
+      return !texts.length || texts.some((s) => s.includes(':'));
+    }
+    case 'ROW': case 'COLUMN': {
+      const x = a[0];
+      if (x?.t === 'range') return name === 'ROW' ? x.r2 > x.r1 : x.c2 > x.c1;
+      return given(x) && x.t !== 'ref' && m(x);
+    }
+    case 'XLOOKUP': {
+      // The return array is 2-D (a whole row / column comes back), or a column given for a lookup along a row.
+      const look = shapeOf(a[1]); const ret = shapeOf(a[2]);
+      if (!ret) return m(a[2]) || m(a[3]);
+      if (ret.h > 1 && ret.w > 1) return true;
+      if (look && look.h === 1 && look.w > 1 && ret.h > 1) return true;
+      if (look && look.w === 1 && look.h > 1 && ret.w > 1) return true;
+      return m(a[3]);
+    }
+    default: return false;
+  }
 }
-/** Does the formula `raw` (with its "=") spill its array result over the cells below / right? */
-function spillsRaw(raw) {
+/** Formulas that can't hold an array result at all (quick test before parsing): no range, array, A1#, OFFSET… */
+const MAYBE_ARRAY_RE = /[:{#]|\b(?:OFFSET|INDIRECT|LAMBDA)\s*\(/i;
+/**
+ * Does the formula `raw` (with its "=") spill its array result over the cells below / right? `named` (see
+ * mayArray) is given when the workbook has defined names.
+ */
+function spillsRaw(raw, named) {
   if (SPILL_FN_RE.test(raw) || SPILL_REF_RE.test(raw)) return true;
-  if (!/[:{]/.test(raw) || !LIFT_RE.test(raw)) return false;
-  return liftSpills(parsed(raw.slice(1)));
+  if (!named && !MAYBE_ARRAY_RE.test(raw)) return false;
+  if (singleScalarCall(raw)) return false;
+  return mayArray(parsed(raw.slice(1)), named);
+}
+/** Functions whose result can be an array when an argument is one (see fnMayArray). */
+const ARRAY_PASS_FNS = new Set(['IF', 'IFS', 'IFERROR', 'IFNA', 'SWITCH', 'CHOOSE', 'LET', 'INDEX', 'OFFSET', 'INDIRECT', 'ROW', 'COLUMN', 'XLOOKUP']);
+/**
+ * Is the formula one call of a function that always gives a single value (=COUNTIF($A$2:A2,A2), =SUM(A:A))? A
+ * quick test on the text, so that the anchors of a big sheet aren't found by parsing every formula.
+ */
+function singleScalarCall(raw) {
+  const m = /^=\s*([A-Za-z_][\w.]*)\(/.exec(raw);
+  if (!m) return false;
+  const name = stripXlfn(m[1]).toUpperCase();
+  if (!FUNCS[name] || LIFT[name] || ARRAY_PASS_FNS.has(name)) return false;
+  let depth = 0; let quoted = false;
+  for (let i = m[0].length - 1; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '"') quoted = !quoted;
+    else if (quoted) continue;
+    else if (ch === '(') depth++;
+    else if (ch === ')' && --depth === 0) return raw.slice(i + 1).trim() === '';
+  }
+  return false;
 }
 
 /**
@@ -1375,7 +1531,12 @@ export function compareOrder(a, b) {
   if (y === null) y = typeof x === 'number' ? 0 : typeof x === 'boolean' ? false : '';
   const tx = typeof x;
   if (tx === typeof y) {
-    if (tx === 'number') { const p = r15(x); const q = r15(y); return p < q ? -1 : p > q ? 1 : 0; }
+    if (tx === 'number') {
+      if (x === y) return 0;
+      // Rounding to 15 digits can only make numbers this close equal: others compare as they are (no rounding).
+      if (Math.abs(x - y) > 2e-14 * Math.max(Math.abs(x), Math.abs(y))) return x < y ? -1 : 1;
+      const p = r15(x); const q = r15(y); return p < q ? -1 : p > q ? 1 : 0;
+    }
     if (tx === 'string') { if (x === y) return 0; const p = x.toLowerCase(); const q = y.toLowerCase(); return p < q ? -1 : p > q ? 1 : 0; }
     return x < y ? -1 : x > y ? 1 : 0;
   }
@@ -1420,6 +1581,27 @@ function nums(args) {
     else if (a !== null && a !== undefined) out.push(toNum(a));
   }
   return out;
+}
+/**
+ * The numbers of a range or array (as nums([r]) gives them), sorted from smallest to largest. Remembered per range
+ * read (ranges are shared and never change during a calculation), so =RANK(A2,$A$2:$A$10001) filled down sorts the
+ * list once instead of once per cell. Don't change the list returned.
+ */
+const sortedCache = new WeakMap();
+function sortedNums(r) {
+  const keep = r && typeof r === 'object';
+  const hit = keep ? sortedCache.get(r) : undefined;
+  if (hit) { if (hit.err) throw hit.err; return hit.list; }
+  let list;
+  try { list = nums([r]).sort((x, y) => x - y); } catch (e) { if (keep && isErr(e)) sortedCache.set(r, { err: e }); throw e; }
+  if (keep) sortedCache.set(r, { list });
+  return list;
+}
+/** In sorted list a: the first index whose item is ≥ x (lower) or > x (upper). */
+function bound(a, x, upper) {
+  let lo = 0; let hi = a.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (upper ? a[mid] <= x : a[mid] < x) lo = mid + 1; else hi = mid; }
+  return lo;
 }
 /**
  * SUM of a column view, in order from its top (the same result as adding its numbers one by one): from the
@@ -1563,8 +1745,8 @@ export const minOf = (list) => { let m = Infinity; for (const x of list) if (x <
 export const maxOf = (list) => { let m = -Infinity; for (const x of list) if (x > m) m = x; return m; };
 const variance = (n, sample) => { if (n.length < (sample ? 2 : 1)) return ERR.div0; const m = n.reduce((s, x) => s + x, 0) / n.length; return n.reduce((s, x) => s + (x - m) ** 2, 0) / (n.length - (sample ? 1 : 0)); };
 /** PERCENTILE.INC / QUARTILE.INC: linear interpolation between the sorted values. */
-function percentile(list, p) {
-  const n = [...list].sort((x, y) => x - y);
+function percentile(list, p, sorted) {
+  const n = sorted ? list : [...list].sort((x, y) => x - y);
   if (!n.length || p < 0 || p > 1) return ERR.num;
   const pos = p * (n.length - 1); const lo = Math.floor(pos);
   return lo + 1 < n.length ? n[lo] + (pos - lo) * (n[lo + 1] - n[lo]) : n[lo];
@@ -1855,7 +2037,15 @@ function toList(arr, ignore, byCol) {
 const holidays = (h) => new Set(h == null ? [] : flat([h]).map(({ v }) => v).filter((v) => v !== null && v !== '').map((v) => Math.floor(toNum(v))));
 const isWorkday = (d, off) => { const w = dowOf(d); return w !== 0 && w !== 6 && !off.has(d); };
 /** Numbers of `target` whose criteria ranges all match (AVERAGEIFS / MAXIFS / MINIFS). */
+/** Do the criteria ranges of SUMIFS / AVERAGEIFS / MAXIFS / MINIFS (a[0], a[2]…) all have target's size? */
+function sameSizes(target, a) {
+  const d0 = dims(target);
+  for (let i = 0; i < a.length; i += 2) { const d = dims(a[i]); if (d.h !== d0.h || d.w !== d0.w) return false; }
+  return true;
+}
+/** The numbers of target where every criterion of a (range, criterion, …) is met; #VALUE! for ranges of different sizes. */
 function ifsNums(target, a) {
+  if (!sameSizes(target, a)) throw ERR.value; // as in Excel (not a total of the part that overlaps)
   const pairs = []; for (let i = 0; i < a.length; i += 2) pairs.push([a[i], a[i + 1]]);
   if (target instanceof ColView || (isArr(target) && dims(target).w === 1)) {
     const hits = ifsOffsets(pairs);
@@ -1883,7 +2073,7 @@ const fns = {
   },
   MIN: (...a) => { const n = nums(a); return n.length ? minOf(n) : 0; },
   MAX: (...a) => { const n = nums(a); return n.length ? maxOf(n) : 0; },
-  MEDIAN: (...a) => { const n = nums(a).sort((x, y) => x - y); if (!n.length) return ERR.num; const h = n.length >> 1; return n.length % 2 ? n[h] : (n[h - 1] + n[h]) / 2; },
+  MEDIAN: (...a) => { const n = a.length === 1 ? sortedNums(a[0]) : nums(a).sort((x, y) => x - y); if (!n.length) return ERR.num; const h = n.length >> 1; return n.length % 2 ? n[h] : (n[h - 1] + n[h]) / 2; },
   // Typed into the formula, logicals and text that reads as a number count too (=COUNT(TRUE, "1") is 2).
   COUNT: (...a) => (a.length === 1 && a[0] instanceof ColView ? viewCount(a[0]) : flat(a).filter(({ v, fromRange }) => typeof v === 'number' || (!fromRange && (typeof v === 'boolean' || typeof literal(v) === 'number'))).length),
   // COUNTA counts a formula that returns "" (it isn't empty); COUNTBLANK counts it as blank — both as in Excel.
@@ -1942,6 +2132,7 @@ const fns = {
     return n;
   },
   SUMIFS: (sumRange, ...a) => {
+    if (!sameSizes(sumRange, a)) return ERR.value; // ranges of different sizes, as in Excel
     if (sumRange instanceof ColView || (isArr(sumRange) && dims(sumRange).w === 1)) {
       const pairs = []; for (let i = 0; i < a.length; i += 2) pairs.push([a[i], a[i + 1]]);
       const hits = ifsOffsets(pairs);
@@ -1959,7 +2150,17 @@ const fns = {
     const gs = a.map(grid);
     let total = 0;
     for (const g of gs) for (const row of g) for (const v of row) if (isErr(v)) return v;
-    gs[0].forEach((row, i) => row.forEach((_, j) => { total += gs.reduce((p, g) => p * (typeof g[i]?.[j] === 'number' ? g[i][j] : 0), 1); }));
+    const k = gs.length;
+    const at = new Array(k);
+    for (let i = 0; i < gs[0].length; i++) {
+      for (let x = 0; x < k; x++) at[x] = gs[x][i];
+      const n = gs[0][i].length;
+      for (let j = 0; j < n; j++) {
+        let p = 1;
+        for (let x = 0; x < k; x++) { const v = at[x]?.[j]; if (typeof v !== 'number') { p = 0; break; } p *= v; }
+        total += p;
+      }
+    }
     return total;
   },
   ROUND: (n, d) => round(toNum(n), toNum(d ?? 0)),
@@ -1997,19 +2198,25 @@ const fns = {
   'VAR.S': (...a) => variance(nums(a), true),
   VARP: (...a) => variance(nums(a), false),
   'VAR.P': (...a) => variance(nums(a), false),
-  PERCENTILE: (r, k) => percentile(nums([r]), toNum(k)),
-  'PERCENTILE.INC': (r, k) => percentile(nums([r]), toNum(k)),
-  QUARTILE: (r, q) => { const k = Math.trunc(toNum(q)); return k < 0 || k > 4 ? ERR.num : percentile(nums([r]), k / 4); },
-  'QUARTILE.INC': (r, q) => { const k = Math.trunc(toNum(q)); return k < 0 || k > 4 ? ERR.num : percentile(nums([r]), k / 4); },
+  PERCENTILE: (r, k) => percentile(sortedNums(r), toNum(k), true),
+  'PERCENTILE.INC': (r, k) => percentile(sortedNums(r), toNum(k), true),
+  QUARTILE: (r, q) => { const k = Math.trunc(toNum(q)); return k < 0 || k > 4 ? ERR.num : percentile(sortedNums(r), k / 4, true); },
+  'QUARTILE.INC': (r, q) => { const k = Math.trunc(toNum(q)); return k < 0 || k > 4 ? ERR.num : percentile(sortedNums(r), k / 4, true); },
   MODE: (...a) => {
     const counts = new Map(); let best = null; let most = 1;
     for (const x of nums(a)) { const n = (counts.get(x) || 0) + 1; counts.set(x, n); if (n > most) { most = n; best = x; } }
     return best === null ? ERR.na : best;
   },
   'MODE.SNGL': (...a) => fns.MODE(...a),
-  LARGE: (r, k) => { const n = nums([r]).sort((x, y) => y - x); const i = toNum(k) - 1; return n[i] ?? ERR.num; },
-  SMALL: (r, k) => { const n = nums([r]).sort((x, y) => x - y); const i = toNum(k) - 1; return n[i] ?? ERR.num; },
-  RANK: (v, r, order) => { const x = toNum(v); const n = nums([r]); const desc = !order || toNum(order) === 0; const i = n.sort((p, q) => (desc ? q - p : p - q)).indexOf(x); return i < 0 ? ERR.na : i + 1; },
+  LARGE: (r, k) => { const n = sortedNums(r); const i = toNum(k) - 1; return Number.isInteger(i) && i >= 0 && i < n.length ? n[n.length - 1 - i] : ERR.num; },
+  SMALL: (r, k) => { const n = sortedNums(r); const i = toNum(k) - 1; return n[i] ?? ERR.num; },
+  // (The list is sorted once per range, see sortedNums; the rank is found by binary search.)
+  RANK: (v, r, order) => {
+    const x = toNum(v); const n = sortedNums(r); const desc = !order || toNum(order) === 0;
+    const lo = bound(n, x, false);
+    if (n[lo] !== x) return ERR.na;
+    return desc ? n.length - bound(n, x, true) + 1 : lo + 1;
+  },
   // Logical tests skip text and blanks inside ranges; TRUE / FALSE typed as text in an argument count.
   AND: (...a) => { const v = logicals(a); if (!v.length) return ERR.value; return v.every(Boolean); },
   OR: (...a) => { const v = logicals(a); if (!v.length) return ERR.value; return v.some(Boolean); },
@@ -2322,10 +2529,11 @@ const fns = {
   'RANK.EQ': (v, r, order) => FUNCS.RANK.fn(v, r, order),
   'RANK.AVG': (v, r, order) => {
     const x = toNum(v); const desc = !order || toNum(order) === 0;
-    const n = nums([r]).sort((p, q) => (desc ? q - p : p - q));
-    const first = n.indexOf(x); if (first < 0) return ERR.na;
-    const count = n.filter((y) => y === x).length;
-    return first + 1 + (count - 1) / 2;
+    const n = sortedNums(r);
+    const lo = bound(n, x, false); const hi = bound(n, x, true);
+    if (lo === hi) return ERR.na;
+    const first = desc ? n.length - hi : lo;
+    return first + 1 + (hi - lo - 1) / 2;
   },
   // AVERAGEA: text counts as 0 and TRUE as 1 (blanks are skipped), as in Excel.
   AVERAGEA: (...a) => {
@@ -3082,7 +3290,6 @@ const LIFT = {
   ...Object.fromEntries(['MATCH', 'VLOOKUP', 'HLOOKUP', 'XLOOKUP', 'XMATCH'].map((k) => [k, [0]])),
   INDEX: [1, 2],
 };
-const LIFT_RE = new RegExp(`(${Object.keys(LIFT).map((k) => k.replace('.', '\\.')).join('|')})\\s*\\(`, 'i');
 export const FUNCS = {
   ...Object.fromEntries(Object.entries(fns).map(([k, fn]) => [k, { fn: (...a) => { try { return fn(...a); } catch (e) { passDeep(e); if (isErr(e)) return e; return ERR.value; } } }])),
   ...Object.fromEntries(Object.entries(lazy).map(([k, fn]) => [k, { lazy: true, fn: (...a) => { try { return fn(...a); } catch (e) { passDeep(e); if (isErr(e)) return e; return ERR.value; } } }])),
@@ -3453,6 +3660,17 @@ export function deleteSheetInFormula(raw, name, sheets = null) {
 /** Functions newer than Excel 2007, which .xlsx files store with an _xlfn. prefix (FILTER / SORT also _xlws.). */
 const XLFN = new Set(['AGGREGATE', 'NORM.DIST', 'NORM.INV', 'NORM.S.DIST', 'NORM.S.INV', 'ARABIC', 'BASE', 'BITAND', 'BITLSHIFT', 'BITOR', 'BITRSHIFT', 'BITXOR', 'CEILING.MATH', 'CEILING.PRECISE', 'CONCAT', 'COT', 'COTH', 'CSC', 'CSCH', 'DAYS', 'DECIMAL', 'FLOOR.MATH', 'FLOOR.PRECISE', 'FORECAST.LINEAR', 'FORMULATEXT', 'IFNA', 'IFS', 'IMAGE', 'ISFORMULA', 'ISOWEEKNUM', 'LAMBDA', 'LET', 'MAXIFS', 'MINIFS', 'MODE.MULT', 'MODE.SNGL', 'NUMBERVALUE', 'PERCENTILE.EXC', 'PERCENTILE.INC', 'PERCENTRANK.EXC', 'PERCENTRANK.INC', 'QUARTILE.EXC', 'QUARTILE.INC', 'RANDARRAY', 'RANK.AVG', 'RANK.EQ', 'SEQUENCE', 'SHEET', 'SHEETS', 'SORTBY', 'STDEV.P', 'STDEV.S', 'SWITCH', 'TEXTAFTER', 'TEXTBEFORE', 'TEXTJOIN', 'TEXTSPLIT', 'UNICHAR', 'UNICODE', 'UNIQUE', 'VAR.P', 'VAR.S', 'VSTACK', 'HSTACK', 'XLOOKUP', 'XMATCH', 'XOR', 'TOCOL', 'TOROW', 'TAKE', 'DROP', 'CHOOSECOLS', 'CHOOSEROWS', 'EXPAND', 'WRAPROWS', 'WRAPCOLS',
   'MAP', 'REDUCE', 'SCAN', 'BYROW', 'BYCOL', 'MAKEARRAY', 'ISOMITTED', 'COVARIANCE.P', 'COVARIANCE.S']);
+// Excel 2010+ "future functions" (also the ones calculated here only from the value Excel saved): written with
+// _xlfn. too, or Excel shows #NAME? for them.
+for (const k of ['ACOT', 'ACOTH', 'BETA.DIST', 'BETA.INV', 'BINOM.DIST', 'BINOM.DIST.RANGE', 'BINOM.INV', 'CHISQ.DIST', 'CHISQ.DIST.RT',
+  'CHISQ.INV', 'CHISQ.INV.RT', 'CHISQ.TEST', 'COMBINA', 'CONFIDENCE.NORM', 'CONFIDENCE.T', 'ECMA.CEILING', 'ERF.PRECISE', 'ERFC.PRECISE',
+  'EXPON.DIST', 'F.DIST', 'F.DIST.RT', 'F.INV', 'F.INV.RT', 'F.TEST', 'FILTERXML', 'FORECAST.ETS', 'FORECAST.ETS.CONFINT',
+  'FORECAST.ETS.SEASONALITY', 'FORECAST.ETS.STAT', 'GAMMA', 'GAMMA.DIST', 'GAMMA.INV', 'GAMMALN.PRECISE', 'GAUSS', 'HYPGEOM.DIST', 'IMCOSH',
+  'IMCOT', 'IMCSC', 'IMCSCH', 'IMSEC', 'IMSECH', 'IMSINH', 'IMTAN', 'ISO.CEILING', 'LOGNORM.DIST', 'LOGNORM.INV', 'MUNIT', 'NEGBINOM.DIST',
+  'NETWORKDAYS.INTL', 'PDURATION', 'PERMUTATIONA', 'PHI', 'POISSON.DIST', 'QUERYSTRING', 'RRI', 'SEC', 'SECH', 'SKEW.P', 'T.DIST', 'T.DIST.2T',
+  'T.DIST.RT', 'T.INV', 'T.INV.2T', 'T.TEST', 'WEBSERVICE', 'WEIBULL.DIST', 'WORKDAY.INTL', 'Z.TEST', 'ANCHORARRAY', 'ARRAYTOTEXT',
+  'VALUETOTEXT', 'REGEXTEST', 'REGEXEXTRACT', 'REGEXREPLACE', 'GROUPBY', 'PIVOTBY', 'PERCENTOF', 'TRIMRANGE', 'STOCKHISTORY', 'FIELDVALUE',
+  'HYPERLINK.EX', 'TRANSLATE', 'DETECTLANGUAGE']) XLFN.add(k);
 const XLWS = new Set(['FILTER', 'SORT']);
 /** Names a formula's LET / LAMBDA calls declare as parameters (upper case). */
 function letParams(toks) {
@@ -3490,10 +3708,20 @@ export function toFileFormula(src) {
     return XLFN.has(name) ? `_xlfn.${name}` : t.text;
   }).join('');
 }
-/** A formula (without "=") read from an .xlsx file: the _xlfn. / _xlws. / _xlpm. prefixes dropped. */
+/**
+ * A formula (without "=") read from an .xlsx file: the _xlfn. / _xlws. / _xlpm. prefixes dropped — except on a
+ * function neither calculated here nor known to need the prefix, which keeps it (as Excel shows such a function),
+ * so it is written back with it and the file still works in Excel.
+ */
 export function fromFileFormula(src) {
   if (!/_xl(fn|ws|pm)\./i.test(src)) return src;
-  return tokenize(src).map((t) => (t.type === 'fn' || t.type === 'name' ? stripXlfn(t.text).replace(XLPM_RE, '') : t.text)).join('');
+  return tokenize(src).map((t) => {
+    if (t.type !== 'fn' && t.type !== 'name') return t.text;
+    const name = stripXlfn(t.text).replace(XLPM_RE, '');
+    const up = name.toUpperCase();
+    if (t.type === 'fn' && /^_xl(?:fn|ws)\./i.test(t.text) && !FUNCS[up] && !XLFN.has(up) && !XLWS.has(up)) return t.text;
+    return name;
+  }).join('');
 }
 
 /**
