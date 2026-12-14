@@ -3661,4 +3661,12 @@ export default {
   "When someone adds you to a team folder, it appears here.": "Cuando alguien te añada a una carpeta de equipo, aparecerá aquí.",
   "Comma-separated. Leave empty to allow any domain. Applied when you press Enter or leave the field.": "Separados por comas. Déjalo vacío para permitir cualquier dominio. Se aplica al pulsar Intro o al salir del campo.",
   "Turned off, except {domains}": "Desactivado, excepto {domains}",
+  "This download has too many files. Download fewer files at once.": "Esta descarga tiene demasiados archivos. Descarga menos archivos a la vez.",
+  "A file is listed more than once": "Un archivo aparece más de una vez",
+  "The team’s description is too long": "La descripción del equipo es demasiado larga",
+  "This entry is too large": "Esta entrada es demasiado grande",
+  "This profile detail is too long": "Este dato del perfil es demasiado largo",
+  "Invalid picture": "Imagen no válida",
+  "Only admins can transfer files": "Solo los administradores pueden transferir archivos",
+  "Choose an active person to receive the files": "Elige una persona activa para recibir los archivos",
 };

@@ -99,23 +99,23 @@ describe('audit 2 (A): workspace policies', () => {
     const sh = await hashSecret('let me in');
     const bobLive = await liveStream(s.base, bob);
     try {
-      const r = await ann.ops([{ c: 'fileRequests', id: 'fr_s4', op: 'put', v: { id: 'fr_s4', title: 't', folderId: 'd_s4', enabled: true, uploads: [], secretHash: sh } }]);
+      const r = await ann.ops([{ c: 'fileRequests', id: 'fr_s4_0123456789abcdefghij', op: 'put', v: { id: 'fr_s4_0123456789abcdefghij', title: 't', folderId: 'd_s4', enabled: true, uploads: [], secretHash: sh } }]);
       assert.equal(reason(r), undefined);
-      assert.deepEqual(r.data.changes.find((x) => x.id === 'fr_s4').v.secretHash, { alg: 'hidden' }, 'not even to its maker');
-      const fr = (await bob.state()).fileRequests.find((x) => x.id === 'fr_s4');
+      assert.deepEqual(r.data.changes.find((x) => x.id === 'fr_s4_0123456789abcdefghij').v.secretHash, { alg: 'hidden' }, 'not even to its maker');
+      const fr = (await bob.state()).fileRequests.find((x) => x.id === 'fr_s4_0123456789abcdefghij');
       assert.deepEqual(fr.secretHash, { alg: 'hidden' });
-      assert.deepEqual((await ann.state()).fileRequests.find((x) => x.id === 'fr_s4').secretHash, { alg: 'hidden' });
-      await until(() => bobLive.events.some((e) => e.ev === 'changes' || e.ev === 'change' || JSON.stringify(e.d).includes('fr_s4')));
+      assert.deepEqual((await ann.state()).fileRequests.find((x) => x.id === 'fr_s4_0123456789abcdefghij').secretHash, { alg: 'hidden' });
+      await until(() => bobLive.events.some((e) => e.ev === 'changes' || e.ev === 'change' || JSON.stringify(e.d).includes('fr_s4_0123456789abcdefghij')));
       assert.ok(!JSON.stringify(bobLive.events).includes(sh.hash), 'not in live updates either');
       // A change made on the masked copy (as the browser has it) keeps the password.
-      const shown = (await ann.state()).fileRequests.find((x) => x.id === 'fr_s4');
-      const p = await ann.ops([{ c: 'fileRequests', id: 'fr_s4', op: 'patch', set: { title: 'new', secretHash: shown.secretHash }, base: { title: hashValue(shown.title), secretHash: hashValue(shown.secretHash) } }]);
+      const shown = (await ann.state()).fileRequests.find((x) => x.id === 'fr_s4_0123456789abcdefghij');
+      const p = await ann.ops([{ c: 'fileRequests', id: 'fr_s4_0123456789abcdefghij', op: 'patch', set: { title: 'new', secretHash: shown.secretHash }, base: { title: hashValue(shown.title), secretHash: hashValue(shown.secretHash) } }]);
       assert.equal(reason(p), undefined);
-      const stored = s.app.ws.lists.get('fileRequests').map.get('fr_s4').v;
+      const stored = s.app.ws.lists.get('fileRequests').map.get('fr_s4_0123456789abcdefghij').v;
       assert.equal(stored.title, 'new');
       assert.deepEqual(stored.secretHash, sh);
       // Sending the same entry again (a retry, from the masked copy) is no clash.
-      assert.equal(reason(await ann.ops([{ c: 'fileRequests', id: 'fr_s4', op: 'put', v: shown.title === 'new' ? shown : { ...shown, title: 'new' } }])), undefined);
+      assert.equal(reason(await ann.ops([{ c: 'fileRequests', id: 'fr_s4_0123456789abcdefghij', op: 'put', v: shown.title === 'new' ? shown : { ...shown, title: 'new' } }])), undefined);
     } finally { bobLive.close(); }
   });
 });

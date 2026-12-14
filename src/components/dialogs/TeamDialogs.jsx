@@ -79,7 +79,7 @@ export function TeamCreateDialog({ onClose }) {
         </label>
         <label className="field">
           <span className="field-label">{t('Description')} <span className="muted">{t('(optional)')}</span></span>
-          <textarea className="input textarea" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t('What will this team store here?')} />
+          <textarea className="input textarea" rows={2} maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t('What will this team store here?')} />
         </label>
         <div className="field">
           <span className="field-label">{t('Colour')}</span>
@@ -253,7 +253,7 @@ export function TeamRenameDialog({ teamId, onClose }) {
       footer={<><button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button><button className="btn btn-primary" type="submit" form="team-rename" disabled={!!err}>{t('Save')}</button></>}>
       <form id="team-rename" className="form" onSubmit={submit}>
         <label className="field"><span className="field-label">{t('Name')}</span><input className={`input ${err ? 'invalid' : ''}`} value={name} onChange={(e) => setName(e.target.value)} />{err && <span className="field-error">{err}</span>}</label>
-        <label className="field"><span className="field-label">{t('Description')}</span><textarea className="input textarea" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} /></label>
+        <label className="field"><span className="field-label">{t('Description')}</span><textarea className="input textarea" rows={2} maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} /></label>
       </form>
     </Modal>
   );

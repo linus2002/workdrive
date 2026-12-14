@@ -344,61 +344,61 @@ describe('file requests', () => {
   after(() => s.close());
 
   test('a visitor sees what the page needs, sends files, and they land in the folder as the requester’s', async () => {
-    await put(A, 'fr_open', { folderId, title: 'Receipts', message: 'Please send your receipts', enabled: true, requireIdentity: true, expires: null, uploads: [] });
+    await put(A, 'fr_open_0123456789abcdefghij', { folderId, title: 'Receipts', message: 'Please send your receipts', enabled: true, requireIdentity: true, expires: null, uploads: [] });
     const anon = client(s.base);
-    const info = await anon.get('/api/requests/fr_open');
+    const info = await anon.get('/api/requests/fr_open_0123456789abcdefghij');
     assert.equal(info.data.status, 'active');
     assert.equal(info.data.request.title, 'Receipts');
     assert.equal(info.data.requester.name, 'Alice');
     assert.equal(info.data.request.createdBy, undefined);
     assert.equal(info.data.request.uploads, undefined, 'nobody sees what others sent');
-    assert.equal((await send(anon, 'fr_open', 'a.txt', 'hello')).status, 400, 'name and email are required');
+    assert.equal((await send(anon, 'fr_open_0123456789abcdefghij', 'a.txt', 'hello')).status, 400, 'name and email are required');
     const q = { uploader: 'Vic Visitor', email: 'vic@outside.org', batch: 'batch_0001' };
-    const r1 = await send(anon, 'fr_open', 'a.txt', 'hello', q);
+    const r1 = await send(anon, 'fr_open_0123456789abcdefghij', 'a.txt', 'hello', q);
     assert.equal(r1.status, 200, JSON.stringify(r1.data));
-    assert.equal((await send(anon, 'fr_open', 'a.txt', 'again', q)).data.name, 'a (1).txt');
+    assert.equal((await send(anon, 'fr_open_0123456789abcdefghij', 'a.txt', 'again', q)).data.name, 'a (1).txt');
     const files = Object.values(s.app.ws.items).filter((i) => i.parentId === folderId);
     assert.equal(files.length, 2);
     assert.ok(files.every((f) => f.ownerId === aId && f.uploadedBy?.email === 'vic@outside.org'));
     const st = await A.state();
     assert.equal((await A.get(`/api/files/${files.find((f) => f.name === 'a.txt').id}`)).data.toString(), 'hello');
-    const req = st.fileRequests.find((x) => x.id === 'fr_open');
+    const req = st.fileRequests.find((x) => x.id === 'fr_open_0123456789abcdefghij');
     assert.equal(req.uploads.length, 1, 'one batch, one entry');
     assert.equal(req.uploads[0].fileIds.length, 2);
     assert.equal(st.notifications.filter((n) => n.type === 'upload' && /Receipts/.test(n.text)).length, 1);
   });
 
   test('closed, unknown and expired requests take nothing', async () => {
-    await put(A, 'fr_closed', { folderId, title: 'Old', enabled: false, requireIdentity: false, expires: null, uploads: [] });
-    await put(A, 'fr_exp', { folderId, title: 'Late', enabled: true, requireIdentity: false, expires: Date.now() - 1000, uploads: [] });
+    await put(A, 'fr_closed_0123456789abcdefghij', { folderId, title: 'Old', enabled: false, requireIdentity: false, expires: null, uploads: [] });
+    await put(A, 'fr_exp_0123456789abcdefghij', { folderId, title: 'Late', enabled: true, requireIdentity: false, expires: Date.now() - 1000, uploads: [] });
     const anon = client(s.base);
-    assert.equal((await anon.get('/api/requests/fr_closed')).data.status, 'closed');
-    assert.equal((await anon.get('/api/requests/fr_closed')).data.request, undefined);
+    assert.equal((await anon.get('/api/requests/fr_closed_0123456789abcdefghij')).data.status, 'closed');
+    assert.equal((await anon.get('/api/requests/fr_closed_0123456789abcdefghij')).data.request, undefined);
     assert.equal((await anon.get('/api/requests/nope')).data.status, 'closed');
-    assert.equal((await anon.get('/api/requests/fr_exp')).data.status, 'expired');
-    assert.equal((await send(anon, 'fr_closed', 'x.txt', 'x')).status, 403);
-    assert.equal((await send(anon, 'fr_exp', 'x.txt', 'x')).status, 403);
+    assert.equal((await anon.get('/api/requests/fr_exp_0123456789abcdefghij')).data.status, 'expired');
+    assert.equal((await send(anon, 'fr_closed_0123456789abcdefghij', 'x.txt', 'x')).status, 403);
+    assert.equal((await send(anon, 'fr_exp_0123456789abcdefghij', 'x.txt', 'x')).status, 403);
   });
 
   test('a password-protected request opens only with its password', async () => {
     const { hashSecret } = await import('../../src/data/storage/secrets.js');
-    await put(A, 'fr_pw', { folderId, title: 'Private', enabled: true, requireIdentity: false, expires: null, secretHash: await hashSecret('let me in'), uploads: [] });
+    await put(A, 'fr_pw_0123456789abcdefghij', { folderId, title: 'Private', enabled: true, requireIdentity: false, expires: null, secretHash: await hashSecret('let me in'), uploads: [] });
     const anon = client(s.base);
-    const info = await anon.get('/api/requests/fr_pw');
+    const info = await anon.get('/api/requests/fr_pw_0123456789abcdefghij');
     assert.equal(info.data.locked, true);
     assert.equal(info.data.request, undefined);
-    assert.equal((await send(anon, 'fr_pw', 'x.txt', 'x')).status, 401);
-    assert.equal((await anon.post('/api/requests/fr_pw/unlock', { password: 'wrong' })).status, 401);
-    assert.equal((await anon.post('/api/requests/fr_pw/unlock', { password: 'let me in' })).status, 200);
-    assert.equal((await anon.get('/api/requests/fr_pw')).data.request.title, 'Private');
-    assert.equal((await send(anon, 'fr_pw', 'x.txt', 'x')).status, 200);
+    assert.equal((await send(anon, 'fr_pw_0123456789abcdefghij', 'x.txt', 'x')).status, 401);
+    assert.equal((await anon.post('/api/requests/fr_pw_0123456789abcdefghij/unlock', { password: 'wrong' })).status, 401);
+    assert.equal((await anon.post('/api/requests/fr_pw_0123456789abcdefghij/unlock', { password: 'let me in' })).status, 200);
+    assert.equal((await anon.get('/api/requests/fr_pw_0123456789abcdefghij')).data.request.title, 'Private');
+    assert.equal((await send(anon, 'fr_pw_0123456789abcdefghij', 'x.txt', 'x')).status, 200);
   });
 
   test('each connection may send only so many files in a while', async () => {
-    await put(A, 'fr_flood', { folderId, title: 'Flood', enabled: true, requireIdentity: false, expires: null, uploads: [] });
+    await put(A, 'fr_flood_0123456789abcdefghij', { folderId, title: 'Flood', enabled: true, requireIdentity: false, expires: null, uploads: [] });
     const anon = client(s.base);
     const rs = [];
-    for (let i = 0; i < 8; i++) rs.push((await send(anon, 'fr_flood', `f${i}.txt`, 'x')).status);
+    for (let i = 0; i < 8; i++) rs.push((await send(anon, 'fr_flood_0123456789abcdefghij', `f${i}.txt`, 'x')).status);
     assert.ok(rs.includes(429));
   });
 });

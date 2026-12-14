@@ -29,31 +29,31 @@ describe('file requests', () => {
 
   test('a request can’t be made for, or moved to, someone else’s folder, nor handed to someone else', async () => {
     const put = (id, v) => M.ops([{ c: 'fileRequests', id, op: 'put', v: { id, title: 't', enabled: true, uploads: [], ...v } }]);
-    assert.equal(reason(await put('fr_direct', { folderId: 'd_vprivate' })), 'You can’t add this');
-    assert.equal(reason(await put('fr_evil', { folderId: 'd_mine' })), undefined);
-    assert.match(reason(await patchList(M, s, 'fileRequests', 'fr_evil', { createdBy: vid })), /who made this request/);
-    assert.match(reason(await patchList(M, s, 'fileRequests', 'fr_evil', { folderId: 'd_vprivate' })), /add files to that folder/);
-    assert.match(reason(await patchList(M, s, 'fileRequests', 'fr_evil', { createdBy: vid, folderId: 'd_vprivate' })), /who made this request/);
-    const r = listOf(s, 'fileRequests', 'fr_evil');
+    assert.equal(reason(await put('fr_direct_0123456789abcdefghij', { folderId: 'd_vprivate' })), 'You can’t add this');
+    assert.equal(reason(await put('fr_evil_0123456789abcdefghij', { folderId: 'd_mine' })), undefined);
+    assert.match(reason(await patchList(M, s, 'fileRequests', 'fr_evil_0123456789abcdefghij', { createdBy: vid })), /who made this request/);
+    assert.match(reason(await patchList(M, s, 'fileRequests', 'fr_evil_0123456789abcdefghij', { folderId: 'd_vprivate' })), /add files to that folder/);
+    assert.match(reason(await patchList(M, s, 'fileRequests', 'fr_evil_0123456789abcdefghij', { createdBy: vid, folderId: 'd_vprivate' })), /who made this request/);
+    const r = listOf(s, 'fileRequests', 'fr_evil_0123456789abcdefghij');
     assert.equal(r.folderId, 'd_mine');
     assert.notEqual(r.createdBy, vid);
     // Their own folders are fine.
-    assert.equal(reason(await patchList(M, s, 'fileRequests', 'fr_evil', { folderId: 'd_mine2', title: 'Renamed' })), undefined);
-    assert.equal(listOf(s, 'fileRequests', 'fr_evil').folderId, 'd_mine2');
+    assert.equal(reason(await patchList(M, s, 'fileRequests', 'fr_evil_0123456789abcdefghij', { folderId: 'd_mine2', title: 'Renamed' })), undefined);
+    assert.equal(listOf(s, 'fileRequests', 'fr_evil_0123456789abcdefghij').folderId, 'd_mine2');
     // Nothing an outsider sends ends up in the victim's folder.
     const anon = client(s.base);
-    await anon.req('POST', '/api/requests/fr_evil/files?name=x.txt', new Uint8Array([1, 2, 3]), { 'content-type': 'application/octet-stream' });
+    await anon.req('POST', '/api/requests/fr_evil_0123456789abcdefghij/files?name=x.txt', new Uint8Array([1, 2, 3]), { 'content-type': 'application/octet-stream' });
     assert.equal(Object.values(s.app.ws.items).filter((i) => i.parentId === 'd_vprivate').length, 0);
   });
 
   test('a request password digest is checked like a link password’s (no slow-hash denial of service)', async () => {
     const put = (id, secretHash) => M.ops([{ c: 'fileRequests', id, op: 'put', v: { id, title: 't', folderId: 'd_mine', enabled: true, uploads: [], secretHash } }]);
-    assert.match(reason(await put('fr_slow', { alg: 'pbkdf2-sha256', salt: 'AAAA', hash: 'AAAA', iter: 2000000000 })), /Invalid request password/);
-    assert.equal(listOf(s, 'fileRequests', 'fr_slow'), undefined);
-    assert.match(reason(await put('fr_odd', { alg: 'md5', salt: 'AAAA', hash: 'AAAA', iter: 150000 })), /Invalid request password/);
+    assert.match(reason(await put('fr_slow_0123456789abcdefghij', { alg: 'pbkdf2-sha256', salt: 'AAAA', hash: 'AAAA', iter: 2000000000 })), /Invalid request password/);
+    assert.equal(listOf(s, 'fileRequests', 'fr_slow_0123456789abcdefghij'), undefined);
+    assert.match(reason(await put('fr_odd_0123456789abcdefghij', { alg: 'md5', salt: 'AAAA', hash: 'AAAA', iter: 150000 })), /Invalid request password/);
     const { hashSecret } = await import('../../src/data/storage/secrets.js');
-    assert.equal(reason(await put('fr_ok', await hashSecret('let me in'))), undefined);
-    assert.match(reason(await patchList(M, s, 'fileRequests', 'fr_ok', { secretHash: { alg: 'pbkdf2-sha256', salt: 'AAAA', hash: 'AAAA', iter: 2000000000 } })), /Invalid request password/);
+    assert.equal(reason(await put('fr_ok_0123456789abcdefghij', await hashSecret('let me in'))), undefined);
+    assert.match(reason(await patchList(M, s, 'fileRequests', 'fr_ok_0123456789abcdefghij', { secretHash: { alg: 'pbkdf2-sha256', salt: 'AAAA', hash: 'AAAA', iter: 2000000000 } })), /Invalid request password/);
   });
 
   test('verifyLinkSecret refuses out-of-range parameters without hashing', async () => {

@@ -260,8 +260,8 @@ describe('share links: light listings, contents on demand, rate limit, data prot
   test('a file request’s password cookie isn’t marked Secure over plain HTTP', async () => {
     const salt = crypto.randomBytes(16);
     const hash = crypto.pbkdf2Sync('pw', salt, 150000, 32, 'sha256');
-    await A.ops([{ c: 'fileRequests', id: 'fr_pw', op: 'put', v: { id: 'fr_pw', title: 't', folderId: 'd_pub', enabled: true, secretHash: { alg: 'pbkdf2-sha256', salt: salt.toString('base64'), hash: hash.toString('base64'), iter: 150000 } } }]);
-    const r = await fetch(`${s.base}/api/requests/fr_pw/unlock`, { method: 'POST', headers: { 'x-workdrive': '1', 'content-type': 'application/json' }, body: JSON.stringify({ password: 'pw' }) });
+    await A.ops([{ c: 'fileRequests', id: 'fr_pw_0123456789abcdefghij', op: 'put', v: { id: 'fr_pw_0123456789abcdefghij', title: 't', folderId: 'd_pub', enabled: true, secretHash: { alg: 'pbkdf2-sha256', salt: salt.toString('base64'), hash: hash.toString('base64'), iter: 150000 } } }]);
+    const r = await fetch(`${s.base}/api/requests/fr_pw_0123456789abcdefghij/unlock`, { method: 'POST', headers: { 'x-workdrive': '1', 'content-type': 'application/json' }, body: JSON.stringify({ password: 'pw' }) });
     assert.equal(r.status, 200);
     const c = r.headers.get('set-cookie') || '';
     assert.match(c, /^wdq_/);

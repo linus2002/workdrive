@@ -48,6 +48,8 @@ const PER_USER = { favorite: 'favoriteBy', lastOpened: 'openedBy' };
 /** Stands in for a link password digest: the digest itself never leaves the server. */
 export const HIDDEN_SECRET = Object.freeze({ alg: 'hidden' });
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/;
+/** A new file request's id: at least 20 random characters after its prefix (see the app's newRequestId). */
+const REQUEST_ID_RE = /^(fr_)?[A-Za-z0-9_-]{20,77}$/;
 /** Stored entities (coll) for share-link tokens no longer in use: see retireToken. */
 const RETIRED_TOKENS = 'retiredTokens';
 const NEWEST_FIRST = new Set(['notifications', 'audit', 'sessions', 'tasks', 'approvals', 'signRequests', 'fileRequests']);
@@ -85,6 +87,16 @@ mail.ru web.de inbox.com`.split(/\s+/).filter(Boolean));
 /** Fields of a legal hold a guest's browser gets (enough to know what's held, nothing about the matter). */
 const GUEST_HOLD_FIELDS = ['id', 'active'];
 const USER_FIELDS_SELF = new Set(['name', 'title', 'dept', 'color', 'avatar', 'phone', 'timeZone', 'language', 'location']);
+/**
+ * The longest each of those may be: everyone's browser gets everyone's profile (and every change to it), so none
+ * may be large. A picture is a data: image or an address on this server (never someone else's: it would load in
+ * every colleague's browser).
+ */
+const PROFILE_MAX = { name: 120, title: 120, avatar: 200 * 1024 };
+const PROFILE_OTHER_MAX = 200;
+/** The largest entry of a shared list (tasks, approvals, teams…); sign requests carry signature pictures. */
+const LIST_ENTRY_BYTES = { signRequests: 4 * 1024 * 1024, teams: 512 * 1024, approvals: 256 * 1024 };
+const LIST_ENTRY_DEFAULT = 64 * 1024;
 const ROLES = ['Admin', 'Member', 'Guest'];
 const STATUSES = ['active', 'disabled', 'invited'];
 /** An approval's approvers are reminded at most this often (same as the app's APPROVAL_REMIND_GAP). */
@@ -360,6 +372,8 @@ export class Workspace {
         if (x !== it) { this.items[id] = x; this.db.putEntity('items', id, 0, x); }
       }
     });
+    this.bytes = new Map(); // itemId -> { blobKey: etag }
+    for (const b of this.db.allBlobs()) this.bytes.set(b.item_id, { ...(this.bytes.get(b.item_id) || {}), [b.key]: b.etag });
     this.usage = new Map(); // usageKey -> bytes of files stored there (each person's My Folders, each team folder)
     this.counted = new Map(); // file id -> the bytes it counts for in `usage` (see sizeOf)
     for (const it of Object.values(this.items)) this.index(it);
@@ -375,28 +389,29 @@ export class Workspace {
     this.reloadUsers();
     this.usersSent = new Map(this.users().map((u) => [u.id, hashOf(u)]));
     this.sessionsSent = null;
-    this.bytes = new Map(); // itemId -> { blobKey: etag }
-    for (const b of this.db.allBlobs()) this.bytes.set(b.item_id, { ...(this.bytes.get(b.item_id) || {}), [b.key]: b.etag });
   }
 
   /** Stored bytes of an item changed (upload, copy, delete): re-read them. */
   bytesChanged(itemId) {
     // The stored bytes changed size: count the file again (sizeOf).
     const cur = this.items[itemId];
-    if (cur?.type === 'file') { this.unindexUsage(cur); this.indexUsage(cur); }
     const m = {};
     for (const b of this.db.blobsOfItem(itemId)) m[b.key] = b.etag;
     if (Object.keys(m).length) this.bytes.set(itemId, m); else this.bytes.delete(itemId);
+    if (cur?.type === 'file') { this.unindexUsage(cur); this.indexUsage(cur); }
     if (this.items[itemId]) { this.noteItem(itemId, this.items[itemId]); this.pend.bytes.add(itemId); } // everyone who sees it gets the new etags
   }
   bytesOf(itemId) { return this.bytes.get(itemId) || {}; }
   indexUsage(it) { const n = this.sizeOf(it); this.counted.set(it.id, n); const k = usageKey(it); this.usage.set(k, (this.usage.get(k) || 0) + n); }
   unindexUsage(it) { const n = this.counted.get(it.id) || 0; this.counted.delete(it.id); const k = usageKey(it); this.usage.set(k, Math.max(0, (this.usage.get(k) || 0) - n)); }
-  /** Storing `size` bytes as file itemId's contents: refused when that would take its place over quota. */
-  checkBytesQuota(itemId, size) {
-    const it = this.items[itemId];
+  /**
+   * Storing `size` bytes under key (a file's own contents, or one of its versions: id@vN): refused when that would
+   * take the file's place over quota.
+   */
+  checkBytesQuota(key, size) {
+    const it = this.items[String(key).split('@')[0]];
     if (!it || it.type !== 'file') return; // bytes before their item: counted when the item arrives
-    this.checkQuota(it, Math.max(Number(it.size) || 0, Number(size) || 0) - (this.counted.get(it.id) || 0));
+    this.checkQuota(it, this.sizeOf(it, key, size) - (this.counted.get(it.id) || 0));
   }
 
   reloadUsers() {
@@ -428,7 +443,18 @@ export class Workspace {
    * The bytes a file counts for against a quota: what it says (its size) or what is really stored for it, whichever
    * is more. A browser can't make a file count for less than it takes on disk.
    */
-  sizeOf(it) { return Math.max(Number(it?.size) || 0, Number(this.db.blob(it?.id)?.size) || 0); }
+  /**
+   * Its versions' bytes (and staged uploads, id@v9xxxxx) count too. With key and size: as if `size` bytes were
+   * stored under key.
+   */
+  sizeOf(it, key = null, size = 0) {
+    const sz = (k) => (k === key ? Number(size) || 0 : Number(this.db.blob(k)?.size) || 0);
+    let n = Math.max(Number(it?.size) || 0, sz(it?.id));
+    const keys = new Set(Object.keys(this.bytes?.get(it?.id) || {}));
+    if (key) keys.add(key);
+    for (const k of keys) if (k !== it?.id) n += sz(k);
+    return n;
+  }
   unindex(it) {
     const key = it.parentId ?? null;
     const kids = this.kids.get(key);
@@ -1423,7 +1449,14 @@ export class Workspace {
       } else if (f === 'link') {
         next.link = this.sanitizeLink(val, cur.link, cur.id);
       } else if (f === 'ownerId') {
-        if (!this.userRows.has(val)) throw new Reject('Unknown new owner', 400);
+        // The app moves ownership only through Admin Console → Offboard (op 'transfer'). Handing a file to someone
+        // else directly would get around the sharing rules (external sharing off, data protection), so it's for
+        // admins only, and only to an active member of the organization (never an outside guest).
+        if (val === cur.ownerId) continue;
+        if (!this.isAdmin(userId)) throw new Reject('Only admins can transfer files', 403);
+        const to = this.userRows.get(val);
+        if (!to) throw new Reject('Unknown new owner', 400);
+        if (to.status === 'disabled' || to.role === 'Guest') throw new Reject('Choose an active person to receive the files', 400);
         next.ownerId = val;
       } else next[f] = val;
     }
@@ -1791,6 +1824,11 @@ export class Workspace {
       if (f === 'id' || f === 'passwordHash' || f === 'joined') throw new Reject(`Field ${f} can’t be changed`, 400);
       if (!ctx.admin && !(self && USER_FIELDS_SELF.has(f))) throw new Reject('Only admins can change this', 403);
       if (self && (f === 'role' || f === 'status')) throw new Reject('You can’t change your own role or status', 400);
+      if (USER_FIELDS_SELF.has(f) && set[f] != null) {
+        const v = set[f];
+        if (typeof v !== 'string' || v.length > (PROFILE_MAX[f] ?? PROFILE_OTHER_MAX)) throw new Reject('This profile detail is too long', 413);
+        if (f === 'avatar' && v && !/^data:image\/[\w.+-]+[;,]/.test(v) && !/^\/(?![/\\])/.test(v)) throw new Reject('Invalid picture', 400);
+      }
     }
     this.checkBase({ ...op, set, unset }, this.publicUser(row));
     const next = { ...this.publicUser(row), ...set };
@@ -2067,6 +2105,7 @@ export class Workspace {
       // The change journal ("restore a folder to a date") is written by the server from what it really changed
       // (journalItems); entries sent by browsers are not kept, so the history can't be made up.
       if (c === 'journal') return;
+      if (JSON.stringify(v).length > (LIST_ENTRY_BYTES[c] ?? LIST_ENTRY_DEFAULT)) throw new Reject('This entry is too large', 413);
       v = this.newListEntry(ctx, c, v);
       if (!this.listAllowed(ctx, c, v, S, 'put')) throw new Reject('You can’t add this', 403);
       if (c === 'teams') {
@@ -2078,7 +2117,12 @@ export class Workspace {
         this.checkTeamMembers(op.id, [], v.members);
       }
       if (c === 'fileRequests' && this.org?.policies?.fileRequests === false && !ctx.admin) throw new Reject('File requests are turned off by your administrator', 403);
-      if (c === 'fileRequests') this.checkRequestSecret(v, null);
+      if (c === 'fileRequests') {
+        // Its id is the request's address (/request/<id>), and all an outsider needs to send files: a new one must be
+        // as hard to guess as a share link's token. Requests made before keep their ids.
+        if (!REQUEST_ID_RE.test(op.id)) throw new Reject('Invalid entry', 400);
+        this.checkRequestSecret(v, null);
+      }
       if (c === 'audit' && !ctx.admin) {
         ctx.auditPuts = (ctx.auditPuts || 0) + 1;
         const now = Date.now();
@@ -2129,6 +2173,7 @@ export class Workspace {
     this.checkBase({ ...op, set, unset }, shown !== cur.v && isObj(op.base) && op.base.secretHash === hashValue(cur.v.secretHash) ? cur.v : shown);
     let v = { ...cur.v, ...set };
     for (const f of unset) delete v[f];
+    if (JSON.stringify(v).length > Math.max(LIST_ENTRY_BYTES[c] ?? LIST_ENTRY_DEFAULT, JSON.stringify(cur.v).length)) throw new Reject('This entry is too large', 413);
     if (c === 'teams') {
       const why = teamProblem(v); if (why) throw new Reject(why, 400);
       this.checkTeamMembers(op.id, cur.v.members, v.members);

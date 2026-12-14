@@ -39,6 +39,12 @@ const MIME = {
 };
 // Types a browser would run as a page (scripts) if opened directly: always served as downloads.
 const ACTIVE_TYPES = /^(text\/html|application\/xhtml|image\/svg|text\/xml|application\/xml|text\/javascript|application\/javascript)/i;
+/**
+ * Types a page of this server could run or apply (<script src>, <link rel=stylesheet>, a module or WebAssembly)
+ * whatever the uploader meant: such a file is served as plain text, so the page's own `script-src 'self'` still
+ * keeps out anything people upload (nosniff stops the browser from guessing otherwise).
+ */
+const RUNNABLE_TYPES = /^[\w.+-]+\/([\w.+-]*(java|ecma|j|live)script|(x-)?js|[\w.+-]*json|[\w.+-]*module|css|wasm)\s*(;|$)/i;
 const LINK_EVENTS = new Set(['viewed', 'downloaded', 'blocked-expired', 'blocked-dlp', 'blocked-limit']);
 const MB = 1024 * 1024;
 /** Largest JSON body of an ordinary request; the few that carry documents say how much they take. */
@@ -409,6 +415,9 @@ export function createApp(config = {}) {
     let usedMedia = null;
     for (const b of db.allBlobs()) {
       if (b.created_at >= cutoff || b.item_id.startsWith('~prior:')) continue; // kept previous bytes: cleanPriors
+      // A staged upload (a new version on its way, see checkWrite) is copied into place within moments: one left a
+      // day is an upload that never went through, and would go on counting against the storage limit.
+      if (/@v9\d{5}$/.test(b.key)) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); ws.bytesChanged(b.item_id); continue; }
       if (b.item_id !== '~media' && b.created_at >= orphanCutoff) continue;
       if (b.item_id === '~media') {
         if (!usedMedia) usedMedia = new Set([...mediaIndex.used(), ...rooms.media()]); // decks, old versions' decks (lib/mediaIndex.js) and decks open live
@@ -1206,7 +1215,7 @@ export function createApp(config = {}) {
   };
   /** Admin Console quotas (My Folders, team folders) for new contents of an existing file, by their real size. */
   const quotaFor = (key, size) => {
-    try { ws.checkBytesQuota(itemIdOf(key), size); } catch (e) {
+    try { ws.checkBytesQuota(key, size); } catch (e) {
       if (e instanceof Reject) throw new HttpError(e.status || 413, e.message, { code: 'quota_exceeded' });
       throw e;
     }
@@ -1270,9 +1279,23 @@ export function createApp(config = {}) {
       return 'pending';
     }
     const S = ws.stateFor(userId);
-    if (!canEdit(accessOf(S, it))) throw new HttpError(403, 'You can’t change this file');
+    const a = accessOf(S, it);
+    if (!canEdit(a) || it.type !== 'file') throw new HttpError(403, 'You can’t change this file'); // only files have bytes
     if (it.lock && it.lock.by !== userId) throw new HttpError(409, 'Someone else has checked this file out', { code: 'locked' });
-    if (blob && blocksPermanentDelete(S, itemId)) throw new HttpError(403, 'This file is under a legal hold', { code: 'legal_hold' });
+    // Nothing is added to a held file that has contents: not bytes (also for a document made in the app, which has
+    // none yet: the app would show them instead of its own), not its versions. A new upload into a held folder has
+    // none yet, and its bytes may still arrive.
+    const made = ['html', 'book', 'deck', 'sheet', 'slides'].some((f) => it[f] != null) || (it.versions || []).length > 0;
+    if ((blob || made || key !== itemId) && blocksPermanentDelete(S, itemId)) throw new HttpError(403, 'This file is under a legal hold', { code: 'legal_hold' });
+    if (key !== itemId) {
+      // A version's bytes: a staged upload (@v900000 and up, copied into place once its new version is accepted),
+      // the version the file's current bytes are about to become, or (for whoever manages the file) an earlier
+      // version of its history that has none yet. Never a version that doesn't exist.
+      const n = Number(key.slice(itemId.length + 2));
+      const ok = n >= 900000 || n === (Number(it.version) || 1)
+        || (n < (Number(it.version) || 1) && canManage(a) && (it.versions || []).some((v) => v.no === n));
+      if (!ok) throw new HttpError(409, 'Earlier versions can’t be changed', { code: 'version_exists' });
+    }
     return 'ok';
   }
 
@@ -1335,7 +1358,7 @@ export function createApp(config = {}) {
     checkWrite(user.id, key, total);
     settledFirst(key);
     checkQuota(user.id, total, null, key);
-    if (!key.includes('@')) quotaFor(key, total);
+    quotaFor(key, total);
     if ([...uploads.values()].filter((x) => x.userId === user.id).length >= 50) throw new HttpError(429, 'Too many uploads at once. Wait for some to finish.');
     const id = randomToken(18);
     // Its size counts against the storage limit from now on (given back if it is cancelled or expires).
@@ -1375,7 +1398,7 @@ export function createApp(config = {}) {
     try {
       checkWrite(user.id, u.key);
       checkQuota(user.id, u.total, u.hold, u.key);
-      if (!u.key.includes('@')) quotaFor(u.key, u.total);
+      quotaFor(u.key, u.total);
     } catch (e) { await dropUpload(p.id, u); throw e; }
     settledFirst(u.key); // (busy: the upload stays, to finish again in a moment)
     u.busy = true;
@@ -1411,7 +1434,7 @@ export function createApp(config = {}) {
     if (!fileKeyOk(key)) { req.resume(); throw new HttpError(400, 'Invalid file key'); }
     const len = declaredLength(req);
     if (len > maxUpload) { req.resume(); throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`); }
-    try { refuseIfDiskFull(len); checkWrite(user.id, key, len); settledFirst(key); checkQuota(user.id, len, null, key); if (!key.includes('@')) quotaFor(key, len); } catch (e) { req.resume(); throw e; }
+    try { refuseIfDiskFull(len); checkWrite(user.id, key, len); settledFirst(key); checkQuota(user.id, len, null, key); quotaFor(key, len); } catch (e) { req.resume(); throw e; }
     const mime = safeMime(req.headers['content-type']);
     // While it streams in, its declared size counts against the storage limit; checked again with the real size.
     const hold = reserve(user.id, len);
@@ -1449,7 +1472,7 @@ export function createApp(config = {}) {
     settledFirst(p.key);
     refuseIfDiskFull(src.size);
     checkQuota(user.id, src.size, null, p.key);
-    if (!p.key.includes('@')) quotaFor(p.key, src.size);
+    quotaFor(p.key, src.size);
     const hold = reserve(user.id, src.size);
     const kp = keepPrior(p.key, src.etag);
     try {
@@ -1498,7 +1521,8 @@ export function createApp(config = {}) {
     const b = db.blob(key);
     if (!b || !files.exists(key)) throw new HttpError(404, 'This file has no stored contents');
     const etag = `"${b.etag}"`;
-    const type = safeMime(b.mime); // also for files stored before types were checked
+    const stored = safeMime(b.mime); // also for files stored before types were checked
+    const type = RUNNABLE_TYPES.test(stored) ? 'text/plain; charset=utf-8' : stored;
     const headers = {
       'Content-Type': type, ETag: etag, 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "sandbox; default-src 'none'; img-src data: blob:; media-src blob: data:; style-src 'unsafe-inline'", 'Accept-Ranges': 'bytes',
@@ -1701,6 +1725,7 @@ export function createApp(config = {}) {
   const REQ_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
   const REQ_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const reqUploadLimit = createRateLimiter({ max: config.requestUploadMax ?? 60, windowMs: 15 * 60000 });
+  const reqReadLimit = createRateLimiter({ max: config.requestReadMax ?? 60, windowMs: 60000 }); // request pages opened, per address
   const requestOf = (id) => (REQ_ID_RE.test(id) ? ws.lists.get('fileRequests')?.map.get(id)?.v || null : null);
   /** 'active', 'expired' or 'closed' (turned off, its folder or requester gone, or file requests off for everyone). */
   const requestState = (r) => {
@@ -1733,6 +1758,11 @@ export function createApp(config = {}) {
   };
 
   route('GET', '/api/requests/:id', (req, res, p) => {
+    // The id is the request's only secret: checking ids is limited per address, so nobody can sweep for open ones.
+    const ip = ipOf(req);
+    const wait = reqReadLimit.check(`rr:${ip}`);
+    if (wait) throw new HttpError(429, `Too many requests. Try again in ${wait} second(s).`, { retryAfter: wait });
+    reqReadLimit.fail(`rr:${ip}`);
     const r = requestOf(p.id);
     const status = requestState(r);
     // A closed request and one that never existed look the same.
@@ -1908,6 +1938,7 @@ export function createApp(config = {}) {
   // Through a share link (body.link) the same rules apply as for the link's single-file downloads.
   const zipJobs = new Map();
   const ZIP_MAX_ENTRIES = 50000;
+  const ZIP_VISITOR_MAX_ENTRIES = 5000; // a share-link visitor's .zip (who needs no account)
   const ZIP_JOB_TTL = 30 * 60000;
   const zipPartsMax = (link) => (link ? 1024 * MB : 4096 * MB);
   /**
@@ -1921,14 +1952,20 @@ export function createApp(config = {}) {
    * The most a document edited in the app can take as a file (a .docx, .xlsx or .pptx the browser makes from it):
    * a link visitor sends only those (stored files are read here), and never more than this for each.
    */
+  const madeMaxCache = new WeakMap(); // stored item -> its madeFileMax (a changed item is a new object)
   const madeFileMax = (it) => {
-    let n = 0;
-    for (const f of CONTENT_FIELDS) if (it[f] != null) n += typeof it[f] === 'string' ? it[f].length : JSON.stringify(it[f]).length;
-    if (!n) return 0;
-    const media = new Set();
-    for (const f of ['deck', 'slides']) if (it[f] != null) for (const m of JSON.stringify(it[f]).matchAll(/wdmedia:([\w-]+)/g)) media.add(m[1]);
-    for (const m of media) n += db.blob(`media_${m}`)?.size || 0;
-    return 2 * n + MB;
+    if (madeMaxCache.has(it)) return madeMaxCache.get(it);
+    let n = lazyOf(it)?.size || 0;
+    if (!n) for (const f of CONTENT_FIELDS) if (it[f] != null) n += typeof it[f] === 'string' ? it[f].length : JSON.stringify(it[f]).length;
+    let max = 0;
+    if (n) {
+      const media = new Set();
+      for (const f of ['deck', 'slides']) if (it[f] != null) for (const m of JSON.stringify(it[f]).matchAll(/wdmedia:([\w-]+)/g)) media.add(m[1]);
+      for (const m of media) n += db.blob(`media_${m}`)?.size || 0;
+      max = 2 * n + MB;
+    }
+    madeMaxCache.set(it, max);
+    return max;
   };
   /** Who is asking, and which items they may put in a .zip. */
   function zipViewer(req, link) {
@@ -1968,39 +2005,46 @@ export function createApp(config = {}) {
   };
 
   route('POST', '/api/zips', async (req, res) => {
-    // Someone not signed in can only be a share-link visitor: their list is read with a much smaller limit.
+    // Someone not signed in can only be a share-link visitor: their requests count with the link's other reads,
+    // and their list is read with a much smaller limit.
+    try { limitLinkRead(req); } catch (e) { req.resume(); throw e; }
     const body = await readJson(req, sessionOf(req) ? 16 * MB : ZIP_LIST_ANON_LIMIT);
     const v = zipViewer(req, body.link || null);
     if ([...zipJobs.values()].filter((j) => j.owner === v.owner).length >= (v.la ? 5 : 20)) throw new HttpError(429, 'Too many downloads are being prepared. Wait for some to finish.');
     const list = Array.isArray(body.entries) ? body.entries : [];
     const empty = Array.isArray(body.empty) ? body.empty : [];
-    if (list.length + empty.length > ZIP_MAX_ENTRIES) throw new HttpError(413, `A .zip can hold at most ${ZIP_MAX_ENTRIES} files`);
-    if (!list.length && !empty.length) throw new HttpError(400, 'Nothing to download');
-    const entries = []; const need = [];
     // A share-link visitor's .zip holds what the server has: stored files are read here (whatever the browser says),
     // and only documents edited in the app (no stored bytes) are sent, each no larger than such a file can be.
     const visitor = !!v.la && !v.la.hasAccess;
+    if (list.length + empty.length > (visitor ? ZIP_VISITOR_MAX_ENTRIES : ZIP_MAX_ENTRIES)) throw new HttpError(413, 'This download has too many files. Download fewer files at once.');
+    if (!list.length && !empty.length) throw new HttpError(400, 'Nothing to download');
+    if (visitor) {
+      // Checked before any work: the link must allow these downloads now, and a visitor lists each file once
+      // (the link page asks for one folder, where every file appears once).
+      checkLinkDownload(v.la);
+      const st = statusOf(ws.items[v.la.it.id]);
+      if (st.remaining != null && st.remaining < list.length) throw new HttpError(403, 'This link doesn’t allow that many more downloads', { code: 'link_download_limit' });
+      if (new Set(list.map((e) => e?.id)).size !== list.length) throw new HttpError(400, 'A file is listed more than once');
+    }
+    const entries = []; const need = [];
     const limits = new Map(); // entry index -> most bytes its part may have
+    const seen = new Map(); // item id -> { has, max }: each file is looked at once, however often it's listed
     for (const e of list) {
       const p = safeZipPath(e?.path);
       const it = typeof e?.id === 'string' ? ws.items[e.id] : null;
       if (!p || !it || it.type !== 'file' || !v.may(it)) throw new HttpError(404, 'A file in this download is no longer available to you', { code: 'zip_gone' });
-      const has = db.blob(it.id) && files.exists(it.id);
-      const stored = visitor ? has : !e.local && has;
+      let info = seen.get(it.id);
+      if (!info) { info = { has: !!(db.blob(it.id) && files.exists(it.id)), max: null }; seen.set(it.id, info); }
+      const stored = visitor ? info.has : !e.local && info.has;
       if (!stored) {
         if (visitor) {
-          const max = madeFileMax(it);
-          if (!max) throw new HttpError(404, 'A file in this download is no longer available to you', { code: 'zip_gone' });
-          limits.set(entries.length, max);
+          if (info.max == null) info.max = madeFileMax(it);
+          if (!info.max) throw new HttpError(404, 'A file in this download is no longer available to you', { code: 'zip_gone' });
+          limits.set(entries.length, info.max);
         }
         need.push(entries.length);
       }
       entries.push({ path: p, id: it.id, stored: !!stored });
-    }
-    if (v.la && !v.la.hasAccess) {
-      checkLinkDownload(v.la);
-      const st = statusOf(ws.items[v.la.it.id]);
-      if (st.remaining != null && st.remaining < entries.length) throw new HttpError(403, 'This link doesn’t allow that many more downloads', { code: 'link_download_limit' });
     }
     const id = randomToken(18);
     const name = String(body.name || 'WorkDrive.zip').replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 200); // eslint-disable-line no-control-regex

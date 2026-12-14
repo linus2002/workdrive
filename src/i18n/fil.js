@@ -3661,4 +3661,12 @@ export default {
   "When someone adds you to a team folder, it appears here.": "Kapag may nagdagdag sa iyo sa isang team folder, lalabas ito rito.",
   "Comma-separated. Leave empty to allow any domain. Applied when you press Enter or leave the field.": "Pinaghihiwalay ng kuwit. Iwanang blangko para payagan ang anumang domain. Inilalapat kapag pinindot mo ang Enter o umalis ka sa field.",
   "Turned off, except {domains}": "Naka-off, maliban sa {domains}",
+  "This download has too many files. Download fewer files at once.": "Masyadong maraming file ang download na ito. Mag-download ng mas kaunting file nang sabay-sabay.",
+  "A file is listed more than once": "May file na nakalista nang higit sa isang beses",
+  "The team’s description is too long": "Masyadong mahaba ang paglalarawan ng team",
+  "This entry is too large": "Masyadong malaki ang entry na ito",
+  "This profile detail is too long": "Masyadong mahaba ang detalyeng ito ng profile",
+  "Invalid picture": "Hindi wastong larawan",
+  "Only admins can transfer files": "Mga admin lang ang puwedeng maglipat ng mga file",
+  "Choose an active person to receive the files": "Pumili ng aktibong tao na tatanggap ng mga file",
 };

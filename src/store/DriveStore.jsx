@@ -2578,7 +2578,8 @@ export function DriveStoreProvider({ children }) {
 
       // ---- File requests (upload-only links into a folder) ----
       createFileRequest({ folderId, title, message = '', expires = null, secretHash = null, secret = null, requireIdentity = true }) {
-        const id = uid('fr');
+        // The id is the request's address and all an uploader needs: random and unguessable, like a share link's.
+        const id = `fr_${newLinkToken()}`;
         update((s) => {
           const folder = s.items[folderId];
           // secretHash: a hashSecret() digest. A plain `secret` still works but is hashed right after (see plainSecrets).

@@ -96,6 +96,8 @@ export function itemSizeProblem(item, changed) {
 export function teamProblem(t) {
   if (!isObj(t)) return 'Invalid team';
   if (!str(t.name ?? '', 200)) return 'Invalid team name';
+  if (!optStr(t.description, 2000)) return 'The team’s description is too long';
+  if (!optStr(t.color, 40)) return 'Invalid team';
   if (!Array.isArray(t.members)) return 'Team members must be a list';
   if (t.members.length > 5000) return 'Too many team members';
   for (const m of t.members) {
@@ -103,6 +105,7 @@ export function teamProblem(t) {
     if (typeof m.role !== 'string' || !TEAM_ROLES.has(m.role.toLowerCase())) return 'Unknown team role';
     if (!optNum(m.expires)) return 'Invalid member expiry';
   }
+  if (JSON.stringify(t).length > 512 * 1024) return 'This entry is too large';
   return null;
 }
 
