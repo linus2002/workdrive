@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Bold, Italic, Underline, Strikethrough, Subscript, Superscript, Baseline, Highlighter, PaintBucket, RemoveFormatting, CaseSensitive,
   AArrowUp, AArrowDown, List, ListOrdered, ListTree, IndentDecrease, IndentIncrease, ArrowDownAZ, Pilcrow, AlignLeft, AlignCenter,
@@ -45,7 +45,7 @@ import {
   searchResults, zoomFor,
 } from './docView';
 import { shrinkPicture } from './images';
-import { t } from '../i18n/core';
+import { t, subscribeLanguage, activeLanguage } from '../i18n/core';
 import { useDocLive, peerCarets } from './docLive';
 import {
   svgToPng, SHAPE_LIST, ShapeSvg, shapeSize, ICON_NAMES, IconSvg, MODELS, smartArt, COVERS, coverHtml, TEXT_BOXES, WORDART, ESIGN_FIELDS,
@@ -95,8 +95,8 @@ function PageHF({ setup, mar, pages, pin, title, onEdit }) {
         style={{ top: top ? i * ph : (i + 1) * ph - h, bottom: 'auto', height: h, left: `${mar[3]}in`, right: `${mar[1]}in` }}
         aria-hidden={i > 0 ? 'true' : undefined}
         onDoubleClick={onEdit ? () => onEdit(where) : undefined}
-        title={onEdit && text ? `Double-click to edit the ${where}` : undefined}>
-        <span>{text ? hfFill(text, { page: i + 1, pages: n, title }) : `Double-click to add a ${where}`}</span>
+        title={onEdit && text ? (where === 'header' ? t('Double-click to edit the header') : t('Double-click to edit the footer')) : undefined}>
+        <span>{text ? hfFill(text, { page: i + 1, pages: n, title }) : (where === 'header' ? t('Double-click to add a header') : t('Double-click to add a footer'))}</span>
       </div>
     );
   };
@@ -268,6 +268,7 @@ const NO_PEERS = []; // one empty list: a new [] each render would set the caret
 export default function DocEditor({ html, onChange, name = 'Document', onSave, toast = () => {}, author = 'You', onCreateDoc, flushRef, collab = null, peers = NO_PEERS, onPending, status = null, canManage = !collab }) {
   const drags = useDrags();
   usePageCss();
+  useSyncExternalStore(subscribeLanguage, activeLanguage, activeLanguage); // show the ribbon in a newly chosen language
   const docTitle = name.replace(/\.[^.]+$/, '') || 'Document';
   const ed = useRef(null);
   const pageRef = useRef(null);
@@ -525,7 +526,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     syncHist();
   };
   // Co-editing: undo / redo reverse (or repeat) only this person's own changes.
-  const liveStep = (r) => { if (r?.skipped) toast('Part of this couldn’t be undone: someone else has changed that paragraph since.', { type: 'warning' }); };
+  const liveStep = (r) => { if (r?.skipped) toast(t('Part of this couldn’t be undone: someone else has changed that paragraph since.'), { type: 'warning' }); };
   const undo = () => { if (!canEdit('history')) return; if (collab) { clearTimeout(emitTimer.current); emit(); liveStep(liveRef.current?.undo()); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i > 0) { h.i -= 1; applySnap(h.stack[h.i]); } };
   const undoRef = useRef(null);
   undoRef.current = undo;
@@ -1090,7 +1091,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const setFont = (f) => applyInline({ 'font-family': /\s/.test(f) ? `'${f}'` : f });
   const setSize = (v) => {
     const n = Math.round(Number(String(v).replace(/pt$/i, '')) * 2) / 2;
-    if (!n || n < 1 || n > 1638) { toast('Enter a font size between 1 and 1638', { type: 'warning' }); return; }
+    if (!n || n < 1 || n > 1638) { toast(t('Enter a font size between 1 and 1638'), { type: 'warning' }); return; }
     applyInline({ 'font-size': `${n}pt` });
   };
   const stepFont = (dir) => setSize(Math.max(1, Math.min(1638, (fmt.size || DEFAULT_SIZE_PT) + dir)));
@@ -1125,7 +1126,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const changeCase = (mode) => {
     if (!canEdit('format')) return;
     const r = restoreSel();
-    if (!r || r.collapsed) { toast('Select the text to change its case', { type: 'info' }); return; }
+    if (!r || r.collapsed) { toast(t('Select the text to change its case'), { type: 'info' }); return; }
     pushHistory();
     const off = saveOffsets();
     const w = document.createTreeWalker(r.commonAncestorContainer.nodeType === 3 ? r.commonAncestorContainer.parentNode : r.commonAncestorContainer, NodeFilter.SHOW_TEXT);
@@ -1341,9 +1342,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const sortParas = (desc) => {
     if (!canEdit('format') || trackRefused('sort')) return;
     const blocks = selectedBlocks();
-    if (blocks.length < 2) { toast('Select two or more paragraphs or list items to sort', { type: 'info' }); return; }
+    if (blocks.length < 2) { toast(t('Select two or more paragraphs or list items to sort'), { type: 'info' }); return; }
     const parent = blocks[0].parentElement;
-    if (!blocks.every((b) => b.parentElement === parent)) { toast('Select paragraphs at the same level to sort them', { type: 'info' }); return; }
+    if (!blocks.every((b) => b.parentElement === parent)) { toast(t('Select paragraphs at the same level to sort them'), { type: 'info' }); return; }
     pushHistory();
     const sorted = [...blocks].sort((a, b) => a.textContent.trim().localeCompare(b.textContent.trim(), undefined, { numeric: true, sensitivity: 'base' }) * (desc ? -1 : 1));
     const anchor = document.createComment('');
@@ -1392,7 +1393,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       protToast.current = Date.now();
       const mode = rvw.protect.mode;
       toast(mode === 'tracked' ? t('This document is protected for tracked changes: only edits Track Changes can mark, and comments, are allowed.')
-        : t('This document is protected ({mode}). Review → Protect to stop protection.', { mode: PROTECT_MODES[mode] }), { type: 'info' });
+        : t('This document is protected ({mode}). Review → Protect to stop protection.', { mode: t(PROTECT_MODES[mode]) }), { type: 'info' });
     }
     return false;
   };
@@ -1534,7 +1535,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   const insertPicture = async (file) => {
-    if (!file || !/^image\//.test(file.type)) { toast('Choose a picture file (PNG, JPG, GIF or WEBP)', { type: 'warning' }); return; }
+    if (!file || !/^image\//.test(file.type)) { toast(t('Choose a picture file (PNG, JPG, GIF or WEBP)'), { type: 'warning' }); return; }
     try {
       // Downscaled to 2000 px at most and recompressed (photos as JPEG, graphics as PNG); small ones kept as they are.
       const { src, natW } = await shrinkPicture(file);
@@ -1547,7 +1548,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       altRef.current = pic ? () => { if (pic.isConnected) { selectNode(pic); setDlg({ kind: 'alt', el: pic }); } } : null;
       toast(t('Picture added. Add alt text so people using screen readers know what it shows.'), { type: 'info', action: { label: t('Add alt text'), onClick: () => altRef.current?.() } });
     } catch (e) {
-      toast(e?.message || 'Could not insert the picture', { type: 'error' });
+      toast(e?.message || t('Could not insert the picture'), { type: 'error' });
     }
   };
 
@@ -1571,7 +1572,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const src = await svgToPng(svg, w, h);
       insertHtmlInline(`<img src="${src}" alt="${escHtml(alt).slice(0, 200)}" width="${Math.round(Math.min(showW, contentWidth()))}">`);
     } catch (e) {
-      toast(e?.message || 'Could not insert the picture', { type: 'error' });
+      toast(e?.message || t('Could not insert the picture'), { type: 'error' });
     }
   };
 
@@ -1610,7 +1611,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     setMenu(null);
     if (!restoreSel()) return;
     pushHistory();
-    if (!removeCoverNodes()) { toast('This document has no cover page', { type: 'info' }); return; }
+    if (!removeCoverNodes()) { toast(t('This document has no cover page'), { type: 'info' }); return; }
     if (!ed.current.firstElementChild) ed.current.innerHTML = '<p><br></p>';
     const r = document.createRange(); r.setStart(ed.current.firstElementChild, 0); r.collapse(true);
     const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r); rangeRef.current = r.cloneRange();
@@ -1627,7 +1628,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   /* Illustrations */
   const captureScreen = async () => {
     setMenu(null);
-    if (!navigator.mediaDevices?.getDisplayMedia) { toast('This browser can’t take screenshots. Paste one with Ctrl+V instead.', { type: 'warning' }); return; }
+    if (!navigator.mediaDevices?.getDisplayMedia) { toast(t('This browser can’t take screenshots. Paste one with Ctrl+V instead.'), { type: 'warning' }); return; }
     let stream = null;
     try {
       stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
@@ -1641,7 +1642,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
       if (blob) await insertPicture(new File([blob], 'Screenshot.png', { type: 'image/png' }));
     } catch (e) {
-      if (e?.name !== 'NotAllowedError' && e?.name !== 'AbortError') toast('Could not take the screenshot', { type: 'error' });
+      if (e?.name !== 'NotAllowedError' && e?.name !== 'AbortError') toast(t('Could not take the screenshot'), { type: 'error' });
     } finally {
       stream?.getTracks().forEach((t) => t.stop());
     }
@@ -1651,7 +1652,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const insertVideo = ({ url, title }) => {
     let u = url.trim();
     if (!/^https?:\/\//i.test(u)) u = `https://${u}`;
-    try { new URL(u); } catch { toast('Enter the video’s web address', { type: 'warning' }); return; } // eslint-disable-line no-new
+    try { new URL(u); } catch { toast(t('Enter the video’s web address'), { type: 'warning' }); return; } // eslint-disable-line no-new
     setDlg(null);
     insertBlock(`<p class="doc-video"><a href="${escHtml(u)}" target="_blank" rel="noopener noreferrer">▶  ${escHtml(title.trim() || u)}</a></p>`);
   };
@@ -1669,7 +1670,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     at.insertNode(mark);
     setDlg(null);
     changed();
-    toast(`Bookmark “${nm}” added`, { type: 'success' });
+    toast(t('Bookmark “{name}” added', { name: nm }), { type: 'success' });
   };
   const goToTarget = (id) => {
     const t = id && ed.current.querySelector(`#${CSS.escape(id)}`);
@@ -1713,7 +1714,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const w = wordAtCursor();
       if (w?.range && w.word.trim()) { const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(w.range); rangeRef.current = w.range.cloneRange(); r = w.range; }
     }
-    if (!r || r.collapsed || !r.toString().trim()) { toast('Put the cursor in a word or select the text you want to comment on', { type: 'info' }); return; }
+    if (!r || r.collapsed || !r.toString().trim()) { toast(t('Put the cursor in a word or select the text you want to comment on'), { type: 'info' }); return; }
     setCommentDraft('');
     setMenu(typeof id === 'string' ? id : narrow ? 'mcomment' : 'comment');
   };
@@ -1724,7 +1725,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const r = restoreSel();
     if (!r || r.collapsed) {
       // The selection is gone (a co-editor's change redrew that paragraph): keep the box open with the typed comment.
-      toast('The selected text changed. Select it again, then press Comment: your comment is still here.', { type: 'warning', duration: 7000 });
+      toast(t('The selected text changed. Select it again, then press Comment: your comment is still here.'), { type: 'warning', duration: 7000 });
       return;
     }
     setMenu(null);
@@ -1843,7 +1844,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       img.removeAttribute('height');
       changed();
     } catch {
-      toast('Could not rotate this picture', { type: 'error' });
+      toast(t('Could not rotate this picture'), { type: 'error' });
     }
   };
   const pictures = () => [...(ed.current?.querySelectorAll('img') || [])].map((el, i) => ({ el, i, name: el.getAttribute('alt') || `Picture ${i + 1}`, wrap: WRAP_LABEL[wrapOf(el)], hidden: el.classList.contains('obj-hidden') }));
@@ -1969,9 +1970,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     setMenu(null);
     if (!restoreSel()) return;
     pushHistory();
-    if (!regenBlocks([kind])) { toast(`There’s no ${what} to update yet`, { type: 'info' }); return; }
+    if (!regenBlocks([kind])) { toast({ toc: t('There’s no table of contents to update yet'), tof: t('There’s no table of figures to update yet'), toa: t('There’s no table of authorities to update yet'), index: t('There’s no index to update yet'), biblio: t('There’s no bibliography to update yet') }[kind] || what, { type: 'info' }); return; }
     changed();
-    toast(`${what[0].toUpperCase()}${what.slice(1)} updated`, { type: 'success' });
+    toast({ toc: t('Table of contents updated'), tof: t('Table of figures updated'), toa: t('Table of authorities updated'), index: t('Index updated'), biblio: t('Bibliography updated') }[kind] || what, { type: 'success' });
   };
 
   /**
@@ -2016,7 +2017,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!canEdit('format')) return;
     const r = restoreSel();
     if (!r) return;
-    if (elOf(r.startContainer)?.closest(GEN)) { toast('Put the cursor in the text, outside the tables and notes', { type: 'info' }); return; }
+    if (elOf(r.startContainer)?.closest(GEN)) { toast(t('Put the cursor in the text, outside the tables and notes'), { type: 'info' }); return; }
     pushHistory();
     const id = newId(kind);
     const sup = Object.assign(document.createElement('sup'), { className: `${kind}-ref`, id: `${id}r` });
@@ -2036,7 +2037,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     setMenu(null);
     const r = restoreSel();
     const refs = [...ed.current.querySelectorAll(`sup.${kind}-ref`)];
-    if (!refs.length) { toast(`There are no ${kind === 'fn' ? 'footnotes' : 'endnotes'}`, { type: 'info' }); return; }
+    if (!refs.length) { toast(kind === 'fn' ? t('There are no footnotes') : t('There are no endnotes'), { type: 'info' }); return; }
     const after = (n) => r && (r.startContainer.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING) && !n.contains(r.startContainer);
     const target = dir > 0 ? refs.find(after) || refs[0] : [...refs].reverse().find((n) => !after(n) && !n.contains(r?.startContainer)) || refs[refs.length - 1];
     const nr = document.createRange(); nr.setStartAfter(target); nr.collapse(true);
@@ -2045,7 +2046,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   const showNotes = () => {
     const box = ed.current.querySelector(':scope > div.doc-notes');
-    if (!box) { toast('There are no footnotes or endnotes yet', { type: 'info' }); return; }
+    if (!box) { toast(t('There are no footnotes or endnotes yet'), { type: 'info' }); return; }
     box.scrollIntoView({ block: 'center' });
   };
 
@@ -2203,10 +2204,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const toggleTrack = () => {
     setMenu(null);
     const rvw = setupRef.current.review;
-    if (rvw.track && rvw.protect.mode === 'tracked') { toast('Track Changes stays on while the document is protected for tracked changes', { type: 'info' }); return; }
+    if (rvw.track && rvw.protect.mode === 'tracked') { toast(t('Track Changes stays on while the document is protected for tracked changes'), { type: 'info' }); return; }
     if (rvw.track && rvw.lock) { setDlg({ kind: 'lock', locked: true }); return; }
     setReview({ track: !rvw.track });
-    toast(rvw.track ? 'Track Changes is off' : 'Track Changes is on: your edits are marked', { type: 'info' });
+    toast(rvw.track ? t('Track Changes is off') : t('Track Changes is on: your edits are marked'), { type: 'info' });
   };
   const revsInSelection = () => {
     const r = restoreSel();
@@ -2222,7 +2223,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const list = scope === 'this' ? revsInSelection() : revisionsIn(ed.current).filter(visibleRev);
     if (!list.length) {
       if (scope === 'this') { const nx = stepChange(1, true); if (nx) return; }
-      toast('There are no tracked changes here', { type: 'info' });
+      toast(t('There are no tracked changes here'), { type: 'info' });
       return;
     }
     restoreSel();
@@ -2233,7 +2234,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     ed.current.normalize();
     if (scope === 'stop') setReview({ track: false });
     changed();
-    if (scope === 'this' && next) selectNode(next); else if (scope !== 'this') toast(`${accept ? 'Accepted' : 'Rejected'} ${list.length} change${list.length === 1 ? '' : 's'}`, { type: 'success' });
+    if (scope === 'this' && next) selectNode(next); else if (scope !== 'this') toast(accept ? t('{n, plural, one {Accepted # change} other {Accepted # changes}}', { n: list.length }) : t('{n, plural, one {Rejected # change} other {Rejected # changes}}', { n: list.length }), { type: 'success' });
   };
   const selectNode = (n) => {
     if (!n?.isConnected) return;
@@ -2246,7 +2247,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const stepChange = (dir, quiet) => {
     setMenu(null);
     const all = revisionsIn(ed.current).filter(visibleRev);
-    if (!all.length) { if (!quiet) toast('The document contains no tracked changes', { type: 'info' }); return null; }
+    if (!all.length) { if (!quiet) toast(t('The document contains no tracked changes'), { type: 'info' }); return null; }
     const r = restoreSel();
     const ref = r ? (dir > 0 ? r.endContainer : r.startContainer) : null;
     const after = (n) => ref && (ref.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING) && !n.contains(ref);
@@ -2257,7 +2258,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const stepComment = (dir) => {
     const spans = [...ed.current.querySelectorAll('span.doc-comment[data-cid]')];
     const ids = [...new Set(spans.map((x) => x.dataset.cid))];
-    if (!ids.length) { toast('There are no comments', { type: 'info' }); return; }
+    if (!ids.length) { toast(t('There are no comments'), { type: 'info' }); return; }
     const r = restoreSel();
     const firstOf = (id) => spans.find((x) => x.dataset.cid === id);
     const after = (id) => r && (r.endContainer.compareDocumentPosition(firstOf(id)) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -2288,7 +2289,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const deleteAllComments = () => {
     if (!canEdit('comment')) return;
     setMenu(null);
-    if (!comments.length) { toast('There are no comments', { type: 'info' }); return; }
+    if (!comments.length) { toast(t('There are no comments'), { type: 'info' }); return; }
     restoreSel(); pushHistory();
     ed.current.querySelectorAll('span.doc-comment').forEach((sp) => sp.replaceWith(...sp.childNodes));
     ed.current.normalize();
@@ -2362,7 +2363,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     }
   };
   const startProofing = async () => {
-    if (setupRef.current.review.noProof) { toast('Proofing is turned off for this document (Review → Language)', { type: 'info' }); return; }
+    if (setupRef.current.review.noProof) { toast(t('Proofing is turned off for this document (Review → Language)'), { type: 'info' }); return; }
     openPane('spell'); setPane('spell');
     const r = restoreSel();
     const b = r && elOf(r.startContainer)?.closest(BLOCK_SEL);
@@ -2392,7 +2393,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       ed.current.normalize();
       changed();
     }
-    toast(`Changed ${jobs.length} occurrence${jobs.length === 1 ? '' : 's'}`, { type: 'success' });
+    toast(t('{n, plural, one {Changed # occurrence} other {Changed # occurrences}}', { n: jobs.length }), { type: 'success' });
     await proofContinue(is, false);
   };
   const proofIgnoreOnce = () => { const is = proof.issue; proofIgnore.current.once.add(`${is.bi}:${is.start}:${is.text}`); proofContinue(is); };
@@ -2464,7 +2465,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   const readingRef = useRef(null);
   const readAloud = () => {
-    if (!('speechSynthesis' in window)) { toast('This browser can’t read aloud', { type: 'warning' }); return; }
+    if (!('speechSynthesis' in window)) { toast(t('This browser can’t read aloud'), { type: 'warning' }); return; }
     if (reading) { stopReading(); return; }
     const r = restoreSel();
     const b = r && elOf(r.startContainer)?.closest(BLOCK_SEL);
@@ -2502,9 +2503,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       if (/\.docx$/i.test(file.name)) body = splitDoc(await docxToHtml(file)).body;
       else if (/\.html?$/i.test(file.name)) body = await file.text();
       else body = textToHtml(await file.text());
-      showCompare(`Compare with ${file.name}`, htmlToText(sanitizeHtml(body)));
+      showCompare(t('Compare with {name}', { name: file.name }), htmlToText(sanitizeHtml(body)));
     } catch {
-      toast('Couldn’t read that file. Use a Word document (.docx), web page or text file.', { type: 'error' });
+      toast(t('Couldn’t read that file. Use a Word document (.docx), web page or text file.'), { type: 'error' });
     }
   };
 
@@ -2515,14 +2516,14 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     setReview({ protect: { mode, hash: null }, track: mode === 'tracked' ? true : setupRef.current.review.track });
     if (pw) { const hash = await hashSecret(pw); if (setupRef.current.review.protect.mode === mode) setReview({ protect: { mode, hash } }); }
     if (['readonly', 'comments'].includes(mode)) setTab('review');
-    toast(`Protection is on: ${PROTECT_MODES[mode]}`, { type: 'success' });
+    toast(t('Protection is on: {mode}', { mode: t(PROTECT_MODES[mode]) }), { type: 'success' });
   };
   const stopProtection = async (pw) => {
     const h = setupRef.current.review.protect.hash;
     if (h && !(await verifySecret(pw, h))) return false;
     setDlg(null);
     setReview({ protect: { mode: 'none', hash: null } });
-    toast('Protection stopped', { type: 'success' });
+    toast(t('Protection stopped'), { type: 'success' });
     return true;
   };
 
@@ -2536,11 +2537,11 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const mfSpan = (mf, opt = '') => `<span class="doc-mf" data-mf="${escHtml(mf)}"${opt ? ` data-opt="${escHtml(opt)}"` : ''} contenteditable="false">${escHtml(mfLabel(mf, opt))}</span>`;
   const insertField = (mf, opt) => { setMenu(null); setDlg(null); insertFragment(mfSpan(mf, opt)); };
   const applyList = ({ fields, rows }, source) => {
-    if (!fields.length || !rows.length) { toast('That list has no recipients', { type: 'warning' }); return; }
+    if (!fields.length || !rows.length) { toast(t('That list has no recipients'), { type: 'warning' }); return; }
     const m = setupRef.current.merge;
     setMerge({ fields: fields.slice(0, 60), rows: rows.slice(0, 2000), off: [], source: source.slice(0, 120), map: guessMap(fields), skip: null, type: m.type === 'normal' ? 'letters' : m.type });
     setPreview({ pos: 0 });
-    toast(`${Math.min(rows.length, 2000)} recipient${rows.length === 1 ? '' : 's'} from ${source}${rows.length > 2000 ? ' (the first 2,000)' : ''}`, { type: 'success' });
+    toast(rows.length > 2000 ? t('The first 2,000 recipients from {source}', { source: source === 'Typed list' ? t('Typed list') : source }) : t('{n, plural, one {# recipient from {source}} other {# recipients from {source}}}', { n: rows.length, source: source === 'Typed list' ? t('Typed list') : source }), { type: 'success' });
   };
   const readListFile = async (file) => {
     if (!file) return;
@@ -2548,7 +2549,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const grid = /\.xlsx$/i.test(file.name) ? await xlsxGrid(file, 2001, 60) : parseCsv(await file.text());
       applyList(listFromGrid(grid), file.name);
     } catch {
-      toast('Couldn’t read that list. Use a CSV, text or Excel (.xlsx) file whose first row names the columns.', { type: 'error' });
+      toast(t('Couldn’t read that list. Use a CSV, text or Excel (.xlsx) file whose first row names the columns.'), { type: 'error' });
     }
   };
   /** A sheet of labels: label cells with a narrow empty column between them (as Word lays them out). */
@@ -2566,7 +2567,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const envBody = (sz, ret, delivery) => { const e = ENVELOPES[sz]; return `<p class="no-spacing">${ret || '<br>'}</p><p class="no-spacing" style="margin-left: ${Math.round(e.w * 0.42 * 100) / 100}in; margin-top: ${Math.round(e.h * 0.22 * 100) / 100}in">${delivery || '<br>'}</p>`; };
   const standalone = (pageSetup, body) => joinDoc({ ...DEFAULT_SETUP, ...pageSetup }, body);
   const createDoc = (base, docHtml) => {
-    if (onCreateDoc) { const made = onCreateDoc(base, docHtml, htmlToText(docHtml)); toast(`Created “${made || base}” next to this document`, { type: 'success' }); return; }
+    if (onCreateDoc) { const made = onCreateDoc(base, docHtml, htmlToText(docHtml)); toast(t('Created “{name}” next to this document', { name: made || base }), { type: 'success' }); return; }
     saveBlob(htmlToDocx(docHtml), `${base}.docx`);
   };
   /** Start Mail Merge → Labels / Envelopes turn this document into the label sheet or envelope. */
@@ -2580,7 +2581,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const first = ed.current.querySelector('table.label-sheet td p');
     if (first) { const r = document.createRange(); r.setStart(first, 0); r.collapse(true); const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r); rangeRef.current = r.cloneRange(); }
     changed();
-    toast('Type or insert merge fields in the first label, then choose Update Labels', { type: 'info' });
+    toast(t('Type or insert merge fields in the first label, then choose Update Labels'), { type: 'info' });
   };
   const startEnvelopes = ({ size, ret, omit }) => {
     if (!canEdit('format') || trackRefused('labels')) return;
@@ -2593,11 +2594,11 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   const updateLabels = () => {
     if (!canEdit('format') || trackRefused('update')) return;
-    const t = ed.current.querySelector('table.label-sheet');
-    if (!t) { toast('Choose Start Mail Merge → Labels first', { type: 'info' }); return; }
+    const sheet = ed.current.querySelector('table.label-sheet');
+    if (!sheet) { toast(t('Choose Start Mail Merge → Labels first'), { type: 'info' }); return; }
     restoreSel();
     pushHistory();
-    const cells = [...t.querySelectorAll('td:not(.lbl-gap)')];
+    const cells = [...sheet.querySelectorAll('td:not(.lbl-gap)')];
     const tpl = document.createElement('template'); tpl.innerHTML = cells[0].innerHTML;
     tpl.content.querySelectorAll('span.doc-mf[data-mf="@next"]').forEach((x) => x.remove());
     const firstHtml = tpl.innerHTML;
@@ -2619,7 +2620,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const finish = (mode, o) => {
     setDlg(null);
     const { copies, list, html: out } = mergedDoc(o.from, o.to);
-    if (!copies.length) { toast('No recipients to merge', { type: 'info' }); return; }
+    if (!copies.length) { toast(t('No recipients to merge'), { type: 'info' }); return; }
     if (mode === 'edit') createDoc(`${docTitle} - Merged`, out);
     else if (mode === 'print') printDoc(out, `${docTitle} - Merged`);
     else {
@@ -2646,25 +2647,25 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const pos = (mmRef.current.pos + k) % list.length;
       if (m.rows[list[pos]].some((v) => v.toLowerCase().includes(needle))) { goRecord(pos); return; }
     }
-    toast(`No recipient matches “${text.trim()}”`, { type: 'info' });
+    toast(t('No recipient matches “{text}”', { text: text.trim() }), { type: 'info' });
   };
   const mergeProblems = () => {
     const m = setupRef.current.merge;
     const out = [];
     const spans = [...ed.current.querySelectorAll('span.doc-mf')];
-    if (!hasList(m)) out.push('No recipient list is attached. Use Select Recipients to type a list or use an existing one.');
-    if (!spans.length) out.push('The document has no merge fields. Use Insert Merge Field, Address Block or Greeting Line.');
+    if (!hasList(m)) out.push(t('No recipient list is attached. Use Select Recipients to type a list or use an existing one.'));
+    if (!spans.length) out.push(t('The document has no merge fields. Use Insert Merge Field, Address Block or Greeting Line.'));
     if (hasList(m)) {
       const used = [...new Set(spans.map((x) => x.dataset.mf).filter((f) => f && !f.startsWith('@')))];
-      used.filter((f) => !m.fields.includes(f)).forEach((f) => out.push(`«${f}» isn’t a column in the recipient list.`));
+      used.filter((f) => !m.fields.includes(f)).forEach((f) => out.push(t('«{field}» isn’t a column in the recipient list.', { field: f })));
       const list = activeRecords(m);
-      if (!list.length) out.push('Every recipient is left out (Edit Recipient List, or the Skip Record If rule).');
-      used.filter((f) => m.fields.includes(f)).forEach((f) => { const n = list.filter((i) => !recordObj(m, i)[f].trim()).length; if (n) out.push(`${n} recipient${n === 1 ? ' has' : 's have'} a blank «${f}».`); });
+      if (!list.length) out.push(t('Every recipient is left out (Edit Recipient List, or the Skip Record If rule).'));
+      used.filter((f) => m.fields.includes(f)).forEach((f) => { const n = list.filter((i) => !recordObj(m, i)[f].trim()).length; if (n) out.push(t('{n, plural, one {# recipient has a blank «{field}».} other {# recipients have a blank «{field}».}}', { n, field: f })); });
       const g = guessMap(m.fields);
-      if (spans.some((x) => x.dataset.mf === '@address' || x.dataset.mf === '@greeting') && !(m.map['Last Name'] || g['Last Name']) && !(m.map['First Name'] || g['First Name'])) out.push('Address Block and Greeting Line can’t find the recipients’ names. Use Match Fields.');
-      if (m.type === 'emails' && !m.fields.some((f) => /e-?mail/i.test(f))) out.push('E-mail merge: no column looks like an e-mail address.');
+      if (spans.some((x) => x.dataset.mf === '@address' || x.dataset.mf === '@greeting') && !(m.map['Last Name'] || g['Last Name']) && !(m.map['First Name'] || g['First Name'])) out.push(t('Address Block and Greeting Line can’t find the recipients’ names. Use Match Fields.'));
+      if (m.type === 'emails' && !m.fields.some((f) => /e-?mail/i.test(f))) out.push(t('E-mail merge: no column looks like an e-mail address.'));
     }
-    if (m.type === 'labels' && !ed.current.querySelector('table.label-sheet')) out.push('Labels merge: there’s no label sheet. Choose Start Mail Merge → Labels.');
+    if (m.type === 'labels' && !ed.current.querySelector('table.label-sheet')) out.push(t('Labels merge: there’s no label sheet. Choose Start Mail Merge → Labels.'));
     return out;
   };
 
@@ -2681,7 +2682,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const setAsDefault = () => {
     const { watermark, wmLayout, pageColor, border, borderColor, ...look } = setupRef.current.design; // eslint-disable-line no-unused-vars
     try { localStorage.setItem('wd-design-default', JSON.stringify(look)); } catch { /* storage blocked */ }
-    toast('New blank documents will use this design', { type: 'success' });
+    toast(t('New blank documents will use this design'), { type: 'success' });
   };
 
   /* Text */
@@ -2700,7 +2701,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!canEdit('format')) return;
     setMenu(null);
     const b = selectedBlocks()[0];
-    if (!b || b.tagName !== 'P') { toast('Put the cursor in a paragraph to add a drop cap', { type: 'info' }); return; }
+    if (!b || b.tagName !== 'P') { toast(t('Put the cursor in a paragraph to add a drop cap'), { type: 'info' }); return; }
     pushHistory();
     b.classList.remove('dc-drop', 'dc-margin');
     if (kind) b.classList.add(kind);
@@ -2731,28 +2732,28 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       if (/\.docx$/i.test(file.name)) body = splitDoc(await docxToHtml(file)).body;
       else if (/\.html?$/i.test(file.name)) body = await file.text();
       else if (/\.(txt|md|csv|text)$/i.test(file.name) || /^text\//.test(file.type)) body = textToHtml(await file.text());
-      else { toast('Choose a Word document (.docx), web page (.html) or text file (.txt)', { type: 'warning' }); return; }
+      else { toast(t('Choose a Word document (.docx), web page (.html) or text file (.txt)'), { type: 'warning' }); return; }
       const clean = sanitizeHtml(body);
-      if (!clean.trim()) { toast('That file has no text to insert', { type: 'info' }); return; }
+      if (!clean.trim()) { toast(t('That file has no text to insert'), { type: 'info' }); return; }
       if (protectedNow()) return;
       // The file's footnotes get ids of their own (Word's start at 1 in every file) and join the document's notes,
       // numbered in document order (see importNotes, syncNotes).
       const { html, notes } = importNotes(clean);
-      if (!html.trim()) { toast('That file has no text to insert', { type: 'info' }); return; }
+      if (!html.trim()) { toast(t('That file has no text to insert'), { type: 'info' }); return; }
       notes.forEach((note, id) => noteOrphans.current.set(id, note));
       insertBlock(html);
     } catch (e) {
-      toast(e?.message || 'Could not read that file', { type: 'error' });
+      toast(e?.message || t('Could not read that file'), { type: 'error' });
     }
   };
 
   const applyLink = () => {
     if (!canEdit('format')) return;
     let url = link.url.trim();
-    if (!url) { toast('Enter a web address', { type: 'warning' }); return; }
+    if (!url) { toast(t('Enter a web address'), { type: 'warning' }); return; }
     if (/^[^\s@/]+@[^\s@]+\.[^\s@]+$/.test(url)) url = `mailto:${url}`;
     else if (!/^(https?:|mailto:|tel:|#)/i.test(url)) url = `https://${url}`;
-    if (/^(javascript|data|vbscript):/i.test(url)) { toast('That kind of link isn’t allowed', { type: 'error' }); return; }
+    if (/^(javascript|data|vbscript):/i.test(url)) { toast(t('That kind of link isn’t allowed'), { type: 'error' }); return; }
     setMenu(null);
     const r = restoreSel();
     if (!r) return;
@@ -2870,18 +2871,18 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!canEdit('format')) return;
     setMenu(null);
     const s = selectedCells();
-    if (!s) { toast('Put the cursor in a table first', { type: 'info' }); return; }
+    if (!s) { toast(t('Put the cursor in a table first'), { type: 'info' }); return; }
     const { m, cells, rect } = s;
     if (op === 'split' && !val) {
       const c = cells.length === 1 ? cells[0] : null;
-      if (!c) { toast('Select one cell to split', { type: 'info' }); return; }
+      if (!c) { toast(t('Select one cell to split'), { type: 'info' }); return; }
       setDlg({ kind: 'splitCells', cols: c.cs > 1 ? c.cs : 2, rows: c.rs });
       return;
     }
     pushHistory();
     let focus = s.cell;
     if (op === 'merge') {
-      if (cells.length < 2) { toast('Select two or more cells to merge', { type: 'info' }); return; }
+      if (cells.length < 2) { toast(t('Select two or more cells to merge'), { type: 'info' }); return; }
       const main = cells.find((x) => x.r === rect.r0 && x.c === rect.c0);
       for (const x of cells) {
         if (x === main) continue;
@@ -2962,7 +2963,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       valign: cs.verticalAlign === 'middle' || cs.verticalAlign === 'bottom' ? cs.verticalAlign : 'top',
     };
   };
-  const openTableProps = () => { setMenu(null); const v = tableInfo(); if (!v) { toast('Put the cursor in a table first', { type: 'info' }); return; } setDlg({ kind: 'tableProps', v }); };
+  const openTableProps = () => { setMenu(null); const v = tableInfo(); if (!v) { toast(t('Put the cursor in a table first'), { type: 'info' }); return; } setDlg({ kind: 'tableProps', v }); };
   const applyTableProps = (v) => {
     if (!canEdit('format')) return;
     const s = selectedCells();
@@ -3024,7 +3025,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       ...(bg ? { 'background-color': bg } : {}),
     };
     setPainter({ styles });
-    toast('Select the text to apply the formatting to (Esc to cancel)', { type: 'info' });
+    toast(t('Select the text to apply the formatting to (Esc to cancel)'), { type: 'info' });
   };
 
   /* Clipboard */
@@ -3038,7 +3039,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     }
     if (mode === 'cut' || mode === 'copy') {
       restoreSel();
-      if (!document.execCommand(mode)) toast(`Press Ctrl+${mode === 'cut' ? 'X' : 'C'} to ${mode}`, { type: 'info' });
+      if (!document.execCommand(mode)) toast(mode === 'cut' ? t('Press Ctrl+X to cut') : t('Press Ctrl+C to copy'), { type: 'info' });
       if (mode === 'cut') changed();
       return;
     }
@@ -3052,7 +3053,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         if (it.types.includes('text/plain')) { insertText(await (await it.getType('text/plain')).text()); return; }
       }
     } catch {
-      toast('Your browser blocked access to the clipboard. Press Ctrl+V to paste.', { type: 'info' });
+      toast(t('Your browser blocked access to the clipboard. Press Ctrl+V to paste.'), { type: 'info' });
     }
   };
   const insertText = (t) => {
@@ -3085,7 +3086,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const base = name.replace(/\.[^.]+$/, '') || 'Document';
       saveBlob(htmlToDocx(joinDoc(setupRef.current, ed.current.innerHTML), { title: docTitle }), `${base}.docx`);
     } catch (e) {
-      toast(e?.message || 'Could not create the Word file', { type: 'error' });
+      toast(e?.message || t('Could not create the Word file'), { type: 'error' });
     }
   };
 
@@ -3167,7 +3168,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   const replaceBlocked = () => {
     if (!blockedEdit()) return false;
-    toast(`This document is protected (${PROTECT_MODES[setupRef.current.review.protect.mode]}). Replace isn’t available.`, { type: 'info' });
+    toast(t('This document is protected ({mode}). Replace isn’t available.', { mode: t(PROTECT_MODES[setupRef.current.review.protect.mode]) }), { type: 'info' });
     return true;
   };
   /** Replace one match; with Track Changes on, the old text is marked deleted and the new text inserted. */
@@ -3192,7 +3193,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!list.length) return;
     const i = ((findIdx % list.length) + list.length) % list.length;
     const r = list[i];
-    if (!replaceable(r)) { toast('This match is in a field or in deleted text and can’t be replaced. Moving to the next one.', { type: 'info' }); setFindIdx(i + 1); return; }
+    if (!replaceable(r)) { toast(t('This match is in a field or in deleted text and can’t be replaced. Moving to the next one.'), { type: 'info' }); setFindIdx(i + 1); return; }
     pushHistory();
     replaceRange(r, replText);
     ed.current.normalize();
@@ -3203,17 +3204,17 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const replaceAll = () => {
     if (replaceBlocked()) return;
     const list = matches();
-    if (!list.length) { toast('No matches to replace', { type: 'info' }); return; }
+    if (!list.length) { toast(t('No matches to replace'), { type: 'info' }); return; }
     const ok = list.filter(replaceable);
     const skipped = list.length - ok.length;
-    if (!ok.length) { toast(`None of the ${list.length} matches can be replaced (they’re in fields or in deleted text)`, { type: 'info' }); return; }
+    if (!ok.length) { toast(t('{n, plural, one {The match can’t be replaced (it’s in a field or in deleted text)} other {None of the # matches can be replaced (they’re in fields or in deleted text)}}', { n: list.length }), { type: 'info' }); return; }
     pushHistory();
     [...ok].reverse().forEach((r) => replaceRange(r, replText));
     ed.current.normalize();
     changed();
     paintFind(0, false);
     findInput.current?.focus();
-    toast(`Replaced ${ok.length} occurrence${ok.length === 1 ? '' : 's'}${setupRef.current.review.track ? ' (tracked)' : ''}${skipped ? ` · ${skipped} in fields or deleted text left as they are` : ''}${list.length >= 5000 ? ' · there may be more: press Replace All again' : ''}`, { type: 'success' });
+    toast(`${setupRef.current.review.track ? t('{n, plural, one {Replaced # occurrence (tracked)} other {Replaced # occurrences (tracked)}}', { n: ok.length }) : t('{n, plural, one {Replaced # occurrence} other {Replaced # occurrences}}', { n: ok.length })}${skipped ? ` · ${t('{n, plural, one {# in fields or deleted text left as it is} other {# in fields or deleted text left as they are}}', { n: skipped })}` : ''}${list.length >= 5000 ? ` · ${t('there may be more: press Replace All again')}` : ''}`, { type: 'success' });
   };
 
   /* ----- Events in the page ----- */
@@ -3345,9 +3346,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (html && !plainPaste.current) {
       // Pictures from web pages point at their website: bring them in when that site allows it, else say so.
       // While they download the caret may move: the paste still goes where it was asked for, once.
-      if (pasting.current) { toast('Still pasting the previous content…', { type: 'info' }); return; }
+      if (pasting.current) { toast(t('Still pasting the previous content…'), { type: 'info' }); return; }
       const at = rangeRef.current?.cloneRange?.() || null;
-      if (/<img[^>]*\ssrc\s*=\s*["']?https?:/i.test(html)) toast('Pasting pictures from the web…', { type: 'info', duration: 3000 });
+      if (/<img[^>]*\ssrc\s*=\s*["']?https?:/i.test(html)) toast(t('Pasting pictures from the web…'), { type: 'info', duration: 3000 });
       pasting.current = true;
       let web;
       try { web = await inlineWebPictures(html); } finally { pasting.current = false; }
@@ -3357,7 +3358,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       html = localLinks(html, window.location, (id) => noteOrphans.current.has(id) || !!ed.current && [...ed.current.querySelectorAll('[id]')].some((n) => n.id === id));
       // Word adds a lot of its own markup; only the formatting the editor understands is kept.
       insertHtmlInline(sanitizeHtml(clipboardHtml(html)));
-      if (web.failed) toast(`${web.failed} picture${web.failed === 1 ? '' : 's'} from the web couldn’t be pasted (the website doesn’t allow copying ${web.failed === 1 ? 'it' : 'them'}). Save ${web.failed === 1 ? 'it' : 'them'} to your computer, then use Insert → Pictures.`, { type: 'warning', duration: 8000 });
+      if (web.failed) toast(t('{n, plural, one {# picture from the web couldn’t be pasted (the website doesn’t allow copying it). Save it to your computer, then use Insert → Pictures.} other {# pictures from the web couldn’t be pasted (the website doesn’t allow copying them). Save them to your computer, then use Insert → Pictures.}}', { n: web.failed }), { type: 'warning', duration: 8000 });
     } else if (tracking) { if (text) replaceSelection(text); } else insertText(text);
     plainPaste.current = false;
   };
@@ -3718,7 +3719,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const tableColCm = fmt.cellW || 0;
   const fontName = fmt.font || DEFAULT_FONT;
   // When a font isn't installed the browser shows a substitute: say which one (e.g. "Aptos (shown as Calibri)").
-  const fontShown = fontAvailable(fontName) ? fontName : `${fontName} (shown as ${['Calibri', 'Segoe UI', 'Arial', 'Helvetica'].find(fontAvailable) || 'a default font'})`;
+  const fontShown = fontAvailable(fontName) ? fontName : t('{font} (shown as {other})', { font: fontName, other: ['Calibri', 'Segoe UI', 'Arial', 'Helvetica'].find(fontAvailable) || t('a default font') });
   const alignOf = (a) => (a === 'start' ? 'left' : a === 'end' ? 'right' : a);
   const align = alignOf(fmt.align);
   const P = { menu, setMenu };
@@ -3726,154 +3727,154 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   /* ----- Ribbon tabs ----- */
   const home = (
     <>
-      <Group label="Clipboard">
+      <Group label={t('Clipboard')}>
         <div className="wd-drop split big-split" data-menu="paste">
-          <button type="button" className="wd-btn big" onMouseDown={keep} onClick={() => clip('html')} aria-label="Paste" data-tip="Paste (Ctrl+V)"><ClipboardPaste size={24} strokeWidth={1.6} /><span className="wd-btn-label">Paste</span></button>
-          <button type="button" className="wd-btn wd-drop-btn arrow-only under" onMouseDown={keep} onClick={() => setMenu(menu === 'paste' ? null : 'paste')} aria-label="Paste options" aria-expanded={menu === 'paste'}><ChevronDown size={12} /></button>
+          <button type="button" className="wd-btn big" onMouseDown={keep} onClick={() => clip('html')} aria-label={t('Paste')} data-tip={t('Paste (Ctrl+V)')}><ClipboardPaste size={24} strokeWidth={1.6} /><span className="wd-btn-label">{t('Paste')}</span></button>
+          <button type="button" className="wd-btn wd-drop-btn arrow-only under" onMouseDown={keep} onClick={() => setMenu(menu === 'paste' ? null : 'paste')} aria-label={t('Paste options')} aria-expanded={menu === 'paste'}><ChevronDown size={12} /></button>
           {menu === 'paste' && (
             <div className="wd-pop" role="menu" onKeyDown={menuKeys}>
-              <MenuItem icon={ClipboardPaste} label="Keep Source Formatting" onClick={() => { setMenu(null); clip('html'); }} />
-              <MenuItem icon={Type} label="Keep Text Only" detail="Ctrl+Shift+V" onClick={() => { setMenu(null); clip('text'); }} />
+              <MenuItem icon={ClipboardPaste} label={t('Keep Source Formatting')} onClick={() => { setMenu(null); clip('html'); }} />
+              <MenuItem icon={Type} label={t('Keep Text Only')} detail={t('Ctrl+Shift+V')} onClick={() => { setMenu(null); clip('text'); }} />
             </div>
           )}
         </div>
         <div className="wd-col">
-          <Btn icon={Scissors} label="Cut" tip="Cut (Ctrl+X)" onClick={() => clip('cut')} />
-          <Btn icon={Copy} label="Copy" tip="Copy (Ctrl+C)" onClick={() => clip('copy')} />
-          <Btn icon={Paintbrush} label="Format Painter" tip="Format Painter: copy this formatting, then select the text to apply it to" active={!!painter} onClick={startPainter} />
+          <Btn icon={Scissors} label={t('Cut')} tip={t('Cut (Ctrl+X)')} onClick={() => clip('cut')} />
+          <Btn icon={Copy} label={t('Copy')} tip={t('Copy (Ctrl+C)')} onClick={() => clip('copy')} />
+          <Btn icon={Paintbrush} label={t('Format Painter')} tip={t('Format Painter: copy this formatting, then select the text to apply it to')} active={!!painter} onClick={startPainter} />
         </div>
       </Group>
-      <Group label="Font">
+      <Group label={t('Font')}>
         <div className="wd-rows">
           <div className="wd-row">
-            <Combo id="font" {...P} label="Font" value={fontShown} options={FONTS} onPick={(f) => setFont(f.replace(/\s*\(shown as [^)]*\)$/, ''))} width={fontShown === fontName ? 150 : 210}
-              render={(f) => <span style={{ fontFamily: `'${f}'` }} className={fontAvailable(f) ? '' : 'wd-font-missing'}>{f}{fontAvailable(f) ? '' : ' (not installed)'}</span>} />
-            <Combo id="size" {...P} label="Font size" value={fmt.size || DEFAULT_SIZE_PT} options={SIZES} onPick={setSize} width={62} />
-            <Btn icon={AArrowUp} label="Increase Font Size" tip="Increase Font Size (Ctrl+Shift+>; Ctrl+] adds 1 pt)" onClick={() => growFont(1)} />
-            <Btn icon={AArrowDown} label="Decrease Font Size" tip="Decrease Font Size (Ctrl+Shift+<; Ctrl+[ takes off 1 pt)" onClick={() => growFont(-1)} />
-            <Drop id="case" {...P} icon={CaseSensitive} label="Change Case">
-              <MenuItem label="Sentence case." onClick={() => { setMenu(null); changeCase('sentence'); }} />
-              <MenuItem label="lowercase" onClick={() => { setMenu(null); changeCase('lower'); }} />
-              <MenuItem label="UPPERCASE" onClick={() => { setMenu(null); changeCase('upper'); }} />
-              <MenuItem label="Capitalize Each Word" onClick={() => { setMenu(null); changeCase('title'); }} />
-              <MenuItem label="tOGGLE cASE" onClick={() => { setMenu(null); changeCase('toggle'); }} />
+            <Combo id="font" {...P} label={t('Font')} value={fontShown} options={FONTS} onPick={(f) => setFont(f.replace(/\s*\([^)]*\)$/, ''))} width={fontShown === fontName ? 150 : 210}
+              render={(f) => <span style={{ fontFamily: `'${f}'` }} className={fontAvailable(f) ? '' : 'wd-font-missing'}>{f}{fontAvailable(f) ? '' : ` (${t('not installed')})`}</span>} />
+            <Combo id="size" {...P} label={t('Font size')} value={fmt.size || DEFAULT_SIZE_PT} options={SIZES} onPick={setSize} width={62} />
+            <Btn icon={AArrowUp} label={t('Increase Font Size')} tip={t('Increase Font Size (Ctrl+Shift+>; Ctrl+] adds 1 pt)')} onClick={() => growFont(1)} />
+            <Btn icon={AArrowDown} label={t('Decrease Font Size')} tip={t('Decrease Font Size (Ctrl+Shift+<; Ctrl+[ takes off 1 pt)')} onClick={() => growFont(-1)} />
+            <Drop id="case" {...P} icon={CaseSensitive} label={t('Change Case')}>
+              <MenuItem label={t('Sentence case.')} onClick={() => { setMenu(null); changeCase('sentence'); }} />
+              <MenuItem label={t('lowercase')} onClick={() => { setMenu(null); changeCase('lower'); }} />
+              <MenuItem label={t('UPPERCASE')} onClick={() => { setMenu(null); changeCase('upper'); }} />
+              <MenuItem label={t('Capitalize Each Word')} onClick={() => { setMenu(null); changeCase('title'); }} />
+              <MenuItem label={t('tOGGLE cASE')} onClick={() => { setMenu(null); changeCase('toggle'); }} />
             </Drop>
-            <Btn icon={RemoveFormatting} label="Clear All Formatting" onClick={clearFormatting} />
+            <Btn icon={RemoveFormatting} label={t('Clear All Formatting')} onClick={clearFormatting} />
           </div>
           <div className="wd-row">
-            <Btn icon={Bold} label="Bold" tip="Bold (Ctrl+B)" active={fmt.bold} onClick={() => exec('bold')} />
-            <Btn icon={Italic} label="Italic" tip="Italic (Ctrl+I)" active={fmt.italic} onClick={() => exec('italic')} />
-            <Btn icon={Underline} label="Underline" tip="Underline (Ctrl+U)" active={fmt.underline} onClick={() => exec('underline')} />
-            <Btn icon={Strikethrough} label="Strikethrough" active={fmt.strike} onClick={() => exec('strikeThrough')} />
-            <Btn icon={Subscript} label="Subscript" tip="Subscript (Ctrl+=)" active={fmt.sub} onClick={() => exec('subscript')} />
-            <Btn icon={Superscript} label="Superscript" tip="Superscript (Ctrl+Shift++)" active={fmt.sup} onClick={() => exec('superscript')} />
-            <Drop id="fx" {...P} icon={Type} label="Text Effects">
-              <MenuItem label="Shadow" style={{ textShadow: '1px 1px 2px rgba(0,0,0,.45)' }} onClick={() => { setMenu(null); applyInline({}, { cls: 'fx-shadow', clearCls: ['fx-outline', 'fx-glow'] }); }} />
-              <MenuItem label="Outline" style={{ WebkitTextStroke: '1px currentColor', color: 'transparent' }} onClick={() => { setMenu(null); applyInline({}, { cls: 'fx-outline', clearCls: ['fx-shadow', 'fx-glow'] }); }} />
-              <MenuItem label="Glow" style={{ textShadow: '0 0 6px rgba(21,101,192,.7)' }} onClick={() => { setMenu(null); applyInline({}, { cls: 'fx-glow', clearCls: ['fx-shadow', 'fx-outline'] }); }} />
-              <MenuItem label="No effect" onClick={() => { setMenu(null); applyInline({}, { clearCls: ['fx-shadow', 'fx-outline', 'fx-glow'] }); }} />
+            <Btn icon={Bold} label={t('Bold')} tip={t('Bold (Ctrl+B)')} active={fmt.bold} onClick={() => exec('bold')} />
+            <Btn icon={Italic} label={t('Italic')} tip={t('Italic (Ctrl+I)')} active={fmt.italic} onClick={() => exec('italic')} />
+            <Btn icon={Underline} label={t('Underline')} tip={t('Underline (Ctrl+U)')} active={fmt.underline} onClick={() => exec('underline')} />
+            <Btn icon={Strikethrough} label={t('Strikethrough')} active={fmt.strike} onClick={() => exec('strikeThrough')} />
+            <Btn icon={Subscript} label={t('Subscript')} tip={t('Subscript (Ctrl+=)')} active={fmt.sub} onClick={() => exec('subscript')} />
+            <Btn icon={Superscript} label={t('Superscript')} tip={t('Superscript (Ctrl+Shift++)')} active={fmt.sup} onClick={() => exec('superscript')} />
+            <Drop id="fx" {...P} icon={Type} label={t('Text Effects')}>
+              <MenuItem label={t('Shadow')} style={{ textShadow: '1px 1px 2px rgba(0,0,0,.45)' }} onClick={() => { setMenu(null); applyInline({}, { cls: 'fx-shadow', clearCls: ['fx-outline', 'fx-glow'] }); }} />
+              <MenuItem label={t('Outline')} style={{ WebkitTextStroke: '1px currentColor', color: 'transparent' }} onClick={() => { setMenu(null); applyInline({}, { cls: 'fx-outline', clearCls: ['fx-shadow', 'fx-glow'] }); }} />
+              <MenuItem label={t('Glow')} style={{ textShadow: '0 0 6px rgba(21,101,192,.7)' }} onClick={() => { setMenu(null); applyInline({}, { cls: 'fx-glow', clearCls: ['fx-shadow', 'fx-outline'] }); }} />
+              <MenuItem label={t('No effect')} onClick={() => { setMenu(null); applyInline({}, { clearCls: ['fx-shadow', 'fx-outline', 'fx-glow'] }); }} />
             </Drop>
-            <Drop id="hilite" {...P} icon={Highlighter} label="Text Highlight Color" swatch={hiColor} main={() => exec('hiliteColor', hiColor)}>
+            <Drop id="hilite" {...P} icon={Highlighter} label={t('Text Highlight Color')} swatch={hiColor} main={() => exec('hiliteColor', hiColor)}>
               <div className="wd-pal-grid hl">
-                {HIGHLIGHTS.map(([c, n]) => <button key={c} type="button" className="wd-color big" style={{ background: `#${c}` }} onMouseDown={keep} onClick={() => { setMenu(null); setHiColor(`#${c}`); exec('hiliteColor', `#${c}`); }} aria-label={n} data-tip={n} />)}
+                {HIGHLIGHTS.map(([c, n]) => <button key={c} type="button" className="wd-color big" style={{ background: `#${c}` }} onMouseDown={keep} onClick={() => { setMenu(null); setHiColor(`#${c}`); exec('hiliteColor', `#${c}`); }} aria-label={t(n)} data-tip={t(n)} />)}
               </div>
-              <button type="button" className="wd-menu-item" onMouseDown={keep} onClick={() => { setMenu(null); exec('hiliteColor', 'transparent'); }}><span className="wd-chip none" /> No Color</button>
+              <button type="button" className="wd-menu-item" onMouseDown={keep} onClick={() => { setMenu(null); exec('hiliteColor', 'transparent'); }}><span className="wd-chip none" /> {t('No Color')}</button>
             </Drop>
-            <Drop id="color" {...P} icon={Baseline} label="Font Color" swatch={fontColor} main={() => exec('foreColor', fontColor)}>
+            <Drop id="color" {...P} icon={Baseline} label={t('Font Color')} swatch={fontColor} main={() => exec('foreColor', fontColor)}>
               <Palette automatic="#000000" onPick={(c) => { setMenu(null); if (c !== '#000000') setFontColor(c); exec('foreColor', c); }} />
             </Drop>
           </div>
         </div>
       </Group>
-      <Group label="Paragraph">
+      <Group label={t('Paragraph')}>
         <div className="wd-rows">
           <div className="wd-row">
-            <Drop id="bul" {...P} icon={List} label="Bullets" tip="Bullets (Ctrl+Shift+L)" active={fmt.ul} main={() => listCmd(false)}>
+            <Drop id="bul" {...P} icon={List} label={t('Bullets')} tip={t('Bullets (Ctrl+Shift+L)')} active={fmt.ul} main={() => listCmd(false)}>
               <div className="wd-list-grid">
-                {[['disc', '●'], ['circle', '○'], ['square', '■']].map(([t, g]) => <button key={t} type="button" className="wd-list-opt" onMouseDown={keep} onClick={() => { setMenu(null); listCmd(false, t); }} aria-label={`${t} bullets`}><span>{g}</span><i /><span>{g}</span><i /><span>{g}</span><i /></button>)}
+                {[['disc', '●'], ['circle', '○'], ['square', '■']].map(([k, g]) => <button key={k} type="button" className="wd-list-opt" onMouseDown={keep} onClick={() => { setMenu(null); listCmd(false, k); }} aria-label={{ disc: t('Filled round bullets'), circle: t('Hollow round bullets'), square: t('Filled square bullets') }[k]}><span>{g}</span><i /><span>{g}</span><i /><span>{g}</span><i /></button>)}
               </div>
             </Drop>
-            <Drop id="num" {...P} icon={ListOrdered} label="Numbering" active={fmt.ol} main={() => listCmd(true)}>
+            <Drop id="num" {...P} icon={ListOrdered} label={t('Numbering')} active={fmt.ol} main={() => listCmd(true)}>
               <div className="wd-list-grid">
-                {[['decimal', ['1.', '2.', '3.']], ['lower-alpha', ['a.', 'b.', 'c.']], ['upper-alpha', ['A.', 'B.', 'C.']], ['lower-roman', ['i.', 'ii.', 'iii.']], ['upper-roman', ['I.', 'II.', 'III.']]].map(([t, gs]) => (
-                  <button key={t} type="button" className="wd-list-opt" onMouseDown={keep} onClick={() => { setMenu(null); listCmd(true, t); }} aria-label={`${t} numbering`}>{gs.map((g) => <span key={g} className="pair"><span>{g}</span><i /></span>)}</button>
+                {[['decimal', ['1.', '2.', '3.']], ['lower-alpha', ['a.', 'b.', 'c.']], ['upper-alpha', ['A.', 'B.', 'C.']], ['lower-roman', ['i.', 'ii.', 'iii.']], ['upper-roman', ['I.', 'II.', 'III.']]].map(([k, gs]) => (
+                  <button key={k} type="button" className="wd-list-opt" onMouseDown={keep} onClick={() => { setMenu(null); listCmd(true, k); }} aria-label={{ decimal: t('Numbering 1. 2. 3.'), 'lower-alpha': t('Numbering a. b. c.'), 'upper-alpha': t('Numbering A. B. C.'), 'lower-roman': t('Numbering i. ii. iii.'), 'upper-roman': t('Numbering I. II. III.') }[k]}>{gs.map((g) => <span key={g} className="pair"><span>{g}</span><i /></span>)}</button>
                 ))}
               </div>
             </Drop>
-            <Drop id="multi" {...P} icon={ListTree} label="Multilevel List">
-              <MenuItem label="1.  a.  i.   Numbered outline" onClick={() => { setMenu(null); listCmd(true, 'decimal'); }} />
-              <MenuItem label="•  o  ▪   Bulleted outline" onClick={() => { setMenu(null); listCmd(false, 'disc'); }} />
-              <MenuItem icon={IndentIncrease} label="Increase list level" detail="Tab" onClick={() => { setMenu(null); listLevel(1); }} />
-              <MenuItem icon={IndentDecrease} label="Decrease list level" detail="Shift+Tab" onClick={() => { setMenu(null); listLevel(-1); }} />
+            <Drop id="multi" {...P} icon={ListTree} label={t('Multilevel List')}>
+              <MenuItem label={t('1.  a.  i.   Numbered outline')} onClick={() => { setMenu(null); listCmd(true, 'decimal'); }} />
+              <MenuItem label={t('•  o  ▪   Bulleted outline')} onClick={() => { setMenu(null); listCmd(false, 'disc'); }} />
+              <MenuItem icon={IndentIncrease} label={t('Increase list level')} detail={t('Tab')} onClick={() => { setMenu(null); listLevel(1); }} />
+              <MenuItem icon={IndentDecrease} label={t('Decrease list level')} detail={t('Shift+Tab')} onClick={() => { setMenu(null); listLevel(-1); }} />
             </Drop>
-            <Btn icon={IndentDecrease} label="Decrease Indent" onClick={() => indent(-1)} />
-            <Btn icon={IndentIncrease} label="Increase Indent" onClick={() => indent(1)} />
-            <Drop id="sort" {...P} icon={ArrowDownAZ} label="Sort">
-              <MenuItem label="Sort A to Z" detail="Selected paragraphs or list items" onClick={() => { setMenu(null); sortParas(false); }} />
-              <MenuItem label="Sort Z to A" onClick={() => { setMenu(null); sortParas(true); }} />
+            <Btn icon={IndentDecrease} label={t('Decrease Indent')} onClick={() => indent(-1)} />
+            <Btn icon={IndentIncrease} label={t('Increase Indent')} onClick={() => indent(1)} />
+            <Drop id="sort" {...P} icon={ArrowDownAZ} label={t('Sort')}>
+              <MenuItem label={t('Sort A to Z')} detail={t('Selected paragraphs or list items')} onClick={() => { setMenu(null); sortParas(false); }} />
+              <MenuItem label={t('Sort Z to A')} onClick={() => { setMenu(null); sortParas(true); }} />
             </Drop>
-            <Btn icon={Pilcrow} label="Show/Hide ¶" tip="Show paragraph marks" active={marks} onClick={() => setMarks(!marks)} />
+            <Btn icon={Pilcrow} label={t('Show/Hide ¶')} tip={t('Show paragraph marks')} active={marks} onClick={() => setMarks(!marks)} />
           </div>
           <div className="wd-row">
-            <Btn icon={AlignLeft} label="Align Left" tip="Align Left (Ctrl+L)" active={align === 'left'} onClick={() => exec('justifyLeft')} />
-            <Btn icon={AlignCenter} label="Center" tip="Center (Ctrl+E)" active={align === 'center'} onClick={() => exec('justifyCenter')} />
-            <Btn icon={AlignRight} label="Align Right" tip="Align Right (Ctrl+R)" active={align === 'right'} onClick={() => exec('justifyRight')} />
-            <Btn icon={AlignJustify} label="Justify" tip="Justify (Ctrl+J)" active={align === 'justify'} onClick={() => exec('justifyFull')} />
-            <Drop id="ls" {...P} icon={ChevronsUpDown} label="Line and Paragraph Spacing">
+            <Btn icon={AlignLeft} label={t('Align Left')} tip={t('Align Left (Ctrl+L)')} active={align === 'left'} onClick={() => exec('justifyLeft')} />
+            <Btn icon={AlignCenter} label={t('Center')} tip={t('Center (Ctrl+E)')} active={align === 'center'} onClick={() => exec('justifyCenter')} />
+            <Btn icon={AlignRight} label={t('Align Right')} tip={t('Align Right (Ctrl+R)')} active={align === 'right'} onClick={() => exec('justifyRight')} />
+            <Btn icon={AlignJustify} label={t('Justify')} tip={t('Justify (Ctrl+J)')} active={align === 'justify'} onClick={() => exec('justifyFull')} />
+            <Drop id="ls" {...P} icon={ChevronsUpDown} label={t('Line and Paragraph Spacing')}>
               {['1.0', '1.15', '1.5', '2.0', '2.5', '3.0'].map((v) => <MenuItem key={v} label={v} active={fmt.lineHeight === String(Number(v))} onClick={() => { setMenu(null); lineSpacing(String(Number(v))); }} />)}
               <div className="wd-sep" />
-              <MenuItem label="Add Space Before Paragraph" onClick={() => { setMenu(null); paraSpace('before', true); }} />
-              <MenuItem label="Remove Space Before Paragraph" onClick={() => { setMenu(null); paraSpace('before', false); }} />
-              <MenuItem label="Add Space After Paragraph" onClick={() => { setMenu(null); paraSpace('after', true); }} />
-              <MenuItem label="Remove Space After Paragraph" onClick={() => { setMenu(null); paraSpace('after', false); }} />
+              <MenuItem label={t('Add Space Before Paragraph')} onClick={() => { setMenu(null); paraSpace('before', true); }} />
+              <MenuItem label={t('Remove Space Before Paragraph')} onClick={() => { setMenu(null); paraSpace('before', false); }} />
+              <MenuItem label={t('Add Space After Paragraph')} onClick={() => { setMenu(null); paraSpace('after', true); }} />
+              <MenuItem label={t('Remove Space After Paragraph')} onClick={() => { setMenu(null); paraSpace('after', false); }} />
             </Drop>
-            <Drop id="shade" {...P} icon={PaintBucket} label="Shading" swatch={shade} main={() => setShading(shade)}>
+            <Drop id="shade" {...P} icon={PaintBucket} label={t('Shading')} swatch={shade} main={() => setShading(shade)}>
               <Palette none onPick={(c) => { setMenu(null); setShading(c); }} />
             </Drop>
-            <Drop id="border" {...P} icon={Square} label="Borders">
-              <MenuItem icon={ArrowDownToLine} label="Bottom Border" onClick={() => { setMenu(null); setBorders('bottom'); }} />
-              <MenuItem icon={ArrowUpToLine} label="Top Border" onClick={() => { setMenu(null); setBorders('top'); }} />
-              <MenuItem icon={ArrowLeftToLine} label="Left Border" onClick={() => { setMenu(null); setBorders('left'); }} />
-              <MenuItem icon={ArrowRightToLine} label="Right Border" onClick={() => { setMenu(null); setBorders('right'); }} />
-              <MenuItem icon={Square} label="Outside Borders" onClick={() => { setMenu(null); setBorders('outside'); }} />
-              <MenuItem icon={X} label="No Border" onClick={() => { setMenu(null); setBorders('none'); }} />
+            <Drop id="border" {...P} icon={Square} label={t('Borders')}>
+              <MenuItem icon={ArrowDownToLine} label={t('Bottom Border')} onClick={() => { setMenu(null); setBorders('bottom'); }} />
+              <MenuItem icon={ArrowUpToLine} label={t('Top Border')} onClick={() => { setMenu(null); setBorders('top'); }} />
+              <MenuItem icon={ArrowLeftToLine} label={t('Left Border')} onClick={() => { setMenu(null); setBorders('left'); }} />
+              <MenuItem icon={ArrowRightToLine} label={t('Right Border')} onClick={() => { setMenu(null); setBorders('right'); }} />
+              <MenuItem icon={Square} label={t('Outside Borders')} onClick={() => { setMenu(null); setBorders('outside'); }} />
+              <MenuItem icon={X} label={t('No Border')} onClick={() => { setMenu(null); setBorders('none'); }} />
               <div className="wd-sep" />
-              <MenuItem icon={Minus} label="Horizontal Line" onClick={() => { setMenu(null); insertBlock('<hr>'); }} />
+              <MenuItem icon={Minus} label={t('Horizontal Line')} onClick={() => { setMenu(null); insertBlock('<hr>'); }} />
             </Drop>
           </div>
         </div>
       </Group>
-      <Group label="Styles" className="wd-styles-group">
+      <Group label={t('Styles')} className="wd-styles-group">
         <div className="wd-styles-wrap wd-drop" data-menu="styles">
-          <div className="wd-styles" role="listbox" aria-label="Styles" onKeyDown={galleryKeys}>
+          <div className="wd-styles" role="listbox" aria-label={t('Styles')} onKeyDown={galleryKeys}>
             {STYLES.map((s, i) => (
-              <button key={s.key} type="button" role="option" aria-selected={fmt.style === s.key} tabIndex={(STYLES.some((x) => x.key === fmt.style) ? fmt.style === s.key : i === 0) ? 0 : -1} className={`wd-style ${fmt.style === s.key ? 'on' : ''}`} onMouseDown={keep} onClick={() => setStyle(s.key)} data-tip={s.label}>
+              <button key={s.key} type="button" role="option" aria-selected={fmt.style === s.key} tabIndex={(STYLES.some((x) => x.key === fmt.style) ? fmt.style === s.key : i === 0) ? 0 : -1} className={`wd-style ${fmt.style === s.key ? 'on' : ''}`} onMouseDown={keep} onClick={() => setStyle(s.key)} data-tip={t(s.label)}>
                 <span className={`wd-style-sample s-${s.key}`}>{s.key === 'normal' || s.key === 'nospacing' ? 'AaBbCcDd' : s.key === 'title' ? 'AaBb' : 'AaBbCc'}</span>
-                <span className="wd-style-name">{s.label}</span>
+                <span className="wd-style-name">{t(s.label)}</span>
               </button>
             ))}
           </div>
-          <button type="button" className="wd-styles-more" onMouseDown={keep} onClick={() => setMenu(menu === 'styles' ? null : 'styles')} aria-label="All styles" aria-expanded={menu === 'styles'} data-tip="All styles"><ChevronDown size={14} /></button>
+          <button type="button" className="wd-styles-more" onMouseDown={keep} onClick={() => setMenu(menu === 'styles' ? null : 'styles')} aria-label={t('All styles')} aria-expanded={menu === 'styles'} data-tip={t('All styles')}><ChevronDown size={14} /></button>
           {menu === 'styles' && (
             <div className="wd-pop wd-styles-pop" role="menu" onKeyDown={menuKeys}>
               {STYLES.map((s) => (
                 <button key={s.key} type="button" role="menuitem" className={`wd-menu-item ${fmt.style === s.key ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); setStyle(s.key); }}>
-                  <span className={`wd-style-sample s-${s.key}`}>{s.label}</span>
+                  <span className={`wd-style-sample s-${s.key}`}>{t(s.label)}</span>
                 </button>
               ))}
               <div className="wd-sep" />
-              <MenuItem icon={RemoveFormatting} label="Clear Formatting" onClick={() => { setMenu(null); clearFormatting(); }} />
+              <MenuItem icon={RemoveFormatting} label={t('Clear Formatting')} onClick={() => { setMenu(null); clearFormatting(); }} />
             </div>
           )}
         </div>
       </Group>
-      <Group label="Editing">
+      <Group label={t('Editing')}>
         <div className="wd-col wide">
-          <Btn icon={Search} label="Find" tip="Find (Ctrl+F)" showLabel onClick={() => openFind(false)} />
-          <Btn icon={Replace} label="Replace" tip="Replace (Ctrl+H)" showLabel onClick={() => openFind(true)} />
-          <Drop id="select" {...P} icon={MousePointer2} label="Select" showLabel>
-            <MenuItem label="Select All" detail="Ctrl+A" onClick={() => { setMenu(null); restoreSel(); document.execCommand('selectAll'); saveRange(); }} />
-            <MenuItem label="Select Paragraph" onClick={() => {
+          <Btn icon={Search} label={t('Find')} tip={t('Find (Ctrl+F)')} showLabel onClick={() => openFind(false)} />
+          <Btn icon={Replace} label={t('Replace')} tip={t('Replace (Ctrl+H)')} showLabel onClick={() => openFind(true)} />
+          <Drop id="select" {...P} icon={MousePointer2} label={t('Select')} showLabel>
+            <MenuItem label={t('Select All')} detail={t('Ctrl+A')} onClick={() => { setMenu(null); restoreSel(); document.execCommand('selectAll'); saveRange(); }} />
+            <MenuItem label={t('Select Paragraph')} onClick={() => {
               setMenu(null);
               const b = selectedBlocks()[0];
               if (b) { const r = document.createRange(); r.selectNodeContents(b); const s = document.getSelection(); s.removeAllRanges(); s.addRange(r); rangeRef.current = r.cloneRange(); }
@@ -3887,75 +3888,75 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   /** The box for typing a new comment (under Insert → Comment and Review → New Comment). */
   const commentForm = (id = 'comment') => menu === id && (
         <form className="wd-pop wd-form" onSubmit={(e) => { e.preventDefault(); addComment(); }}>
-          <label>Comment<textarea className="input" rows={3} value={commentDraft} autoFocus placeholder="Add a comment…" onChange={(e) => setCommentDraft(e.target.value)}
+          <label>{t('Comment')}<textarea className="input" rows={3} value={commentDraft} autoFocus placeholder={t('Add a comment…')} onChange={(e) => setCommentDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); addComment(); } }} /></label>
           <div className="wd-form-actions">
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setMenu(null)}>Cancel</button>
-            <button type="submit" className="btn btn-primary btn-sm" disabled={!commentDraft.trim()}>Post</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setMenu(null)}>{t('Cancel')}</button>
+            <button type="submit" className="btn btn-primary btn-sm" disabled={!commentDraft.trim()}>{t('Post')}</button>
           </div>
         </form>
   );
   /** The Insert Link box (Insert → Link, Ctrl+K, and the phone toolbar). */
   const linkForm = (id = 'link') => menu === id && (
               <form className="wd-pop wd-form" onSubmit={(e) => { e.preventDefault(); applyLink(); }}>
-                <label>Text to display<input className="input" value={link.text} onChange={(e) => setLink({ ...link, text: e.target.value })} /></label>
-                <label>Address<input className="input" value={link.url} placeholder="https://example.com" autoFocus onChange={(e) => setLink({ ...link, url: e.target.value })} /></label>
+                <label>{t('Text to display')}<input className="input" value={link.text} onChange={(e) => setLink({ ...link, text: e.target.value })} /></label>
+                <label>{t('Address')}<input className="input" value={link.url} placeholder="https://example.com" autoFocus onChange={(e) => setLink({ ...link, url: e.target.value })} /></label>
                 <div className="wd-form-actions">
-                  {fmt.link && <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setMenu(null); exec('unlink'); }}><Unlink size={14} /> Remove Link</button>}
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setMenu(null)}>Cancel</button>
-                  <button type="submit" className="btn btn-primary btn-sm">OK</button>
+                  {fmt.link && <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setMenu(null); exec('unlink'); }}><Unlink size={14} /> {t('Remove Link')}</button>}
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setMenu(null)}>{t('Cancel')}</button>
+                  <button type="submit" className="btn btn-primary btn-sm">{t('OK')}</button>
                 </div>
               </form>
   );
   const insert = (
     <>
-      <Group label="Pages">
+      <Group label={t('Pages')}>
         <div className="wd-col wide">
-          <Drop id="cover" {...P} icon={FileText} label="Cover Page" showLabel>
-            <div className="wd-pal-title">Built-in</div>
+          <Drop id="cover" {...P} icon={FileText} label={t('Cover Page')} showLabel>
+            <div className="wd-pal-title">{t('Built-in')}</div>
             <div className="wd-cover-grid">
               {COVERS.map((c) => (
-                <button key={c.id} type="button" className="wd-cover-opt" onMouseDown={keep} onClick={() => insertCover(c.id)} aria-label={`${c.label} cover page`} data-tip={c.detail}>
+                <button key={c.id} type="button" className="wd-cover-opt" onMouseDown={keep} onClick={() => insertCover(c.id)} aria-label={t('{name} cover page', { name: t(c.label) })} data-tip={t(c.detail)}>
                   <span className={`wd-cover-thumb ${c.id}`}><i /><b /><em /></span>
-                  <span>{c.label}</span>
+                  <span>{t(c.label)}</span>
                 </button>
               ))}
             </div>
             <div className="wd-sep" />
-            <MenuItem icon={Trash2} label="Remove Current Cover Page" onClick={removeCover} />
+            <MenuItem icon={Trash2} label={t('Remove Current Cover Page')} onClick={removeCover} />
           </Drop>
-          <Btn icon={FilePlus} label="Blank Page" showLabel onClick={blankPage} />
-          <Btn icon={SeparatorHorizontal} label="Page Break" tip="Page Break (Ctrl+Enter)" showLabel onClick={() => insertBlock(PB)} />
+          <Btn icon={FilePlus} label={t('Blank Page')} showLabel onClick={blankPage} />
+          <Btn icon={SeparatorHorizontal} label={t('Page Break')} tip={t('Page Break (Ctrl+Enter)')} showLabel onClick={() => insertBlock(PB)} />
         </div>
       </Group>
-      <Group label="Tables">
-        <Drop id="table" {...P} big icon={Table} label="Table">
+      <Group label={t('Tables')}>
+        <Drop id="table" {...P} big icon={Table} label={t('Table')}>
           <div className="wd-table-pick" onMouseLeave={() => setTableHover([0, 0])}>
-            <div className="wd-pal-title">{tableHover[0] ? `${tableHover[1]}x${tableHover[0]} Table` : 'Insert Table'}</div>
-            <div className="wd-tgrid" role="group" aria-label="Table size: use the arrow keys, then Enter" onKeyDown={tableGridKeys}>
+            <div className="wd-pal-title">{tableHover[0] ? t('{cols}x{rows} Table', { cols: tableHover[1], rows: tableHover[0] }) : t('Insert Table')}</div>
+            <div className="wd-tgrid" role="group" aria-label={t('Table size: use the arrow keys, then Enter')} onKeyDown={tableGridKeys}>
               {Array.from({ length: 8 }, (_, r) => Array.from({ length: 10 }, (__, c) => (
                 <button key={`${r}-${c}`} type="button" data-rc={`${r},${c}`} tabIndex={(tableHover[0] ? r === tableHover[0] - 1 && c === tableHover[1] - 1 : r === 0 && c === 0) ? 0 : -1} className={`wd-tcell ${r < tableHover[0] && c < tableHover[1] ? 'on' : ''}`} onMouseDown={keep}
-                  onMouseEnter={() => setTableHover([r + 1, c + 1])} onFocus={() => setTableHover([r + 1, c + 1])} onClick={() => insertTable(r + 1, c + 1)} aria-label={`${c + 1} by ${r + 1} table`} />
+                  onMouseEnter={() => setTableHover([r + 1, c + 1])} onFocus={() => setTableHover([r + 1, c + 1])} onClick={() => insertTable(r + 1, c + 1)} aria-label={t('{cols} by {rows} table', { cols: c + 1, rows: r + 1 })} />
               )))}
             </div>
           </div>
           <div className="wd-sep" />
-          <MenuItem icon={Table} label="Insert Table…" onClick={() => { setMenu(null); setDlg({ kind: 'table' }); }} />
+          <MenuItem icon={Table} label={t('Insert Table…')} onClick={() => { setMenu(null); setDlg({ kind: 'table' }); }} />
         </Drop>
       </Group>
-      <Group label="Illustrations">
-        <Drop id="pics" {...P} big icon={Images} label="Pictures">
-          <MenuItem icon={ImageIcon} label="This Device…" detail="PNG, JPG, GIF, WEBP or BMP" onClick={() => { setMenu(null); fileInput.current?.click(); }} />
-          <MenuItem icon={Camera} label="Screenshot…" detail="A screen, window or browser tab" onClick={captureScreen} />
+      <Group label={t('Illustrations')}>
+        <Drop id="pics" {...P} big icon={Images} label={t('Pictures')}>
+          <MenuItem icon={ImageIcon} label={t('This Device…')} detail={t('PNG, JPG, GIF, WEBP or BMP')} onClick={() => { setMenu(null); fileInput.current?.click(); }} />
+          <MenuItem icon={Camera} label={t('Screenshot…')} detail={t('A screen, window or browser tab')} onClick={captureScreen} />
         </Drop>
         <div className="wd-col wide">
-          <Drop id="shapes" {...P} icon={Shapes} label="Shapes" showLabel>
+          <Drop id="shapes" {...P} icon={Shapes} label={t('Shapes')} showLabel>
             {[...new Set(SHAPE_LIST.map((s) => s.group))].map((g) => (
               <div key={g}>
-                <div className="wd-pal-title">{g}</div>
+                <div className="wd-pal-title">{t(g)}</div>
                 <div className="wd-shape-grid">
                   {SHAPE_LIST.filter((s) => s.group === g).map((s) => (
-                    <button key={s.id} type="button" className="wd-shape" onMouseDown={keep} aria-label={s.label} data-tip={s.label}
+                    <button key={s.id} type="button" className="wd-shape" onMouseDown={keep} aria-label={t(s.label)} data-tip={t(s.label)}
                       onClick={() => { const [w, h] = shapeSize(s); insertDrawn(<ShapeSvg shape={s} w={w} h={h} />, w, h, s.label); }}>
                       <ShapeSvg shape={s} w={26} h={22} preview />
                     </button>
@@ -3964,8 +3965,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
               </div>
             ))}
           </Drop>
-          <Drop id="icons" {...P} icon={Smile} label="Icons" showLabel wide>
-            <input className="input wd-icon-search" placeholder="Search icons" value={iconQuery} onChange={(e) => setIconQuery(e.target.value)} aria-label="Search icons" />
+          <Drop id="icons" {...P} icon={Smile} label={t('Icons')} showLabel wide>
+            <input className="input wd-icon-search" placeholder={t('Search icons')} value={iconQuery} onChange={(e) => setIconQuery(e.target.value)} aria-label={t('Search icons')} />
             <div className="wd-icon-grid">
               {ICON_NAMES.filter((n) => n.toLowerCase().includes(iconQuery.trim().toLowerCase())).map((n) => (
                 <button key={n} type="button" className="wd-shape" onMouseDown={keep} aria-label={n} data-tip={n}
@@ -3973,144 +3974,144 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
               ))}
             </div>
           </Drop>
-          <Drop id="models" {...P} icon={Box} label="3D Models" showLabel>
-            <div className="wd-pal-title">Stock 3D Models</div>
+          <Drop id="models" {...P} icon={Box} label={t('3D Models')} showLabel>
+            <div className="wd-pal-title">{t('Stock 3D Models')}</div>
             <div className="wd-model-grid">
               {MODELS.map((m) => (
-                <button key={m.id} type="button" className="wd-model" onMouseDown={keep} aria-label={m.label} onClick={() => insertDrawn(m.svg(), 200, 200, `3D model: ${m.label}`, 160)}>
-                  {m.svg()}<span>{m.label}</span>
+                <button key={m.id} type="button" className="wd-model" onMouseDown={keep} aria-label={t(m.label)} onClick={() => insertDrawn(m.svg(), 200, 200, `3D model: ${m.label}`, 160)}>
+                  {m.svg()}<span>{t(m.label)}</span>
                 </button>
               ))}
             </div>
           </Drop>
         </div>
         <div className="wd-col wide shrink">
-          <Btn icon={Network} label="SmartArt" tip="Insert a SmartArt graphic" showLabel onClick={() => setDlg({ kind: 'smartart' })} />
-          <Btn icon={ChartColumn} label="Chart" tip="Insert a chart" showLabel onClick={() => setDlg({ kind: 'chart' })} />
-          <Drop id="shot" {...P} icon={Camera} label="Screenshot" showLabel>
-            <MenuItem icon={Camera} label="Screen or Window…" detail="Pick what to capture; it goes in as a picture" onClick={captureScreen} />
+          <Btn icon={Network} label={t('SmartArt')} tip={t('Insert a SmartArt graphic')} showLabel onClick={() => setDlg({ kind: 'smartart' })} />
+          <Btn icon={ChartColumn} label={t('Chart')} tip={t('Insert a chart')} showLabel onClick={() => setDlg({ kind: 'chart' })} />
+          <Drop id="shot" {...P} icon={Camera} label={t('Screenshot')} showLabel>
+            <MenuItem icon={Camera} label={t('Screen or Window…')} detail={t('Pick what to capture; it goes in as a picture')} onClick={captureScreen} />
           </Drop>
         </div>
       </Group>
-      <Group label="Media">
-        <Btn big icon={Video} label="Online Videos" tip="Insert a link to an online video" onClick={() => setDlg({ kind: 'video' })} />
+      <Group label={t('Media')}>
+        <Btn big icon={Video} label={t('Online Videos')} tip={t('Insert a link to an online video')} onClick={() => setDlg({ kind: 'video' })} />
       </Group>
-      <Group label="Links">
+      <Group label={t('Links')}>
         <div className="wd-col wide">
           <div className="wd-drop" data-menu="link">
-            <Btn icon={Link} label="Link" tip="Insert Link (Ctrl+K)" showLabel onClick={openLink} />
+            <Btn icon={Link} label={t('Link')} tip={t('Insert Link (Ctrl+K)')} showLabel onClick={openLink} />
             {linkForm()}
           </div>
-          <Btn icon={Bookmark} label="Bookmark" showLabel onClick={() => { restoreSel(); setDlg({ kind: 'bookmark' }); }} />
-          <Btn icon={Link2} label="Cross-reference" showLabel onClick={() => { restoreSel(); setDlg({ kind: 'xref' }); }} />
+          <Btn icon={Bookmark} label={t('Bookmark')} showLabel onClick={() => { restoreSel(); setDlg({ kind: 'bookmark' }); }} />
+          <Btn icon={Link2} label={t('Cross-reference')} showLabel onClick={() => { restoreSel(); setDlg({ kind: 'xref' }); }} />
         </div>
       </Group>
-      <Group label="Comments">
+      <Group label={t('Comments')}>
         <div className="wd-drop" data-menu="comment">
-          <Btn big icon={MessageSquarePlus} label="Comment" tip="New Comment on the selection (or the word at the cursor)" onClick={openComment} />
+          <Btn big icon={MessageSquarePlus} label={t('Comment')} tip={t('New Comment on the selection (or the word at the cursor)')} onClick={openComment} />
           {commentForm()}
         </div>
       </Group>
-      <Group label="Header & Footer">
+      <Group label={t('Header & Footer')}>
         <div className="wd-col wide">
-          <Drop id="header" {...P} icon={PanelTop} label="Header" showLabel>
-            <div className="wd-pal-title">Built-in</div>
-            <MenuItem label="Blank" detail="Type your own header" onClick={() => openHF('header')} />
-            <MenuItem label="Document Title" detail="Centered" onClick={() => setHF('header', '{TITLE}', 'center')} />
-            <MenuItem label="Title and Date" detail="Left" onClick={() => setHF('header', '{TITLE}  ·  {DATE}', 'left')} />
-            <MenuItem label="Page Number" detail="Right" onClick={() => setHF('header', '{PAGE}', 'right')} />
+          <Drop id="header" {...P} icon={PanelTop} label={t('Header')} showLabel>
+            <div className="wd-pal-title">{t('Built-in')}</div>
+            <MenuItem label={t('Blank')} detail={t('Type your own header')} onClick={() => openHF('header')} />
+            <MenuItem label={t('Document Title')} detail={t('Centered')} onClick={() => setHF('header', '{TITLE}', 'center')} />
+            <MenuItem label={t('Title and Date')} detail={t('Left')} onClick={() => setHF('header', '{TITLE}  ·  {DATE}', 'left')} />
+            <MenuItem label={t('Page Number')} detail={t('Right')} onClick={() => setHF('header', '{PAGE}', 'right')} />
             <div className="wd-sep" />
-            <MenuItem icon={PenLine} label="Edit Header" onClick={() => openHF('header')} />
-            <MenuItem icon={Trash2} label="Remove Header" onClick={() => setHF('header', '')} />
+            <MenuItem icon={PenLine} label={t('Edit Header')} onClick={() => openHF('header')} />
+            <MenuItem icon={Trash2} label={t('Remove Header')} onClick={() => setHF('header', '')} />
           </Drop>
-          <Drop id="footer" {...P} icon={PanelBottom} label="Footer" showLabel>
-            <div className="wd-pal-title">Built-in</div>
-            <MenuItem label="Blank" detail="Type your own footer" onClick={() => openHF('footer')} />
-            <MenuItem label="Page Number" detail="Centered" onClick={() => setHF('footer', '{PAGE}', 'center')} />
-            <MenuItem label="Page X of Y" detail="Centered" onClick={() => setHF('footer', 'Page {PAGE} of {NUMPAGES}', 'center')} />
-            <MenuItem label="Title and Page Number" detail="Right" onClick={() => setHF('footer', '{TITLE}  |  Page {PAGE}', 'right')} />
+          <Drop id="footer" {...P} icon={PanelBottom} label={t('Footer')} showLabel>
+            <div className="wd-pal-title">{t('Built-in')}</div>
+            <MenuItem label={t('Blank')} detail={t('Type your own footer')} onClick={() => openHF('footer')} />
+            <MenuItem label={t('Page Number')} detail={t('Centered')} onClick={() => setHF('footer', '{PAGE}', 'center')} />
+            <MenuItem label={t('Page X of Y')} detail={t('Centered')} onClick={() => setHF('footer', 'Page {PAGE} of {NUMPAGES}', 'center')} />
+            <MenuItem label={t('Title and Page Number')} detail={t('Right')} onClick={() => setHF('footer', '{TITLE}  |  Page {PAGE}', 'right')} />
             <div className="wd-sep" />
-            <MenuItem icon={PenLine} label="Edit Footer" onClick={() => openHF('footer')} />
-            <MenuItem icon={Trash2} label="Remove Footer" onClick={() => setHF('footer', '')} />
+            <MenuItem icon={PenLine} label={t('Edit Footer')} onClick={() => openHF('footer')} />
+            <MenuItem icon={Trash2} label={t('Remove Footer')} onClick={() => setHF('footer', '')} />
           </Drop>
-          <Drop id="pgnum" {...P} icon={Hash} label="Page Number" showLabel>
-            <MenuItem icon={PanelTop} label="Top of Page" detail="Right of the header" onClick={() => setHF('header', '{PAGE}', 'right')} />
-            <MenuItem icon={PanelBottom} label="Bottom of Page" detail="Centered in the footer" onClick={() => setHF('footer', '{PAGE}', 'center')} />
-            <MenuItem icon={PanelBottom} label="Page X of Y" detail="Centered in the footer" onClick={() => setHF('footer', 'Page {PAGE} of {NUMPAGES}', 'center')} />
+          <Drop id="pgnum" {...P} icon={Hash} label={t('Page Number')} showLabel>
+            <MenuItem icon={PanelTop} label={t('Top of Page')} detail={t('Right of the header')} onClick={() => setHF('header', '{PAGE}', 'right')} />
+            <MenuItem icon={PanelBottom} label={t('Bottom of Page')} detail={t('Centered in the footer')} onClick={() => setHF('footer', '{PAGE}', 'center')} />
+            <MenuItem icon={PanelBottom} label={t('Page X of Y')} detail={t('Centered in the footer')} onClick={() => setHF('footer', 'Page {PAGE} of {NUMPAGES}', 'center')} />
             <div className="wd-sep" />
-            <MenuItem icon={Trash2} label="Remove Page Numbers" onClick={removePageNumbers} />
+            <MenuItem icon={Trash2} label={t('Remove Page Numbers')} onClick={removePageNumbers} />
           </Drop>
         </div>
       </Group>
-      <Group label="Text">
-        <Drop id="textbox" {...P} big icon={TextSelect} label="Text Box">
-          <div className="wd-pal-title">Built-in</div>
-          {TEXT_BOXES.map((tb) => <MenuItem key={tb.id} label={tb.label} detail={tb.text.slice(0, 44) + (tb.text.length > 44 ? '…' : '')} onClick={() => insertTextBox(tb)} />)}
+      <Group label={t('Text')}>
+        <Drop id="textbox" {...P} big icon={TextSelect} label={t('Text Box')}>
+          <div className="wd-pal-title">{t('Built-in')}</div>
+          {TEXT_BOXES.map((tb) => <MenuItem key={tb.id} label={t(tb.label)} detail={tb.text.slice(0, 44) + (tb.text.length > 44 ? '…' : '')} onClick={() => insertTextBox(tb)} />)}
         </Drop>
         <div className="wd-col wide shrink">
-          <Drop id="qparts" {...P} icon={Blocks} label="Quick Parts" showLabel>
-            <div className="wd-pal-title">Document Property</div>
-            <MenuItem label="Title" detail={docTitle} onClick={() => { setMenu(null); insertText(docTitle); }} />
-            <MenuItem label="Author" detail={author} onClick={() => { setMenu(null); insertText(author); }} />
-            <MenuItem label="Publish Date" detail={new Date().toLocaleDateString()} onClick={() => { setMenu(null); insertText(new Date().toLocaleDateString()); }} />
-            {quickParts.length > 0 && <><div className="wd-pal-title">Quick Part Gallery</div>
+          <Drop id="qparts" {...P} icon={Blocks} label={t('Quick Parts')} showLabel>
+            <div className="wd-pal-title">{t('Document Property')}</div>
+            <MenuItem label={t('Title')} detail={docTitle} onClick={() => { setMenu(null); insertText(docTitle); }} />
+            <MenuItem label={t('Author')} detail={author} onClick={() => { setMenu(null); insertText(author); }} />
+            <MenuItem label={t('Publish Date')} detail={new Date().toLocaleDateString()} onClick={() => { setMenu(null); insertText(new Date().toLocaleDateString()); }} />
+            {quickParts.length > 0 && <><div className="wd-pal-title">{t('Quick Part Gallery')}</div>
               {quickParts.map((q) => <MenuItem key={q.name} label={q.name} detail={q.text?.slice(0, 40)} onClick={() => { setMenu(null); insertFragment(sanitizeHtml(q.html)); }} />)}</>}
             <div className="wd-sep" />
-            <MenuItem icon={Save} label="Save Selection to Quick Part Gallery…" onClick={() => {
+            <MenuItem icon={Save} label={t('Save Selection to Quick Part Gallery…')} onClick={() => {
               setMenu(null);
               const html = selectionHtml();
-              if (!html) { toast('Select the text to save as a Quick Part', { type: 'info' }); return; }
+              if (!html) { toast(t('Select the text to save as a Quick Part'), { type: 'info' }); return; }
               setDlg({ kind: 'quickpart', html, text: rangeRef.current.toString().replace(/\s+/g, ' ').trim() });
             }} />
-            {quickParts.length > 0 && <MenuItem icon={Trash2} label="Clear Quick Part Gallery" onClick={() => { setMenu(null); saveQuickParts([]); }} />}
+            {quickParts.length > 0 && <MenuItem icon={Trash2} label={t('Clear Quick Part Gallery')} onClick={() => { setMenu(null); saveQuickParts([]); }} />}
           </Drop>
-          <Drop id="wordart" {...P} icon={WandSparkles} label="WordArt" showLabel>
+          <Drop id="wordart" {...P} icon={WandSparkles} label={t('WordArt')} showLabel>
             <div className="wd-body wd-wa-grid">
-              {WORDART.map((w) => <button key={w.cls} type="button" className="wd-wa" onMouseDown={keep} onClick={() => applyWordArt(w.cls)} aria-label={w.label} data-tip={w.label}><span className={w.cls}>A</span></button>)}
+              {WORDART.map((w) => <button key={w.cls} type="button" className="wd-wa" onMouseDown={keep} onClick={() => applyWordArt(w.cls)} aria-label={t(w.label)} data-tip={t(w.label)}><span className={w.cls}>A</span></button>)}
             </div>
           </Drop>
-          <Drop id="dropcap" {...P} icon={CaseUpper} label="Drop Cap" showLabel>
-            <MenuItem label="None" onClick={() => dropCap(null)} />
-            <MenuItem label="Dropped" detail="Large first letter, three lines tall" onClick={() => dropCap('dc-drop')} />
-            <MenuItem label="In Margin" detail="Large first letter in the left margin" onClick={() => dropCap('dc-margin')} />
+          <Drop id="dropcap" {...P} icon={CaseUpper} label={t('Drop Cap')} showLabel>
+            <MenuItem label={t('None')} onClick={() => dropCap(null)} />
+            <MenuItem label={t('Dropped')} detail={t('Large first letter, three lines tall')} onClick={() => dropCap('dc-drop')} />
+            <MenuItem label={t('In Margin')} detail={t('Large first letter in the left margin')} onClick={() => dropCap('dc-margin')} />
           </Drop>
         </div>
         <div className="wd-col wide shrink">
-          <Btn icon={Signature} label="Signature Line" showLabel onClick={() => setDlg({ kind: 'sigline' })} />
-          <Drop id="date" {...P} icon={CalendarDays} label="Date & Time" showLabel>
+          <Btn icon={Signature} label={t('Signature Line')} showLabel onClick={() => setDlg({ kind: 'sigline' })} />
+          <Drop id="date" {...P} icon={CalendarDays} label={t('Date & Time')} showLabel>
             {[{ dateStyle: 'long' }, { dateStyle: 'medium' }, { dateStyle: 'short' }, { dateStyle: 'full' }, { dateStyle: 'long', timeStyle: 'short' }, { timeStyle: 'short' }].map((o, i) => {
               const s = new Date().toLocaleString(undefined, o);
               return <MenuItem key={i} label={s} onClick={() => { setMenu(null); insertText(s); }} />;
             })}
           </Drop>
-          <Drop id="object" {...P} icon={FileInput} label="Object" showLabel>
-            <MenuItem icon={FileInput} label="Text from File…" detail="Word (.docx), web page or text file" onClick={() => { setMenu(null); objInput.current?.click(); }} />
-            <MenuItem icon={Minus} label="Horizontal Line" onClick={() => { setMenu(null); insertBlock('<hr>'); }} />
+          <Drop id="object" {...P} icon={FileInput} label={t('Object')} showLabel>
+            <MenuItem icon={FileInput} label={t('Text from File…')} detail={t('Word (.docx), web page or text file')} onClick={() => { setMenu(null); objInput.current?.click(); }} />
+            <MenuItem icon={Minus} label={t('Horizontal Line')} onClick={() => { setMenu(null); insertBlock('<hr>'); }} />
           </Drop>
         </div>
       </Group>
-      <Group label="Symbols">
+      <Group label={t('Symbols')}>
         <div className="wd-col wide">
-          <Drop id="eq" {...P} icon={Radical} label="Equation" tip="Equation (Alt+=)" showLabel wide>
-            <div className="wd-pal-title">Built-in</div>
+          <Drop id="eq" {...P} icon={Radical} label={t('Equation')} tip={t('Equation (Alt+=)')} showLabel wide>
+            <div className="wd-pal-title">{t('Built-in')}</div>
             {EQUATIONS.map((q) => (
               <button key={q.label} type="button" role="menuitem" className="wd-menu-item wd-eq-item" onMouseDown={keep} onClick={() => { setMenu(null); insertFragment(`${eqHtml(q.src)}&nbsp;`); }}>
-                <span className="wd-mi-text"><small>{q.label}</small><span className="wd-eq-sample" dangerouslySetInnerHTML={{ __html: eqToHtml(q.src) }} /></span>
+                <span className="wd-mi-text"><small>{t(q.label)}</small><span className="wd-eq-sample" dangerouslySetInnerHTML={{ __html: eqToHtml(q.src) }} /></span>
               </button>
             ))}
             <div className="wd-sep" />
-            <MenuItem icon={Radical} label="Insert New Equation" detail="Alt+=" onClick={() => { setMenu(null); setDlg({ kind: 'equation' }); }} />
+            <MenuItem icon={Radical} label={t('Insert New Equation')} detail={t('Alt+=')} onClick={() => { setMenu(null); setDlg({ kind: 'equation' }); }} />
           </Drop>
-          <Drop id="sym" {...P} icon={Omega} label="Symbol" showLabel>
-            <div className="wd-pal-title">Recently used and common symbols</div>
-            <div className="wd-sym-grid">{SYMBOLS_ALL.map((s) => <button key={s} type="button" className="wd-sym" onMouseDown={keep} onClick={() => { setMenu(null); insertText(s); }} aria-label={`Insert ${s}`}>{s}</button>)}</div>
+          <Drop id="sym" {...P} icon={Omega} label={t('Symbol')} showLabel>
+            <div className="wd-pal-title">{t('Recently used and common symbols')}</div>
+            <div className="wd-sym-grid">{SYMBOLS_ALL.map((s) => <button key={s} type="button" className="wd-sym" onMouseDown={keep} onClick={() => { setMenu(null); insertText(s); }} aria-label={t('Insert {symbol}', { symbol: s })}>{s}</button>)}</div>
           </Drop>
         </div>
       </Group>
-      <Group label="eSignature">
-        <Drop id="esign" {...P} big icon={PenLine} label="eSignature fields">
-          <div className="wd-pal-title">Fields for signers to fill in</div>
-          {ESIGN_FIELDS.map((f) => <MenuItem key={f} label={f} onClick={() => { setMenu(null); insertFragment(`<span class="doc-esign" contenteditable="false">${f}</span>&nbsp;`); }} />)}
+      <Group label={t('eSignature')}>
+        <Drop id="esign" {...P} big icon={PenLine} label={t('eSignature fields')}>
+          <div className="wd-pal-title">{t('Fields for signers to fill in')}</div>
+          {ESIGN_FIELDS.map((f) => <MenuItem key={f} label={t(f)} onClick={() => { setMenu(null); insertFragment(`<span class="doc-esign" contenteditable="false">${f}</span>&nbsp;`); }} />)}
         </Drop>
       </Group>
     </>
@@ -4119,65 +4120,65 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const curTheme = themeOf(design);
   const ssThumb = (k) => (
     <span className={`wd-body ss-${k} wd-ss-mini`} style={designVars({ ...design, styleSet: k })} aria-hidden="true">
-      <p className="doc-title">Title</p><h1>Heading 1</h1>
-      <p>On the Insert tab, the galleries include items that are designed to coordinate with the overall look of your document.</p>
+      <p className="doc-title">{t('Title')}</p><h1>{t('Heading 1')}</h1>
+      <p>{t('On the Insert tab, the galleries include items that are designed to coordinate with the overall look of your document.')}</p>
     </span>
   );
   const designTab = (
     <>
-      <Group label="Themes">
-        <Drop id="themes" {...P} big icon={PaletteIcon} label="Themes" wide>
+      <Group label={t('Themes')}>
+        <Drop id="themes" {...P} big icon={PaletteIcon} label={t('Themes')} wide>
           <div className="wd-pal-title">Office</div>
           <div className="wd-theme-grid">
-            {THEMES.map((t) => {
-              const c = COLOR_SETS[t.colors];
+            {THEMES.map((th) => {
+              const c = COLOR_SETS[th.colors];
               return (
-                <button key={t.id} type="button" className={`wd-theme ${curTheme?.id === t.id ? 'on' : ''}`} onMouseDown={keep} aria-label={`${t.label} theme`} aria-pressed={curTheme?.id === t.id}
-                  onClick={() => setDesign({ colors: t.colors, fonts: t.fonts, effects: t.effects })}>
-                  <span className="wd-theme-aa" style={{ fontFamily: `'${FONT_SETS[t.fonts].h}'`, color: c.h }}>Aa</span>
+                <button key={th.id} type="button" className={`wd-theme ${curTheme?.id === th.id ? 'on' : ''}`} onMouseDown={keep} aria-label={t('{name} theme', { name: t(th.label) })} aria-pressed={curTheme?.id === th.id}
+                  onClick={() => setDesign({ colors: th.colors, fonts: th.fonts, effects: th.effects })}>
+                  <span className="wd-theme-aa" style={{ fontFamily: `'${FONT_SETS[th.fonts].h}'`, color: c.h }}>Aa</span>
                   <span className="wd-theme-bars">{c.swatch.map((x) => <i key={x} style={{ background: x }} />)}</span>
-                  <span className="wd-theme-name">{t.label}</span>
+                  <span className="wd-theme-name">{t(th.label)}</span>
                 </button>
               );
             })}
           </div>
           <div className="wd-sep" />
-          <MenuItem label="Reset to Theme from Template" onClick={() => setDesign({ colors: 'office', fonts: 'office', effects: 'none' })} />
+          <MenuItem label={t('Reset to Theme from Template')} onClick={() => setDesign({ colors: 'office', fonts: 'office', effects: 'none' })} />
         </Drop>
       </Group>
-      <Group label="Document Formatting" className="wd-styles-group">
+      <Group label={t('Document Formatting')} className="wd-styles-group">
         <div className="wd-styles-wrap wd-drop" data-menu="stylesets">
-          <div className="wd-styles wd-ss-strip" role="listbox" aria-label="Style sets">
+          <div className="wd-styles wd-ss-strip" role="listbox" aria-label={t('Style sets')}>
             {Object.entries(STYLE_SETS).map(([k, v]) => (
-              <button key={k} type="button" role="option" aria-selected={design.styleSet === k} className={`wd-ss ${design.styleSet === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setDesign({ styleSet: k })} data-tip={v.label} aria-label={v.label}>
+              <button key={k} type="button" role="option" aria-selected={design.styleSet === k} className={`wd-ss ${design.styleSet === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setDesign({ styleSet: k })} data-tip={t(v.label)} aria-label={t(v.label)}>
                 {ssThumb(k)}
               </button>
             ))}
           </div>
-          <button type="button" className="wd-styles-more" onMouseDown={keep} onClick={() => setMenu(menu === 'stylesets' ? null : 'stylesets')} aria-label="All style sets" aria-expanded={menu === 'stylesets'} data-tip="All style sets"><ChevronDown size={14} /></button>
+          <button type="button" className="wd-styles-more" onMouseDown={keep} onClick={() => setMenu(menu === 'stylesets' ? null : 'stylesets')} aria-label={t('All style sets')} aria-expanded={menu === 'stylesets'} data-tip={t('All style sets')}><ChevronDown size={14} /></button>
           {menu === 'stylesets' && (
             <div className="wd-pop wd-styles-pop" role="menu" onKeyDown={menuKeys}>
               <div className="wd-ss-grid">
                 {Object.entries(STYLE_SETS).map(([k, v]) => (
-                  <button key={k} type="button" role="menuitem" className={`wd-ss ${design.styleSet === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); setDesign({ styleSet: k }); }} aria-label={v.label}>
-                    {ssThumb(k)}<span className="wd-ss-name">{v.label}</span>
+                  <button key={k} type="button" role="menuitem" className={`wd-ss ${design.styleSet === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); setDesign({ styleSet: k }); }} aria-label={t(v.label)}>
+                    {ssThumb(k)}<span className="wd-ss-name">{t(v.label)}</span>
                   </button>
                 ))}
               </div>
               <div className="wd-sep" />
-              <MenuItem label="Reset to the Default Style Set" onClick={() => { setMenu(null); setDesign({ styleSet: 'default' }); }} />
+              <MenuItem label={t('Reset to the Default Style Set')} onClick={() => { setMenu(null); setDesign({ styleSet: 'default' }); }} />
             </div>
           )}
         </div>
-        <Drop id="colors" {...P} big icon={SwatchBook} label="Colors">
+        <Drop id="colors" {...P} big icon={SwatchBook} label={t('Colors')}>
           <div className="wd-pal-title">Office</div>
           {Object.entries(COLOR_SETS).map(([k, c]) => (
             <button key={k} type="button" role="menuitem" className={`wd-menu-item ${design.colors === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setDesign({ colors: k })}>
-              <span className="wd-swatch-row">{c.swatch.map((x) => <i key={x} style={{ background: x }} />)}</span>{c.label}
+              <span className="wd-swatch-row">{c.swatch.map((x) => <i key={x} style={{ background: x }} />)}</span>{t(c.label)}
             </button>
           ))}
         </Drop>
-        <Drop id="fonts" {...P} big icon={ALargeSmall} label="Fonts">
+        <Drop id="fonts" {...P} big icon={ALargeSmall} label={t('Fonts')}>
           <div className="wd-pal-title">Office</div>
           {Object.entries(FONT_SETS).map(([k, f]) => (
             <button key={k} type="button" role="menuitem" className={`wd-menu-item wd-font-item ${design.fonts === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setDesign({ fonts: k })}>
@@ -4187,24 +4188,24 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           ))}
         </Drop>
         <div className="wd-col wide">
-          <Drop id="pspace" {...P} icon={BetweenHorizontalStart} label="Paragraph Spacing" showLabel>
-            <div className="wd-pal-title">Built-In</div>
-            {Object.entries(SPACING).map(([k, v]) => <MenuItem key={k} label={v.label} detail={v.detail} active={design.spacing === k} onClick={() => { setMenu(null); setDesign({ spacing: k }); }} />)}
+          <Drop id="pspace" {...P} icon={BetweenHorizontalStart} label={t('Paragraph Spacing')} showLabel>
+            <div className="wd-pal-title">{t('Built-In')}</div>
+            {Object.entries(SPACING).map(([k, v]) => <MenuItem key={k} label={t(v.label)} detail={t(v.detail)} active={design.spacing === k} onClick={() => { setMenu(null); setDesign({ spacing: k }); }} />)}
           </Drop>
-          <Drop id="effects" {...P} icon={Sparkles} label="Effects" showLabel>
-            <div className="wd-pal-title">Picture effects</div>
+          <Drop id="effects" {...P} icon={Sparkles} label={t('Effects')} showLabel>
+            <div className="wd-pal-title">{t('Picture effects')}</div>
             {Object.entries(EFFECTS).map(([k, v]) => (
               <button key={k} type="button" role="menuitem" className={`wd-menu-item ${design.effects === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); setDesign({ effects: k }); }}>
-                <span className={`wd-fx-sample fx-${k}`} />{v.label}
+                <span className={`wd-fx-sample fx-${k}`} />{t(v.label)}
               </button>
             ))}
           </Drop>
-          <Btn icon={CircleCheck} label="Set as Default" tip="Use this design for new blank documents" showLabel onClick={setAsDefault} />
+          <Btn icon={CircleCheck} label={t('Set as Default')} tip={t('Use this design for new blank documents')} showLabel onClick={setAsDefault} />
         </div>
       </Group>
-      <Group label="Page Background">
-        <Drop id="wm" {...P} big icon={Stamp} label="Watermark">
-          <div className="wd-pal-title">Disclaimers and urgent</div>
+      <Group label={t('Page Background')}>
+        <Drop id="wm" {...P} big icon={Stamp} label={t('Watermark')}>
+          <div className="wd-pal-title">{t('Disclaimers and urgent')}</div>
           <div className="wd-wm-grid">
             {WATERMARKS.flatMap((t) => ['diagonal', 'horizontal'].map((l) => (
               <button key={t + l} type="button" className={`wd-wm-opt ${design.watermark === t && design.wmLayout === l ? 'on' : ''}`} onMouseDown={keep}
@@ -4214,13 +4215,13 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
             )))}
           </div>
           <div className="wd-sep" />
-          <MenuItem icon={Stamp} label="Custom Watermark…" onClick={() => { setMenu(null); setDlg({ kind: 'watermark' }); }} />
-          <MenuItem icon={Trash2} label="Remove Watermark" onClick={() => setDesign({ watermark: '' })} />
+          <MenuItem icon={Stamp} label={t('Custom Watermark…')} onClick={() => { setMenu(null); setDlg({ kind: 'watermark' }); }} />
+          <MenuItem icon={Trash2} label={t('Remove Watermark')} onClick={() => setDesign({ watermark: '' })} />
         </Drop>
-        <Drop id="pcolor" {...P} big icon={PaintBucket} label="Page Color" swatch={design.pageColor || undefined}>
-          <Palette none noneLabel="No Color" onPick={(c) => setDesign({ pageColor: c || '' })} />
+        <Drop id="pcolor" {...P} big icon={PaintBucket} label={t('Page Color')} swatch={design.pageColor || undefined}>
+          <Palette none noneLabel={t('No Color')} onPick={(c) => setDesign({ pageColor: c || '' })} />
         </Drop>
-        <Btn big icon={Frame} label="Page Borders" onClick={() => setDlg({ kind: 'borders' })} active={design.border !== 'none'} />
+        <Btn big icon={Frame} label={t('Page Borders')} onClick={() => setDlg({ kind: 'borders' })} active={design.border !== 'none'} />
       </Group>
     </>
   );
@@ -4228,170 +4229,170 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const authors = [...new Set([...revisionsIn(ed.current || document.createElement('div')).map((x) => x.dataset.author || ''), ...comments.map((c) => c.author)])].filter(Boolean);
   const reviewTab = (
     <>
-      <Group label="Proofing">
-        <Btn big icon={SpellCheck} label="Spelling & Grammar" tip="Spelling & Grammar (F7)" onClick={startProofing} />
+      <Group label={t('Proofing')}>
+        <Btn big icon={SpellCheck} label={t('Spelling & Grammar')} tip={t('Spelling & Grammar (F7)')} onClick={startProofing} />
         <div className="wd-col wide">
-          <Btn icon={BookOpenText} label="Thesaurus" tip="Thesaurus (Shift+F7)" showLabel onClick={openThesaurus} />
-          <Btn icon={Calculator} label="Word Count" showLabel onClick={() => setDlg({ kind: 'wordcount', stats: wordStats() })} />
+          <Btn icon={BookOpenText} label={t('Thesaurus')} tip={t('Thesaurus (Shift+F7)')} showLabel onClick={openThesaurus} />
+          <Btn icon={Calculator} label={t('Word Count')} showLabel onClick={() => setDlg({ kind: 'wordcount', stats: wordStats() })} />
         </div>
       </Group>
-      <Group label="Speech">
-        <Btn big icon={Volume2} label="Read Aloud" tip="Read Aloud (Ctrl+Alt+Space)" active={!!reading} onClick={readAloud} />
+      <Group label={t('Speech')}>
+        <Btn big icon={Volume2} label={t('Read Aloud')} tip={t('Read Aloud (Ctrl+Alt+Space)')} active={!!reading} onClick={readAloud} />
       </Group>
-      <Group label="Accessibility">
-        <Drop id="a11y" {...P} big icon={AccessibilityIcon} label="Check Accessibility">
-          <MenuItem icon={AccessibilityIcon} label="Check Accessibility" onClick={() => { setMenu(null); runA11y(); }} />
-          <MenuItem icon={ImageIcon} label="Alt Text" detail={selImg ? 'Describe the selected picture' : 'Select a picture first'} onClick={() => { setMenu(null); if (selImg) setDlg({ kind: 'alt', el: selImg }); else toast('Select a picture to describe', { type: 'info' }); }} />
+      <Group label={t('Accessibility')}>
+        <Drop id="a11y" {...P} big icon={AccessibilityIcon} label={t('Check Accessibility')}>
+          <MenuItem icon={AccessibilityIcon} label={t('Check Accessibility')} onClick={() => { setMenu(null); runA11y(); }} />
+          <MenuItem icon={ImageIcon} label={t('Alt Text')} detail={selImg ? t('Describe the selected picture') : t('Select a picture first')} onClick={() => { setMenu(null); if (selImg) setDlg({ kind: 'alt', el: selImg }); else toast(t('Select a picture to describe'), { type: 'info' }); }} />
           <div className="wd-sep" />
-          <MenuItem label="Keep Accessibility Checker Running" active={a11y.running} onClick={() => { setMenu(null); a11yRef.current = !a11y.running; setA11y({ running: !a11y.running, issues: docAccessibility(ed.current) }); }} />
+          <MenuItem label={t('Keep Accessibility Checker Running')} active={a11y.running} onClick={() => { setMenu(null); a11yRef.current = !a11y.running; setA11y({ running: !a11y.running, issues: docAccessibility(ed.current) }); }} />
         </Drop>
       </Group>
-      <Group label="Language">
-        <Drop id="lang" {...P} big icon={Languages} label="Language">
-          <MenuItem icon={Languages} label="Set Proofing Language…" onClick={() => { setMenu(null); setDlg({ kind: 'lang' }); }} />
-          <MenuItem label={rv.noProof ? 'Turn Proofing Back On' : 'Do Not Check Spelling or Grammar'} onClick={() => { setMenu(null); setReview({ noProof: !rv.noProof }); }} />
+      <Group label={t('Language')}>
+        <Drop id="lang" {...P} big icon={Languages} label={t('Language')}>
+          <MenuItem icon={Languages} label={t('Set Proofing Language…')} onClick={() => { setMenu(null); setDlg({ kind: 'lang' }); }} />
+          <MenuItem label={rv.noProof ? t('Turn Proofing Back On') : t('Do Not Check Spelling or Grammar')} onClick={() => { setMenu(null); setReview({ noProof: !rv.noProof }); }} />
         </Drop>
       </Group>
-      <Group label="Comments">
+      <Group label={t('Comments')}>
         <div className="wd-col wide">
           <div className="wd-drop" data-menu="comment">
-            <Btn icon={MessageSquarePlus} label="New Comment" showLabel onClick={() => { if (!showComments) { setShowComments(true); setShowSel(false); setPane(null); } openComment(); }} />
+            <Btn icon={MessageSquarePlus} label={t('New Comment')} showLabel onClick={() => { if (!showComments) { setShowComments(true); setShowSel(false); setPane(null); } openComment(); }} />
             {commentForm()}
           </div>
-          <Drop id="cdel" {...P} icon={MessageSquareX} label="Delete" showLabel disabled={!comments.length}>
-            <MenuItem label="Delete" detail="The comment at the cursor" onClick={() => { setMenu(null); const id = currentCommentId(); if (id) deleteComment(id); else toast('Put the cursor in a comment’s text first', { type: 'info' }); }} />
-            <MenuItem label="Delete All Comments in Document" onClick={() => { setMenu(null); if (!comments.length) return; setDlg({ kind: 'confirm', title: 'Delete all comments?', text: `All ${comments.length} comment${comments.length === 1 ? '' : 's'} in this document will be deleted, with their replies. You can undo this.`, okLabel: 'Delete All', onOk: deleteAllComments }); }} />
+          <Drop id="cdel" {...P} icon={MessageSquareX} label={t('Delete')} showLabel disabled={!comments.length}>
+            <MenuItem label={t('Delete')} detail={t('The comment at the cursor')} onClick={() => { setMenu(null); const id = currentCommentId(); if (id) deleteComment(id); else toast(t('Put the cursor in a comment’s text first'), { type: 'info' }); }} />
+            <MenuItem label={t('Delete All Comments in Document')} onClick={() => { setMenu(null); if (!comments.length) return; setDlg({ kind: 'confirm', title: t('Delete all comments?'), text: t('{n, plural, one {The comment in this document will be deleted, with its replies. You can undo this.} other {All # comments in this document will be deleted, with their replies. You can undo this.}}', { n: comments.length }), okLabel: t('Delete All'), onOk: deleteAllComments }); }} />
           </Drop>
           <div className="wd-row">
-            <Btn icon={ChevronLeft} label="Previous" tip="Previous comment" showLabel disabled={!comments.length} onClick={() => stepComment(-1)} />
-            <Btn icon={ChevronRight} label="Next" tip="Next comment" showLabel disabled={!comments.length} onClick={() => stepComment(1)} />
+            <Btn icon={ChevronLeft} label={t('Previous')} tip={t('Previous comment')} showLabel disabled={!comments.length} onClick={() => stepComment(-1)} />
+            <Btn icon={ChevronRight} label={t('Next')} tip={t('Next comment')} showLabel disabled={!comments.length} onClick={() => stepComment(1)} />
           </div>
         </div>
-        <Btn big icon={MessageSquare} label="Show Comments" tip="Comments in this document" active={showComments} onClick={() => { setShowComments((v) => !v); setShowSel(false); setPane(null); }} />
+        <Btn big icon={MessageSquare} label={t('Show Comments')} tip={t('Comments in this document')} active={showComments} onClick={() => { setShowComments((v) => !v); setShowSel(false); setPane(null); }} />
       </Group>
-      <Group label="Markup">
-        <Drop id="filtermk" {...P} big icon={ListFilter} label="Filter All Markup">
-          <MenuItem label="Comments" active={markup.comments} onClick={() => setMarkup({ ...markup, comments: !markup.comments })} />
-          <MenuItem label="Insertions and Deletions" active={markup.insdel} onClick={() => setMarkup({ ...markup, insdel: !markup.insdel })} />
-          <div className="wd-pal-title">Reviewers</div>
-          <MenuItem label="All Reviewers" active={!markup.hidden.length} onClick={() => setMarkup({ ...markup, hidden: [] })} />
+      <Group label={t('Markup')}>
+        <Drop id="filtermk" {...P} big icon={ListFilter} label={t('Filter All Markup')}>
+          <MenuItem label={t('Comments')} active={markup.comments} onClick={() => setMarkup({ ...markup, comments: !markup.comments })} />
+          <MenuItem label={t('Insertions and Deletions')} active={markup.insdel} onClick={() => setMarkup({ ...markup, insdel: !markup.insdel })} />
+          <div className="wd-pal-title">{t('Reviewers')}</div>
+          <MenuItem label={t('All Reviewers')} active={!markup.hidden.length} onClick={() => setMarkup({ ...markup, hidden: [] })} />
           {authors.map((a) => <MenuItem key={a} label={a} active={!markup.hidden.includes(a)} onClick={() => setMarkup({ ...markup, hidden: markup.hidden.includes(a) ? markup.hidden.filter((x) => x !== a) : [...markup.hidden, a] })} />)}
-          {!authors.length && <p className="wd-pop-note">No reviewers yet.</p>}
+          {!authors.length && <p className="wd-pop-note">{t('No reviewers yet.')}</p>}
         </Drop>
         <div className="wd-col wide">
           <label className="wd-style-pick"><FilePenLine size={15} aria-hidden="true" />
-            <select value={markup.view} onChange={(e) => setMarkup({ ...markup, view: e.target.value })} aria-label="Display for review">
-              {Object.entries(MARKUP_VIEWS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            <select value={markup.view} onChange={(e) => setMarkup({ ...markup, view: e.target.value })} aria-label={t('Display for review')}>
+              {Object.entries(MARKUP_VIEWS).map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}
             </select>
           </label>
-          <Drop id="showmk" {...P} icon={FileText} label="Show Markup" showLabel>
-            <MenuItem label="Comments" active={markup.comments} onClick={() => setMarkup({ ...markup, comments: !markup.comments })} />
-            <MenuItem label="Insertions and Deletions" active={markup.insdel} onClick={() => setMarkup({ ...markup, insdel: !markup.insdel })} />
-            <MenuItem label="Formatting" detail="Formatting changes aren’t tracked" onClick={() => setMenu(null)} />
+          <Drop id="showmk" {...P} icon={FileText} label={t('Show Markup')} showLabel>
+            <MenuItem label={t('Comments')} active={markup.comments} onClick={() => setMarkup({ ...markup, comments: !markup.comments })} />
+            <MenuItem label={t('Insertions and Deletions')} active={markup.insdel} onClick={() => setMarkup({ ...markup, insdel: !markup.insdel })} />
+            <MenuItem label={t('Formatting')} detail={t('Formatting changes aren’t tracked')} onClick={() => setMenu(null)} />
           </Drop>
-          <Btn icon={PanelRight} label="Reviewing Pane" showLabel active={pane === 'revs'} onClick={() => openPane('revs')} />
+          <Btn icon={PanelRight} label={t('Reviewing Pane')} showLabel active={pane === 'revs'} onClick={() => openPane('revs')} />
         </div>
       </Group>
-      <Group label="Tracking">
-        <Drop id="tracking" {...P} big icon={FilePenLine} label="Tracking" active={rv.track}>
-          <MenuItem icon={FilePenLine} label="Track Changes" detail={rv.track ? 'On: your edits are marked (Ctrl+Shift+E)' : 'Off (Ctrl+Shift+E)'} active={rv.track} onClick={toggleTrack} />
-          <MenuItem icon={Lock} label={rv.lock ? 'Unlock Tracking…' : 'Lock Tracking…'} detail="Keeps Track Changes on in this editor (not a security control)" onClick={() => { setMenu(null); setDlg({ kind: 'lock', locked: !!rv.lock }); }} />
+      <Group label={t('Tracking')}>
+        <Drop id="tracking" {...P} big icon={FilePenLine} label={t('Tracking')} active={rv.track}>
+          <MenuItem icon={FilePenLine} label={t('Track Changes')} detail={rv.track ? t('On: your edits are marked (Ctrl+Shift+E)') : t('Off (Ctrl+Shift+E)')} active={rv.track} onClick={toggleTrack} />
+          <MenuItem icon={Lock} label={rv.lock ? t('Unlock Tracking…') : t('Lock Tracking…')} detail={t('Keeps Track Changes on in this editor (not a security control)')} onClick={() => { setMenu(null); setDlg({ kind: 'lock', locked: !!rv.lock }); }} />
           <div className="wd-sep" />
-          <MenuItem icon={CheckCircle} label="Accept and Move to Next" onClick={() => settleRevs(true, 'this')} />
-          <MenuItem label="Accept All Changes Shown" onClick={() => settleRevs(true, 'all')} />
-          <MenuItem label="Accept All Changes and Stop Tracking" onClick={() => settleRevs(true, 'stop')} />
-          <MenuItem icon={CircleX} label="Reject and Move to Next" onClick={() => settleRevs(false, 'this')} />
-          <MenuItem label="Reject All Changes Shown" onClick={() => settleRevs(false, 'all')} />
-          <MenuItem label="Reject All Changes and Stop Tracking" onClick={() => settleRevs(false, 'stop')} />
+          <MenuItem icon={CheckCircle} label={t('Accept and Move to Next')} onClick={() => settleRevs(true, 'this')} />
+          <MenuItem label={t('Accept All Changes Shown')} onClick={() => settleRevs(true, 'all')} />
+          <MenuItem label={t('Accept All Changes and Stop Tracking')} onClick={() => settleRevs(true, 'stop')} />
+          <MenuItem icon={CircleX} label={t('Reject and Move to Next')} onClick={() => settleRevs(false, 'this')} />
+          <MenuItem label={t('Reject All Changes Shown')} onClick={() => settleRevs(false, 'all')} />
+          <MenuItem label={t('Reject All Changes and Stop Tracking')} onClick={() => settleRevs(false, 'stop')} />
           <div className="wd-sep" />
-          <MenuItem icon={ChevronLeft} label="Previous Change" onClick={() => stepChange(-1)} />
-          <MenuItem icon={ChevronRight} label="Next Change" onClick={() => stepChange(1)} />
+          <MenuItem icon={ChevronLeft} label={t('Previous Change')} onClick={() => stepChange(-1)} />
+          <MenuItem icon={ChevronRight} label={t('Next Change')} onClick={() => stepChange(1)} />
         </Drop>
       </Group>
-      <Group label="Compare">
-        <Drop id="compare" {...P} big icon={GitCompare} label="Compare">
-          <MenuItem icon={GitCompare} label="Compare with the Version You Opened" detail="See what changed in this editing session" onClick={() => { showCompare('Compare with the version you opened', htmlToText(sanitizeHtml(origBody.current || ''))); }} />
-          <MenuItem icon={FileInput} label="Compare with a File…" detail="Word document, web page or text file" onClick={() => { setMenu(null); cmpInput.current?.click(); }} />
+      <Group label={t('Compare')}>
+        <Drop id="compare" {...P} big icon={GitCompare} label={t('Compare')}>
+          <MenuItem icon={GitCompare} label={t('Compare with the Version You Opened')} detail={t('See what changed in this editing session')} onClick={() => { showCompare(t('Compare with the version you opened'), htmlToText(sanitizeHtml(origBody.current || ''))); }} />
+          <MenuItem icon={FileInput} label={t('Compare with a File…')} detail={t('Word document, web page or text file')} onClick={() => { setMenu(null); cmpInput.current?.click(); }} />
         </Drop>
       </Group>
-      <Group label="Protect">
-        <Drop id="protect" {...P} big icon={Lock} label="Protect" active={protMode !== 'none'}>
-          <MenuItem icon={Lock} label="Restrict Editing…" detail={protMode === 'none' ? 'Ask others to make only certain kinds of changes (not a security control)' : `On: ${PROTECT_MODES[protMode]} (not enforced outside this editor)`} onClick={() => { setMenu(null); setDlg({ kind: 'restrict' }); }} />
+      <Group label={t('Protect')}>
+        <Drop id="protect" {...P} big icon={Lock} label={t('Protect')} active={protMode !== 'none'}>
+          <MenuItem icon={Lock} label={t('Restrict Editing…')} detail={protMode === 'none' ? t('Ask others to make only certain kinds of changes (not a security control)') : t('On: {mode} (not enforced outside this editor)', { mode: t(PROTECT_MODES[protMode]) })} onClick={() => { setMenu(null); setDlg({ kind: 'restrict' }); }} />
         </Drop>
       </Group>
-      <Group label="Ink">
-        <Btn big icon={PenOff} label="Hide Ink" tip="Hide Ink (this document has no ink)" disabled />
+      <Group label={t('Ink')}>
+        <Btn big icon={PenOff} label={t('Hide Ink')} tip={t('Hide Ink (this document has no ink)')} disabled />
       </Group>
     </>
   );
-  const needList = (t) => (noList ? `${t} (select recipients first)` : t);
+  const needList = (x) => (noList ? t('{label} (select recipients first)', { label: t(x) }) : t(x));
   const mailTab = (
     <>
-      <Group label="Create">
-        <Btn big icon={Mail} label="Envelopes" tip="Create and print envelopes" onClick={() => setDlg({ kind: 'envelopes' })} />
-        <Btn big icon={Tags} label="Labels" tip="Create and print labels" onClick={() => setDlg({ kind: 'labels' })} />
+      <Group label={t('Create')}>
+        <Btn big icon={Mail} label={t('Envelopes')} tip={t('Create and print envelopes')} onClick={() => setDlg({ kind: 'envelopes' })} />
+        <Btn big icon={Tags} label={t('Labels')} tip={t('Create and print labels')} onClick={() => setDlg({ kind: 'labels' })} />
       </Group>
-      <Group label="Start Mail Merge">
-        <Drop id="mmstart" {...P} big icon={FileStack} label="Start Mail Merge">
-          {['letters', 'emails'].map((k) => <MenuItem key={k} label={MERGE_TYPES[k]} active={merge.type === k} onClick={() => { setMenu(null); setMerge({ type: k }); }} />)}
-          <MenuItem icon={Mail} label="Envelopes…" active={merge.type === 'envelopes'} onClick={() => { setMenu(null); setDlg({ kind: 'mmenv' }); }} />
-          <MenuItem icon={Tags} label="Labels…" active={merge.type === 'labels'} onClick={() => { setMenu(null); setDlg({ kind: 'mmlabels' }); }} />
-          <MenuItem label={MERGE_TYPES.directory} active={merge.type === 'directory'} onClick={() => { setMenu(null); setMerge({ type: 'directory' }); }} />
+      <Group label={t('Start Mail Merge')}>
+        <Drop id="mmstart" {...P} big icon={FileStack} label={t('Start Mail Merge')}>
+          {['letters', 'emails'].map((k) => <MenuItem key={k} label={t(MERGE_TYPES[k])} active={merge.type === k} onClick={() => { setMenu(null); setMerge({ type: k }); }} />)}
+          <MenuItem icon={Mail} label={t('Envelopes…')} active={merge.type === 'envelopes'} onClick={() => { setMenu(null); setDlg({ kind: 'mmenv' }); }} />
+          <MenuItem icon={Tags} label={t('Labels…')} active={merge.type === 'labels'} onClick={() => { setMenu(null); setDlg({ kind: 'mmlabels' }); }} />
+          <MenuItem label={t(MERGE_TYPES.directory)} active={merge.type === 'directory'} onClick={() => { setMenu(null); setMerge({ type: 'directory' }); }} />
           <div className="wd-sep" />
-          <MenuItem label={MERGE_TYPES.normal} detail="Stop the merge (the recipient list is kept)" active={merge.type === 'normal'} onClick={() => { setMenu(null); setMerge({ type: 'normal' }); setPreview({ preview: false }); }} />
+          <MenuItem label={t(MERGE_TYPES.normal)} detail={t('Stop the merge (the recipient list is kept)')} active={merge.type === 'normal'} onClick={() => { setMenu(null); setMerge({ type: 'normal' }); setPreview({ preview: false }); }} />
         </Drop>
-        <Drop id="mmrecip" {...P} big icon={Users} label="Select Recipients">
-          <MenuItem icon={UserPlus} label="Type a New List…" onClick={() => { setMenu(null); setDlg({ kind: 'mmlist', fresh: true }); }} />
-          <MenuItem icon={FileInput} label="Use an Existing List…" detail="CSV, text or Excel (.xlsx) file" onClick={() => { setMenu(null); listInput.current?.click(); }} />
-          {!noList && <><div className="wd-sep" /><MenuItem icon={Trash2} label="Remove Recipient List" onClick={() => { setMenu(null); setMerge({ fields: [], rows: [], off: [], map: {}, skip: null, source: '' }); setPreview({ preview: false, pos: 0 }); }} /></>}
+        <Drop id="mmrecip" {...P} big icon={Users} label={t('Select Recipients')}>
+          <MenuItem icon={UserPlus} label={t('Type a New List…')} onClick={() => { setMenu(null); setDlg({ kind: 'mmlist', fresh: true }); }} />
+          <MenuItem icon={FileInput} label={t('Use an Existing List…')} detail={t('CSV, text or Excel (.xlsx) file')} onClick={() => { setMenu(null); listInput.current?.click(); }} />
+          {!noList && <><div className="wd-sep" /><MenuItem icon={Trash2} label={t('Remove Recipient List')} onClick={() => { setMenu(null); setMerge({ fields: [], rows: [], off: [], map: {}, skip: null, source: '' }); setPreview({ preview: false, pos: 0 }); }} /></>}
         </Drop>
-        <Btn big icon={ListChecks} label="Edit Recipient List" tip={needList('Edit Recipient List')} disabled={noList} onClick={() => setDlg({ kind: 'mmrecip' })} />
+        <Btn big icon={ListChecks} label={t('Edit Recipient List')} tip={needList('Edit Recipient List')} disabled={noList} onClick={() => setDlg({ kind: 'mmrecip' })} />
       </Group>
-      <Group label="Write & Insert Fields">
-        <Btn big icon={Highlighter} label="Highlight Merge Fields" active={mm.hl} disabled={noList} tip={needList('Highlight Merge Fields')} onClick={() => setPreview({ hl: !mm.hl })} />
-        <Btn big icon={Contact} label="Address Block" disabled={noList} tip={needList('Address Block')} onClick={() => { restoreSel(); setDlg({ kind: 'mmaddr' }); }} />
-        <Btn big icon={Hand} label="Greeting Line" disabled={noList} tip={needList('Greeting Line')} onClick={() => { restoreSel(); setDlg({ kind: 'mmgreet' }); }} />
-        {noList ? <Btn big icon={Braces} label="Insert Merge Field" disabled tip={needList('Insert Merge Field')} /> : (
-          <Drop id="mmfield" {...P} big icon={Braces} label="Insert Merge Field">
+      <Group label={t('Write & Insert Fields')}>
+        <Btn big icon={Highlighter} label={t('Highlight Merge Fields')} active={mm.hl} disabled={noList} tip={needList('Highlight Merge Fields')} onClick={() => setPreview({ hl: !mm.hl })} />
+        <Btn big icon={Contact} label={t('Address Block')} disabled={noList} tip={needList('Address Block')} onClick={() => { restoreSel(); setDlg({ kind: 'mmaddr' }); }} />
+        <Btn big icon={Hand} label={t('Greeting Line')} disabled={noList} tip={needList('Greeting Line')} onClick={() => { restoreSel(); setDlg({ kind: 'mmgreet' }); }} />
+        {noList ? <Btn big icon={Braces} label={t('Insert Merge Field')} disabled tip={needList('Insert Merge Field')} /> : (
+          <Drop id="mmfield" {...P} big icon={Braces} label={t('Insert Merge Field')}>
             {merge.fields.map((f) => <MenuItem key={f} label={f} onClick={() => insertField(f)} />)}
           </Drop>
         )}
         <div className="wd-col wide">
-          {noList ? <Btn icon={Workflow} label="Rules" showLabel disabled tip={needList('Rules')} /> : (
-            <Drop id="mmrules" {...P} icon={Workflow} label="Rules" showLabel>
-              <MenuItem label="Fill-in…" detail="Text to use in every merged copy" onClick={() => { setMenu(null); restoreSel(); setDlg({ kind: 'mmfill' }); }} />
-              <MenuItem label="If…Then…Else…" onClick={() => { setMenu(null); restoreSel(); setDlg({ kind: 'mmif' }); }} />
-              <MenuItem label="Merge Record #" onClick={() => insertField('@rec')} />
-              <MenuItem label="Merge Sequence #" onClick={() => insertField('@seq')} />
-              <MenuItem label="Next Record" onClick={() => insertField('@next')} />
-              <MenuItem label="Skip Record If…" detail={merge.skip ? `Now: ${merge.skip.field} ${merge.skip.op} ${merge.skip.value}` : undefined} onClick={() => { setMenu(null); setDlg({ kind: 'mmskip' }); }} />
-              {merge.skip && <MenuItem icon={Trash2} label="Clear Skip Record If" onClick={() => { setMenu(null); setMerge({ skip: null }); }} />}
+          {noList ? <Btn icon={Workflow} label={t('Rules')} showLabel disabled tip={needList('Rules')} /> : (
+            <Drop id="mmrules" {...P} icon={Workflow} label={t('Rules')} showLabel>
+              <MenuItem label={t('Fill-in…')} detail={t('Text to use in every merged copy')} onClick={() => { setMenu(null); restoreSel(); setDlg({ kind: 'mmfill' }); }} />
+              <MenuItem label={t('If…Then…Else…')} onClick={() => { setMenu(null); restoreSel(); setDlg({ kind: 'mmif' }); }} />
+              <MenuItem label={t('Merge Record #')} onClick={() => insertField('@rec')} />
+              <MenuItem label={t('Merge Sequence #')} onClick={() => insertField('@seq')} />
+              <MenuItem label={t('Next Record')} onClick={() => insertField('@next')} />
+              <MenuItem label={t('Skip Record If…')} detail={merge.skip ? t('Now: {rule}', { rule: `${merge.skip.field} ${t(merge.skip.op)} ${merge.skip.value}` }) : undefined} onClick={() => { setMenu(null); setDlg({ kind: 'mmskip' }); }} />
+              {merge.skip && <MenuItem icon={Trash2} label={t('Clear Skip Record If')} onClick={() => { setMenu(null); setMerge({ skip: null }); }} />}
             </Drop>
           )}
-          <Btn icon={ArrowRightLeft} label="Match Fields" showLabel disabled={noList} tip={needList('Match Fields')} onClick={() => setDlg({ kind: 'mmmatch' })} />
-          <Btn icon={RefreshCw} label="Update Labels" showLabel disabled={merge.type !== 'labels'} tip={merge.type === 'labels' ? 'Copy the first label to every label' : 'Update Labels (for a labels merge)'} onClick={updateLabels} />
+          <Btn icon={ArrowRightLeft} label={t('Match Fields')} showLabel disabled={noList} tip={needList('Match Fields')} onClick={() => setDlg({ kind: 'mmmatch' })} />
+          <Btn icon={RefreshCw} label={t('Update Labels')} showLabel disabled={merge.type !== 'labels'} tip={merge.type === 'labels' ? t('Copy the first label to every label') : t('Update Labels (for a labels merge)')} onClick={updateLabels} />
         </div>
       </Group>
-      <Group label="Preview Results">
-        <Btn big icon={Eye} label="Preview Results" active={mm.preview} disabled={noList} tip={needList('Preview Results')} onClick={() => setPreview({ preview: !mm.preview })} />
+      <Group label={t('Preview Results')}>
+        <Btn big icon={Eye} label={t('Preview Results')} active={mm.preview} disabled={noList} tip={needList('Preview Results')} onClick={() => setPreview({ preview: !mm.preview })} />
         <div className="wd-col wide">
           <div className="wd-row wd-rec-nav">
-            <Btn icon={ChevronFirst} label="First Record" disabled={noList || !recs.length} onClick={() => goRecord(0)} />
-            <Btn icon={ChevronLeft} label="Previous Record" disabled={noList || mm.pos <= 0} onClick={() => goRecord(mm.pos - 1)} />
-            <input className="wd-rec-box" aria-label="Go to record" disabled={noList} value={noList ? '' : Math.min(mm.pos + 1, recs.length)} onChange={(e) => { const n = Number(e.target.value); if (n) goRecord(n - 1); }} />
-            <Btn icon={ChevronRight} label="Next Record" disabled={noList || mm.pos >= recs.length - 1} onClick={() => goRecord(mm.pos + 1)} />
-            <Btn icon={ChevronLast} label="Last Record" disabled={noList || !recs.length} onClick={() => goRecord(recs.length - 1)} />
+            <Btn icon={ChevronFirst} label={t('First Record')} disabled={noList || !recs.length} onClick={() => goRecord(0)} />
+            <Btn icon={ChevronLeft} label={t('Previous Record')} disabled={noList || mm.pos <= 0} onClick={() => goRecord(mm.pos - 1)} />
+            <input className="wd-rec-box" aria-label={t('Go to record')} disabled={noList} value={noList ? '' : Math.min(mm.pos + 1, recs.length)} onChange={(e) => { const n = Number(e.target.value); if (n) goRecord(n - 1); }} />
+            <Btn icon={ChevronRight} label={t('Next Record')} disabled={noList || mm.pos >= recs.length - 1} onClick={() => goRecord(mm.pos + 1)} />
+            <Btn icon={ChevronLast} label={t('Last Record')} disabled={noList || !recs.length} onClick={() => goRecord(recs.length - 1)} />
           </div>
-          <Btn icon={Search} label="Find Recipient" showLabel disabled={noList} onClick={() => setDlg({ kind: 'mmfind' })} />
-          <Btn icon={ShieldCheck} label="Check for Errors" showLabel onClick={() => setDlg({ kind: 'mmcheck', problems: mergeProblems() })} />
+          <Btn icon={Search} label={t('Find Recipient')} showLabel disabled={noList} onClick={() => setDlg({ kind: 'mmfind' })} />
+          <Btn icon={ShieldCheck} label={t('Check for Errors')} showLabel onClick={() => setDlg({ kind: 'mmcheck', problems: mergeProblems() })} />
         </div>
       </Group>
-      <Group label="Finish">
-        {noList ? <Btn big icon={MailPlus} label="Finish & Merge" disabled tip={needList('Finish & Merge')} /> : (
-          <Drop id="mmfinish" {...P} big icon={MailPlus} label="Finish & Merge">
-            <MenuItem icon={FileStack} label="Edit Individual Documents…" detail="A new document with one copy per recipient" onClick={() => { setMenu(null); setDlg({ kind: 'mmfinish', mode: 'edit' }); }} />
-            <MenuItem icon={Printer} label="Print Documents…" onClick={() => { setMenu(null); setDlg({ kind: 'mmfinish', mode: 'print' }); }} />
-            <MenuItem icon={Mail} label="Send E-mail Messages…" onClick={() => { setMenu(null); setDlg({ kind: 'mmfinish', mode: 'email' }); }} />
+      <Group label={t('Finish')}>
+        {noList ? <Btn big icon={MailPlus} label={t('Finish & Merge')} disabled tip={needList('Finish & Merge')} /> : (
+          <Drop id="mmfinish" {...P} big icon={MailPlus} label={t('Finish & Merge')}>
+            <MenuItem icon={FileStack} label={t('Edit Individual Documents…')} detail={t('A new document with one copy per recipient')} onClick={() => { setMenu(null); setDlg({ kind: 'mmfinish', mode: 'edit' }); }} />
+            <MenuItem icon={Printer} label={t('Print Documents…')} onClick={() => { setMenu(null); setDlg({ kind: 'mmfinish', mode: 'print' }); }} />
+            <MenuItem icon={Mail} label={t('Send E-mail Messages…')} onClick={() => { setMenu(null); setDlg({ kind: 'mmfinish', mode: 'email' }); }} />
           </Drop>
         )}
       </Group>
@@ -4400,142 +4401,142 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const sources = setup.sources;
   const refsTab = (
     <>
-      <Group label="Table of Contents">
-        <Drop id="toc" {...P} big icon={TableOfContents} label="Table of Contents">
-          <div className="wd-pal-title">Built-In</div>
-          <MenuItem label="Automatic Table 1" detail="“Contents”, headings 1–3 with page numbers" onClick={() => insertGenerated('toc', 'doc-toc lv-3', tocInner(null, { title: 'Contents', levels: 3, pages: true }))} />
-          <MenuItem label="Automatic Table 2" detail="“Table of Contents”, headings 1–3 with page numbers" onClick={() => insertGenerated('toc', 'doc-toc lv-3', tocInner(null, { title: 'Table of Contents', levels: 3, pages: true }))} />
+      <Group label={t('Table of Contents')}>
+        <Drop id="toc" {...P} big icon={TableOfContents} label={t('Table of Contents')}>
+          <div className="wd-pal-title">{t('Built-In')}</div>
+          <MenuItem label={t('Automatic Table 1')} detail={t('“Contents”, headings 1–3 with page numbers')} onClick={() => insertGenerated('toc', 'doc-toc lv-3', tocInner(null, { title: t('Contents'), levels: 3, pages: true }))} />
+          <MenuItem label={t('Automatic Table 2')} detail={t('“Table of Contents”, headings 1–3 with page numbers')} onClick={() => insertGenerated('toc', 'doc-toc lv-3', tocInner(null, { title: t('Table of Contents'), levels: 3, pages: true }))} />
           <div className="wd-sep" />
-          <MenuItem icon={TableOfContents} label="Custom Table of Contents…" onClick={() => { setMenu(null); setDlg({ kind: 'toc' }); }} />
-          <MenuItem icon={Trash2} label="Remove Table of Contents" onClick={() => { setMenu(null); if (!canEdit('format')) return; const t = ed.current.querySelector('div.doc-toc'); if (!t) { toast('This document has no table of contents', { type: 'info' }); return; } restoreSel(); pushHistory(); t.remove(); changed(); }} />
+          <MenuItem icon={TableOfContents} label={t('Custom Table of Contents…')} onClick={() => { setMenu(null); setDlg({ kind: 'toc' }); }} />
+          <MenuItem icon={Trash2} label={t('Remove Table of Contents')} onClick={() => { setMenu(null); if (!canEdit('format')) return; const toc = ed.current.querySelector('div.doc-toc'); if (!toc) { toast(t('This document has no table of contents'), { type: 'info' }); return; } restoreSel(); pushHistory(); toc.remove(); changed(); }} />
         </Drop>
         <div className="wd-col wide">
-          <Drop id="addtext" {...P} icon={ListPlus} label="Add Text" showLabel>
-            <MenuItem label="Do Not Show in Table of Contents" active={!/^h[1-3]$/.test(fmt.style)} onClick={() => tocLevel(0)} />
-            {[1, 2, 3].map((n) => <MenuItem key={n} label={`Level ${n}`} active={fmt.style === `h${n}`} onClick={() => tocLevel(n)} />)}
+          <Drop id="addtext" {...P} icon={ListPlus} label={t('Add Text')} showLabel>
+            <MenuItem label={t('Do Not Show in Table of Contents')} active={!/^h[1-3]$/.test(fmt.style)} onClick={() => tocLevel(0)} />
+            {[1, 2, 3].map((n) => <MenuItem key={n} label={t('Level {n}', { n })} active={fmt.style === `h${n}`} onClick={() => tocLevel(n)} />)}
           </Drop>
-          <Btn icon={RefreshCw} label="Update Table" tip="Update the table of contents" showLabel onClick={() => updateTable('toc', 'table of contents')} />
+          <Btn icon={RefreshCw} label={t('Update Table')} tip={t('Update the table of contents')} showLabel onClick={() => updateTable('toc', 'table of contents')} />
         </div>
       </Group>
-      <Group label="Footnotes">
-        <Btn big icon={SuperscriptIcon} label="Insert Footnote" tip="Insert Footnote (Alt+Ctrl+F)" onClick={() => insertNote('fn')} />
+      <Group label={t('Footnotes')}>
+        <Btn big icon={SuperscriptIcon} label={t('Insert Footnote')} tip={t('Insert Footnote (Alt+Ctrl+F)')} onClick={() => insertNote('fn')} />
         <div className="wd-col wide shrink">
-          <Btn icon={NotebookText} label="Insert Endnote" tip="Insert Endnote (Alt+Ctrl+D)" showLabel onClick={() => insertNote('en')} />
-          <Drop id="nextfn" {...P} icon={ChevronsDown} label="Next Footnote" showLabel>
-            <MenuItem icon={ChevronsDown} label="Next Footnote" onClick={() => goNote('fn', 1)} />
-            <MenuItem icon={ChevronsUp} label="Previous Footnote" onClick={() => goNote('fn', -1)} />
-            <MenuItem icon={ChevronsDown} label="Next Endnote" onClick={() => goNote('en', 1)} />
-            <MenuItem icon={ChevronsUp} label="Previous Endnote" onClick={() => goNote('en', -1)} />
+          <Btn icon={NotebookText} label={t('Insert Endnote')} tip={t('Insert Endnote (Alt+Ctrl+D)')} showLabel onClick={() => insertNote('en')} />
+          <Drop id="nextfn" {...P} icon={ChevronsDown} label={t('Next Footnote')} showLabel>
+            <MenuItem icon={ChevronsDown} label={t('Next Footnote')} onClick={() => goNote('fn', 1)} />
+            <MenuItem icon={ChevronsUp} label={t('Previous Footnote')} onClick={() => goNote('fn', -1)} />
+            <MenuItem icon={ChevronsDown} label={t('Next Endnote')} onClick={() => goNote('en', 1)} />
+            <MenuItem icon={ChevronsUp} label={t('Previous Endnote')} onClick={() => goNote('en', -1)} />
           </Drop>
-          <Btn icon={StickyNote} label="Show Notes" tip="Go to the footnotes and endnotes" showLabel onClick={showNotes} />
+          <Btn icon={StickyNote} label={t('Show Notes')} tip={t('Go to the footnotes and endnotes')} showLabel onClick={showNotes} />
         </div>
       </Group>
-      <Group label="Citations & Bibliography">
-        <Drop id="cite" {...P} big icon={Quote} label="Insert Citation">
-          {sources.length > 0 && <div className="wd-pal-title">Sources</div>}
-          {sources.map((x, i) => <MenuItem key={x.id} label={x.placeholder ? x.tag : x.title || 'Untitled'} detail={citeText(x, setup.citeStyle, i + 1)} onClick={() => insertCitation(x.id)} />)}
+      <Group label={t('Citations & Bibliography')}>
+        <Drop id="cite" {...P} big icon={Quote} label={t('Insert Citation')}>
+          {sources.length > 0 && <div className="wd-pal-title">{t('Sources')}</div>}
+          {sources.map((x, i) => <MenuItem key={x.id} label={x.placeholder ? x.tag : x.title || t('Untitled')} detail={citeText(x, setup.citeStyle, i + 1)} onClick={() => insertCitation(x.id)} />)}
           {sources.length > 0 && <div className="wd-sep" />}
-          <MenuItem icon={Library} label="Add New Source…" onClick={() => { setMenu(null); setDlg({ kind: 'sources', startNew: true }); }} />
-          <MenuItem icon={TextQuote} label="Add New Placeholder…" onClick={() => { setMenu(null); setDlg({ kind: 'placeholder' }); }} />
+          <MenuItem icon={Library} label={t('Add New Source…')} onClick={() => { setMenu(null); setDlg({ kind: 'sources', startNew: true }); }} />
+          <MenuItem icon={TextQuote} label={t('Add New Placeholder…')} onClick={() => { setMenu(null); setDlg({ kind: 'placeholder' }); }} />
         </Drop>
         <div className="wd-col wide">
-          <Btn icon={Library} label="Manage Sources" showLabel onClick={() => setDlg({ kind: 'sources' })} />
-          <label className="wd-style-pick"><Type size={15} aria-hidden="true" /><span>Style:</span>
-            <select value={setup.citeStyle} onChange={(e) => setSources(setupRef.current.sources, e.target.value)} aria-label="Citation style">
-              {Object.entries(CITE_STYLES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          <Btn icon={Library} label={t('Manage Sources')} showLabel onClick={() => setDlg({ kind: 'sources' })} />
+          <label className="wd-style-pick"><Type size={15} aria-hidden="true" /><span>{t('Style:')}</span>
+            <select value={setup.citeStyle} onChange={(e) => setSources(setupRef.current.sources, e.target.value)} aria-label={t('Citation style')}>
+              {Object.entries(CITE_STYLES).map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}
             </select>
           </label>
-          <Drop id="biblio" {...P} icon={BookOpen} label="Bibliography" showLabel>
-            <div className="wd-pal-title">Built-In</div>
-            {BIBLIO_TITLES.map(([t, l]) => <MenuItem key={t} label={l} detail={`With a “${t}” heading`} onClick={() => insertGenerated('biblio', 'doc-biblio', biblioInner(null, t))} />)}
+          <Drop id="biblio" {...P} icon={BookOpen} label={t('Bibliography')} showLabel>
+            <div className="wd-pal-title">{t('Built-In')}</div>
+            {BIBLIO_TITLES.map(([h, l]) => <MenuItem key={h} label={t(l)} detail={t('With a “{heading}” heading', { heading: h })} onClick={() => insertGenerated('biblio', 'doc-biblio', biblioInner(null, h))} />)}
             <div className="wd-sep" />
-            <MenuItem icon={BookOpen} label="Insert Bibliography" detail="Without a heading" onClick={() => insertGenerated('biblio', 'doc-biblio', biblioInner(null, ''))} />
-            <MenuItem icon={RefreshCw} label="Update Bibliography" onClick={() => updateTable('biblio', 'bibliography')} />
+            <MenuItem icon={BookOpen} label={t('Insert Bibliography')} detail={t('Without a heading')} onClick={() => insertGenerated('biblio', 'doc-biblio', biblioInner(null, ''))} />
+            <MenuItem icon={RefreshCw} label={t('Update Bibliography')} onClick={() => updateTable('biblio', 'bibliography')} />
           </Drop>
         </div>
-        <Drop id="provider" {...P} big icon={ArrowLeftRight} label="Change Provider">
-          <MenuItem label="Word (built-in sources)" detail="Sources are saved in this document" active onClick={() => setMenu(null)} />
-          <p className="wd-pop-note">Reference managers such as Zotero or Mendeley aren’t connected. Add sources with Manage Sources.</p>
+        <Drop id="provider" {...P} big icon={ArrowLeftRight} label={t('Change Provider')}>
+          <MenuItem label={t('Word (built-in sources)')} detail={t('Sources are saved in this document')} active onClick={() => setMenu(null)} />
+          <p className="wd-pop-note">{t('Reference managers such as Zotero or Mendeley aren’t connected. Add sources with Manage Sources.')}</p>
         </Drop>
       </Group>
-      <Group label="Captions">
-        <Btn big icon={Captions} label="Insert Caption" onClick={() => { restoreSel(); setDlg({ kind: 'caption' }); }} />
+      <Group label={t('Captions')}>
+        <Btn big icon={Captions} label={t('Insert Caption')} onClick={() => { restoreSel(); setDlg({ kind: 'caption' }); }} />
         <div className="wd-col wide shrink">
-          <Btn icon={ImagePlus} label="Insert Table of Figures" showLabel onClick={() => { restoreSel(); setDlg({ kind: 'tof' }); }} />
-          <Btn icon={RefreshCw} label="Update Table" tip="Update the table of figures" showLabel onClick={() => updateTable('tof', 'table of figures')} />
-          <Btn icon={Link2} label="Cross-reference" showLabel onClick={() => { restoreSel(); setDlg({ kind: 'xref' }); }} />
+          <Btn icon={ImagePlus} label={t('Insert Table of Figures')} showLabel onClick={() => { restoreSel(); setDlg({ kind: 'tof' }); }} />
+          <Btn icon={RefreshCw} label={t('Update Table')} tip={t('Update the table of figures')} showLabel onClick={() => updateTable('tof', 'table of figures')} />
+          <Btn icon={Link2} label={t('Cross-reference')} showLabel onClick={() => { restoreSel(); setDlg({ kind: 'xref' }); }} />
         </div>
       </Group>
-      <Group label="Index">
-        <Btn big icon={ListPlus} label="Mark Entry" tip="Mark Index Entry (Alt+Shift+X)" onClick={() => { restoreSel(); setDlg({ kind: 'xe', text: selectedText() }); }} />
+      <Group label={t('Index')}>
+        <Btn big icon={ListPlus} label={t('Mark Entry')} tip={t('Mark Index Entry (Alt+Shift+X)')} onClick={() => { restoreSel(); setDlg({ kind: 'xe', text: selectedText() }); }} />
         <div className="wd-col wide shrink">
-          <Btn icon={BookA} label="Insert Index" showLabel onClick={() => insertGenerated('index', 'doc-index', indexInner())} />
-          <Btn icon={RefreshCw} label="Update Index" showLabel onClick={() => updateTable('index', 'index')} />
+          <Btn icon={BookA} label={t('Insert Index')} showLabel onClick={() => insertGenerated('index', 'doc-index', indexInner())} />
+          <Btn icon={RefreshCw} label={t('Update Index')} showLabel onClick={() => updateTable('index', 'index')} />
         </div>
       </Group>
-      <Group label="Table of Authorities">
-        <Btn big icon={Scale} label="Mark Citation" tip="Mark Citation (Alt+Shift+I)" onClick={() => { restoreSel(); setDlg({ kind: 'ta', text: selectedText() }); }} />
+      <Group label={t('Table of Authorities')}>
+        <Btn big icon={Scale} label={t('Mark Citation')} tip={t('Mark Citation (Alt+Shift+I)')} onClick={() => { restoreSel(); setDlg({ kind: 'ta', text: selectedText() }); }} />
         <div className="wd-col wide shrink">
-          <Btn icon={Scale} label="Insert Table of Authorities" showLabel onClick={() => insertGenerated('toa', 'doc-toa', toaInner())} />
-          <Btn icon={RefreshCw} label="Update Table" tip="Update the table of authorities" showLabel onClick={() => updateTable('toa', 'table of authorities')} />
+          <Btn icon={Scale} label={t('Insert Table of Authorities')} showLabel onClick={() => insertGenerated('toa', 'doc-toa', toaInner())} />
+          <Btn icon={RefreshCw} label={t('Update Table')} tip={t('Update the table of authorities')} showLabel onClick={() => updateTable('toa', 'table of authorities')} />
         </div>
       </Group>
     </>
   );
 
   const noPic = !selImg;
-  const picTip = (t) => (noPic ? `${t} (select a picture first)` : t);
+  const picTip = (x) => (noPic ? t('{label} (select a picture first)', { label: t(x) }) : t(x));
   const arrange = (
-    <Group label="Arrange">
-      <Drop id="position" {...P} big icon={Move} label="Position" tip={picTip('Position')}>
-        {noPic ? <p className="wd-pop-note">Select a picture, shape or chart to position it.</p> : <>
-          <MenuItem label="In Line with Text" active={wrapOf(selImg) === 'inline'} onClick={() => setWrap('inline')} />
-          <div className="wd-pal-title">With Text Wrapping</div>
-          <MenuItem icon={AlignLeft} label="Left, with text around" active={wrapOf(selImg) === 'left'} onClick={() => setWrap('left')} />
-          <MenuItem icon={AlignCenter} label="Center, text above and below" active={wrapOf(selImg) === 'tb'} onClick={() => setWrap('tb')} />
-          <MenuItem icon={AlignRight} label="Right, with text around" active={wrapOf(selImg) === 'right'} onClick={() => setWrap('right')} />
+    <Group label={t('Arrange')}>
+      <Drop id="position" {...P} big icon={Move} label={t('Position')} tip={picTip('Position')}>
+        {noPic ? <p className="wd-pop-note">{t('Select a picture, shape or chart to position it.')}</p> : <>
+          <MenuItem label={t('In Line with Text')} active={wrapOf(selImg) === 'inline'} onClick={() => setWrap('inline')} />
+          <div className="wd-pal-title">{t('With Text Wrapping')}</div>
+          <MenuItem icon={AlignLeft} label={t('Left, with text around')} active={wrapOf(selImg) === 'left'} onClick={() => setWrap('left')} />
+          <MenuItem icon={AlignCenter} label={t('Center, text above and below')} active={wrapOf(selImg) === 'tb'} onClick={() => setWrap('tb')} />
+          <MenuItem icon={AlignRight} label={t('Right, with text around')} active={wrapOf(selImg) === 'right'} onClick={() => setWrap('right')} />
         </>}
       </Drop>
-      <Drop id="wrap" {...P} big icon={WrapText} label="Wrap Text" tip={picTip('Wrap Text')}>
-        {noPic ? <p className="wd-pop-note">Select a picture, shape or chart to wrap text around it.</p> : <>
-          <MenuItem label="In Line with Text" active={wrapOf(selImg) === 'inline'} onClick={() => setWrap('inline')} />
-          <MenuItem label="Square" active={['left', 'right'].includes(wrapOf(selImg))} onClick={() => setWrap(sideWrap())} />
-          <MenuItem label="Tight" onClick={() => setWrap(sideWrap())} />
-          <MenuItem label="Top and Bottom" active={wrapOf(selImg) === 'tb'} onClick={() => setWrap('tb')} />
-          <MenuItem label="Behind Text" active={wrapOf(selImg) === 'behind'} onClick={() => setWrap('behind')} />
-          <MenuItem label="In Front of Text" active={wrapOf(selImg) === 'front'} onClick={() => setWrap('front')} />
+      <Drop id="wrap" {...P} big icon={WrapText} label={t('Wrap Text')} tip={picTip('Wrap Text')}>
+        {noPic ? <p className="wd-pop-note">{t('Select a picture, shape or chart to wrap text around it.')}</p> : <>
+          <MenuItem label={t('In Line with Text')} active={wrapOf(selImg) === 'inline'} onClick={() => setWrap('inline')} />
+          <MenuItem label={t('Square')} active={['left', 'right'].includes(wrapOf(selImg))} onClick={() => setWrap(sideWrap())} />
+          <MenuItem label={t('Tight')} onClick={() => setWrap(sideWrap())} />
+          <MenuItem label={t('Top and Bottom')} active={wrapOf(selImg) === 'tb'} onClick={() => setWrap('tb')} />
+          <MenuItem label={t('Behind Text')} active={wrapOf(selImg) === 'behind'} onClick={() => setWrap('behind')} />
+          <MenuItem label={t('In Front of Text')} active={wrapOf(selImg) === 'front'} onClick={() => setWrap('front')} />
         </>}
       </Drop>
-      <Drop id="fwd" {...P} big icon={BringToFront} label="Bring Forward" tip={picTip('Bring Forward')}>
-        {noPic ? <p className="wd-pop-note">Select a picture first.</p> : <>
-          <MenuItem icon={BringToFront} label="Bring Forward" onClick={() => forward(false)} />
-          <MenuItem label="Bring to Front" onClick={() => forward(true)} />
-          <MenuItem label="Bring in Front of Text" onClick={() => setWrap('front')} />
+      <Drop id="fwd" {...P} big icon={BringToFront} label={t('Bring Forward')} tip={picTip('Bring Forward')}>
+        {noPic ? <p className="wd-pop-note">{t('Select a picture first.')}</p> : <>
+          <MenuItem icon={BringToFront} label={t('Bring Forward')} onClick={() => forward(false)} />
+          <MenuItem label={t('Bring to Front')} onClick={() => forward(true)} />
+          <MenuItem label={t('Bring in Front of Text')} onClick={() => setWrap('front')} />
         </>}
       </Drop>
-      <Drop id="back" {...P} big icon={SendToBack} label="Send Backward" tip={picTip('Send Backward')}>
-        {noPic ? <p className="wd-pop-note">Select a picture first.</p> : <>
-          <MenuItem icon={SendToBack} label="Send Backward" onClick={() => backward(false)} />
-          <MenuItem label="Send to Back" onClick={() => backward(true)} />
-          <MenuItem label="Send Behind Text" onClick={() => setWrap('behind')} />
+      <Drop id="back" {...P} big icon={SendToBack} label={t('Send Backward')} tip={picTip('Send Backward')}>
+        {noPic ? <p className="wd-pop-note">{t('Select a picture first.')}</p> : <>
+          <MenuItem icon={SendToBack} label={t('Send Backward')} onClick={() => backward(false)} />
+          <MenuItem label={t('Send to Back')} onClick={() => backward(true)} />
+          <MenuItem label={t('Send Behind Text')} onClick={() => setWrap('behind')} />
         </>}
       </Drop>
-      <Btn big icon={Layers} label="Selection Pane" tip="Show the pictures on the page" active={showSel} onClick={() => { setShowSel((v) => !v); setShowComments(false); }} />
+      <Btn big icon={Layers} label={t('Selection Pane')} tip={t('Show the pictures on the page')} active={showSel} onClick={() => { setShowSel((v) => !v); setShowComments(false); }} />
       <div className="wd-col wide">
-        <Drop id="palign" {...P} icon={AlignLeft} label="Align" showLabel tip={picTip('Align')}>
-          {noPic ? <p className="wd-pop-note">Select a picture first.</p> : <>
-            <MenuItem icon={AlignLeft} label="Align Left" onClick={() => alignPicture('left')} />
-            <MenuItem icon={AlignCenter} label="Align Center" onClick={() => alignPicture('center')} />
-            <MenuItem icon={AlignRight} label="Align Right" onClick={() => alignPicture('right')} />
+        <Drop id="palign" {...P} icon={AlignLeft} label={t('Align')} showLabel tip={picTip('Align')}>
+          {noPic ? <p className="wd-pop-note">{t('Select a picture first.')}</p> : <>
+            <MenuItem icon={AlignLeft} label={t('Align Left')} onClick={() => alignPicture('left')} />
+            <MenuItem icon={AlignCenter} label={t('Align Center')} onClick={() => alignPicture('center')} />
+            <MenuItem icon={AlignRight} label={t('Align Right')} onClick={() => alignPicture('right')} />
           </>}
         </Drop>
-        <Btn icon={GroupIcon} label="Group" tip="Group (pictures here are single objects)" showLabel disabled />
-        <Drop id="rotate" {...P} icon={RotateCw} label="Rotate" showLabel tip={picTip('Rotate')}>
-          {noPic ? <p className="wd-pop-note">Select a picture first.</p> : <>
-            <MenuItem icon={RotateCw} label="Rotate Right 90°" onClick={() => transformPicture('right')} />
-            <MenuItem icon={RotateCcw} label="Rotate Left 90°" onClick={() => transformPicture('left')} />
-            <MenuItem icon={FlipVertical2} label="Flip Vertical" onClick={() => transformPicture('flipV')} />
-            <MenuItem icon={FlipHorizontal2} label="Flip Horizontal" onClick={() => transformPicture('flipH')} />
+        <Btn icon={GroupIcon} label={t('Group')} tip={t('Group (pictures here are single objects)')} showLabel disabled />
+        <Drop id="rotate" {...P} icon={RotateCw} label={t('Rotate')} showLabel tip={picTip('Rotate')}>
+          {noPic ? <p className="wd-pop-note">{t('Select a picture first.')}</p> : <>
+            <MenuItem icon={RotateCw} label={t('Rotate Right 90°')} onClick={() => transformPicture('right')} />
+            <MenuItem icon={RotateCcw} label={t('Rotate Left 90°')} onClick={() => transformPicture('left')} />
+            <MenuItem icon={FlipVertical2} label={t('Flip Vertical')} onClick={() => transformPicture('flipV')} />
+            <MenuItem icon={FlipHorizontal2} label={t('Flip Horizontal')} onClick={() => transformPicture('flipH')} />
           </>}
         </Drop>
       </div>
@@ -4543,57 +4544,57 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   );
   const layout = (
     <>
-      <Group label="Page Setup" launcher={() => setDlg({ kind: 'pagesetup' })} launcherTip="Page Setup">
-        <Drop id="margins" {...P} big icon={Scan} label="Margins">
-          {setup.margins === 'custom' && <MenuItem label="Custom" detail={setup.marginsCustom.map((x) => `${Math.round(x * CM * 100) / 100}`).join(' · ') + ' cm'} active onClick={() => setMenu(null)} />}
-          {Object.entries(MARGINS).map(([k, m]) => <MenuItem key={k} label={m.label} detail={m.detail} active={setup.margins === k} onClick={() => setPage({ margins: k })} />)}
+      <Group label={t('Page Setup')} launcher={() => setDlg({ kind: 'pagesetup' })} launcherTip={t('Page Setup')}>
+        <Drop id="margins" {...P} big icon={Scan} label={t('Margins')}>
+          {setup.margins === 'custom' && <MenuItem label={t('Custom')} detail={setup.marginsCustom.map((x) => `${Math.round(x * CM * 100) / 100}`).join(' · ') + ' cm'} active onClick={() => setMenu(null)} />}
+          {Object.entries(MARGINS).map(([k, m]) => <MenuItem key={k} label={t(m.label)} detail={t(m.detail)} active={setup.margins === k} onClick={() => setPage({ margins: k })} />)}
           <div className="wd-sep" />
-          <MenuItem icon={Scan} label="Custom Margins…" onClick={() => { setMenu(null); setDlg({ kind: 'pagesetup' }); }} />
+          <MenuItem icon={Scan} label={t('Custom Margins…')} onClick={() => { setMenu(null); setDlg({ kind: 'pagesetup' }); }} />
         </Drop>
-        <Drop id="orient" {...P} big icon={setup.orient === 'landscape' ? RectangleHorizontal : RectangleVertical} label="Orientation">
-          <MenuItem icon={RectangleVertical} label="Portrait" active={setup.orient === 'portrait'} onClick={() => setPage({ orient: 'portrait' })} />
-          <MenuItem icon={RectangleHorizontal} label="Landscape" active={setup.orient === 'landscape'} onClick={() => setPage({ orient: 'landscape' })} />
+        <Drop id="orient" {...P} big icon={setup.orient === 'landscape' ? RectangleHorizontal : RectangleVertical} label={t('Orientation')}>
+          <MenuItem icon={RectangleVertical} label={t('Portrait')} active={setup.orient === 'portrait'} onClick={() => setPage({ orient: 'portrait' })} />
+          <MenuItem icon={RectangleHorizontal} label={t('Landscape')} active={setup.orient === 'landscape'} onClick={() => setPage({ orient: 'landscape' })} />
         </Drop>
-        <Drop id="psize" {...P} big icon={FileIcon} label="Size">
-          {setup.size === 'custom' && <MenuItem label="Custom" detail={`${Math.round(setup.sizeCustom.w * CM * 10) / 10} cm × ${Math.round(setup.sizeCustom.h * CM * 10) / 10} cm`} active onClick={() => setMenu(null)} />}
-          {Object.entries(PAGE_SIZES).map(([k, s2]) => <MenuItem key={k} label={s2.label} detail={s2.detail} active={setup.size === k} onClick={() => setPage({ size: k })} />)}
+        <Drop id="psize" {...P} big icon={FileIcon} label={t('Size')}>
+          {setup.size === 'custom' && <MenuItem label={t('Custom')} detail={`${Math.round(setup.sizeCustom.w * CM * 10) / 10} cm × ${Math.round(setup.sizeCustom.h * CM * 10) / 10} cm`} active onClick={() => setMenu(null)} />}
+          {Object.entries(PAGE_SIZES).map(([k, s2]) => <MenuItem key={k} label={t(s2.label)} detail={t(s2.detail)} active={setup.size === k} onClick={() => setPage({ size: k })} />)}
           <div className="wd-sep" />
-          <MenuItem icon={FileIcon} label="More Paper Sizes…" onClick={() => { setMenu(null); setDlg({ kind: 'pagesetup' }); }} />
+          <MenuItem icon={FileIcon} label={t('More Paper Sizes…')} onClick={() => { setMenu(null); setDlg({ kind: 'pagesetup' }); }} />
         </Drop>
-        <Drop id="cols" {...P} big icon={setup.columns.n === 3 ? Columns3 : Columns2} label="Columns">
+        <Drop id="cols" {...P} big icon={setup.columns.n === 3 ? Columns3 : Columns2} label={t('Columns')}>
           {[[1, 'One'], [2, 'Two'], [3, 'Three']].map(([n, l]) => (
             <button key={n} type="button" role="menuitem" className={`wd-menu-item ${setup.columns.n === n ? 'on' : ''}`} onMouseDown={keep} onClick={() => setPage({ columns: { ...setup.columns, n } })}>
-              <span className="wd-col-icon small">{Array.from({ length: n }, (_, i) => <i key={i} />)}</span>{l}
+              <span className="wd-col-icon small">{Array.from({ length: n }, (_, i) => <i key={i} />)}</span>{t(l)}
             </button>
           ))}
           <div className="wd-sep" />
-          <MenuItem icon={Columns3} label="More Columns…" onClick={() => { setMenu(null); setDlg({ kind: 'columns' }); }} />
+          <MenuItem icon={Columns3} label={t('More Columns…')} onClick={() => { setMenu(null); setDlg({ kind: 'columns' }); }} />
         </Drop>
         <div className="wd-col wide">
-          <Drop id="breaks" {...P} icon={SeparatorHorizontal} label="Breaks" showLabel>
-            <div className="wd-pal-title">Page Breaks</div>
-            <MenuItem icon={SeparatorHorizontal} label="Page" detail="Start a new page here (Ctrl+Enter)" onClick={() => { setMenu(null); insertBlock(PB); }} />
-            <MenuItem icon={Columns2} label="Column" detail="Continue in the next column" onClick={() => { setMenu(null); if (setup.columns.n < 2) toast('Column breaks show once the document has two or more columns (Layout → Columns)', { type: 'info' }); insertBlock('<div class="col-break" contenteditable="false"></div>'); }} />
-            <MenuItem icon={WrapText} label="Text Wrapping" detail="Start a new line in the same paragraph (Shift+Enter)" onClick={() => { setMenu(null); insertFragment('<br>'); }} />
+          <Drop id="breaks" {...P} icon={SeparatorHorizontal} label={t('Breaks')} showLabel>
+            <div className="wd-pal-title">{t('Page Breaks')}</div>
+            <MenuItem icon={SeparatorHorizontal} label={t('Page')} detail={t('Start a new page here (Ctrl+Enter)')} onClick={() => { setMenu(null); insertBlock(PB); }} />
+            <MenuItem icon={Columns2} label={t('Column')} detail={t('Continue in the next column')} onClick={() => { setMenu(null); if (setup.columns.n < 2) toast(t('Column breaks show once the document has two or more columns (Layout → Columns)'), { type: 'info' }); insertBlock('<div class="col-break" contenteditable="false"></div>'); }} />
+            <MenuItem icon={WrapText} label={t('Text Wrapping')} detail={t('Start a new line in the same paragraph (Shift+Enter)')} onClick={() => { setMenu(null); insertFragment('<br>'); }} />
           </Drop>
-          <Drop id="lnum" {...P} icon={ListOrdered} label="Line Numbers" showLabel>
-            {Object.entries(LINE_NUMBERS).map(([k, l]) => <MenuItem key={k} label={l} active={setup.lineNumbers === k} onClick={() => setPage({ lineNumbers: k })} />)}
-            <MenuItem label="Suppress for Current Paragraph" active={fmt.lnSkip} onClick={suppressLineNumbers} />
+          <Drop id="lnum" {...P} icon={ListOrdered} label={t('Line Numbers')} showLabel>
+            {Object.entries(LINE_NUMBERS).map(([k, l]) => <MenuItem key={k} label={t(l)} active={setup.lineNumbers === k} onClick={() => setPage({ lineNumbers: k })} />)}
+            <MenuItem label={t('Suppress for Current Paragraph')} active={fmt.lnSkip} onClick={suppressLineNumbers} />
           </Drop>
-          <Drop id="hyph" {...P} icon={Type} label="Hyphenation" showLabel>
-            <MenuItem label="None" active={!setup.hyphenate} onClick={() => setPage({ hyphenate: false })} />
-            <MenuItem label="Automatic" detail="Break words at the end of lines" active={setup.hyphenate} onClick={() => setPage({ hyphenate: true })} />
+          <Drop id="hyph" {...P} icon={Type} label={t('Hyphenation')} showLabel>
+            <MenuItem label={t('None')} active={!setup.hyphenate} onClick={() => setPage({ hyphenate: false })} />
+            <MenuItem label={t('Automatic')} detail={t('Break words at the end of lines')} active={setup.hyphenate} onClick={() => setPage({ hyphenate: true })} />
           </Drop>
         </div>
       </Group>
-      <Group label="Paragraph" launcher={() => { restoreSel(); setDlg({ kind: 'paragraph' }); }} launcherTip="Paragraph settings">
+      <Group label={t('Paragraph')} launcher={() => { restoreSel(); setDlg({ kind: 'paragraph' }); }} launcherTip={t('Paragraph settings')}>
         <div className="wd-para-grid">
-          <span className="wd-para-head">Indent</span>
-          <span className="wd-para-head">Spacing</span>
-          <Spin label="Left:" icon={IndentIncrease} unit="cm" step={0.1} min={-5} max={20} value={fmt.indentL ?? 0} onCommit={(v) => setIndentCm('left', v)} width={72} />
-          <Spin label="Before:" icon={ArrowUpFromLine} unit="pt" step={6} min={0} max={1584} value={fmt.before ?? 0} onCommit={(v) => setSpacingPt('before', v)} width={72} />
-          <Spin label="Right:" icon={IndentDecrease} unit="cm" step={0.1} min={-5} max={20} value={fmt.indentR ?? 0} onCommit={(v) => setIndentCm('right', v)} width={72} />
-          <Spin label="After:" icon={ArrowDownFromLine} unit="pt" step={6} min={0} max={1584} value={fmt.after ?? 8} onCommit={(v) => setSpacingPt('after', v)} width={72} />
+          <span className="wd-para-head">{t('Indent')}</span>
+          <span className="wd-para-head">{t('Spacing')}</span>
+          <Spin label={t('Left:')} icon={IndentIncrease} unit="cm" step={0.1} min={-5} max={20} value={fmt.indentL ?? 0} onCommit={(v) => setIndentCm('left', v)} width={72} />
+          <Spin label={t('Before:')} icon={ArrowUpFromLine} unit="pt" step={6} min={0} max={1584} value={fmt.before ?? 0} onCommit={(v) => setSpacingPt('before', v)} width={72} />
+          <Spin label={t('Right:')} icon={IndentDecrease} unit="cm" step={0.1} min={-5} max={20} value={fmt.indentR ?? 0} onCommit={(v) => setIndentCm('right', v)} width={72} />
+          <Spin label={t('After:')} icon={ArrowDownFromLine} unit="pt" step={6} min={0} max={1584} value={fmt.after ?? 8} onCommit={(v) => setSpacingPt('after', v)} width={72} />
         </div>
       </Group>
       {arrange}
@@ -4607,173 +4608,173 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   );
   const viewTab = (
     <>
-      <Group label="Views">
-        <Btn big icon={BookOpen} label="Read Mode" tip="Read Mode: read the document with the editing tools put away" onClick={openReadMode} />
-        <Btn big icon={FileText} label="Print Layout" tip="Print Layout (Ctrl+Alt+P): see the document as it will print" active={vw.mode === 'print'} onClick={() => setMode('print')} />
-        <Btn big icon={Globe} label="Web Layout" tip="Web Layout: see the document as a web page" active={vw.mode === 'web'} onClick={() => setMode('web')} />
+      <Group label={t('Views')}>
+        <Btn big icon={BookOpen} label={t('Read Mode')} tip={t('Read Mode: read the document with the editing tools put away')} onClick={openReadMode} />
+        <Btn big icon={FileText} label={t('Print Layout')} tip={t('Print Layout (Ctrl+Alt+P): see the document as it will print')} active={vw.mode === 'print'} onClick={() => setMode('print')} />
+        <Btn big icon={Globe} label={t('Web Layout')} tip={t('Web Layout: see the document as a web page')} active={vw.mode === 'web'} onClick={() => setMode('web')} />
         <div className="wd-col wide">
-          <Btn icon={ListTree} label="Outline" tip="Outline (Ctrl+Alt+O): the document as a bulleted outline" showLabel active={vw.mode === 'outline'} onClick={() => setMode('outline')} />
-          <Btn icon={AlignJustify} label="Draft" tip="Draft (Ctrl+Alt+N): just the text, for quick editing" showLabel active={vw.mode === 'draft'} onClick={() => setMode('draft')} />
+          <Btn icon={ListTree} label={t('Outline')} tip={t('Outline (Ctrl+Alt+O): the document as a bulleted outline')} showLabel active={vw.mode === 'outline'} onClick={() => setMode('outline')} />
+          <Btn icon={AlignJustify} label={t('Draft')} tip={t('Draft (Ctrl+Alt+N): just the text, for quick editing')} showLabel active={vw.mode === 'draft'} onClick={() => setMode('draft')} />
         </div>
       </Group>
-      <Group label="Immersive">
-        <Btn big icon={Focus} label="Focus" tip="Focus: hide everything but the document (Esc to leave)" active={focusMode} onClick={() => setFocusMode(true)} />
-        <Btn big icon={Glasses} label="Immersive Reader" tip="Immersive Reader: column width, page colour, line focus and text spacing" active={!!immersive} onClick={() => (immersive ? closeImmersive() : openImmersive())} />
+      <Group label={t('Immersive')}>
+        <Btn big icon={Focus} label={t('Focus')} tip={t('Focus: hide everything but the document (Esc to leave)')} active={focusMode} onClick={() => setFocusMode(true)} />
+        <Btn big icon={Glasses} label={t('Immersive Reader')} tip={t('Immersive Reader: column width, page colour, line focus and text spacing')} active={!!immersive} onClick={() => (immersive ? closeImmersive() : openImmersive())} />
       </Group>
-      <Group label="Show">
+      <Group label={t('Show')}>
         <div className="wd-col wd-checks">
-          {chk('Ruler', vw.ruler, (v) => setVw({ ruler: v }), 'Ruler (Print Layout): drag to change margins and indents')}
-          {chk('Gridlines', vw.grid, (v) => setVw({ grid: v }))}
-          {chk('Navigation Pane', vw.nav, (v) => setVw({ nav: v }))}
+          {chk(t('Ruler'), vw.ruler, (v) => setVw({ ruler: v }), t('Ruler (Print Layout): drag to change margins and indents'))}
+          {chk(t('Gridlines'), vw.grid, (v) => setVw({ grid: v }))}
+          {chk(t('Navigation Pane'), vw.nav, (v) => setVw({ nav: v }))}
         </div>
         <div className="wd-col wd-checks">
-          {chk('Formatting Marks', marks, setMarks)}
+          {chk(t('Formatting Marks'), marks, setMarks)}
         </div>
       </Group>
-      <Group label="Zoom">
-        <Btn big icon={Search} label="Zoom" tip="Zoom: choose the zoom level" onClick={() => setDlg({ kind: 'zoom' })} />
-        <Btn big icon={ZoomIn} label="100%" tip="Zoom to 100%" onClick={() => setZoom(1)} />
+      <Group label={t('Zoom')}>
+        <Btn big icon={Search} label={t('Zoom')} tip={t('Zoom: choose the zoom level')} onClick={() => setDlg({ kind: 'zoom' })} />
+        <Btn big icon={ZoomIn} label="100%" tip={t('Zoom to 100%')} onClick={() => setZoom(1)} />
         <div className="wd-col wide">
-          <Btn icon={RectangleVertical} label="One Page" tip="Zoom so a whole page fits" showLabel onClick={onePage} />
-          <Btn icon={RectangleHorizontal} label="Page Width" tip="Zoom so the page fills the window's width" showLabel onClick={fitWidth} />
+          <Btn icon={RectangleVertical} label={t('One Page')} tip={t('Zoom so a whole page fits')} showLabel onClick={onePage} />
+          <Btn icon={RectangleHorizontal} label={t('Page Width')} tip={t('Zoom so the page fills the window\'s width')} showLabel onClick={fitWidth} />
         </div>
       </Group>
-      <Group label="Window">
-        <Btn big icon={SquareSplitVertical} label={vw.split ? 'Remove Split' : 'Split'} tip="Split: see two parts of the document at once" active={vw.split} onClick={() => setVw({ split: !vw.split })} />
+      <Group label={t('Window')}>
+        <Btn big icon={SquareSplitVertical} label={vw.split ? t('Remove Split') : t('Split')} tip={t('Split: see two parts of the document at once')} active={vw.split} onClick={() => setVw({ split: !vw.split })} />
       </Group>
     </>
   );
 
   const outlineTab = (
     <>
-      <Group label="Outline Tools">
+      <Group label={t('Outline Tools')}>
         <div className="wd-rows">
           <div className="wd-row">
-            <Btn icon={ChevronsLeft} label="Promote to Heading 1" onClick={() => outlineLevel('top')} />
-            <Btn icon={ChevronLeft} label="Promote" tip="Promote (Alt+Shift+Left)" onClick={() => outlineLevel(-1)} />
-            <select className="wd-ol-select" value={fmt.level || 0} aria-label="Outline level" data-tip="Outline level"
+            <Btn icon={ChevronsLeft} label={t('Promote to Heading 1')} onClick={() => outlineLevel('top')} />
+            <Btn icon={ChevronLeft} label={t('Promote')} tip={t('Promote (Alt+Shift+Left)')} onClick={() => outlineLevel(-1)} />
+            <select className="wd-ol-select" value={fmt.level || 0} aria-label={t('Outline level')} data-tip={t('Outline level')}
               onChange={(e) => outlineLevel({ level: Number(e.target.value) })}>
-              {LEVEL_LABELS.map((l, i) => <option key={l} value={i}>{l}</option>)}
+              {LEVEL_LABELS.map((l, i) => <option key={l} value={i}>{t(l)}</option>)}
             </select>
-            <Btn icon={ChevronRight} label="Demote" tip="Demote (Alt+Shift+Right)" onClick={() => outlineLevel(1)} />
-            <Btn icon={ChevronsRight} label="Demote to Body Text" onClick={() => outlineLevel('body')} />
+            <Btn icon={ChevronRight} label={t('Demote')} tip={t('Demote (Alt+Shift+Right)')} onClick={() => outlineLevel(1)} />
+            <Btn icon={ChevronsRight} label={t('Demote to Body Text')} onClick={() => outlineLevel('body')} />
           </div>
           <div className="wd-row">
-            <Btn icon={ArrowUp} label="Move Up" tip="Move Up (Alt+Shift+Up)" onClick={() => outlineMove(-1)} />
-            <Btn icon={ArrowDown} label="Move Down" tip="Move Down (Alt+Shift+Down)" onClick={() => outlineMove(1)} />
-            <Btn icon={Plus} label="Expand" tip="Expand (Alt+Shift+Plus)" onClick={() => outlineFold(true)} />
-            <Btn icon={Minus} label="Collapse" tip="Collapse (Alt+Shift+Minus)" onClick={() => outlineFold(false)} />
+            <Btn icon={ArrowUp} label={t('Move Up')} tip={t('Move Up (Alt+Shift+Up)')} onClick={() => outlineMove(-1)} />
+            <Btn icon={ArrowDown} label={t('Move Down')} tip={t('Move Down (Alt+Shift+Down)')} onClick={() => outlineMove(1)} />
+            <Btn icon={Plus} label={t('Expand')} tip={t('Expand (Alt+Shift+Plus)')} onClick={() => outlineFold(true)} />
+            <Btn icon={Minus} label={t('Collapse')} tip={t('Collapse (Alt+Shift+Minus)')} onClick={() => outlineFold(false)} />
             <label className="wd-ol-show">Show Level:
               <select className="wd-ol-select" value={outline.showLevel} onChange={(e) => setOutline({ ...outline, showLevel: e.target.value === 'all' ? 'all' : Number(e.target.value) })}>
-                <option value="all">All Levels</option>
-                {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>Level {n}</option>)}
+                <option value="all">{t('All Levels')}</option>
+                {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{t('Level {n}', { n })}</option>)}
               </select>
             </label>
           </div>
           <div className="wd-row wd-checks-row">
-            {chk('Show Text Formatting', !outline.plain, (v) => setOutline({ ...outline, plain: !v }))}
-            {chk('Show First Line Only', outline.firstLine, (v) => setOutline({ ...outline, firstLine: v }))}
+            {chk(t('Show Text Formatting'), !outline.plain, (v) => setOutline({ ...outline, plain: !v }))}
+            {chk(t('Show First Line Only'), outline.firstLine, (v) => setOutline({ ...outline, firstLine: v }))}
           </div>
         </div>
       </Group>
-      <Group label="Close">
-        <Btn big icon={X} label="Close Outline View" onClick={() => setMode('print')} />
+      <Group label={t('Close')}>
+        <Btn big icon={X} label={t('Close Outline View')} onClick={() => setMode('print')} />
       </Group>
     </>
   );
 
   const immersiveTab = immersive && (
     <>
-      <Group label="Immersive Reader">
-        <Drop id="imwidth" {...P} big icon={Columns2} label="Column Width" tip="Column Width: how long the lines of text are">
-          {Object.entries(COLUMN_WIDTHS).map(([k, [l]]) => <MenuItem key={k} label={l} active={immersive.width === k} onClick={() => { setMenu(null); setImmersive({ ...immersive, width: k }); }} />)}
+      <Group label={t('Immersive Reader')}>
+        <Drop id="imwidth" {...P} big icon={Columns2} label={t('Column Width')} tip={t('Column Width: how long the lines of text are')}>
+          {Object.entries(COLUMN_WIDTHS).map(([k, [l]]) => <MenuItem key={k} label={t(l)} active={immersive.width === k} onClick={() => { setMenu(null); setImmersive({ ...immersive, width: k }); }} />)}
         </Drop>
-        <Drop id="imcolor" {...P} big icon={PaletteIcon} label="Page Color" tip="Page Color: easier reading with less eye strain">
+        <Drop id="imcolor" {...P} big icon={PaletteIcon} label={t('Page Color')} tip={t('Page Color: easier reading with less eye strain')}>
           <div className="wd-im-colors">
             {Object.entries(PAGE_COLORS).map(([k, [l, bg, fg]]) => (
               <button key={k} type="button" className={`wd-im-color ${immersive.color === k ? 'on' : ''}`} style={{ background: bg, color: fg }} onMouseDown={keep}
-                onClick={() => { setMenu(null); setImmersive({ ...immersive, color: k }); }} aria-label={l} aria-pressed={immersive.color === k} data-tip={l}>Aa</button>
+                onClick={() => { setMenu(null); setImmersive({ ...immersive, color: k }); }} aria-label={t(l)} aria-pressed={immersive.color === k} data-tip={t(l)}>Aa</button>
             ))}
           </div>
         </Drop>
-        <Drop id="imfocus" {...P} big icon={Rows3} label="Line Focus" tip="Line Focus: keep your place by lighting one, three or five lines" active={!!immersive.lineFocus}>
-          {Object.entries(LINE_FOCUS).map(([k, l]) => <MenuItem key={k} label={l} active={immersive.lineFocus === Number(k)} onClick={() => { setMenu(null); setImmersive({ ...immersive, lineFocus: Number(k) }); }} />)}
+        <Drop id="imfocus" {...P} big icon={Rows3} label={t('Line Focus')} tip={t('Line Focus: keep your place by lighting one, three or five lines')} active={!!immersive.lineFocus}>
+          {Object.entries(LINE_FOCUS).map(([k, l]) => <MenuItem key={k} label={t(l)} active={immersive.lineFocus === Number(k)} onClick={() => { setMenu(null); setImmersive({ ...immersive, lineFocus: Number(k) }); }} />)}
         </Drop>
-        <Btn big icon={LetterText} label="Text Spacing" tip="Text Spacing: more room between words, characters and lines" active={immersive.spacing} onClick={() => setImmersive({ ...immersive, spacing: !immersive.spacing })} />
-        <Btn big icon={Volume2} label="Read Aloud" tip="Read Aloud (Ctrl+Alt+Space)" active={!!reading} onClick={readAloud} />
+        <Btn big icon={LetterText} label={t('Text Spacing')} tip={t('Text Spacing: more room between words, characters and lines')} active={immersive.spacing} onClick={() => setImmersive({ ...immersive, spacing: !immersive.spacing })} />
+        <Btn big icon={Volume2} label={t('Read Aloud')} tip={t('Read Aloud (Ctrl+Alt+Space)')} active={!!reading} onClick={readAloud} />
       </Group>
-      <Group label="Close">
-        <Btn big icon={X} label="Close Immersive Reader" onClick={closeImmersive} />
+      <Group label={t('Close')}>
+        <Btn big icon={X} label={t('Close Immersive Reader')} onClick={closeImmersive} />
       </Group>
     </>
   );
 
   const tableTab = (
     <>
-      <Group label="Rows & Columns">
-        <Btn big icon={ArrowUpToLine} label="Insert Above" onClick={() => tableOp('rowAbove')} />
-        <Btn big icon={ArrowDownToLine} label="Insert Below" onClick={() => tableOp('rowBelow')} />
-        <Btn big icon={ArrowLeftToLine} label="Insert Left" onClick={() => tableOp('colLeft')} />
-        <Btn big icon={ArrowRightToLine} label="Insert Right" onClick={() => tableOp('colRight')} />
+      <Group label={t('Rows & Columns')}>
+        <Btn big icon={ArrowUpToLine} label={t('Insert Above')} onClick={() => tableOp('rowAbove')} />
+        <Btn big icon={ArrowDownToLine} label={t('Insert Below')} onClick={() => tableOp('rowBelow')} />
+        <Btn big icon={ArrowLeftToLine} label={t('Insert Left')} onClick={() => tableOp('colLeft')} />
+        <Btn big icon={ArrowRightToLine} label={t('Insert Right')} onClick={() => tableOp('colRight')} />
       </Group>
-      <Group label="Delete">
+      <Group label={t('Delete')}>
         <div className="wd-col wide">
-          <Btn icon={Trash2} label="Delete Row" showLabel onClick={() => tableOp('delRow')} />
-          <Btn icon={Trash2} label="Delete Column" showLabel onClick={() => tableOp('delCol')} />
-          <Btn icon={Trash2} label="Delete Table" showLabel onClick={() => tableOp('delTable')} />
+          <Btn icon={Trash2} label={t('Delete Row')} showLabel onClick={() => tableOp('delRow')} />
+          <Btn icon={Trash2} label={t('Delete Column')} showLabel onClick={() => tableOp('delCol')} />
+          <Btn icon={Trash2} label={t('Delete Table')} showLabel onClick={() => tableOp('delTable')} />
         </div>
       </Group>
-      <Group label="Merge">
-        <Btn big icon={TableCellsMerge} label="Merge Cells" tip="Merge the selected cells into one" onClick={() => tableCmd('merge')} />
-        <Btn big icon={TableCellsSplit} label="Split Cells" tip="Split the cell into several columns or rows" onClick={() => tableCmd('split')} />
+      <Group label={t('Merge')}>
+        <Btn big icon={TableCellsMerge} label={t('Merge Cells')} tip={t('Merge the selected cells into one')} onClick={() => tableCmd('merge')} />
+        <Btn big icon={TableCellsSplit} label={t('Split Cells')} tip={t('Split the cell into several columns or rows')} onClick={() => tableCmd('split')} />
       </Group>
-      <Group label="Cell Size">
+      <Group label={t('Cell Size')}>
         <div className="wd-col">
-          <Spin label="Width" icon={MoveHorizontal} unit="cm" step={0.25} min={0} max={50} value={tableColCm} onCommit={(v) => tableCmd('colWidth', v)} width={76} />
-          <Btn icon={Columns3} label="Distribute Columns" showLabel onClick={() => tableCmd('distribute')} />
+          <Spin label={t('Width')} icon={MoveHorizontal} unit="cm" step={0.25} min={0} max={50} value={tableColCm} onCommit={(v) => tableCmd('colWidth', v)} width={76} />
+          <Btn icon={Columns3} label={t('Distribute Columns')} showLabel onClick={() => tableCmd('distribute')} />
         </div>
       </Group>
-      <Group label="Style">
-        <Btn big icon={Bold} label="Header Row" onClick={() => tableOp('header')} />
-        <Drop id="cellshade" {...P} big icon={PaintBucket} label="Shading">
+      <Group label={t('Style')}>
+        <Btn big icon={Bold} label={t('Header Row')} onClick={() => tableOp('header')} />
+        <Drop id="cellshade" {...P} big icon={PaintBucket} label={t('Shading')}>
           <Palette none onPick={(c) => { setMenu(null); setShading(c); }} />
         </Drop>
-        <Drop id="cellborders" {...P} big icon={Grid2x2} label="Borders">
-          <MenuItem icon={Grid2x2} label="All Borders" onClick={() => tableCmd('border', 'all')} />
-          <MenuItem icon={Square} label="Outside Borders" onClick={() => tableCmd('border', 'outside')} />
-          <MenuItem icon={Plus} label="Inside Borders" onClick={() => tableCmd('border', 'inside')} />
-          <MenuItem icon={ArrowUpToLine} label="Top Border" onClick={() => tableCmd('border', 'top')} />
-          <MenuItem icon={ArrowDownToLine} label="Bottom Border" onClick={() => tableCmd('border', 'bottom')} />
-          <MenuItem icon={ArrowLeftToLine} label="Left Border" onClick={() => tableCmd('border', 'left')} />
-          <MenuItem icon={ArrowRightToLine} label="Right Border" onClick={() => tableCmd('border', 'right')} />
-          <MenuItem icon={SquareDashed} label="No Border" onClick={() => tableCmd('border', 'none')} />
+        <Drop id="cellborders" {...P} big icon={Grid2x2} label={t('Borders')}>
+          <MenuItem icon={Grid2x2} label={t('All Borders')} onClick={() => tableCmd('border', 'all')} />
+          <MenuItem icon={Square} label={t('Outside Borders')} onClick={() => tableCmd('border', 'outside')} />
+          <MenuItem icon={Plus} label={t('Inside Borders')} onClick={() => tableCmd('border', 'inside')} />
+          <MenuItem icon={ArrowUpToLine} label={t('Top Border')} onClick={() => tableCmd('border', 'top')} />
+          <MenuItem icon={ArrowDownToLine} label={t('Bottom Border')} onClick={() => tableCmd('border', 'bottom')} />
+          <MenuItem icon={ArrowLeftToLine} label={t('Left Border')} onClick={() => tableCmd('border', 'left')} />
+          <MenuItem icon={ArrowRightToLine} label={t('Right Border')} onClick={() => tableCmd('border', 'right')} />
+          <MenuItem icon={SquareDashed} label={t('No Border')} onClick={() => tableCmd('border', 'none')} />
           <div className="wd-sep" />
-          <MenuItem label="Reset to Table Default" onClick={() => tableCmd('border', 'reset')} />
+          <MenuItem label={t('Reset to Table Default')} onClick={() => tableCmd('border', 'reset')} />
         </Drop>
       </Group>
-      <Group label="Table">
-        <Btn big icon={TableProperties} label="Properties" tip="Table Properties: alignment, width, cell margins" onClick={openTableProps} />
+      <Group label={t('Table')}>
+        <Btn big icon={TableProperties} label={t('Properties')} tip={t('Table Properties: alignment, width, cell margins')} onClick={openTableProps} />
       </Group>
     </>
   );
 
   const pictureTab = (
     <>
-      <Group label="Size">
-        <Btn big icon={ImageIcon} label="Small" onClick={() => imgOp('width', 0.25)} />
-        <Btn big icon={ImageIcon} label="Medium" onClick={() => imgOp('width', 0.5)} />
-        <Btn big icon={ImageIcon} label="Large" onClick={() => imgOp('width', 0.75)} />
-        <Btn big icon={RectangleHorizontal} label="Full Width" onClick={() => imgOp('width', 'full')} />
-        <Btn big icon={Scan} label="Original" onClick={() => imgOp('width', 'original')} />
+      <Group label={t('Size')}>
+        <Btn big icon={ImageIcon} label={t('Small')} onClick={() => imgOp('width', 0.25)} />
+        <Btn big icon={ImageIcon} label={t('Medium')} onClick={() => imgOp('width', 0.5)} />
+        <Btn big icon={ImageIcon} label={t('Large')} onClick={() => imgOp('width', 0.75)} />
+        <Btn big icon={RectangleHorizontal} label={t('Full Width')} onClick={() => imgOp('width', 'full')} />
+        <Btn big icon={Scan} label={t('Original')} onClick={() => imgOp('width', 'original')} />
       </Group>
-      <Group label="Arrange">
-        <Btn big icon={AlignLeft} label="Left" onClick={() => imgOp('align', 'left')} />
-        <Btn big icon={AlignCenter} label="Center" onClick={() => imgOp('align', 'center')} />
-        <Btn big icon={AlignRight} label="Right" onClick={() => imgOp('align', 'right')} />
+      <Group label={t('Arrange')}>
+        <Btn big icon={AlignLeft} label={t('Left')} onClick={() => imgOp('align', 'left')} />
+        <Btn big icon={AlignCenter} label={t('Center')} onClick={() => imgOp('align', 'center')} />
+        <Btn big icon={AlignRight} label={t('Right')} onClick={() => imgOp('align', 'right')} />
       </Group>
       {arrange}
-      <Group label="Delete">
-        <Btn big icon={Trash2} label="Delete Picture" onClick={() => imgOp('delete')} />
+      <Group label={t('Delete')}>
+        <Btn big icon={Trash2} label={t('Delete Picture')} onClick={() => imgOp('delete')} />
       </Group>
     </>
   );
@@ -4795,34 +4796,34 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         if (narrow && msheet && !dlg) { e.preventDefault(); e.stopPropagation(); setMsheet(false); return; }
         if (focusMode && !dlg && !find.open && !painter) { e.preventDefault(); e.stopPropagation(); setFocusMode(false); }
       }}>
-      {focusMode && <button type="button" className="wd-focus-exit" onMouseDown={keep} onClick={() => setFocusMode(false)} aria-label="Leave Focus (Esc)" data-tip="Leave Focus (Esc)"><X size={18} /></button>}
+      {focusMode && <button type="button" className="wd-focus-exit" onMouseDown={keep} onClick={() => setFocusMode(false)} aria-label={t('Leave Focus (Esc)')} data-tip={t('Leave Focus (Esc)')}><X size={18} /></button>}
       {readMode && <ReadMode html={readMode.html} name={docTitle || name} bodyClass={`${designClass(design)} mk-${markup.insdel ? markup.view : 'none'}${markup.comments ? '' : ' mk-nocomments'}`}
         bodyStyle={designVars(design, setup.text)} settings={readSet} onSettings={setRead}
         onExit={() => { setReadMode(null); requestAnimationFrame(() => { ed.current?.focus({ preventScroll: true }); restoreSel(); }); }} />}
       {narrow && msheet && <button type="button" className="wd-msheet-back" onMouseDown={keep} onClick={() => setMsheet(false)} aria-label={t('Close more tools')} tabIndex={-1} />}
       <div className="wd-tabs">
         <div className="wd-drop" data-menu="file">
-          <button type="button" className={`wd-tab wd-file ${menu === 'file' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMenu(menu === 'file' ? null : 'file')} aria-haspopup="true" aria-expanded={menu === 'file'}>File</button>
+          <button type="button" className={`wd-tab wd-file ${menu === 'file' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMenu(menu === 'file' ? null : 'file')} aria-haspopup="true" aria-expanded={menu === 'file'}>{t('File')}</button>
           {menu === 'file' && (
             <div className="wd-pop" role="menu" onKeyDown={menuKeys}>
-              {onSave && <MenuItem icon={Save} label="Save" detail="Ctrl+S" onClick={() => { setMenu(null); onSave(); }} />}
-              <MenuItem icon={FileDown} label="Download as Word (.docx)" onClick={() => { setMenu(null); downloadDocx(); }} />
-              <MenuItem icon={Printer} label="Print / Save as PDF" detail="Ctrl+P" onClick={() => { setMenu(null); printDoc(joinDoc(setupRef.current, ed.current.innerHTML), name, { markup: markup.insdel ? markup.view : 'none', comments: markup.comments }); }} />
+              {onSave && <MenuItem icon={Save} label={t('Save')} detail={t('Ctrl+S')} onClick={() => { setMenu(null); onSave(); }} />}
+              <MenuItem icon={FileDown} label={t('Download as Word (.docx)')} onClick={() => { setMenu(null); downloadDocx(); }} />
+              <MenuItem icon={Printer} label={t('Print / Save as PDF')} detail={t('Ctrl+P')} onClick={() => { setMenu(null); printDoc(joinDoc(setupRef.current, ed.current.innerHTML), name, { markup: markup.insdel ? markup.view : 'none', comments: markup.comments }); }} />
               <div className="wd-sep" />
-              <MenuItem icon={Scan} label="Page Setup" onClick={() => { setMenu(null); setTab('layout'); }} />
+              <MenuItem icon={Scan} label={t('Page Setup')} onClick={() => { setMenu(null); setTab('layout'); }} />
             </div>
           )}
         </div>
-        <div className="wd-tablist" role="tablist" aria-label="Ribbon" onKeyDown={tabListKeys}>
+        <div className="wd-tablist" role="tablist" aria-label={t('Ribbon')} onKeyDown={tabListKeys}>
           {[...tabs.map((x) => [...x, '']), ...ctx.map((x) => [...x, ' ctx'])].map(([k, l, extra]) => (
             <button key={k} id={`wd-tab-${k}`} type="button" role="tab" aria-selected={activeTab === k} aria-controls="wd-ribbon-panel" tabIndex={activeTab === k ? 0 : -1}
-              className={`wd-tab${extra} ${activeTab === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{l}</button>
+              className={`wd-tab${extra} ${activeTab === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{k === 'layout' ? (t('Layout (ribbon tab)') === 'Layout (ribbon tab)' ? l : t('Layout (ribbon tab)')) : t(l)}</button>
           ))}
         </div>
         <div className="wd-tabs-right">
-          <Btn icon={MessageSquare} label="Show Comments" tip="Comments in this document" showLabel active={showComments} onClick={() => { setShowComments((v) => !v); setShowSel(false); setPane(null); }} className="wd-comments-toggle" />
-          <Btn icon={Undo2} label="Undo" tip="Undo (Ctrl+Z)" onClick={undo} disabled={!histState.undo || !allowEdit(rv, 'history')} />
-          <Btn icon={Redo2} label="Redo" tip="Redo (Ctrl+Y)" onClick={redo} disabled={!histState.redo || !allowEdit(rv, 'history')} />
+          <Btn icon={MessageSquare} label={t('Show Comments')} tip={t('Comments in this document')} showLabel active={showComments} onClick={() => { setShowComments((v) => !v); setShowSel(false); setPane(null); }} className="wd-comments-toggle" />
+          <Btn icon={Undo2} label={t('Undo')} tip={t('Undo (Ctrl+Z)')} onClick={undo} disabled={!histState.undo || !allowEdit(rv, 'history')} />
+          <Btn icon={Redo2} label={t('Redo')} tip={t('Redo (Ctrl+Y)')} onClick={redo} disabled={!histState.redo || !allowEdit(rv, 'history')} />
           {narrow && <button type="button" className="wd-mtb-sheet-close" onMouseDown={keep} onClick={() => setMsheet(false)} aria-label={t('Close more tools')}><X size={20} /></button>}
         </div>
       </div>
@@ -4838,7 +4839,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         {activeTab === 'mailings' && mailTab}
         {activeTab === 'review' && reviewTab}
         {blockedEdit() && !['review', 'view', 'immersive'].includes(activeTab) && (
-          <div className="wd-ribbon-blocked" role="status"><Lock size={16} /> This document is protected ({PROTECT_MODES[protMode]}). Editing commands are turned off. <button type="button" className="link-btn" onClick={() => { setTab('review'); setDlg({ kind: 'restrict' }); }}>Stop protection…</button></div>
+          <div className="wd-ribbon-blocked" role="status"><Lock size={16} /> {t('This document is protected ({mode}). Editing commands are turned off.', { mode: t(PROTECT_MODES[protMode]) })} <button type="button" className="link-btn" onClick={() => { setTab('review'); setDlg({ kind: 'restrict' }); }}>{t('Stop protection…')}</button></div>
         )}
         {activeTab === 'view' && viewTab}
         {activeTab === 'outline' && outlineTab}
@@ -4856,35 +4857,35 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           pages={nav.pages} curPage={counts.page} onGoPage={goPage} search={navSearch} onGoResult={navGoResult}
           version={`${counts.charsAll}:${counts.words}:${matchCase}:${wholeWord}`} onClose={() => setVw({ nav: false })} />}
         {find.open && (
-          <div className="wd-find" role="search" aria-label={find.replace ? 'Find and replace' : 'Find'}
+          <div className="wd-find" role="search" aria-label={find.replace ? t('Find and replace') : t('Find')}
             onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFind(); } }}>
             <div className="wd-find-row">
               <Search size={15} aria-hidden="true" />
-              <input ref={findInput} className="input" value={findText} placeholder="Find in document" aria-label="Find in document"
+              <input ref={findInput} className="input" value={findText} placeholder={t('Find in document')} aria-label={t('Find in document')}
                 onChange={(e) => { setFindText(e.target.value); setFindIdx(0); }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
                   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFind(); }
                   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') { e.preventDefault(); if (!replaceBlocked()) setFind({ open: true, replace: true }); }
                 }} />
-              <span className="wd-find-count" role="status" aria-live="polite">{findText ? (findCount ? `${(((findIdx % findCount) + findCount) % findCount) + 1} of ${findCount}` : 'No results') : ''}</span>
-              <button type="button" className="icon-btn sm" onClick={() => stepFind(-1)} disabled={!findCount} aria-label="Previous match"><ChevronUp size={16} /></button>
-              <button type="button" className="icon-btn sm" onClick={() => stepFind(1)} disabled={!findCount} aria-label="Next match"><ChevronDown size={16} /></button>
-              <button type="button" className="icon-btn sm" onClick={closeFind} aria-label="Close find"><X size={16} /></button>
+              <span className="wd-find-count" role="status" aria-live="polite">{findText ? (findCount ? t('{i} of {n}', { i: (((findIdx % findCount) + findCount) % findCount) + 1, n: findCount }) : t('No results')) : ''}</span>
+              <button type="button" className="icon-btn sm" onClick={() => stepFind(-1)} disabled={!findCount} aria-label={t('Previous match')}><ChevronUp size={16} /></button>
+              <button type="button" className="icon-btn sm" onClick={() => stepFind(1)} disabled={!findCount} aria-label={t('Next match')}><ChevronDown size={16} /></button>
+              <button type="button" className="icon-btn sm" onClick={closeFind} aria-label={t('Close find')}><X size={16} /></button>
             </div>
             {find.replace && !blockedEdit() && (
               <div className="wd-find-row">
                 <Replace size={15} aria-hidden="true" />
-                <input className="input" value={replText} placeholder="Replace with" aria-label="Replace with" onChange={(e) => setReplText(e.target.value)}
+                <input className="input" value={replText} placeholder={t('Replace with')} aria-label={t('Replace with')} onChange={(e) => setReplText(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); replaceOne(); } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFind(); } }} />
-                <button type="button" className="btn btn-secondary btn-sm" onClick={replaceOne} disabled={!findCount}>Replace</button>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={replaceAll} disabled={!findCount}>Replace All</button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={replaceOne} disabled={!findCount}>{t('Replace')}</button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={replaceAll} disabled={!findCount}>{t('Replace All')}</button>
               </div>
             )}
             <div className="wd-find-opts">
-              <label><input type="checkbox" checked={matchCase} onChange={(e) => setMatchCase(e.target.checked)} /> Match case</label>
-              <label><input type="checkbox" checked={wholeWord} onChange={(e) => setWholeWord(e.target.checked)} /> Whole words only</label>
-              {!find.replace && !blockedEdit() && <button type="button" className="link-btn" onClick={() => setFind({ open: true, replace: true })}>Replace…</button>}
+              <label><input type="checkbox" checked={matchCase} onChange={(e) => setMatchCase(e.target.checked)} /> {t('Match case')}</label>
+              <label><input type="checkbox" checked={wholeWord} onChange={(e) => setWholeWord(e.target.checked)} /> {t('Whole words only')}</label>
+              {!find.replace && !blockedEdit() && <button type="button" className="link-btn" onClick={() => setFind({ open: true, replace: true })}>{t('Replace…')}</button>}
             </div>
           </div>
         )}
@@ -4911,7 +4912,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           {/* Header and footer sit in the margins of every page, as printed; double-click to edit them, as in Word. */}
           {printLike && <PageHF setup={setup} mar={mar} pages={counts.pages} pin={pin} title={docTitle} onEdit={openHF} />}
           <div ref={ed} className={`wd-body wd-editable ${designClass(design)}${setup.hyphenate ? ' hyph' : ''} mk-${markup.insdel ? markup.view : 'none'}${markup.comments ? '' : ' mk-nocomments'}`} lang={rv.lang} spellCheck={!rv.noProof} style={columnStyle(setup)} contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" tabIndex={0}
-            aria-label={`Document body of ${name}`} onInput={onInput} onKeyDown={onKeyDown} onKeyUp={onKeyUp} onMouseUp={onMouseUp} onClick={onClickPage}
+            aria-label={t('Document body of {name}', { name })} onInput={onInput} onKeyDown={onKeyDown} onKeyUp={onKeyUp} onMouseUp={onMouseUp} onClick={onClickPage}
             onPaste={onPaste} onDrop={onDrop} onDragStart={() => { dragInside.current = true; }} onDragEnd={() => { dragInside.current = false; }}
             onCopy={() => { plainPaste.current = false; }}
             onKeyDownCapture={(e) => { if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'v') plainPaste.current = true; }} />
@@ -4922,11 +4923,11 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       </div>
       {vw.split && (
         <>
-          <div className="wd-splitter" role="separator" aria-orientation="horizontal" aria-label="Split bar" onPointerDown={splitDrag} />
-          <div className={`wd-canvas wd-mirror ${viewCls}${vw.grid ? ' wd-gridlines' : ''}`} style={imStyle} role="region" aria-label="Second view of the document">
+          <div className="wd-splitter" role="separator" aria-orientation="horizontal" aria-label={t('Split bar')} onPointerDown={splitDrag} />
+          <div className={`wd-canvas wd-mirror ${viewCls}${vw.grid ? ' wd-gridlines' : ''}`} style={imStyle} role="region" aria-label={t('Second view of the document')}>
             <div className="wd-page" style={{ ...pageStyle, ...designVars(design, setup.text), ...(design.pageColor ? { backgroundColor: design.pageColor } : {}), minHeight: `${pin.h * pxPerIn * counts.pages}px` }}>
               <div className={`wd-body ${designClass(design)}${setup.hyphenate ? ' hyph' : ''} mk-${markup.insdel ? markup.view : 'none'}`} style={columnStyle(setup)}
-                title="Click to move the cursor here" onClick={mirrorClick} dangerouslySetInnerHTML={{ __html: mirror }} />
+                title={t('Click to move the cursor here')} onClick={mirrorClick} dangerouslySetInnerHTML={{ __html: mirror }} />
             </div>
           </div>
         </>
@@ -4951,8 +4952,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         {pane === 'revs' && !showComments && !showSel && (() => {
           const revs = revisionsIn(ed.current).filter(visibleRev);
           const items = [
-            ...revs.map((el) => ({ kind: el.tagName === 'INS' ? 'ins' : 'del', el, author: el.dataset.author, at: Number(el.dataset.at) || 0, label: el.tagName === 'INS' ? 'Inserted' : 'Deleted', text: revText(el) })),
-            ...comments.map((c) => ({ kind: 'comment', cid: c.cid, author: c.author, at: c.at, label: c.resolved ? 'Comment (resolved)' : 'Comment', text: c.text })),
+            ...revs.map((el) => ({ kind: el.tagName === 'INS' ? 'ins' : 'del', el, author: el.dataset.author, at: Number(el.dataset.at) || 0, label: el.tagName === 'INS' ? t('Inserted') : t('Deleted'), text: revText(el) })),
+            ...comments.map((c) => ({ kind: 'comment', cid: c.cid, author: c.author, at: c.at, label: c.resolved ? t('Comment (resolved)') : t('Comment'), text: c.text })),
           ];
           return <ReviewingPane items={items} counts={{ ins: revs.filter((x) => x.tagName === 'INS').length, del: revs.filter((x) => x.tagName === 'DEL').length, comments: comments.length }} onClose={() => setPane(null)}
             onGo={(x) => (x.kind === 'comment' ? showComment(x.cid) : selectNode(x.el))}
@@ -4960,13 +4961,13 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         })()}
         {showSel && !showComments && <SelectionPane items={pictures()} selected={selImg} onSelect={selectPicture} onToggle={togglePictureHidden} onClose={() => setShowSel(false)} />}
         {showComments && (
-          <aside className="wd-comments" aria-label="Comments">
+          <aside className="wd-comments" aria-label={t('Comments')}>
             <div className="wd-comments-head">
-              <strong>Comments</strong>
-              <button type="button" className="btn btn-secondary btn-sm" onMouseDown={keep} onClick={openComment}><MessageSquarePlus size={14} /> New</button>
-              <button type="button" className="icon-btn sm" onClick={() => setShowComments(false)} aria-label="Close comments"><X size={16} /></button>
+              <strong>{t('Comments')}</strong>
+              <button type="button" className="btn btn-secondary btn-sm" onMouseDown={keep} onClick={openComment}><MessageSquarePlus size={14} /> {t('New')}</button>
+              <button type="button" className="icon-btn sm" onClick={() => setShowComments(false)} aria-label={t('Close comments')}><X size={16} /></button>
             </div>
-            {comments.length === 0 && <p className="wd-comments-empty">No comments yet. Select some text, then choose Insert → Comment.</p>}
+            {comments.length === 0 && <p className="wd-comments-empty">{t('No comments yet. Select some text, then choose Insert → Comment.')}</p>}
             {comments.map((c) => (
               // A group, not a button: it holds buttons and a reply box. The comment's text is the button that shows
               // it in the document.
@@ -4985,9 +4986,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
                 ))}
                 {c.resolved ? <div className="wd-comment-resolved">{t('Resolved')} <button type="button" className="link-btn" onClick={() => resolveComment(c.cid, false)}>{t('Reopen')}</button></div> : (
                   <div className="wd-comment-actions">
-                    <input className="input" placeholder="Reply…" value={replyDraft[c.cid] || ''} onChange={(e) => setReplyDraft({ ...replyDraft, [c.cid]: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); replyComment(c.cid); } }} aria-label={`Reply to ${c.author}`} />
-                    <button type="button" className="btn btn-secondary btn-sm" disabled={!(replyDraft[c.cid] || '').trim()} onClick={() => replyComment(c.cid)}>Reply</button>
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => resolveComment(c.cid, true)}>Resolve</button>
+                    <input className="input" placeholder={t('Reply…')} value={replyDraft[c.cid] || ''} onChange={(e) => setReplyDraft({ ...replyDraft, [c.cid]: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); replyComment(c.cid); } }} aria-label={t('Reply to {name}', { name: c.author || t('Unknown') })} />
+                    <button type="button" className="btn btn-secondary btn-sm" disabled={!(replyDraft[c.cid] || '').trim()} onClick={() => replyComment(c.cid)}>{t('Reply')}</button>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => resolveComment(c.cid, true)}>{t('Resolve')}</button>
                   </div>
                 )}
               </div>
@@ -4996,28 +4997,28 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         )}
       </div>
 
-      {dlg?.kind === 'table' && <FieldsDialog title="Insert Table" okLabel="Insert" onCancel={closeDlg}
-        fields={[{ key: 'cols', label: 'Number of columns', value: '5', type: 'number', min: 1, max: 63 }, { key: 'rows', label: 'Number of rows', value: '2', type: 'number', min: 1, max: 500 }]}
+      {dlg?.kind === 'table' && <FieldsDialog title={t('Insert Table')} okLabel={t('Insert')} onCancel={closeDlg}
+        fields={[{ key: 'cols', label: t('Number of columns'), value: '5', type: 'number', min: 1, max: 63 }, { key: 'rows', label: t('Number of rows'), value: '2', type: 'number', min: 1, max: 500 }]}
         valid={(v) => Number(v.cols) >= 1 && Number(v.cols) <= 63 && Number(v.rows) >= 1 && Number(v.rows) <= 500}
         onOk={(v) => { setDlg(null); insertTable(Math.round(Number(v.rows)), Math.round(Number(v.cols))); }} />}
       {dlg?.kind === 'smartart' && <SmartArtDialog onCancel={closeDlg} onOk={(layout, items) => { setDlg(null); const a = smartArt(layout, items); insertDrawn(a.el, a.w, a.h, `SmartArt: ${items.join(', ')}`, Math.min(a.w, 560)); }} />}
       {dlg?.kind === 'chart' && <ChartDialog onCancel={closeDlg} onOk={({ kind, title, data }) => { setDlg(null); insertDrawn(<ChartSvg chart={{ kind, title }} data={data} w={600} h={360} />, 600, 360, title || 'Chart', 540); }} />}
       {dlg?.kind === 'equation' && <EquationDialog onCancel={closeDlg} onOk={(src) => { setDlg(null); insertFragment(`${eqHtml(src)}&nbsp;`); }} />}
-      {dlg?.kind === 'video' && <FieldsDialog title="Online Video" okLabel="Insert" onCancel={closeDlg} note="Paste the address of a video (YouTube, Vimeo or any web page). It goes in as a link readers can open."
-        fields={[{ key: 'url', label: 'Video address', placeholder: 'https://www.youtube.com/watch?v=…' }, { key: 'title', label: 'Title (optional)', placeholder: 'Product demo' }]}
+      {dlg?.kind === 'video' && <FieldsDialog title={t('Online Video')} okLabel={t('Insert')} onCancel={closeDlg} note={t('Paste the address of a video (YouTube, Vimeo or any web page). It goes in as a link readers can open.')}
+        fields={[{ key: 'url', label: t('Video address'), placeholder: 'https://www.youtube.com/watch?v=…' }, { key: 'title', label: t('Title (optional)'), placeholder: t('Product demo') }]}
         valid={(v) => !!v.url.trim()} onOk={insertVideo} />}
       {dlg?.kind === 'bookmark' && <BookmarkDialog names={bookmarkNames()} onCancel={closeDlg} onAdd={addBookmark} onGo={goToTarget} onDelete={deleteBookmark} />}
       {dlg?.kind === 'xref' && (() => { const t = crossRefTargets(); return <CrossRefDialog headings={t.headings} bookmarks={t.bookmarks} captions={t.captions} onCancel={closeDlg} onInsert={insertCrossRef} />; })()}
-      {dlg?.kind === 'sigline' && <FieldsDialog title="Signature Setup" okLabel="Insert" onCancel={closeDlg}
-        fields={[{ key: 'signer', label: 'Suggested signer', value: author, placeholder: 'Full name' }, { key: 'title', label: 'Suggested signer’s title', placeholder: 'Title' }, { key: 'email', label: 'Suggested signer’s email address', placeholder: 'name@example.com' }]}
+      {dlg?.kind === 'sigline' && <FieldsDialog title={t('Signature Setup')} okLabel={t('Insert')} onCancel={closeDlg}
+        fields={[{ key: 'signer', label: t('Suggested signer'), value: author, placeholder: t('Full name') }, { key: 'title', label: t('Suggested signer’s title'), placeholder: t('Title') }, { key: 'email', label: t('Suggested signer’s email address'), placeholder: 'name@example.com' }]}
         onOk={insertSignatureLine} />}
-      {dlg?.kind === 'quickpart' && <FieldsDialog title="Create New Building Block" okLabel="Save" onCancel={closeDlg} note={`“${dlg.text.slice(0, 80)}${dlg.text.length > 80 ? '…' : ''}”`}
-        fields={[{ key: 'name', label: 'Name', value: dlg.text.split(' ').slice(0, 3).join(' ').slice(0, 40) }]} valid={(v) => !!v.name.trim()}
-        onOk={(v) => { const nm = v.name.trim().slice(0, 60); saveQuickParts([...quickParts.filter((q) => q.name !== nm), { name: nm, html: dlg.html, text: dlg.text.slice(0, 200) }].slice(-30)); closeDlg(); toast(`Saved “${nm}” to Quick Parts`, { type: 'success' }); }} />}
+      {dlg?.kind === 'quickpart' && <FieldsDialog title={t('Create New Building Block')} okLabel={t('Save')} onCancel={closeDlg} note={`“${dlg.text.slice(0, 80)}${dlg.text.length > 80 ? '…' : ''}”`}
+        fields={[{ key: 'name', label: t('Name'), value: dlg.text.split(' ').slice(0, 3).join(' ').slice(0, 40) }]} valid={(v) => !!v.name.trim()}
+        onOk={(v) => { const nm = v.name.trim().slice(0, 60); saveQuickParts([...quickParts.filter((q) => q.name !== nm), { name: nm, html: dlg.html, text: dlg.text.slice(0, 200) }].slice(-30)); closeDlg(); toast(t('Saved “{name}” to Quick Parts', { name: nm }), { type: 'success' }); }} />}
       {dlg?.kind === 'wordcount' && <WordCountDialog stats={dlg.stats} onCancel={closeDlg} />}
       {dlg?.kind === 'lang' && <LanguageDialog lang={rv.lang} noProof={rv.noProof} onCancel={closeDlg} onOk={(lang, noProof) => { closeDlg(); setReview({ lang, noProof }); }} />}
-      {dlg?.kind === 'alt' && <FieldsDialog title="Alt Text" okLabel="OK" onCancel={closeDlg} note="How would you describe this picture and its context to someone who is blind or has low vision?"
-        fields={[{ key: 'alt', label: 'Description', value: dlg.el.getAttribute('alt') || '' }]}
+      {dlg?.kind === 'alt' && <FieldsDialog title={t('Alt Text')} okLabel={t('OK')} onCancel={closeDlg} note={t('How would you describe this picture and its context to someone who is blind or has low vision?')}
+        fields={[{ key: 'alt', label: t('Description'), value: dlg.el.getAttribute('alt') || '' }]}
         onOk={(v) => { closeDlg(); if (!canEdit('format')) return; pushHistory(); dlg.el.setAttribute('alt', v.alt.trim().slice(0, 300)); changed(); if (pane === 'a11y' || a11y.running) runA11y(pane === 'a11y'); }} />}
       {dlg?.kind === 'restrict' && <RestrictDialog current={{ mode: protMode, hasPassword: !!rv.protect.hash }} onCancel={closeDlg} onStart={startProtection} onStop={stopProtection} />}
       {dlg?.kind === 'lock' && <LockTrackingDialog locked={dlg.locked} onCancel={closeDlg}
@@ -5025,9 +5026,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           if (dlg.locked) {
             const h = setupRef.current.review.lock?.hash;
             if (h && !(await verifySecret(pw, h))) return false;
-            setDlg(null); setReview({ lock: null }); toast('Tracking is unlocked', { type: 'success' }); return true;
+            setDlg(null); setReview({ lock: null }); toast(t('Tracking is unlocked'), { type: 'success' }); return true;
           }
-          setDlg(null); setReview({ lock: { hash: pw ? await hashSecret(pw) : null }, track: true }); toast('Tracking is locked on', { type: 'success' }); return true;
+          setDlg(null); setReview({ lock: { hash: pw ? await hashSecret(pw) : null }, track: true }); toast(t('Tracking is locked on'), { type: 'success' }); return true;
         }} />}
       {dlg?.kind === 'compare' && <CompareResultDialog title={dlg.title} result={dlg.result} onCancel={closeDlg}
         onCreate={() => { setDlg(null); createDoc(`${docTitle} - Comparison`, joinDoc({ ...setupRef.current, merge: undefined, review: undefined }, dlg.result.html)); }} />}
@@ -5041,11 +5042,11 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           onDownload={(o) => { setDlg(null); saveBlob(htmlToDocx(make(o)), 'Labels.docx'); }}
           onInsert={(o) => { setDlg(null); createDoc('Labels', make(o)); }} />;
       })()}
-      {dlg?.kind === 'mmenv' && <FieldsDialog title="Envelope Options" okLabel="OK" onCancel={closeDlg} note="This document becomes the envelope: its page size changes and its content is replaced by a return address and the recipient’s address block. (Undo brings it back.)"
-        fields={[{ key: 'size', label: 'Envelope size', value: 'com10', type: 'select', options: Object.entries(ENVELOPES).map(([k, e]) => [k, `${e.label} (${e.detail})`]) }, { key: 'ret', label: 'Return address (optional)', placeholder: 'Your name, street, city' }]}
+      {dlg?.kind === 'mmenv' && <FieldsDialog title={t('Envelope Options')} okLabel={t('OK')} onCancel={closeDlg} note={t('This document becomes the envelope: its page size changes and its content is replaced by a return address and the recipient’s address block. (Undo brings it back.)')}
+        fields={[{ key: 'size', label: t('Envelope size'), value: 'com10', type: 'select', options: Object.entries(ENVELOPES).map(([k, e]) => [k, `${t(e.label)} (${t(e.detail)})`]) }, { key: 'ret', label: t('Return address (optional)'), placeholder: t('Your name, street, city') }]}
         onOk={(v) => startEnvelopes({ size: v.size, ret: v.ret.replace(/\s*,\s*/g, '\n'), omit: !v.ret.trim() })} />}
-      {dlg?.kind === 'mmlabels' && <FieldsDialog title="Label Options" okLabel="OK" onCancel={closeDlg} note="This document becomes a sheet of labels: its page setup changes and its content is replaced. (Undo brings it back.)"
-        fields={[{ key: 'product', label: 'Product', value: 'avery5160', type: 'select', options: Object.entries(LABEL_PRODUCTS).map(([k, l]) => [k, `${l.label} — ${l.detail}`]) }]}
+      {dlg?.kind === 'mmlabels' && <FieldsDialog title={t('Label Options')} okLabel={t('OK')} onCancel={closeDlg} note={t('This document becomes a sheet of labels: its page setup changes and its content is replaced. (Undo brings it back.)')}
+        fields={[{ key: 'product', label: t('Product'), value: 'avery5160', type: 'select', options: Object.entries(LABEL_PRODUCTS).map(([k, l]) => [k, `${t(l.label)} — ${t(l.detail)}`]) }]}
         onOk={(v) => startLabels(v.product)} />}
       {dlg?.kind === 'mmlist' && <AddressListDialog fields={dlg.fresh ? null : merge.fields} rows={dlg.fresh ? null : merge.rows} onCancel={closeDlg}
         onOk={(l) => { setDlg(null); if (dlg.fresh) applyList(l, 'Typed list'); else { setMerge({ fields: l.fields, rows: l.rows, off: [], map: guessMap(l.fields) }); setPreview({ pos: 0 }); } }} />}
@@ -5056,96 +5057,96 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       {dlg?.kind === 'mmgreet' && <GreetingDialog merge={merge} rec={recs[mm.pos] ?? 0} onCancel={closeDlg} onOk={(opt) => { closeDlg(); insertField('@greeting', opt); }} />}
       {dlg?.kind === 'mmif' && <RuleDialog kind="if" merge={merge} onCancel={closeDlg} onOk={(opt) => { closeDlg(); insertField('@if', opt); }} />}
       {dlg?.kind === 'mmskip' && <RuleDialog kind="skip" merge={merge} initial={merge.skip || undefined} onCancel={closeDlg} onOk={(rule) => { closeDlg(); setMerge({ skip: rule }); setPreview({ pos: 0 }); }} />}
-      {dlg?.kind === 'mmfill' && <FieldsDialog title="Insert Word Field: Fill-in" okLabel="OK" onCancel={closeDlg}
-        fields={[{ key: 'prompt', label: 'Prompt', placeholder: 'Meeting date' }, { key: 'default', label: 'Default fill-in text' }]} valid={(v) => !!(v.prompt.trim() || v.default.trim())}
+      {dlg?.kind === 'mmfill' && <FieldsDialog title={t('Insert Word Field: Fill-in')} okLabel={t('OK')} onCancel={closeDlg}
+        fields={[{ key: 'prompt', label: t('Prompt'), placeholder: t('Meeting date') }, { key: 'default', label: t('Default fill-in text') }]} valid={(v) => !!(v.prompt.trim() || v.default.trim())}
         onOk={(v) => { closeDlg(); insertField('@fill', `prompt=${encodeURIComponent(v.prompt.trim())};default=${encodeURIComponent(v.default)}`); }} />}
-      {dlg?.kind === 'mmfind' && <FieldsDialog title="Find Entry" okLabel="Find Next" onCancel={closeDlg} fields={[{ key: 'q', label: 'Find' }]} valid={(v) => !!v.q.trim()} onOk={(v) => findRecipient(v.q)} />}
+      {dlg?.kind === 'mmfind' && <FieldsDialog title={t('Find Entry')} okLabel={t('Find Next')} onCancel={closeDlg} fields={[{ key: 'q', label: t('Find') }]} valid={(v) => !!v.q.trim()} onOk={(v) => findRecipient(v.q)} />}
       {dlg?.kind === 'mmcheck' && <CheckErrorsDialog problems={dlg.problems} onCancel={closeDlg} />}
       {dlg?.kind === 'mmfinish' && <FinishDialog mode={dlg.mode} merge={merge} current={mm.pos} total={recs.length} onCancel={closeDlg} onOk={(o) => finish(dlg.mode, o)} />}
       {dlg?.kind === 'mmemails' && <EmailsDialog messages={dlg.msgs} onCancel={closeDlg} onDownload={() => downloadEmails(dlg.msgs)} />}
-      {dlg?.kind === 'toc' && <FieldsDialog title="Table of Contents" okLabel="Insert" onCancel={closeDlg}
-        fields={[{ key: 'title', label: 'Title', value: 'Contents' }, { key: 'levels', label: 'Show levels', value: '3', type: 'select', options: [['1', '1'], ['2', '2'], ['3', '3']] }, { key: 'pages', label: 'Show page numbers', value: true, type: 'checkbox' }]}
+      {dlg?.kind === 'toc' && <FieldsDialog title={t('Table of Contents')} okLabel={t('Insert')} onCancel={closeDlg}
+        fields={[{ key: 'title', label: t('Title'), value: 'Contents' }, { key: 'levels', label: t('Show levels'), value: '3', type: 'select', options: [['1', '1'], ['2', '2'], ['3', '3']] }, { key: 'pages', label: t('Show page numbers'), value: true, type: 'checkbox' }]}
         onOk={(v) => insertGenerated('toc', `doc-toc lv-${v.levels}${v.pages ? '' : ' toc-nopg'}`, tocInner(null, { title: v.title.trim() || 'Contents', levels: Number(v.levels), pages: v.pages }))} />}
       {dlg?.kind === 'sources' && <SourcesDialog sources={setup.sources} style={setup.citeStyle} startNew={dlg.startNew} onCancel={closeDlg}
         onDone={(list, citeId) => { closeDlg(); setSources(list); if (citeId) insertCitation(citeId); }} />}
-      {dlg?.kind === 'placeholder' && <FieldsDialog title="Placeholder Name" okLabel="OK" onCancel={closeDlg} note="Type the tag name of the placeholder. You can fill in the source information later in Manage Sources."
-        fields={[{ key: 'tag', label: 'Name', value: `Placeholder${setup.sources.filter((x) => x.placeholder).length + 1}` }]} valid={(v) => /^\S{1,40}$/.test(v.tag.trim())}
+      {dlg?.kind === 'placeholder' && <FieldsDialog title={t('Placeholder Name')} okLabel={t('OK')} onCancel={closeDlg} note={t('Type the tag name of the placeholder. You can fill in the source information later in Manage Sources.')}
+        fields={[{ key: 'tag', label: t('Name'), value: `Placeholder${setup.sources.filter((x) => x.placeholder).length + 1}` }]} valid={(v) => /^\S{1,40}$/.test(v.tag.trim())}
         onOk={(v) => { closeDlg(); const id = newId(); setSources([...setupRef.current.sources, { id, type: 'book', placeholder: true, tag: v.tag.trim() }]); insertCitation(id); }} />}
-      {dlg?.kind === 'caption' && <FieldsDialog title="Caption" okLabel="Insert" onCancel={closeDlg}
-        fields={[{ key: 'label', label: 'Label', value: selImg ? 'Figure' : fmt.inTable ? 'Table' : 'Figure', type: 'select', options: CAPTION_LABELS.map((l) => [l, l]) }, { key: 'text', label: 'Caption text (after “Figure 1: ”)', placeholder: 'Optional' }, { key: 'where', label: 'Position', value: fmt.inTable ? 'above' : 'below', type: 'select', options: [['below', 'Below selected item'], ['above', 'Above selected item']] }]}
+      {dlg?.kind === 'caption' && <FieldsDialog title={t('Caption')} okLabel={t('Insert')} onCancel={closeDlg}
+        fields={[{ key: 'label', label: t('Label'), value: selImg ? 'Figure' : fmt.inTable ? 'Table' : 'Figure', type: 'select', options: CAPTION_LABELS.map((l) => [l, t(l)]) }, { key: 'text', label: t('Caption text (after “Figure 1: ”)'), placeholder: t('Optional') }, { key: 'where', label: t('Position'), value: fmt.inTable ? 'above' : 'below', type: 'select', options: [['below', t('Below selected item')], ['above', t('Above selected item')]] }]}
         onOk={insertCaption} />}
-      {dlg?.kind === 'tof' && <FieldsDialog title="Table of Figures" okLabel="Insert" onCancel={closeDlg}
-        fields={[{ key: 'label', label: 'Caption label', value: 'Figure', type: 'select', options: CAPTION_LABELS.map((l) => [l, l]) }]}
+      {dlg?.kind === 'tof' && <FieldsDialog title={t('Table of Figures')} okLabel={t('Insert')} onCancel={closeDlg}
+        fields={[{ key: 'label', label: t('Caption label'), value: 'Figure', type: 'select', options: CAPTION_LABELS.map((l) => [l, t(l)]) }]}
         onOk={(v) => insertGenerated('tof', `doc-tof cap-${v.label.toLowerCase()}`, tofInner(null, v.label))} />}
-      {dlg?.kind === 'xe' && <FieldsDialog title="Mark Index Entry" okLabel="Mark" onCancel={closeDlg}
-        fields={[{ key: 'main', label: 'Main entry', value: dlg.text }, { key: 'sub', label: 'Subentry (optional)' }]} valid={(v) => !!v.main.trim()}
+      {dlg?.kind === 'xe' && <FieldsDialog title={t('Mark Index Entry')} okLabel={t('Mark')} onCancel={closeDlg}
+        fields={[{ key: 'main', label: t('Main entry'), value: dlg.text }, { key: 'sub', label: t('Subentry (optional)') }]} valid={(v) => !!v.main.trim()}
         onOk={(v) => { setDlg(null); insertMark(`<span class="doc-xe" contenteditable="false" data-xe="${escHtml(`${v.main.trim().replace(/:/g, ' ')}${v.sub.trim() ? `:${v.sub.trim().replace(/:/g, ' ')}` : ''}`)}"></span>`); }} />}
-      {dlg?.kind === 'ta' && <FieldsDialog title="Mark Citation" okLabel="Mark" onCancel={closeDlg}
-        fields={[{ key: 'long', label: 'Long citation', value: dlg.text }, { key: 'short', label: 'Short citation', value: dlg.text.slice(0, 60) }, { key: 'cat', label: 'Category', value: 'Cases', type: 'select', options: TA_CATEGORIES.map((c) => [c, c]) }]}
+      {dlg?.kind === 'ta' && <FieldsDialog title={t('Mark Citation')} okLabel={t('Mark')} onCancel={closeDlg}
+        fields={[{ key: 'long', label: t('Long citation'), value: dlg.text }, { key: 'short', label: t('Short citation'), value: dlg.text.slice(0, 60) }, { key: 'cat', label: t('Category'), value: 'Cases', type: 'select', options: TA_CATEGORIES.map((c) => [c, t(c)]) }]}
         valid={(v) => !!v.long.trim()}
         onOk={(v) => { setDlg(null); insertMark(`<span class="doc-ta" contenteditable="false" data-ta="${escHtml([v.cat, v.long.trim().replace(/\|/g, '/'), (v.short.trim() || v.long.trim()).replace(/\|/g, '/')].join('|'))}"></span>`); }} />}
       {dlg?.kind === 'importNotes' && (
-        <Shell title="Some parts of this Word file can’t be edited here" width={520} okLabel="Continue editing" onCancel={closeNotes} onOk={closeNotes}>
-          <p className="wd-dlg-note">Saving keeps everything else in the file. These parts are simplified or left out of the saved copy:</p>
-          <ul className="wd-import-notes">{dlg.notes.map((n) => <li key={n}>{n}</li>)}</ul>
-          <p className="wd-dlg-note">To keep them exactly, close without saving and edit the file in Word, or save your changes as a new file.</p>
+        <Shell title={t('Some parts of this Word file can’t be edited here')} width={520} okLabel={t('Continue editing')} onCancel={closeNotes} onOk={closeNotes}>
+          <p className="wd-dlg-note">{t('Saving keeps everything else in the file. These parts are simplified or left out of the saved copy:')}</p>
+          <ul className="wd-import-notes">{dlg.notes.map((n) => <li key={n}>{t(n)}</li>)}</ul>
+          <p className="wd-dlg-note">{t('To keep them exactly, close without saving and edit the file in Word, or save your changes as a new file.')}</p>
         </Shell>
       )}
       {dlg?.kind === 'confirm' && (
-        <Shell title={dlg.title} width={420} okLabel={dlg.okLabel || 'OK'} onCancel={closeDlg} onOk={() => { const fn = dlg.onOk; closeDlg(); fn?.(); }}>
+        <Shell title={dlg.title} width={420} okLabel={dlg.okLabel || t('OK')} onCancel={closeDlg} onOk={() => { const fn = dlg.onOk; closeDlg(); fn?.(); }}>
           <p className="wd-dlg-note">{dlg.text}</p>
         </Shell>
       )}
-      {dlg?.kind === 'tableProps' && <FieldsDialog title="Table Properties" okLabel="OK" onCancel={closeDlg} note="Widths are in centimetres; leave a width blank to size it automatically. Cell margins are in points."
+      {dlg?.kind === 'tableProps' && <FieldsDialog title={t('Table Properties')} okLabel={t('OK')} onCancel={closeDlg} note={t('Widths are in centimetres; leave a width blank to size it automatically. Cell margins are in points.')}
         fields={[
-          { key: 'align', label: 'Table alignment', value: dlg.v.align, type: 'select', options: [['left', 'Left'], ['center', 'Center'], ['right', 'Right']] },
-          { key: 'wmode', label: 'Preferred table width', value: dlg.v.wmode, type: 'select', options: [['auto', 'Automatic (page width)'], ['pct', 'Percent of page'], ['cm', 'Centimetres']] },
-          { key: 'wval', label: 'Width (percent or cm)', value: dlg.v.wval, type: 'number', step: 'any', min: 1, max: 100 },
-          { key: 'colw', label: 'Width of this column (cm)', value: dlg.v.colw, type: 'number', step: 'any', min: 0.3, max: 50 },
-          { key: 'padTB', label: 'Cell margins: top and bottom (pt)', value: dlg.v.padTB, type: 'number', step: 'any', min: 0, max: 72 },
-          { key: 'padLR', label: 'Cell margins: left and right (pt)', value: dlg.v.padLR, type: 'number', step: 'any', min: 0, max: 72 },
-          { key: 'valign', label: 'Vertical alignment of the selected cells', value: dlg.v.valign, type: 'select', options: [['top', 'Top'], ['middle', 'Center'], ['bottom', 'Bottom']] },
+          { key: 'align', label: t('Table alignment'), value: dlg.v.align, type: 'select', options: [['left', t('Left')], ['center', t('Center')], ['right', t('Right')]] },
+          { key: 'wmode', label: t('Preferred table width'), value: dlg.v.wmode, type: 'select', options: [['auto', t('Automatic (page width)')], ['pct', t('Percent of page')], ['cm', t('Centimetres')]] },
+          { key: 'wval', label: t('Width (percent or cm)'), value: dlg.v.wval, type: 'number', step: 'any', min: 1, max: 100 },
+          { key: 'colw', label: t('Width of this column (cm)'), value: dlg.v.colw, type: 'number', step: 'any', min: 0.3, max: 50 },
+          { key: 'padTB', label: t('Cell margins: top and bottom (pt)'), value: dlg.v.padTB, type: 'number', step: 'any', min: 0, max: 72 },
+          { key: 'padLR', label: t('Cell margins: left and right (pt)'), value: dlg.v.padLR, type: 'number', step: 'any', min: 0, max: 72 },
+          { key: 'valign', label: t('Vertical alignment of the selected cells'), value: dlg.v.valign, type: 'select', options: [['top', t('Top')], ['middle', t('Center')], ['bottom', t('Bottom')]] },
         ]}
         valid={(v) => v.wmode === 'auto' || Number(v.wval) > 0}
         onOk={(v) => { setDlg(null); applyTableProps(v); }} />}
-      {dlg?.kind === 'splitCells' && <FieldsDialog title="Split Cells" okLabel="OK" onCancel={closeDlg}
-        fields={[{ key: 'cols', label: 'Number of columns', value: String(dlg.cols), type: 'number', min: 1, max: 20 }, { key: 'rows', label: 'Number of rows', value: String(dlg.rows), type: 'number', min: 1, max: 50 }]}
+      {dlg?.kind === 'splitCells' && <FieldsDialog title={t('Split Cells')} okLabel={t('OK')} onCancel={closeDlg}
+        fields={[{ key: 'cols', label: t('Number of columns'), value: String(dlg.cols), type: 'number', min: 1, max: 20 }, { key: 'rows', label: t('Number of rows'), value: String(dlg.rows), type: 'number', min: 1, max: 50 }]}
         valid={(v) => Number(v.cols) >= 1 && Number(v.rows) >= 1 && Number(v.cols) <= 20 && Number(v.rows) <= 50}
         onOk={(v) => { setDlg(null); tableCmd('split', { cols: Math.round(Number(v.cols)), rows: Math.round(Number(v.rows)) }); }} />}
       {dlg?.kind === 'zoom' && <ZoomDialog zoom={zoom} onCancel={closeDlg} onOk={applyZoom} />}
       {dlg?.kind === 'pagesetup' && <PageSetupDialog setup={setup} onCancel={closeDlg} onOk={(patch) => { setDlg(null); setPage(patch); }} />}
       {dlg?.kind === 'paragraph' && <ParagraphDialog values={{ align: alignOf(fmt.align), indentL: fmt.indentL ?? 0, indentR: fmt.indentR ?? 0, firstLine: fmt.firstLine ?? 0, before: fmt.before ?? 0, after: fmt.after ?? 8, lineHeight: fmt.lineHeight }} onCancel={closeDlg} onOk={applyParagraph} />}
       {dlg?.kind === 'columns' && <ColumnsDialog columns={setup.columns} onCancel={closeDlg} onOk={(c) => { setDlg(null); setPage({ columns: c }); }} />}
-      {dlg?.kind === 'watermark' && <FieldsDialog title="Printed Watermark" okLabel="OK" onCancel={closeDlg}
-        fields={[{ key: 'text', label: 'Text', value: design.watermark || 'CONFIDENTIAL', placeholder: 'ASAP' }, { key: 'layout', label: 'Layout', value: design.wmLayout, type: 'select', options: [['diagonal', 'Diagonal'], ['horizontal', 'Horizontal']] }]}
+      {dlg?.kind === 'watermark' && <FieldsDialog title={t('Printed Watermark')} okLabel={t('OK')} onCancel={closeDlg}
+        fields={[{ key: 'text', label: t('Text'), value: design.watermark || 'CONFIDENTIAL', placeholder: t('ASAP') }, { key: 'layout', label: t('Layout'), value: design.wmLayout, type: 'select', options: [['diagonal', t('Diagonal')], ['horizontal', t('Horizontal')]] }]}
         valid={(v) => !!v.text.trim()} onOk={(v) => { setDlg(null); setDesign({ watermark: v.text.trim().slice(0, 60), wmLayout: v.layout }); }} />}
-      {dlg?.kind === 'borders' && <FieldsDialog title="Page Borders" okLabel="OK" onCancel={closeDlg}
-        fields={[{ key: 'border', label: 'Setting', value: design.border, type: 'select', options: Object.entries(BORDERS).map(([k, b]) => [k, b.label]) }, { key: 'color', label: 'Color', value: design.borderColor, type: 'color' }]}
+      {dlg?.kind === 'borders' && <FieldsDialog title={t('Page Borders')} okLabel={t('OK')} onCancel={closeDlg}
+        fields={[{ key: 'border', label: t('Setting'), value: design.border, type: 'select', options: Object.entries(BORDERS).map(([k, b]) => [k, t(b.label)]) }, { key: 'color', label: t('Color'), value: design.borderColor, type: 'color' }]}
         onOk={(v) => { setDlg(null); setDesign({ border: v.border, borderColor: v.color }); }} />}
       {dlg?.kind === 'hf' && <HeaderFooterDialog which={dlg.which} text={setup[dlg.which]} align={setup[`${dlg.which}Align`]} onCancel={closeDlg}
         onOk={(t, a) => { setDlg(null); setHF(dlg.which, t.trim(), a); ed.current?.focus({ preventScroll: true }); restoreSel(); }}
         onRemove={() => { setDlg(null); setHF(dlg.which, ''); }} />}
 
       <div className="wd-status" role="status" aria-live="off">
-        <span>Page {counts.page} of {counts.pages}</span>
-        <span>{counts.words.toLocaleString()} word{counts.words === 1 ? '' : 's'}</span>
-        <span className="hide-narrow">{(counts.charsAll || 0).toLocaleString()} characters</span>
-        {curStyle && <span className="hide-narrow">{curStyle.label}</span>}
-        {rv.track && <button type="button" className="wd-status-btn wd-status-text" onMouseDown={keep} onClick={toggleTrack}>Track Changes: On</button>}
-        {protMode !== 'none' && <span className="wd-status-text"><Lock size={12} /> {PROTECT_MODES[protMode]}</span>}
-        {a11y.running && <button type="button" className="wd-status-btn wd-status-text" onMouseDown={keep} onClick={() => runA11y()}><AccessibilityIcon size={13} /> Accessibility: {a11y.issues.some((x) => x.level !== 'tip') ? 'Investigate' : 'Good to go'}</button>}
+        <span>{t('Page {page} of {pages}', { page: counts.page, pages: counts.pages })}</span>
+        <span>{t('{n, plural, one {# word} other {# words}}', { n: counts.words })}</span>
+        <span className="hide-narrow">{t('{n, plural, one {# character} other {# characters}}', { n: counts.charsAll || 0 })}</span>
+        {curStyle && <span className="hide-narrow">{t(curStyle.label)}</span>}
+        {rv.track && <button type="button" className="wd-status-btn wd-status-text" onMouseDown={keep} onClick={toggleTrack}>{t('Track Changes: On')}</button>}
+        {protMode !== 'none' && <span className="wd-status-text"><Lock size={12} /> {t(PROTECT_MODES[protMode])}</span>}
+        {a11y.running && <button type="button" className="wd-status-btn wd-status-text" onMouseDown={keep} onClick={() => runA11y()}><AccessibilityIcon size={13} /> {a11y.issues.some((x) => x.level !== 'tip') ? t('Accessibility: Investigate') : t('Accessibility: Good to go')}</button>}
         <span className="grow" />
-        <button type="button" className="wd-status-btn" onMouseDown={keep} onClick={() => setFocusMode(true)} aria-label="Focus" data-tip="Focus"><Focus size={14} /></button>
-        <span className="wd-status-views" role="group" aria-label="Views">
-          <button type="button" className="wd-status-btn" onMouseDown={keep} onClick={openReadMode} aria-label="Read Mode" data-tip="Read Mode"><BookOpen size={14} /></button>
-          <button type="button" className={`wd-status-btn ${effMode === 'print' ? 'on' : ''}`} onMouseDown={keep} onClick={() => { if (narrow) setPhonePrint(true); setMode('print'); }} aria-label="Print Layout" aria-pressed={effMode === 'print'} data-tip="Print Layout"><FileText size={14} /></button>
-          <button type="button" className={`wd-status-btn ${effMode === 'web' ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setPhonePrint(false); setMode(narrow ? 'print' : 'web'); }} aria-label="Web Layout" aria-pressed={effMode === 'web'} data-tip="Web Layout"><Globe size={14} /></button>
+        <button type="button" className="wd-status-btn" onMouseDown={keep} onClick={() => setFocusMode(true)} aria-label={t('Focus')} data-tip={t('Focus')}><Focus size={14} /></button>
+        <span className="wd-status-views" role="group" aria-label={t('Views')}>
+          <button type="button" className="wd-status-btn" onMouseDown={keep} onClick={openReadMode} aria-label={t('Read Mode')} data-tip={t('Read Mode')}><BookOpen size={14} /></button>
+          <button type="button" className={`wd-status-btn ${effMode === 'print' ? 'on' : ''}`} onMouseDown={keep} onClick={() => { if (narrow) setPhonePrint(true); setMode('print'); }} aria-label={t('Print Layout')} aria-pressed={effMode === 'print'} data-tip={t('Print Layout')}><FileText size={14} /></button>
+          <button type="button" className={`wd-status-btn ${effMode === 'web' ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setPhonePrint(false); setMode(narrow ? 'print' : 'web'); }} aria-label={t('Web Layout')} aria-pressed={effMode === 'web'} data-tip={t('Web Layout')}><Globe size={14} /></button>
         </span>
-        <button type="button" className={`wd-status-btn ${marks ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMarks(!marks)} aria-label="Show formatting marks" aria-pressed={marks} data-tip="Formatting marks"><Pilcrow size={14} /></button>
-        <button type="button" className="wd-status-btn" onMouseDown={keep} onClick={() => setZoom((z) => Math.max(0.3, Math.round((z - 0.1) * 10) / 10))} aria-label="Zoom out"><Minus size={14} /></button>
-        <input type="range" className="wd-zoom" min="30" max="300" step="10" value={Math.round(zoom * 100)} onChange={(e) => setZoom(Number(e.target.value) / 100)} aria-label="Zoom" />
-        <button type="button" className="wd-status-btn" onMouseDown={keep} onClick={() => setZoom((z) => Math.min(3, Math.round((z + 0.1) * 10) / 10))} aria-label="Zoom in"><span aria-hidden="true">+</span></button>
-        <button type="button" className="wd-status-btn wd-zoom-val" onMouseDown={keep} onClick={() => setDlg({ kind: 'zoom' })} aria-label={`Zoom ${Math.round(zoom * 100)}%, choose the zoom level`} data-tip="Zoom">{Math.round(zoom * 100)}%</button>
+        <button type="button" className={`wd-status-btn ${marks ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMarks(!marks)} aria-label={t('Show formatting marks')} aria-pressed={marks} data-tip={t('Formatting marks')}><Pilcrow size={14} /></button>
+        <button type="button" className="wd-status-btn" onMouseDown={keep} onClick={() => setZoom((z) => Math.max(0.3, Math.round((z - 0.1) * 10) / 10))} aria-label={t('Zoom out')}><Minus size={14} /></button>
+        <input type="range" className="wd-zoom" min="30" max="300" step="10" value={Math.round(zoom * 100)} onChange={(e) => setZoom(Number(e.target.value) / 100)} aria-label={t('Zoom')} />
+        <button type="button" className="wd-status-btn" onMouseDown={keep} onClick={() => setZoom((z) => Math.min(3, Math.round((z + 0.1) * 10) / 10))} aria-label={t('Zoom in')}><span aria-hidden="true">+</span></button>
+        <button type="button" className="wd-status-btn wd-zoom-val" onMouseDown={keep} onClick={() => setDlg({ kind: 'zoom' })} aria-label={t('Zoom {pct}%, choose the zoom level', { pct: Math.round(zoom * 100) })} data-tip={t('Zoom')}>{Math.round(zoom * 100)}%</button>
       </div>
       {/* Phones: a compact toolbar along the bottom (above the keyboard) in place of the ribbon; "More" opens the ribbon as a sheet. */}
       {narrow && !focusMode && (() => {
@@ -5155,25 +5156,25 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         return (
           <div className="wd-mtb" role="toolbar" aria-label={t('Editing tools')}>
             <div className="wd-mtb-scroll">
-              <Btn icon={Undo2} label="Undo" onClick={undo} disabled={!histState.undo || !allowEdit(rv, 'history')} />
-              <Btn icon={Redo2} label="Redo" onClick={redo} disabled={!histState.redo || !allowEdit(rv, 'history')} />
+              <Btn icon={Undo2} label={t('Undo')} onClick={undo} disabled={!histState.undo || !allowEdit(rv, 'history')} />
+              <Btn icon={Redo2} label={t('Redo')} onClick={redo} disabled={!histState.redo || !allowEdit(rv, 'history')} />
               <span className="wd-mtb-sep" />
               <select className="wd-mtb-style" aria-label={t('Style')} value={styleKnown ? fmt.style : ''} disabled={lock}
                 onChange={(e) => { if (e.target.value) setStyle(e.target.value); }}>
                 {!styleKnown && <option value="">{t('Style')}</option>}
-                {STYLES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                {STYLES.map((s) => <option key={s.key} value={s.key}>{t(s.label)}</option>)}
               </select>
-              <Btn icon={Bold} label="Bold" active={fmt.bold} disabled={lock} onClick={() => exec('bold')} />
-              <Btn icon={Italic} label="Italic" active={fmt.italic} disabled={lock} onClick={() => exec('italic')} />
-              <Btn icon={Underline} label="Underline" active={fmt.underline} disabled={lock} onClick={() => exec('underline')} />
+              <Btn icon={Bold} label={t('Bold')} active={fmt.bold} disabled={lock} onClick={() => exec('bold')} />
+              <Btn icon={Italic} label={t('Italic')} active={fmt.italic} disabled={lock} onClick={() => exec('italic')} />
+              <Btn icon={Underline} label={t('Underline')} active={fmt.underline} disabled={lock} onClick={() => exec('underline')} />
               <span className="wd-mtb-sep" />
-              <Btn icon={List} label="Bullets" active={fmt.ul} disabled={lock} onClick={() => listCmd(false)} />
-              <Btn icon={ListOrdered} label="Numbering" active={fmt.ol} disabled={lock} onClick={() => listCmd(true)} />
+              <Btn icon={List} label={t('Bullets')} active={fmt.ul} disabled={lock} onClick={() => listCmd(false)} />
+              <Btn icon={ListOrdered} label={t('Numbering')} active={fmt.ol} disabled={lock} onClick={() => listCmd(true)} />
               <Drop id="malign" {...P} icon={AlignIcon} label={t('Align')} disabled={lock}>
-                <MenuItem icon={AlignLeft} label="Align Left" active={align === 'left'} onClick={() => { setMenu(null); exec('justifyLeft'); }} />
-                <MenuItem icon={AlignCenter} label="Center" active={align === 'center'} onClick={() => { setMenu(null); exec('justifyCenter'); }} />
-                <MenuItem icon={AlignRight} label="Align Right" active={align === 'right'} onClick={() => { setMenu(null); exec('justifyRight'); }} />
-                <MenuItem icon={AlignJustify} label="Justify" active={align === 'justify'} onClick={() => { setMenu(null); exec('justifyFull'); }} />
+                <MenuItem icon={AlignLeft} label={t('Align Left')} active={align === 'left'} onClick={() => { setMenu(null); exec('justifyLeft'); }} />
+                <MenuItem icon={AlignCenter} label={t('Center')} active={align === 'center'} onClick={() => { setMenu(null); exec('justifyCenter'); }} />
+                <MenuItem icon={AlignRight} label={t('Align Right')} active={align === 'right'} onClick={() => { setMenu(null); exec('justifyRight'); }} />
+                <MenuItem icon={AlignJustify} label={t('Justify')} active={align === 'justify'} onClick={() => { setMenu(null); exec('justifyFull'); }} />
               </Drop>
               <span className="wd-mtb-sep" />
               <Btn icon={ImageIcon} label={t('Insert picture')} disabled={lock} onClick={() => { setMenu(null); restoreSel(); fileInput.current?.click(); }} />
@@ -5186,7 +5187,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
                 <Btn icon={MessageSquarePlus} label={t('Add comment')} onClick={() => openComment('mcomment')} />
                 {commentForm('mcomment')}
               </div>
-              <Btn icon={MessageSquare} label="Show Comments" active={showComments} className="wd-mtb-comments" onClick={() => { setShowComments((v) => !v); setShowSel(false); setPane(null); setVw({ nav: false }); }} />
+              <Btn icon={MessageSquare} label={t('Show Comments')} active={showComments} className="wd-mtb-comments" onClick={() => { setShowComments((v) => !v); setShowSel(false); setPane(null); setVw({ nav: false }); }} />
               <Btn icon={Search} label={t('Find')} onClick={() => { setMenu(null); openFind(false); }} />
             </div>
             <button type="button" className={`wd-btn wd-mtb-more ${msheet ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); setMsheet((v) => !v); }}
@@ -5201,6 +5202,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 /** Read-only view of a rich document, on the same page as the editor shows. */
 export function RichDocView({ html, item, fallbackText = '', zoom = 1 }) {
   usePageCss();
+  useSyncExternalStore(subscribeLanguage, activeLanguage, activeLanguage);
   const { setup, body } = splitDoc(html ?? docHtmlOf(item, fallbackText));
   const clean = sanitizeHtml(body);
   const pin = pageInches(setup);
@@ -5236,7 +5238,7 @@ export function RichDocView({ html, item, fallbackText = '', zoom = 1 }) {
     const { replies, resolved } = commentThread(setup, sp.dataset.cid, sp);
     const r = sp.getBoundingClientRect();
     const w = Math.min(320, window.innerWidth - 24);
-    return { cid: sp.dataset.cid, author: sp.dataset.author || 'Comment', at: Number(sp.dataset.at) || 0, text: sp.dataset.comment || '', replies, resolved,
+    return { cid: sp.dataset.cid, author: sp.dataset.author || t('Comment'), at: Number(sp.dataset.at) || 0, text: sp.dataset.comment || '', replies, resolved,
       x: Math.max(12, Math.min(r.left, window.innerWidth - w - 12)), y: r.bottom + 6 + 160 > window.innerHeight ? Math.max(8, r.top - 6 - 160) : r.bottom + 6 };
   };
   useEffect(() => {
@@ -5251,7 +5253,7 @@ export function RichDocView({ html, item, fallbackText = '', zoom = 1 }) {
   }, [cmt]);
   useEffect(() => {
     // Highlighted comments can be reached with the keyboard too (Tab, then Enter shows the comment).
-    bodyRef.current?.querySelectorAll('span.doc-comment[data-cid]').forEach((sp) => { sp.tabIndex = 0; sp.setAttribute('role', 'button'); sp.setAttribute('aria-label', `Comment by ${sp.dataset.author || 'someone'}: ${sp.dataset.comment || ''}`); });
+    bodyRef.current?.querySelectorAll('span.doc-comment[data-cid]').forEach((sp) => { sp.tabIndex = 0; sp.setAttribute('role', 'button'); sp.setAttribute('aria-label', t('Comment by {name}: {text}', { name: sp.dataset.author || t('someone'), text: sp.dataset.comment || '' })); });
   }, [clean]);
   const onClick = (e) => {
     const c = commentAt(e.target);
@@ -5262,7 +5264,7 @@ export function RichDocView({ html, item, fallbackText = '', zoom = 1 }) {
     try { bodyRef.current?.querySelector(`#${CSS.escape(a.getAttribute('href').slice(1))}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch { /* bad id */ }
   };
   return (
-    <div className={`wd-canvas readonly${narrow ? ' mode-web wd-narrow' : ''}`} ref={box} tabIndex={0} role="region" aria-label="Document">
+    <div className={`wd-canvas readonly${narrow ? ' mode-web wd-narrow' : ''}`} ref={box} tabIndex={0} role="region" aria-label={t('Document')}>
       <div className="wd-page" style={{ '--wd-pw': `${pin.w * pxPerIn}px`, '--wd-ph': `${pin.h * pxPerIn}px`, zoom: narrow ? 1 : zoom * fit, padding: `${mar[0]}in ${mar[1]}in ${mar[2]}in ${mar[3]}in`, minHeight: narrow ? undefined : `${pin.h * pxPerIn * pages}px`, ...designVars(setup.design, setup.text), ...(setup.design.pageColor ? { backgroundColor: setup.design.pageColor } : {}) }}>
         {numCss && <style>{numCss}</style>}
         {!narrow && <PageDecor design={setup.design} pages={pages} pin={pin} />}
@@ -5275,8 +5277,8 @@ export function RichDocView({ html, item, fallbackText = '', zoom = 1 }) {
         {narrow && setup.footer && <div className="wd-hf-flow" style={{ textAlign: setup.footerAlign }}>{hfFill(setup.footer, { page: pages, pages, title })}</div>}
       </div>
       {cmt && (
-        <div className="wd-cmt-pop" role="dialog" aria-label={`Comment by ${cmt.author}`} style={{ left: cmt.x, top: cmt.y }} onMouseLeave={() => setCmt(null)}>
-          <strong>{cmt.author}{cmt.resolved ? ' (resolved)' : ''}</strong>
+        <div className="wd-cmt-pop" role="dialog" aria-label={t('Comment by {name}', { name: cmt.author || t('Unknown') })} style={{ left: cmt.x, top: cmt.y }} onMouseLeave={() => setCmt(null)}>
+          <strong>{cmt.author}{cmt.resolved ? ` (${t('resolved')})` : ''}</strong>
           {cmt.at > 0 && <small>{new Date(cmt.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</small>}
           <div>{cmt.text}</div>
           {cmt.replies.map((rp, i) => <div key={i} className="wd-cmt-reply"><strong>{rp.a}</strong><div>{rp.t}</div></div>)}

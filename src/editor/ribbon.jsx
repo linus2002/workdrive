@@ -1,6 +1,7 @@
 // Ribbon building blocks shared by the document and spreadsheet editors (buttons, groups, dropdowns, palettes).
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { t } from '../i18n/core';
 
 const mix = (hex, to, amt) => {
   const a = parseInt(hex, 16); const b = to === 'w' ? 0xffffff : 0;
@@ -35,7 +36,7 @@ export function Group({ label, children, className = '', launcher, launcherTip }
       <div className="wd-group-label">
         {label}
         {launcher && (
-          <button type="button" className="wd-launcher" onMouseDown={keep} onClick={launcher} aria-label={launcherTip || `${label} settings`} data-tip={launcherTip || `${label} settings`}>
+          <button type="button" className="wd-launcher" onMouseDown={keep} onClick={launcher} aria-label={launcherTip || t('{label} settings', { label })} data-tip={launcherTip || t('{label} settings', { label })}>
             <svg width="9" height="9" viewBox="0 0 9 9" aria-hidden="true"><path d="M1 1h4M1 1v4M3 3l5 5M8 4.5V8H4.5" fill="none" stroke="currentColor" strokeWidth="1.1" /></svg>
           </button>
         )}
@@ -96,7 +97,7 @@ export function Drop({ id, menu, setMenu, icon, label, tip, active, children, ma
         if (e.key === 'Enter' || e.key === ' ') kbd.current = true;
         if (e.key === 'ArrowDown' && !open) { e.preventDefault(); kbd.current = true; setMenu(id); }
       }}
-      onClick={() => setMenu(open ? null : id)} aria-label={main ? `${label} options` : label} aria-haspopup="true" aria-expanded={open} data-tip={tip || label} disabled={disabled}>
+      onClick={() => setMenu(open ? null : id)} aria-label={main ? t('{label} options', { label }) : label} aria-haspopup="true" aria-expanded={open} data-tip={tip || label} disabled={disabled}>
       {!main && icon && (() => { const I = icon; return <I size={big ? 24 : 16} strokeWidth={big ? 1.6 : 2} />; })()}
       {!main && (big || showLabel) && <span className="wd-btn-label">{label}</span>}
       <ChevronDown size={12} className="wd-caret" />
@@ -120,15 +121,15 @@ export function MenuItem({ icon: Icon, label, detail, onClick, active, style }) 
   );
 }
 
-export function Palette({ onPick, none, noneLabel = 'No Color', automatic, custom = true }) {
+export function Palette({ onPick, none, noneLabel = t('No Color'), automatic, custom = true }) {
   return (
     <div className="wd-palette">
-      {automatic && <button type="button" className="wd-menu-item" onMouseDown={keep} onClick={() => onPick(automatic)}><span className="wd-chip" style={{ background: '#000' }} /> Automatic</button>}
-      <div className="wd-pal-title">Theme Colors</div>
+      {automatic && <button type="button" className="wd-menu-item" onMouseDown={keep} onClick={() => onPick(automatic)}><span className="wd-chip" style={{ background: '#000' }} /> {t('Automatic')}</button>}
+      <div className="wd-pal-title">{t('Theme Colors')}</div>
       <div className="wd-pal-grid">
         {THEME_ROWS.map((row, r) => row.map((c) => <button key={`${r}${c}`} type="button" className="wd-color" style={{ background: `#${c}` }} onMouseDown={keep} onClick={() => onPick(`#${c}`)} aria-label={`#${c}`} data-tip={`#${c}`} />))}
       </div>
-      <div className="wd-pal-title">Standard Colors</div>
+      <div className="wd-pal-title">{t('Standard Colors')}</div>
       <div className="wd-pal-grid">
         {STANDARD.map((c) => <button key={c} type="button" className="wd-color" style={{ background: `#${c}` }} onMouseDown={keep} onClick={() => onPick(`#${c}`)} aria-label={`#${c}`} data-tip={`#${c}`} />)}
       </div>
@@ -155,8 +156,8 @@ function CustomColor({ onPick }) {
   }, []);
   return (
     <label className="wd-menu-item wd-custom-color">
-      <span className="wd-chip rainbow" /> More Colors…
-      <input ref={ref} type="color" defaultValue="#000000" aria-label="Pick a custom colour" />
+      <span className="wd-chip rainbow" /> {t('More Colors…')}
+      <input ref={ref} type="color" defaultValue="#000000" aria-label={t('Pick a custom colour')} />
     </label>
   );
 }
@@ -176,7 +177,7 @@ export function Combo({ value, options, onPick, label, width, render, menu, setM
           if (e.key === 'Enter') { e.preventDefault(); if (text.trim()) onPick(text.trim()); setEditing(false); e.currentTarget.blur(); }
           if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setText(String(value ?? '')); e.currentTarget.blur(); }
         }} />
-      <button type="button" className="wd-combo-btn" onMouseDown={keep} onClick={() => setMenu(open ? null : id)} aria-label={`${label} list`} aria-expanded={open}><ChevronDown size={13} /></button>
+      <button type="button" className="wd-combo-btn" onMouseDown={keep} onClick={() => setMenu(open ? null : id)} aria-label={t('{label} list', { label })} aria-expanded={open}><ChevronDown size={13} /></button>
       {open && (
         <div className="wd-pop wd-combo-list" role="listbox" onKeyDown={menuKeys}>
           {options.map((o) => (
