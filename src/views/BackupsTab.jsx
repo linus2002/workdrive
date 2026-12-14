@@ -47,7 +47,9 @@ export default function BackupsTab() {
   const [pollError, setPollError] = useState(''); // the last status check failed; the page keeps its last good state
   const watching = useRef(false);
   const alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  // Set back to true on (re)mount: React's StrictMode mounts twice in development, and a ref left false by the
+  // first cleanup would stop every status check (and leave "Backing up…" on screen).
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   /** Follow a running backup; say how it ended when this page started it. */
   const follow = async (announce) => {
@@ -66,15 +68,29 @@ export default function BackupsTab() {
       }
     } finally { watching.current = false; if (alive.current) setBusy(false); }
   };
-  useEffect(() => {
-    serverApi.backupStatus().then((r) => { setS(r); if (r.running) follow(false); }, (e) => setError(e.message));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  /** First load: a single failed request retries twice (1 s, 2 s) before the page shows the error with "Try again". */
+  const load = async () => {
+    setError('');
+    for (let i = 0; ; i += 1) {
+      try {
+        const r = await serverApi.backupStatus(); // eslint-disable-line no-await-in-loop
+        if (!alive.current) return;
+        setS(r); if (r.running) follow(false);
+        return;
+      } catch (e) {
+        if (!alive.current) return;
+        if (i >= 2) { setError(e?.message || String(e)); return; }
+        await new Promise((res) => setTimeout(res, 1000 * 2 ** i)); // eslint-disable-line no-await-in-loop
+      }
+    }
+  };
+  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const now = async () => {
     setBusy(true);
     try { setS(await serverApi.backupStart()); follow(true); }
     catch (e) { setBusy(false); toast(t('Backup failed: {error}', { error: e.message }), { type: 'error', duration: 9000 }); }
   };
-  if (error) return <Section title={t('Backups')}><EmptyState compact icon={AlertTriangle} title={t('Couldn’t load backup status')} text={error} /></Section>;
+  if (error) return <Section title={t('Backups')}><EmptyState compact icon={AlertTriangle} title={t('Couldn’t load backup status')} text={error} action={<button className="btn" onClick={load}>{t('Try again')}</button>} /></Section>;
   if (!s) return <Section title={t('Backups')}><p className="muted">{t('Loading…')}</p></Section>;
   const last = s.last || {};
   const lastGood = s.lastSuccessAt || (last.ok ? last.at : null);
