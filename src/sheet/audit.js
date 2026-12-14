@@ -13,8 +13,9 @@ export function formulaRefs(book, si, raw, depth = 0) {
     if (!n || typeof n !== 'object') return;
     if (n.t === 'ref') out.push({ si: sheetIndex(book, n.sheet, si), r1: n.r, c1: n.c, r2: n.r, c2: n.c });
     else if (n.t === 'range') out.push({ si: sheetIndex(book, n.sheet, si), r1: n.r1, c1: n.c1, r2: n.r2, c2: n.c2 });
+    else if (n.t === 'spill') out.push({ si: sheetIndex(book, n.sheet, si), r1: n.r, c1: n.c, r2: n.r, c2: n.c }); // A1#: its anchor
     else if (n.t === 'name') { const d = book.names?.[n.v]; if (d) out.push(...formulaRefs(book, si, `=${String(d.ref).replace(/^=/, '')}`, depth + 1)); }
-    for (const k of ['a', 'b']) if (n[k]) walk(n[k]);
+    for (const k of ['a', 'b', 'f']) if (n[k]) walk(n[k]);
     if (n.args) n.args.forEach(walk);
   };
   walk(ast);
@@ -59,6 +60,7 @@ const showValue = (v) => {
     const shown = cells.slice(0, 12).map(showValue).join(',');
     return `{${shown}${cells.length > 12 ? ',…' : ''}}`;
   }
+  if (typeof v === 'object') return '#CALC!'; // a LAMBDA that isn't called
   return `"${String(v).replace(/"/g, '""')}"`;
 };
 
@@ -73,6 +75,8 @@ function render(n) {
     case 'missing': return '';
     case 'ref': return `${n.sheet ? `${quoteSheet(n.sheet)}!` : ''}${cellName(n.r, n.c)}`;
     case 'range': return `${n.sheet ? `${quoteSheet(n.sheet)}!` : ''}${cellName(n.r1, n.c1)}:${cellName(n.r2, n.c2)}`;
+    case 'spill': return `${n.sheet ? `${quoteSheet(n.sheet)}!` : ''}${cellName(n.r, n.c)}#`;
+    case 'call': return `${render(n.f)}(${n.args.map(render).join(',')})`;
     case 'name': return n.label || n.v;
     case 'un': return `${n.op}${render(n.a)}`;
     case 'pct': return `${render(n.a)}%`;
@@ -109,7 +113,7 @@ export function evaluationSteps(engine, si, r, c, raw, max = 80) {
     if (!copy || typeof copy !== 'object') return;
     if (copy.t === 'err') copy.v = orig.v;
     if (copy.t === 'name') copy.label = engine.book.names?.[copy.v]?.name; // shown as defined, not upper-cased
-    for (const k of ['a', 'b']) if (copy[k]) restore(copy[k], orig[k]);
+    for (const k of ['a', 'b', 'f']) if (copy[k]) restore(copy[k], orig[k]);
     if (copy.args) copy.args.forEach((x, i) => restore(x, orig.args[i]));
   };
   restore(tree, ast);
@@ -120,6 +124,14 @@ export function evaluationSteps(engine, si, r, c, raw, max = 80) {
   // Find and reduce the first node (depth-first, left to right) whose inputs are already values.
   const reduceOne = (n, parent, key, idx) => {
     if (!n || atomic(n)) return false;
+    // LET / LAMBDA and what calls a LAMBDA are worked out as a whole (their names mean nothing outside them).
+    const whole = n.t === 'call' || (n.t === 'fn' && (/^(LET|LAMBDA)$/.test(n.name) || n.args.some((x) => x?.t === 'fn' && x.name === 'LAMBDA')));
+    if (whole) {
+      const v = evalNode(n);
+      const next = literalNode(v) || { ...n, shown: showValue(v) };
+      if (!parent) tree = next; else if (key === 'args') parent.args[idx] = next; else parent[key] = next;
+      return true;
+    }
     const kids = [...(n.a ? [['a', n.a]] : []), ...(n.b ? [['b', n.b]] : []), ...(n.args ? n.args.map((x, i) => ['args', x, i]) : [])];
     for (const [k, child, i] of kids) if (reduceOne(child, n, k, i)) return true;
     const ready = n.t === 'ref' || n.t === 'name' || kids.every(([, child]) => atomic(child));

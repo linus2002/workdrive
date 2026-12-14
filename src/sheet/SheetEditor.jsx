@@ -1389,7 +1389,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (!cp) return false;
     const block = mode === 'values' ? cp.vals.map((row, i) => row.map((v, j) => ({ raw: v, fmt: cp.block[i][j].fmt }))) : cp.block;
     const h = block.length; const w = block[0]?.length || 0;
-    const single = h === 1 && w === 1 && (sel.r1 !== sel.r2 || sel.c1 !== sel.c2);
+    // (One copied cell fills a selected range; one cut cell is moved, never repeated — Cut is always a move.)
+    const single = h === 1 && w === 1 && (sel.r1 !== sel.r2 || sel.c1 !== sel.c2) && !cp.cut;
     const g = single ? clampRange(s, sel) : { r1: act.r, c1: act.c, r2: act.r + h - 1, c2: act.c + w - 1 };
     const fromRows = cp.fromRows && cp.fromRows.length !== cp.g.r2 - cp.g.r1 + 1 ? cp.fromRows : null;
     pastingCut.current = !!cp.cut;
