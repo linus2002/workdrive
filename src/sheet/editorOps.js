@@ -4,7 +4,7 @@
  * Panes may go. No browser APIs, so they can be tested on their own.
  */
 import { permuteRows } from './structure.js';
-import { setRaw, key, textOf, effFmt, usedRange, shownRange, isShownCell } from './workbook.js';
+import { setRaw, dropArray, key, textOf, effFmt, usedRange, shownRange, isShownCell } from './workbook.js';
 import { NUMBER_FORMATS, clampDp, safeColor, editText } from './format.js';
 
 /**
@@ -17,6 +17,7 @@ export function setCellRaw(s, r, c, raw) {
   const row = s.data[r];
   if (!row?.[c]) return;
   if (s.xv?.[key(r, c)] !== undefined) { const xv = { ...s.xv }; delete xv[key(r, c)]; s.xv = xv; } // Excel's saved result no longer applies
+  dropArray(s, r, c);
   row[c] = '';
   while (row.length && row[row.length - 1] === '') row.pop();
   const d = s.data;

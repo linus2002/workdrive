@@ -499,13 +499,25 @@ export class Engine {
     if (!list) {
       list = [];
       (this.book.sheets[si]?.data || []).forEach((row, r) => (row || []).forEach((raw, c) => {
-        if (typeof raw === 'string' && raw[0] === '=' && spillsRaw(raw)) list.push({ r, c });
+        if (typeof raw === 'string' && raw[0] === '=' && (spillsRaw(raw) || this.arrayArea(si, r, c))) list.push({ r, c });
       }));
       this.anchorCache.set(si, list);
     }
     return list;
   }
   hasSpills(si) { return this.anchors(si).length > 0; }
+  /**
+   * The cell holds an array formula from an .xlsx file (fmt.arr): { h, w } for a classic Ctrl+Shift+Enter array
+   * over a fixed area (its result is fitted to that area, as Excel does), { dyn: true } for an Excel 365 dynamic
+   * array (whatever array it gives spills); null for an ordinary formula.
+   */
+  arrayArea(si, r, c) {
+    const a = this.book.sheets[si]?.fmt?.[`${r},${c}`]?.arr;
+    if (!a) return null;
+    if (a === 'dyn') return { dyn: true };
+    const m = /^(\d+)x(\d+)$/.exec(a);
+    return m ? { h: Number(m[1]), w: Number(m[2]) } : null;
+  }
   /** The array a spilling formula at (r, c) returned ({ rows }) — null if it doesn't spill (or is blocked). */
   spillOf(si, r, c) {
     this.value(si, r, c);
@@ -602,8 +614,10 @@ export class Engine {
     try {
       const ast = parseFormula(raw.slice(1));
       v = ast ? this.eval(ast, si) : ERR.name;
-      const spills = spillsRaw(raw);
+      const area = this.arrayArea(si, r, c);
+      const spills = !!area || spillsRaw(raw);
       if (v instanceof Lambda) v = ERR.calc; // a LAMBDA that isn't called, as in Excel
+      if (area && !area.dyn) v = this.fitArea(v, area, si, r, c);
       if (v instanceof ColView && !spills) v = v.at(0); // a range used as a value: its first cell
       if (isArr(v)) {
         // Dynamic-array functions (and functions worked out over a range, =LEN(A1:A3)) spill their result into the
@@ -636,6 +650,32 @@ export class Engine {
     if (v === ERR.name) { const x = this.savedValue(si, r, c); if (x !== undefined) { v = x; (this.fromExcel ||= new Set()).add(key); } }
     this.cache.set(key, v);
     return v;
+  }
+  /**
+   * A classic array formula's result fitted to its area (h × w), as Excel fills one: a single value fills every
+   * cell, a single row / column repeats, and cells past the result are #N/A. When the formula can't be worked out
+   * here (#NAME?: a function we don't have), the values Excel saved for the area are used.
+   */
+  fitArea(v, { h, w }, si, r, c) {
+    if (v === ERR.name && this.savedValue(si, r, c) !== undefined) {
+      (this.fromExcel ||= new Set()).add(`${si}:${r}:${c}`);
+      const rows = [];
+      for (let i = 0; i < h; i++) { const row = []; for (let j = 0; j < w; j++) row.push(this.savedValue(si, r + i, c + j) ?? null); rows.push(row); }
+      return h * w > 1 ? { rows } : rows[0][0];
+    }
+    if (h * w <= 1) return v;
+    const d = dims(v);
+    const rows = [];
+    for (let i = 0; i < h; i++) {
+      const row = [];
+      for (let j = 0; j < w; j++) {
+        if (!isArr(v)) { row.push(v); continue; }
+        const y = d.h === 1 ? 0 : i; const x = d.w === 1 ? 0 : j;
+        row.push(y < d.h && x < d.w ? itemAt(v, y, x) ?? null : ERR.na);
+      }
+      rows.push(row);
+    }
+    return { rows };
   }
   /**
    * Work out every formula cell that (si, r, c) depends on, those furthest down the chain first, with an explicit
@@ -1324,21 +1364,36 @@ function spillsRaw(raw) {
   return liftSpills(parsed(raw.slice(1)));
 }
 
-/** Compare two values as Excel's = < > operators do (numbers < text < logicals; text ignores case). */
-export function compare(a, b, op) {
-  const norm = (v) => (v == null ? '' : v);
-  let x = norm(a);
-  let y = norm(b);
-  if (x === '' && typeof y === 'number') x = 0;
-  if (y === '' && typeof x === 'number') y = 0;
-  let c;
-  if (typeof x === typeof y) {
-    if (typeof x === 'string') { const p = x.toLowerCase(); const q = y.toLowerCase(); c = p < q ? -1 : p > q ? 1 : 0; } else if (typeof x === 'number') { const p = r15(x); const q = r15(y); c = p < q ? -1 : p > q ? 1 : 0; } else c = x < y ? -1 : x > y ? 1 : 0;
-  } else {
-    const rank = (v) => (typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : 2); // numbers < text < booleans
-    c = rank(x) - rank(y);
+/**
+ * The order of two values as Excel's = < > operators see them: -1, 0 or 1 (numbers < text < logicals; text ignores
+ * case). Only a truly empty cell (null) takes the other side's type (0, "" or FALSE); a "" text is text, so it is
+ * never equal to 0 and is greater than any number.
+ */
+export function compareOrder(a, b) {
+  let x = a ?? null; let y = b ?? null;
+  if (x === null) x = y === null ? '' : typeof y === 'number' ? 0 : typeof y === 'boolean' ? false : '';
+  if (y === null) y = typeof x === 'number' ? 0 : typeof x === 'boolean' ? false : '';
+  const tx = typeof x;
+  if (tx === typeof y) {
+    if (tx === 'number') { const p = r15(x); const q = r15(y); return p < q ? -1 : p > q ? 1 : 0; }
+    if (tx === 'string') { if (x === y) return 0; const p = x.toLowerCase(); const q = y.toLowerCase(); return p < q ? -1 : p > q ? 1 : 0; }
+    return x < y ? -1 : x > y ? 1 : 0;
   }
-  return { '=': c === 0, '<>': c !== 0, '<': c < 0, '>': c > 0, '<=': c <= 0, '>=': c >= 0 }[op];
+  const rank = (v) => (typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : 2); // numbers < text < booleans
+  return rank(x) - rank(y);
+}
+/** Compare two values as Excel's = < > operators do (see compareOrder). */
+export function compare(a, b, op) {
+  const c = compareOrder(a, b);
+  switch (op) {
+    case '=': return c === 0;
+    case '<>': return c !== 0;
+    case '<': return c < 0;
+    case '>': return c > 0;
+    case '<=': return c <= 0;
+    case '>=': return c >= 0;
+    default: return undefined;
+  }
 }
 
 /* ---------------- Functions ---------------- */
@@ -1558,11 +1613,29 @@ function lookupIndex(needle, list, mode) {
     const test = typeof needle === 'string' && /[*?]/.test(needle) ? matcher(needle) : (v) => compare(v, needle, '=');
     return list.findIndex((v) => v !== null && test(v));
   }
-  let best = -1;
-  for (let i = 0; i < list.length; i++) {
-    const v = list[i];
-    if (v === null || typeof v !== typeof needle) continue;
-    if (mode === 1 ? compare(v, needle, '<=') : compare(v, needle, '>=')) best = i; else if (mode === 1) break;
+  return approxPos(needle, list, mode === -1 ? -1 : 1);
+}
+/**
+ * Approximate match (MATCH 1 / -1, VLOOKUP / HLOOKUP / LOOKUP with TRUE): a binary search, as Excel does, for the
+ * last item ≤ needle in an ascending list (dir 1) or the last item ≥ needle in a descending one (dir -1). Items of
+ * another type (blanks, errors, text for a number…) are skipped: when the middle item is one, the nearest item of
+ * the needle's type before it (down to the low end) is used instead. Each skipped item drops out of the search, so
+ * the cost stays O(log n) for typical lists and never above one pass. Like Excel, it returns the last of equal
+ * items, and on unsorted lists the answer is the one the search lands on (=LOOKUP(2,1/(A1:A9="x"),B1:B9) finds the
+ * last match).
+ */
+function approxPos(needle, list, dir) {
+  if (needle === null || needle === undefined) return -1;
+  const type = typeof needle;
+  if (isErr(needle)) return -1;
+  let lo = 0; let hi = list.length - 1; let best = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    let m = mid;
+    while (m >= lo) { const v = list[m]; if (v !== null && v !== undefined && typeof v === type && !isErr(v)) break; m--; }
+    if (m < lo) { lo = mid + 1; continue; } // nothing of the needle's type in lo..mid
+    const c = compareOrder(list[m], needle) * dir;
+    if (c <= 0) { best = m; lo = mid + 1; } else hi = m - 1;
   }
   return best;
 }
@@ -2803,8 +2876,26 @@ const lazy = {
     const g = offsetRef(args, ev, eng, si);
     return isErr(g) ? g : eng.eval(g, si);
   },
-  ROW: (args, ev, eng, si) => { if (!args[0]) return (eng.cur?.r ?? 0) + 1; const g = eng.evalRef(args[0], si); return isErr(g) ? g : (g.r ?? g.r1) + 1; },
-  COLUMN: (args, ev, eng, si) => { if (!args[0]) return (eng.cur?.c ?? 0) + 1; const g = eng.evalRef(args[0], si); return isErr(g) ? g : (g.c ?? g.c1) + 1; },
+  // ROW / COLUMN of a range of several rows / columns: the array of their numbers ({1;2;3} down, {1,2,3} across),
+  // as Excel gives it to SUMPRODUCT, SMALL(IF(…, ROW(…))), array formulas and spills; a plain cell shows its first.
+  ROW: (args, ev, eng, si) => {
+    if (!args[0]) return (eng.cur?.r ?? 0) + 1;
+    const g = eng.evalRef(args[0], si);
+    if (isErr(g)) return g;
+    if (g.r != null || g.r2 == null || g.r2 <= g.r1) return (g.r ?? g.r1) + 1;
+    const rows = new Array(g.r2 - g.r1 + 1);
+    for (let i = 0; i < rows.length; i++) rows[i] = [g.r1 + i + 1];
+    return { rows };
+  },
+  COLUMN: (args, ev, eng, si) => {
+    if (!args[0]) return (eng.cur?.c ?? 0) + 1;
+    const g = eng.evalRef(args[0], si);
+    if (isErr(g)) return g;
+    if (g.c != null || g.c2 == null || g.c2 <= g.c1) return (g.c ?? g.c1) + 1;
+    const row = new Array(g.c2 - g.c1 + 1);
+    for (let j = 0; j < row.length; j++) row[j] = g.c1 + j + 1;
+    return { rows: [row] };
+  },
   // DOLLAR(number, [decimals]): the number as money text in the workbook's currency (₱ unless the workbook says
   // otherwise), negatives in brackets.
   DOLLAR: (args, ev, eng) => {
