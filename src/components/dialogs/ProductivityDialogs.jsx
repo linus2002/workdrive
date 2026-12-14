@@ -28,6 +28,29 @@ function usePeople(item, { includeMe = true } = {}) {
   }, [state, item, includeMe]);
 }
 
+/**
+ * People picked for a task or an approval who can't open the item: can it be shared with them as Viewer from here?
+ * { canShare, policyBlock }: policyBlock is why the sharing policy or data protection refuses (null when it doesn't).
+ * Sharing follows the same rules as the Share dialog.
+ */
+export function shareGate(state, item, noAccess, t) {
+  const canShare = canShareItem(state, item);
+  const external = noAccess.filter((p) => isExternalUser(state, p));
+  const policyBlock = external.map((p) => sharingPolicyBlock(state, p.email)).find(Boolean)
+    || (external.length && checkShare(state, item, 'external').decision !== 'allow' ? t('This file contains sensitive data, so it can’t be shared outside the organization from here.') : null);
+  return { canShare, policyBlock };
+}
+
+/** Share the item as Viewer with these people (guests get the usual time limit). False when the change was refused. */
+function shareAsViewer(state, api, itemId, people) {
+  const now = Date.now();
+  const expires = defaultGuestExpiry(state);
+  const cur = state.items[itemId]?.sharedWith || [];
+  const entries = people.filter((p) => !cur.some((s) => s.userId === p.id))
+    .map((p) => ({ userId: p.id, role: 'viewer', sharedAt: now, sharedBy: state.meId, ...((isExternalUser(state, p) || isGuest(state, p)) && expires ? { expires } : {}) }));
+  return api.setShares(itemId, [...cur, ...entries]) !== false;
+}
+
 /* ------------------------------------------------------------------ */
 /* Task: create or edit                                                */
 /* ------------------------------------------------------------------ */
@@ -43,15 +66,26 @@ export function TaskDialog({ itemId, taskId, onClose }) {
   const [assigneeId, setAssigneeId] = useState(existing?.assigneeId || state.meId);
   const [due, setDue] = useState(() => initialTaskDue(existing));
   const [priority, setPriority] = useState(existing?.priority || 'normal');
+  const [shareToo, setShareToo] = useState(true);
   if (!item) return null;
   const assignee = people.find((p) => p.id === assigneeId);
   // An overdue task can keep its date; a newly picked date can't be in the past.
   const dueErr = due !== toDateInput(existing?.due) && pastDateError(due) ? t(pastDateError(due)) : null;
-  const err = !title.trim() ? t('Describe the task') : dueErr;
+  // Someone who can't open the item would never see the task (their Tasks page only lists what they can open):
+  // share it with them as Viewer when assigning, or don't assign it. The same rule as approvers (ApprovalDialog).
+  const noAccess = assignee && !assignee.hasAccess ? assignee : null;
+  const gate = noAccess ? shareGate(state, item, [noAccess], t) : null;
+  const folder = item.type === 'folder';
+  const shareProblem = !noAccess ? null
+    : !gate.canShare ? (folder ? t('{names} can’t open this folder, and you can’t share it. Ask its owner to share it with them, or choose someone else.', { names: noAccess.name }) : t('{names} can’t open this file, and you can’t share it. Ask its owner to share it with them, or choose someone else.', { names: noAccess.name }))
+      : gate.policyBlock ? `${gate.policyBlock} ${t('Choose someone who can open the file.')}`
+        : !shareToo ? t('{name} must be able to open it to work on the task. Share it with them, or choose someone else.', { name: noAccess.name }) : null;
+  const err = !title.trim() ? t('Describe the task') : dueErr || shareProblem;
 
   const submit = (e) => {
     e.preventDefault();
     if (err) return;
+    if (noAccess && !shareAsViewer(state, api, item.id, [noAccess])) { ui.toast(t('Couldn’t share it with {name}. The task wasn’t assigned.', { name: noAccess.name }), { type: 'error' }); return; }
     if (existing) {
       api.updateTask(existing.id, { title: title.trim(), note: note.trim(), assigneeId, due: endOfDay(due), priority });
       ui.toast(t('Task updated'), { type: 'success' });
@@ -81,7 +115,11 @@ export function TaskDialog({ itemId, taskId, onClose }) {
             {dueErr && <span className="field-error">{dueErr}</span>}
           </label>
         </div>
-        {assignee && !assignee.hasAccess && <div className="field-warn"><AlertTriangle size={13} /> {item.type === 'folder' ? t("{name} can't open this folder yet. Share it with them so they can work on the task.", { name: assignee.name }) : t("{name} can't open this file yet. Share it with them so they can work on the task.", { name: assignee.name })}</div>}
+        {noAccess && <div className="field-warn"><AlertTriangle size={13} /> {folder ? t("{name} can't open this folder yet. Share it with them so they can work on the task.", { name: noAccess.name }) : t("{name} can't open this file yet. Share it with them so they can work on the task.", { name: noAccess.name })}</div>}
+        {noAccess && gate.canShare && !gate.policyBlock && (
+          <label className="check-row"><input type="checkbox" className="cb" checked={shareToo} onChange={(e) => setShareToo(e.target.checked)} /> {folder ? t('Share the folder with {name} as Viewer when assigning', { name: noAccess.name }) : t('Share the file with {name} as Viewer when assigning', { name: noAccess.name })}</label>
+        )}
+        {shareProblem && <div className="field-error" role="alert">{shareProblem}</div>}
         <div className="field"><span className="field-label">{t('Priority')}</span>
           <div className="seg" role="radiogroup" aria-label={t('Priority')}>
             {[['low', 'Low'], ['normal', 'Normal'], ['high', 'High']].map(([v, l]) => <button type="button" key={v} role="radio" aria-checked={priority === v} className={priority === v ? 'active' : ''} onClick={() => setPriority(v)}>{t(l)}</button>)}
@@ -117,10 +155,7 @@ export function ApprovalDialog({ itemId, onClose }) {
   const noAccess = picked.map((id) => people.find((p) => p.id === id)).filter((p) => p && !p.hasAccess);
   // An approver who can't open the file can't act on the request (it would wait forever): share it with them as
   // Viewer as part of sending, or don't send. Sharing follows the same rules as the Share dialog.
-  const canShare = canShareItem(state, item);
-  const external = noAccess.filter((p) => isExternalUser(state, p));
-  const policyBlock = external.map((p) => sharingPolicyBlock(state, p.email)).find(Boolean)
-    || (external.length && checkShare(state, item, 'external').decision !== 'allow' ? t('This file contains sensitive data, so it can’t be shared outside the organization from here.') : null);
+  const { canShare, policyBlock } = shareGate(state, item, noAccess, t);
   const shareProblem = !noAccess.length ? null
     : !canShare ? t('{names} can’t open this file, and you can’t share it. Ask its owner to share it with them, or choose someone else.', { names: noAccess.map((p) => p.name).join(', ') })
       : policyBlock ? `${policyBlock} ${t('Choose someone who can open the file.')}`
@@ -130,12 +165,7 @@ export function ApprovalDialog({ itemId, onClose }) {
   const submit = () => {
     if (err) return;
     if (noAccess.length) {
-      const now = Date.now();
-      const expires = defaultGuestExpiry(state);
-      const cur = state.items[itemId]?.sharedWith || [];
-      const entries = noAccess.filter((p) => !cur.some((s) => s.userId === p.id))
-        .map((p) => ({ userId: p.id, role: 'viewer', sharedAt: now, sharedBy: state.meId, ...((isExternalUser(state, p) || isGuest(state, p)) && expires ? { expires } : {}) }));
-      if (api.setShares(itemId, [...cur, ...entries]) === false) { ui.toast(t('Couldn’t share the file with the approvers. The request wasn’t sent.'), { type: 'error' }); return; }
+      if (!shareAsViewer(state, api, itemId, noAccess)) { ui.toast(t('Couldn’t share the file with the approvers. The request wasn’t sent.'), { type: 'error' }); return; }
     }
     api.requestApproval({ itemId, approverIds: picked, mode, due: endOfDay(due), message, applyLabel });
     ui.toast(t('{n, plural, one {Approval requested from # person} other {Approval requested from # people}}', { n: picked.length }), { type: 'success' });

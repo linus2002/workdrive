@@ -47,6 +47,14 @@ export const PRIORITY = { high: { label: 'High', tone: 'red' }, normal: { label:
 /** Item still exists, isn't in Trash, and you can see it. */
 export const itemVisible = (state, id) => !!state.items[id] && !isTrashedDeep(state.items, id) && accessOf(state, state.items[id]) !== 'none';
 
+/**
+ * Open tasks assigned to me on an item I can't open (it isn't in my workspace at all, or I've no access to it). The
+ * Tasks page lists them with "Request access", and they count in the sidebar: hidden, they would wait forever.
+ * An item of mine that's in Trash isn't one of them (the task waits until it's restored, as before).
+ */
+export const tasksBlockedForMe = (state) => (state.tasks || []).filter((x) => x.assigneeId === state.meId && x.status === 'open'
+  && (!state.items[x.itemId] || accessOf(state, state.items[x.itemId]) === 'none'));
+
 export const tasksFor = (state, itemId) => (state.tasks || []).filter((t) => t.itemId === itemId);
 
 /** Most relevant approval for an item: the pending one, else the latest decided one. */
@@ -81,7 +89,10 @@ export const ACTIVITY_CATEGORIES = [
   { id: 'organize', label: 'Labels, fields & locks', match: /label|custom field|locked|unlocked|template/i },
 ];
 // Account and admin housekeeping is not "activity on your files".
-const HIDDEN = /^(sign(ed)? (in|out)|user (invited|updated|removed)|organization settings updated)$/i;
+const HIDDEN = new RegExp('^(sign(ed)? (in|out)( everywhere)?|sign-in failed|session ended|user (invited|updated|removed|added|offboarded)|users (imported|exported)'
+  + '|organization settings updated|workspace (set up|exported|restored from backup)|invitation (copied|re-sent)|password[ a-z-]*|two-factor [ a-z-]*'
+  + '|email settings changed|backup (made|failed)|retention cleanup|legal hold (placed|released)|label (created|deleted)|data template (created|updated|deleted)'
+  + '|files transferred|access removed)$', 'i');
 
 /** Which feed category an audit action belongs to (first match wins; work beats files). */
 export function activityCategory(action) {
@@ -129,11 +140,55 @@ const PHRASES = {
   'file deleted': 'moved to Trash', 'permanently deleted': 'permanently deleted', restored: 'restored', 'archive extracted': 'extracted',
   'shortcut created': 'created a shortcut to', 'bulk renamed': 'bulk renamed', 'files received via request': 'received files through the request',
   'file request created': 'created a file request for', 'team folder created': 'created the team folder', 'team folder renamed': 'renamed the team folder',
+  'file created': 'created', 'file uploaded': 'uploaded', 'files uploaded': 'uploaded', 'folder created': 'created the folder',
+  'created from template': 'used a template to create', 'file renamed': 'renamed an item to', moved: 'moved', copied: 'copied',
+  'folder restored': 'restored the folder', 'file downloaded': 'downloaded', 'kept own change after a conflict': 'kept a local change after a conflict on',
+  'access expiration changed': 'changed when access ends on', 'guest access updated': 'updated guest access to', 'guest access removed': 'removed guest access to',
+  'expired access removed': 'removed expired access to', 'share blocked (dlp)': 'hit a data protection block while sharing',
+  'dlp warning overridden': 'overrode a data protection warning to share', 'public link limited (dlp)': 'limited the public link to',
+  'signature request blocked (dlp)': 'hit a data protection block while sending for signature', 'sensitive data dismissed': 'dismissed sensitive-data findings on',
+  'sensitive data restored': 'restored sensitive-data findings on', 'auto-labeled': 'automatically labelled', 'suggestions applied': 'applied suggested labels and fields to',
+  'file request updated': 'updated the file request', 'file request deleted': 'deleted the file request', 'team folder deleted': 'deleted the team folder',
 };
-export function activityPhrase(action) {
-  const a = action.toLowerCase();
-  return PHRASES[a] ? tr(PHRASES[a]) : a.replace(/^(file|folder) /, '');
+/** Every phrase the feed can show (each has a catalog entry, and one for "You …"). */
+export const ACTIVITY_PHRASES = [...new Set(Object.values(PHRASES))];
+/**
+ * The feed's sentence for an audit action, translated: what someone did ("uploaded a new version of"), to follow
+ * their name, or with you=true the whole start of the sentence ("You uploaded a new version of"; in Spanish "Subiste
+ * una nueva versión de"). null for an action with no sentence (the feed then shows its label).
+ */
+export function activityPhrase(action, you = false) {
+  const p = PHRASES[String(action).toLowerCase()];
+  if (!p) return null;
+  return you ? tr(`You ${p}`) : tr(p);
 }
+
+// ---- Audit entries as shown ----
+// Targets and details are recorded in English (the audit log and its CSV export keep them so); these turn the
+// recorded forms into the reader's language when shown. Anything else (names, titles, addresses) is shown as is.
+const AUDIT_WORDS = new Set(['Team folder', 'Organization', 'Anyone with the link', 'Edited', 'From trash', 'Kept signed in', 'This session only',
+  'First admin account created', 'Run manually', 'Automatic']);
+function auditPart(t, p, whole) {
+  let m;
+  if ((m = p.match(/^(\d+) (files?|file\(s\))$/))) return t('{n, plural, one {# file} other {# files}}', { n: Number(m[1]) });
+  if ((m = p.match(/^(\d+) (items?|item\(s\))$/))) return t('{n, plural, one {# item} other {# items}}', { n: Number(m[1]) });
+  if ((m = p.match(/^(\d+) (users?)$/))) return t('{n, plural, one {# user} other {# users}}', { n: Number(m[1]) });
+  if ((m = p.match(/^(.+) and (\d+) more$/))) return t('{name} and {n, plural, one {# more} other {# more}}', { name: m[1], n: Number(m[2]) });
+  if (whole) return p;
+  if ((m = p.match(/^(\d+) file\(s\) into "(.*)"$/))) return t('{n, plural, one {# file into “{name}”} other {# files into “{name}”}}', { n: Number(m[1]), name: m[2] });
+  if ((m = p.match(/^into "(.*)"$/))) return t('into “{name}”', { name: m[1] === 'My Folders' ? t('My Folders') : m[1] });
+  if ((m = p.match(/^from "(.*)"$/))) return t('previously “{name}”', { name: m[1] });
+  if ((m = p.match(/^Version (\d+)$/))) return t('Version {n}', { n: m[1] });
+  if ((m = p.match(/^Restored (?:from )?version (\d+)$/))) return t('Restored from version {n}', { n: m[1] });
+  if ((m = p.match(/^Uploaded (.+)$/))) return t('Uploaded {name}', { name: m[1] });
+  if ((m = p.match(/^Role: (Admin|Member|Guest)$/))) return t('Role: {role}', { role: t(m[1]) });
+  if ((m = p.match(/^(\d+) kept for legal hold$/))) return t('{n} kept for legal hold', { n: m[1] });
+  return AUDIT_WORDS.has(p) ? t(p) : p;
+}
+/** An audit entry's details in the reader's language (t: a translator). */
+export const auditDetails = (t, text) => (text ? String(text).split(' · ').map((p) => auditPart(t, p, false)).join(' · ') : '');
+/** An audit entry's target: counts ("3 items", "Report.pdf and 2 more") translated; names as they are. */
+export const auditTarget = (t, text) => (text ? auditPart(t, String(text), true) : '');
 
 /** Events by other people since the Activity page was last opened. */
 // The sidebar badge asks on every render: recount only when items, the audit log or "seen at" change.
@@ -151,7 +206,7 @@ export const newActivityCount = (state) => {
 export function productivityCounts(state) {
   const openMine = (state.tasks || []).filter((t) => t.assigneeId === state.meId && t.status === 'open' && itemVisible(state, t.itemId));
   return {
-    tasks: openMine.length,
+    tasks: openMine.length + tasksBlockedForMe(state).length,
     overdue: openMine.filter((t) => taskGroup(t) === 'overdue').length,
     approvals: approvalsWaitingOnMe(state).length,
   };

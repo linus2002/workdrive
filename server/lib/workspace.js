@@ -1067,7 +1067,7 @@ export class Workspace {
       seen.add(k);
       changes.push(this.entityFor(userId, c, id, S, sees));
     }
-    return { changes, rejected, transferred: ctx.transferred || null, removedBlobs: ctx.removedBlobs, superseded: ctx.superseded, droppedBlobs: ctx.droppedBlobs, changed: ctx.dirty.size > 0 || ctx.usersChanged || !!ctx.prefs || ctx.sessionsChanged, accountsChanged: ctx.usersChanged || ctx.sessionsChanged };
+    return { changes, rejected, transferred: ctx.transferred || null, revoked: ctx.revoked || null, removedBlobs: ctx.removedBlobs, superseded: ctx.superseded, droppedBlobs: ctx.droppedBlobs, changed: ctx.dirty.size > 0 || ctx.usersChanged || !!ctx.prefs || ctx.sessionsChanged, accountsChanged: ctx.usersChanged || ctx.sessionsChanged };
   }
 
   /** Put back what one failed operation changed (items it touched, lists, the organization settings). */
@@ -1792,6 +1792,31 @@ export class Workspace {
     return out;
   }
 
+  /**
+   * Offboarding: remove `from` from every item's sharing (shares: true) and release the files they have checked out
+   * (locks: true). Returns { shares, locks }: how many items each changed.
+   */
+  revokeAccess(ctx, from, { shares = true, locks = true } = {}) {
+    const out = { shares: 0, locks: 0 };
+    const ids = new Set(shares ? this.sharedTo.get(from.id) || [] : []);
+    if (locks) for (const it of Object.values(this.items)) if (it?.lock?.by === from.id) ids.add(it.id);
+    for (const id of ids) {
+      const it = this.items[id];
+      if (!it) continue;
+      const next = { ...it };
+      if (shares && arr(it.sharedWith).some((x) => x.userId === from.id)) { next.sharedWith = arr(it.sharedWith).filter((x) => x.userId !== from.id); out.shares++; }
+      if (locks && it.lock?.by === from.id) { next.lock = null; out.locks++; }
+      if (next.sharedWith === it.sharedWith && next.lock === it.lock) continue;
+      this.setItem(next);
+      ctx.dirty.add(entityKey('items', id));
+    }
+    if (out.shares || out.locks) {
+      const now = Date.now();
+      this.record('audit', { id: `a_x${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`, actorId: ctx.userId, action: 'Access removed', target: from.email, details: `${out.shares} shared items, ${out.locks} locks released`, at: now, ip: ctx.ip || '' });
+    }
+    return out;
+  }
+
   applyUser(ctx, op) {
     const row = this.userRows.get(op.id);
     if (op.op === 'put') throw new Reject('Add people in Admin Console → Users', 403);
@@ -1802,6 +1827,13 @@ export class Workspace {
       const to = this.userRows.get(op.to);
       if (!to || to.status === 'disabled' || op.to === op.id) throw new Reject('Choose an active person to receive the files', 400);
       ctx.transferred = this.transferOwned(ctx, row, op.to);
+      return;
+    }
+    if (op.op === 'revoke') {
+      // Admin Console → Offboard: take the person off every item shared with them and release what they have checked
+      // out, everywhere (items the admin can't open included: the admin's browser can't change those).
+      if (!ctx.admin) throw new Reject('Only admins can remove someone’s access', 403);
+      ctx.revoked = this.revokeAccess(ctx, row, { shares: op.shares !== false, locks: op.locks !== false });
       return;
     }
     if (op.op === 'del') {

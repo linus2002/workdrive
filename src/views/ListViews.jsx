@@ -25,21 +25,39 @@ export function MyFilesView() {
   );
 }
 
+/** Shared with Me: what's shared with you directly, split into the list and what you removed from it (hidden). */
+export function sharedWithMeLists(state) {
+  const shown = []; const hidden = [];
+  for (const i of alive(state)) {
+    if (i.ownerId === state.meId) continue;
+    if (!i.sharedWith.some((s) => s.userId === state.meId && shareActive(s))) continue;
+    // hide items whose ancestor is already shared with me (they appear inside the folder)
+    if (ancestors(state.items, i.id).some((a) => a.sharedWith.some((s) => s.userId === state.meId && shareActive(s)))) continue;
+    (isHiddenShared(state, i.id) ? hidden : shown).push(i); // hidden: removed from Shared with Me by the person
+  }
+  return { shown, hidden };
+}
+
 export function SharedWithMeView() {
   const { state } = useDrive();
   const t = useT();
-  const items = useMemo(() => alive(state).filter((i) => {
-    if (i.ownerId === state.meId) return false;
-    if (isHiddenShared(state, i.id)) return false; // removed from Shared with Me by the person
-    if (!i.sharedWith.some((s) => s.userId === state.meId && shareActive(s))) return false;
-    // hide items whose ancestor is already shared with me (they appear inside the folder)
-    return !ancestors(state.items, i.id).some((a) => a.sharedWith.some((s) => s.userId === state.meId && shareActive(s)));
-  }), [state]);
+  const { shown, hidden } = useMemo(() => sharedWithMeLists(state), [state]);
+  const [showHidden, setShowHidden] = useState(false);
+  const viewing = showHidden && hidden.length > 0;
+  const toggle = hidden.length > 0 && (
+    <button className="btn btn-secondary btn-sm" onClick={() => setShowHidden(!viewing)} aria-pressed={viewing}>
+      {viewing ? t('Back to Shared with Me') : t('Hidden ({n})', { n: hidden.length })}
+    </button>
+  );
   return (
     <div className="page page-browser">
-      <PageHeader title={t('Shared with Me')} subtitle={t('Files and folders other people have shared with you.')} />
-      <FileBrowser items={items} loadingKey="swm" sortScope="shared-with-me" columns={['sharedBy', 'sharedOn', 'permission', 'size']} defaultSort={{ key: 'sharedOn', dir: 'desc' }} foldersFirst={false}
-        emptyState={{ icon: UserRoundCheck, title: t('Nothing shared with you yet'), text: t('When teammates share files or folders with you, they will show up here.') }} />
+      <PageHeader title={viewing ? t('Hidden from Shared with Me') : t('Shared with Me')} actions={toggle || undefined}
+        subtitle={viewing ? t('Items you removed from Shared with Me. They’re still shared with you: open the ⋮ menu and choose “Add back to Shared with Me”.') : t('Files and folders other people have shared with you.')} />
+      <FileBrowser key={viewing ? 'hidden' : 'shown'} items={viewing ? hidden : shown} loadingKey="swm" sortScope="shared-with-me" columns={['sharedBy', 'sharedOn', 'permission', 'size']} defaultSort={{ key: 'sharedOn', dir: 'desc' }} foldersFirst={false}
+        emptyState={hidden.length
+          ? { icon: UserRoundCheck, title: t('Nothing else shared with you'), text: t('{n, plural, one {You removed # item from this list. It’s still shared with you.} other {You removed # items from this list. They’re still shared with you.}}', { n: hidden.length }),
+            action: <button className="btn btn-secondary" onClick={() => setShowHidden(true)}>{t('Show hidden items')}</button> }
+          : { icon: UserRoundCheck, title: t('Nothing shared with you yet'), text: t('When teammates share files or folders with you, they will show up here.') }} />
     </div>
   );
 }

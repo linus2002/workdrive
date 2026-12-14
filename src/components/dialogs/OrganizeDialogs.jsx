@@ -218,7 +218,8 @@ export function LabelEditDialog({ labelId, onClose }) {
 /* ------------------------------------------------------------------ */
 const FIELD_TYPES = [['text', 'Text'], ['number', 'Number'], ['date', 'Date'], ['select', 'Dropdown']];
 
-export function DataTemplateDialog({ templateId, onClose }) {
+/** inUse: how many files use the template, as Admin Console counted it (on a server, over every file). */
+export function DataTemplateDialog({ templateId, inUse: counted, onClose }) {
   const { state, api } = useDrive();
   const ui = useUI();
   const t = useT();
@@ -226,7 +227,8 @@ export function DataTemplateDialog({ templateId, onClose }) {
   const [name, setName] = useState(existing?.name || '');
   const [description, setDescription] = useState(existing?.description || '');
   const [fields, setFields] = useState(() => (existing?.fields || [{ id: uid('f'), name: '', type: 'text' }]).map((f) => ({ ...f, optionsText: (f.options || []).join(', ') })));
-  const inUse = useMemo(() => Object.values(state.items).filter((i) => i.meta?.templateId === templateId).length, [state.items, templateId]);
+  const localUse = useMemo(() => (counted === undefined ? Object.values(state.items).filter((i) => i.meta?.templateId === templateId).length : 0), [state.items, templateId, counted]);
+  const inUse = counted ?? localUse;
 
   const patch = (i, p) => setFields((fs) => fs.map((f, k) => (k === i ? { ...f, ...p } : f)));
   const named = fields.filter((f) => f.name.trim());

@@ -97,7 +97,7 @@ describe('Admin Console screens use the server figures', () => {
     const o = src('offboard/OffboardDialog.jsx');
     expect(o).toMatch(/serverApi\.offboardSummary\(userId\)/);
     expect(o).toMatch(/const transfer = !!opt\.transferFiles && own\.n > 0;/);
-    expect(o).toMatch(/if \(transfer && server\)/);
+    expect(o).toMatch(/server \? offboardServerOps\(userId, to, \{ transfer,/); // the server transfers only when `transfer` is set
   });
   it('import results ask before closing with unsaved passwords', () => {
     const s = src('users/ImportUsersDialog.jsx');

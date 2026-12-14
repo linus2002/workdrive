@@ -777,6 +777,12 @@ export function trashDeletable(s) {
   return Object.values(s.items).filter((i) => i.trashed && (i.ownerId === s.meId || i.trashedBy === s.meId) && canDeleteTree(s, i.id)
     && !blocksPermanentDelete(s, i.id) && !lockedInside(s, i.id));
 }
+/**
+ * An audit entry's target for several items: "Report.pdf", or "Report.pdf and 2 more" (shown translated, see
+ * auditText in utils/productivity.js).
+ */
+export const itemsTarget = (names) => (names.length > 1 ? `${names[0]} and ${names.length - 1} more` : names[0] || '');
+
 /** Did the signed-in person remove this item from their Shared with Me (api.hideShared)? */
 export const isHiddenShared = (s, id) => (s.settings?.hiddenShared || []).includes(id);
 /** Waits before trying to open a share link again after a network error. */
@@ -1759,9 +1765,14 @@ export function DriveStoreProvider({ children }) {
        * lostAccess: the move would leave you without access (e.g. someone else's file, seen through a
        * shared folder, moved into your My Folders).
        */
-      moveItems(ids, targetParentId, targetSpace) {
+      /**
+       * opts.names: { [id]: name } to give items as they arrive (Undo of a move: their names from before, when free).
+       * result.renamed: [{ id, from, to }] for items renamed because the destination already had their name.
+       */
+      moveItems(ids, targetParentId, targetSpace, opts = {}) {
         const snap = get();
-        const result = { moved: 0, skipped: 0, denied: 0, held: 0, locked: 0, lostAccess: 0 };
+        const result = { moved: 0, skipped: 0, denied: 0, held: 0, locked: 0, lostAccess: 0, renamed: [] };
+        const wanted = (it) => opts.names?.[it.id] ?? it.name;
         const why = (s, id) => {
           const it = s.items[id];
           if (!it) return 'gone';
@@ -1789,21 +1800,28 @@ export function DriveStoreProvider({ children }) {
           }
         }
         const qErr = quotaError(snap, targetSpace, incoming);
-        if (qErr) return { ...result, moved: 0, skipped: ids.length, quota: qErr };
-        update((s) => {
-          let movedNow = 0;
+        if (qErr) return { ...result, moved: 0, skipped: ids.length, quota: qErr, renamed: [] };
+        // The names they get, one after another (an earlier one in this move can take a name too).
+        const plan = (s) => {
           const patches = {};
+          const renamed = [];
           let ns = s;
           for (const id of ids) {
             const it = s.items[id];
             if (!it || why(s, id)) continue;
-            const name = uniqueName(ns, it.name, targetParentId, targetSpace, id);
+            const name = uniqueName(ns, wanted(it), targetParentId, targetSpace, id);
+            if (name !== wanted(it)) renamed.push({ id, from: wanted(it), to: name });
             patches[id] = { parentId: targetParentId || null, space: targetSpace, name };
             for (const d of descendantIds(s.items, id)) patches[d] = { space: targetSpace };
             ns = patchItems(ns, patches);
-            movedNow++;
           }
-          return movedNow ? log(ns, 'Moved', `${movedNow} item(s)`, '', idsOf(ids.filter((id) => patches[id]))) : s;
+          return { ns, patches, renamed };
+        };
+        result.renamed = plan(snap).renamed;
+        update((s) => {
+          const { ns, patches } = plan(s);
+          const movedIds = ids.filter((id) => patches[id]);
+          return movedIds.length ? log(ns, 'Moved', itemsTarget(movedIds.map((id) => s.items[id].name)), '', idsOf(movedIds)) : s;
         });
         return result;
       },
@@ -1868,7 +1886,7 @@ export function DriveStoreProvider({ children }) {
               name: p.isRoot ? uniqueName({ ...ns, items: { ...items } }, src.name, p.parentId, targetSpace) : src.name,
             };
           }
-          return log(ns, 'Copied', `${roots.length} item(s)`, '', idsOf(roots));
+          return log(ns, 'Copied', itemsTarget(roots.map((id) => s.items[id]?.name || snap.items[id].name)), '', idsOf(roots));
         });
         return roots.length;
       },
@@ -2962,12 +2980,14 @@ export function DriveStoreProvider({ children }) {
               }
             }
           }
-          if (o.removeShares || o.account === 'delete') {
+          // revokedOnServer: the server already took them off every item and released their locks (an admin's browser
+          // only has what the admin can open, and may change sharing only on items they manage).
+          if ((o.removeShares || o.account === 'delete') && !o.revokedOnServer) {
             for (const it of Object.values(items)) {
               if ((it.sharedWith || []).some((x) => x.userId === userId)) { patch(it.id, { sharedWith: it.sharedWith.filter((x) => x.userId !== userId) }); r.shares++; }
             }
           }
-          if (o.releaseLocks) {
+          if (o.releaseLocks && !o.revokedOnServer) {
             for (const it of Object.values(items)) if (it.lock?.by === userId) { patch(it.id, { lock: null }); r.locks++; }
           }
 
