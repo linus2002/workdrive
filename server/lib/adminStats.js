@@ -2,7 +2,7 @@
 // too), so storage, data protection, label and offboarding counts made there would miss everything else. These are
 // worked out here instead, from the server's own copy. Only metadata leaves: names, sizes, dates, places, counts,
 // never file contents (data protection findings are counts per detector, without the matched values).
-import { isTrashedDeep, ancestors, effectiveShares } from '../../src/store/selectors.js';
+import { isTrashedDeep, ancestors, effectiveShares, blocksPermanentDelete } from '../../src/store/selectors.js';
 import { getFileType } from '../../src/utils/fileTypes.js';
 import { scanText, SEVERITY } from '../../src/dlp/detect.js';
 
@@ -146,8 +146,29 @@ export function adminStats(ws, now = Date.now()) {
     teams: teams.map((t) => ({ id: t.id, used: teamUse.get(t.id)?.used || 0, stored: ws.usage.get(t.id) ?? teamUse.get(t.id)?.stored ?? 0 })),
     types: Object.entries(byType).map(([id, size]) => ({ id, size })).sort((a, b) => b.size - a.size),
     growth, largest, stale, dupes, labels, templates,
+    retention: retentionCounts(ws, now),
     dlp: dlpFindings(ws, live, row, now),
   };
+}
+
+/** The Trash retention choices Admin Console → Retention offers (in days), besides the current one. */
+export const RETENTION_DAYS = [30, 60, 90, 180, 365];
+/**
+ * For each retention choice: how many Trash items the server's cleanup would delete ({ due }) and keep for a legal
+ * hold ({ held }), over everyone's Trash, counted the way Workspace.purgeTrash picks them (an item trashed with its
+ * folder goes with the folder and isn't counted again).
+ */
+export function retentionCounts(ws, now = Date.now()) {
+  const current = Number(ws.org?.policies?.trashRetentionDays) || 0;
+  const days = [...new Set([...RETENTION_DAYS, ...(current > 0 ? [current] : [])])];
+  const S = ws.stateFor ? ws.stateFor(null) : { items: ws.items, teams: ws.array ? ws.array('teams') : [], users: [], org: ws.org || {}, meId: null };
+  const trashed = Object.values(ws.items).filter((it) => it?.trashed && Number(it.trashedAt) > 0 && !(it.parentId && isTrashedDeep(ws.items, it.parentId)))
+    .map((it) => [Number(it.trashedAt), blocksPermanentDelete(S, it.id)]);
+  return Object.fromEntries(days.map((d) => {
+    const cutoff = now - d * DAY;
+    const old = trashed.filter(([at]) => at < cutoff);
+    return [d, { due: old.filter(([, held]) => !held).length, held: old.filter(([, held]) => held).length }];
+  }));
 }
 
 /** Files holding sensitive data (the server's text of them), with how each is exposed; null while the policy is off. */
@@ -187,5 +208,6 @@ export function offboardSummary(ws, userId) {
     places: new Set(owned.filter((i) => !i.parentId || !ids.has(i.parentId)).map((i) => (i.parentId ? `d:${i.parentId}` : `s:${i.space}`))).size,
     personal: owned.filter((i) => !isTeamSpace(i.space)).length,
     sharedWithThem: [...(ws.sharedTo.get(userId) || [])].filter((id) => ws.items[id]).length,
+    locks: Object.values(ws.items).filter((i) => i?.lock?.by === userId).length,
   };
 }

@@ -13,6 +13,17 @@ import { isServerMode, serverApi } from '../data/storage';
  * Offboard a departing user: review everything they own or are responsible for, pick who takes it over,
  * then transfer it and close the account. `account` presets the outcome ('deactivate' | 'delete').
  */
+/**
+ * What the server does for an offboarding (op 'transfer': their files; op 'revoke': their shares and locks), so it
+ * reaches items the admin can't open or doesn't manage.
+ */
+export function offboardServerOps(userId, to, { transfer, shares, locks }) {
+  const ops = [];
+  if (transfer) ops.push({ c: 'users', id: userId, op: 'transfer', to });
+  if (shares || locks) ops.push({ c: 'users', id: userId, op: 'revoke', shares: !!shares, locks: !!locks });
+  return ops;
+}
+
 export default function OffboardDialog({ userId, account = 'deactivate', onClose }) {
   const { state, api } = useDrive();
   const t = useT();
@@ -74,6 +85,9 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
     ? { n: remote.owned, files: remote.files, size: remote.size, places: remote.places, personal: remote.personal }
     : { n: sum.owned.length, files: sum.ownedFiles.length, size: sum.ownedSize, places: sum.ownedPlaces, personal: sum.personal.length };
   const personalCount = own.personal;
+  // Shared with them and checked out by them: on a server, counted (and changed) there, over every item.
+  const shareCount = server && remote ? remote.sharedWithThem : sum.sharedWithThem.length;
+  const lockCount = server && remote && remote.locks !== undefined ? remote.locks : sum.locks.length;
   const folderName = server ? `Files from ${user.name}` : `Transferred from ${user.name}`;
   const rows = [
     { k: 'transferFiles', n: counting ? 0 : own.n, label: t('Transfer ownership of their files and folders'), detail: counting ? t('Counting their files…') : own.n ? t('{files, plural, one {# file} other {# files}} ({size}) in {places, plural, one {# place} other {# places}}. Sharing on them stays as it is.', { files: own.files, size: formatSize(own.size), places: own.places }) + (personalCount && (server || to === state.meId) ? ' ' + t('Items in their own space go to My Folders → “{folder}”.', { folder: folderName }) : '') : t('They don’t own any files.') },
@@ -81,8 +95,8 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
     { k: 'replaceApprover', n: sum.approving.length, label: t('Replace them as an approver'), detail: t('{n, plural, one {# pending approval} other {# pending approvals}} waiting on them', { n: sum.approving.length }) },
     { k: 'handoverApprovals', n: sum.requested.length, label: t('Hand over approvals they requested'), detail: t('{n, plural, one {# pending request} other {# pending requests}}', { n: sum.requested.length }) },
     { k: 'transferRequests', n: sum.fileRequests.length, label: t('Transfer their file requests'), detail: sum.fileRequests.map((f) => f.title || f.name || t('File request')).join(' · ') },
-    { k: 'releaseLocks', n: sum.locks.length, label: t('Release files they have checked out'), detail: sum.locks.map((i) => i.name).join(' · ') },
-    { k: 'removeShares', n: sum.sharedWithThem.length, label: t('Remove their access to files shared with them'), detail: t('{n, plural, one {# item} other {# items}} shared with them', { n: sum.sharedWithThem.length }) },
+    { k: 'releaseLocks', n: counting ? 0 : lockCount, label: t('Release files they have checked out'), detail: [sum.locks.map((i) => i.name).join(' · '), lockCount > sum.locks.length ? t('{n, plural, one {# more you can’t open} other {# more you can’t open}}', { n: lockCount - sum.locks.length }) : ''].filter(Boolean).join(' · ') },
+    { k: 'removeShares', n: counting ? 0 : shareCount, label: t('Remove their access to files shared with them'), detail: t('{n, plural, one {# item} other {# items}} shared with them', { n: shareCount }) },
     { k: 'leaveTeams', n: sum.teams.length, label: t('Remove them from team folders'), detail: sum.teams.map((m) => (m.soleAdmin ? t('{team} ({role}, only Admin: {name} becomes Admin)', { team: m.team.name, role: t(m.role), name: toUser?.name || t('the new owner') }) : `${m.team.name} (${t(m.role)})`)).join(' · ') },
   ];
   const needsTo = rows.some((x) => x.n > 0 && opt[x.k] && x.k !== 'releaseLocks' && x.k !== 'removeShares' && x.k !== 'leaveTeams') || sum.teams.some((t) => t.soleAdmin);
@@ -92,21 +106,25 @@ export default function OffboardDialog({ userId, account = 'deactivate', onClose
   const transfer = !!opt.transferFiles && own.n > 0;
 
   const run = async () => {
-    // On a server, the server moves their files itself: all of them, including ones only they could see (an admin's
-    // browser only has what the admin can see). Everything else is handed over here as before.
+    // On a server, the server moves their files, takes them off shared items and releases their locks itself: on
+    // every item, including ones only they could see (an admin's browser only has what the admin can see, and the
+    // server refuses sharing changes on items the admin doesn't manage). Everything else is handed over here.
     let moved = null;
-    if (transfer && server) {
+    let revoked = null;
+    const ops = server ? offboardServerOps(userId, to, { transfer, shares: (opt.removeShares || del) && shareCount > 0, locks: opt.releaseLocks && lockCount > 0 }) : [];
+    if (ops.length) {
       setBusy(true);
       try {
-        const res = await serverApi.ops([{ c: 'users', id: userId, op: 'transfer', to }]);
+        const res = await serverApi.ops(ops);
         if (res.rejected?.length) throw new Error(res.rejected[0].reason);
-        moved = res.transferred || { files: 0, folders: 0 };
-      } catch (e) { setBusy(false); ui.toast(t('Could not transfer their files: {error}', { error: e.message }), { type: 'error', duration: 8000 }); return; }
+        if (transfer) moved = res.transferred || { files: 0, folders: 0 };
+        revoked = res.revoked || null;
+      } catch (e) { setBusy(false); ui.toast(transfer ? t('Could not transfer their files: {error}', { error: e.message }) : t('Could not offboard this user: {error}', { error: e.message }), { type: 'error', duration: 8000 }); return; }
       setBusy(false);
     }
-    const r = api.offboardUser(userId, { ...opt, newOwnerId: to, transferFiles: transfer && !moved && !server });
+    const r = api.offboardUser(userId, { ...opt, newOwnerId: to, transferFiles: transfer && !moved && !server, revokedOnServer: server });
     if (!r) { ui.toast(t('Could not offboard this user'), { type: 'error' }); return; }
-    setResult({ ...r, ...(moved ? { files: moved.files, folders: moved.folders, folderId: moved.folderId, movedToMe: moved.folderId && to === state.meId ? 1 : 0 } : {}), name: user.name, toName: toUser?.name, account: opt.account, folderName: moved ? `Files from ${user.name}` : `Transferred from ${user.name}` });
+    setResult({ ...r, ...(moved ? { files: moved.files, folders: moved.folders, folderId: moved.folderId, movedToMe: moved.folderId && to === state.meId ? 1 : 0 } : {}), ...(server ? { shares: revoked?.shares || 0, locks: revoked?.locks || 0 } : {}), name: user.name, toName: toUser?.name, account: opt.account, folderName: moved ? `Files from ${user.name}` : `Transferred from ${user.name}` });
   };
 
   return (

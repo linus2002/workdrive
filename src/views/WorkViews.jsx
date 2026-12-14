@@ -7,7 +7,7 @@ import { isServerMode, serverApi } from '../data/storage';
 import { useItemActions } from '../store/useItemActions';
 import { spaceLabel } from '../store/selectors';
 import { formatDateTime, formatDay } from '../utils/format';
-import { taskGroup, compareTasks, itemVisible, approvalsWaitingOnMe, activityEntries, activityPhrase, ACTIVITY_CATEGORIES } from '../utils/productivity';
+import { taskGroup, compareTasks, itemVisible, approvalsWaitingOnMe, tasksBlockedForMe, dueInfo, activityEntries, activityPhrase, auditTarget, auditDetails, ACTIVITY_CATEGORIES } from '../utils/productivity';
 import PageHeader from '../components/layout/PageHeader';
 import { EmptyState, Avatar, FileIcon, Tabs, tabIds } from '../components/common';
 import { TaskRow, ApprovalCard } from '../components/files/Workflow';
@@ -25,6 +25,8 @@ export function TasksView() {
   const [q, setQ] = useState('');
   const all = (state.tasks || []).filter((x) => state.items[x.itemId]);
   const mine = all.filter((x) => x.assigneeId === state.meId && x.status === 'open' && itemVisible(state, x.itemId));
+  // Assigned to me on something I can't open (not shared with me, or no longer): shown with a way to ask for access.
+  const blocked = tasksBlockedForMe(state);
   const created = all.filter((x) => x.createdBy === state.meId && x.assigneeId !== state.meId && x.status === 'open');
   const done = all.filter((x) => x.status === 'done' && (x.assigneeId === state.meId || x.createdBy === state.meId)).sort((a, b) => b.completedAt - a.completedAt);
   const list = (tab === 'mine' ? mine : tab === 'created' ? created : done)
@@ -35,13 +37,14 @@ export function TasksView() {
 
   return (
     <div className="page">
-      <PageHeader title={t('Tasks')} subtitle={overdue ? t('{open} open · {overdue} overdue', { open: mine.length, overdue }) : t('{n, plural, one {# open task assigned to you} other {# open tasks assigned to you}}', { n: mine.length })}
+      <PageHeader title={t('Tasks')} subtitle={overdue ? t('{open} open · {overdue} overdue', { open: mine.length + blocked.length, overdue }) : t('{n, plural, one {# open task assigned to you} other {# open tasks assigned to you}}', { n: mine.length + blocked.length })}
         actions={<div className="input-icon search-sm"><Search size={15} /><input className="input" placeholder={t('Search tasks')} value={q} onChange={(e) => setQ(e.target.value)} aria-label={t('Search tasks')} /></div>} />
       <div className="page-scroll">
         <Tabs className="tabs page-tabs" idPrefix="tasks" label={t('Task lists')} value={tab} onChange={setTab}
-          tabs={[{ id: 'mine', label: t('Assigned to me'), count: mine.length }, { id: 'created', label: t('Assigned by me'), count: created.length }, { id: 'done', label: t('Completed') }]} />
+          tabs={[{ id: 'mine', label: t('Assigned to me'), count: mine.length + blocked.length }, { id: 'created', label: t('Assigned by me'), count: created.length }, { id: 'done', label: t('Completed') }]} />
         <div role="tabpanel" id={tabIds('tasks').panel} aria-labelledby={tabIds('tasks', tab).tab}>
-        {!sorted.length ? (
+        {tab === 'mine' && !q && blocked.length > 0 && <div className="approval-list">{blocked.map((x) => <NoAccessTask key={x.id} task={x} />)}</div>}
+        {tab === 'mine' && !q && blocked.length > 0 && !sorted.length ? null : !sorted.length ? (
           <EmptyState icon={CheckSquare} title={q ? t('No matching tasks') : tab === 'done' ? t('Nothing completed yet') : tab === 'created' ? t("You haven't assigned any tasks") : t("You're all caught up")}
             text={tab === 'done' ? '' : t('Open the ⋮ menu on any file or folder (or right-click it) and choose “Add task” to create one.')} />
         ) : tab === 'done' ? (
@@ -64,6 +67,47 @@ export function TasksView() {
   );
 }
 
+/** Ask the owner for access to an item I can't open (server only). Returns [state, ask]. */
+function useRequestAccess(itemId, message) {
+  const t = useT();
+  const { toast } = useUI();
+  const [sent, setSent] = useState('idle');
+  const ask = async () => {
+    setSent('busy');
+    try {
+      const r = await serverApi.ops([{ c: 'items', id: itemId, op: 'requestAccess', message }]);
+      if (r.rejected?.length) throw new Error(r.rejected[0].reason);
+      setSent('sent');
+      toast(t('Request sent. You’ll get a notification when it’s shared with you.'), { type: 'success' });
+    } catch (e) { setSent('idle'); toast(t('Couldn’t send the request: {error}', { error: e.message }), { type: 'error' }); }
+  };
+  return [sent, ask];
+}
+
+/** A task assigned to me on something I can't open: say so, and let me ask for access (it would wait forever). */
+function NoAccessTask({ task: x }) {
+  const t = useT();
+  const { state } = useDrive();
+  const by = state.users.find((u) => u.id === x.createdBy);
+  const name = state.items[x.itemId]?.name;
+  const [sent, ask] = useRequestAccess(x.itemId, t('To work on the task “{title}”', { title: x.title }));
+  return (
+    <div className="approval-card tone-amber">
+      <div className="approval-head">
+        <Lock size={18} className="muted" />
+        <div className="min0 grow">
+          <div className="strong">{x.title}</div>
+          <div className="muted small">{name ? t('{name} assigned you a task on “{item}”, but it isn’t shared with you, so you can’t open it yet.', { name: by?.name || t('Someone'), item: name }) : t('{name} assigned you a task on something that isn’t shared with you, so you can’t open it yet.', { name: by?.name || t('Someone') })}{x.note ? ` “${x.note}”` : ''}</div>
+          {x.due && <div className="muted small">{dueInfo(x.due)?.label}</div>}
+        </div>
+        {isServerMode()
+          ? <button className="btn btn-primary btn-sm" onClick={ask} disabled={sent !== 'idle'}>{sent === 'sent' ? t('Request sent') : t('Request access')}</button>
+          : <span className="muted small">{t('Ask {name} to share it with you.', { name: by?.name || t('the requester') })}</span>}
+      </div>
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Approvals                                                           */
 /* ------------------------------------------------------------------ */
@@ -74,19 +118,9 @@ export function TasksView() {
 function NoAccessApproval({ approval: a }) {
   const t = useT();
   const { state } = useDrive();
-  const { toast } = useUI();
-  const [sent, setSent] = useState('idle');
   const by = state.users.find((u) => u.id === a.requestedBy);
   const name = state.items[a.itemId]?.name;
-  const ask = async () => {
-    setSent('busy');
-    try {
-      const r = await serverApi.ops([{ c: 'items', id: a.itemId, op: 'requestAccess', message: t('To review it for approval') }]);
-      if (r.rejected?.length) throw new Error(r.rejected[0].reason);
-      setSent('sent');
-      toast(t('Request sent. You’ll get a notification when it’s shared with you.'), { type: 'success' });
-    } catch (e) { setSent('idle'); toast(t('Couldn’t send the request: {error}', { error: e.message }), { type: 'error' }); }
-  };
+  const [sent, ask] = useRequestAccess(a.itemId, t('To review it for approval'));
   return (
     <div className="approval-card tone-amber">
       <div className="approval-head">
@@ -145,6 +179,17 @@ export function ApprovalsView() {
 /* Activity feed                                                       */
 /* ------------------------------------------------------------------ */
 const dayLabel = (ts) => formatDay(ts);
+
+/**
+ * The start of a feed entry: "Maria uploaded a new version of", or for your own "You uploaded…" (a sentence of its
+ * own, so languages can conjugate: "Subiste…"). actor: their name, or null when it's you. Actions without a
+ * sentence show their label: "Maria · Files uploaded".
+ */
+export function FeedSentence({ t, action, actor }) {
+  const phrase = activityPhrase(action, actor === null);
+  if (phrase === null) return <><strong>{actor ?? t('You')}</strong> · <span className="feed-action">{t(action)}</span></>;
+  return actor === null ? <span className="feed-action">{phrase}</span> : <><strong>{actor}</strong> <span className="feed-action">{phrase}</span></>;
+}
 
 export function ActivityView() {
   const t = useT();
@@ -209,12 +254,12 @@ export function ActivityView() {
                     <Avatar user={u} size={32} />
                     <div className="min0 grow">
                       <div className="feed-text">
-                        <strong>{u ? (u.id === state.meId ? t('You') : u.name) : t('Someone')}</strong> <span className="feed-action">{t(activityPhrase(e.action))}</span>{' '}
+                        <FeedSentence t={t} action={e.action} actor={u ? (u.id === state.meId ? null : u.name) : t('Someone')} />{' '}
                         {e.item ? (
                           <button className="item-chip" onClick={() => actions.open(e.item, [e.item])}><FileIcon item={e.item} size={16} /><span className="truncate">{e.item.name}</span></button>
-                        ) : <strong className="feed-target">{e.target}</strong>}
+                        ) : <strong className="feed-target">{auditTarget(t, e.target)}</strong>}
                       </div>
-                      {e.details && <div className="muted small feed-details">{e.details}</div>}
+                      {e.details && <div className="muted small feed-details">{auditDetails(t, e.details)}</div>}
                       <div className="muted small">{formatDateTime(e.at)}{(() => { const where = e.space ? spaceLabel(state, e.space) : ''; return where && where !== e.target && where !== e.details ? ` · ${t(where)}` : ''; })()}</div>
                     </div>
                     {isNew && <span className="new-dot" role="img" aria-label={t('New')} />}

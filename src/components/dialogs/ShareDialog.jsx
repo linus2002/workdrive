@@ -41,6 +41,11 @@ export function linkSummary(t, link, orgName, status) {
   };
 }
 
+/** The share that gives someone with inherited access their own role on this item (keeping when it ends). */
+export const overrideEntry = (inherited, role, meId, now = Date.now()) => ({
+  userId: inherited.userId, role, sharedAt: now, sharedBy: meId, ...(inherited.expires ? { expires: inherited.expires } : {}),
+});
+
 export default function ShareDialog({ id, onClose }) {
   const { state, api } = useDrive();
   const ui = useUI();
@@ -92,7 +97,12 @@ export default function ShareDialog({ id, onClose }) {
     if (inTeam(u.id)) { toast(t('{name} is a member of the {team} team and already has access through it.', { name: u.name, team: team.name }), { type: 'info' }); return; }
     if (!team && u.id === item.ownerId) { toast(item.type === 'folder' ? t('{name} owns this folder', { name: u.name }) : t('{name} owns this file', { name: u.name }), { type: 'info' }); return; }
     if (pending.some((p) => p.userId === u.id)) { toast(t('{name} is already in the list', { name: u.name }), { type: 'info' }); return; }
-    if (shares.some((s) => s.userId === u.id)) { toast(t('{name} already has access. Change their permission below.', { name: u.name }), { type: 'info' }); return; }
+    const has = shares.find((s) => s.userId === u.id);
+    if (has) {
+      toast(has.inheritedFrom && manage ? t('{name} has access through “{folder}”. Change their permission for this item below.', { name: u.name, folder: has.inheritedFrom })
+        : manage ? t('{name} already has access. Change their permission below.', { name: u.name }) : t('{name} already has access.', { name: u.name }), { type: 'info' });
+      return;
+    }
     const blocked = policyBlock(u.email);
     if (blocked) { toast(blocked, { type: 'error' }); return; }
     setPending((p) => [...p, { userId: u.id }]);
@@ -179,6 +189,15 @@ export default function ShareDialog({ id, onClose }) {
   const changeRole = (userId, r) => {
     api.setShares(item.id, item.sharedWith.map((s) => (s.userId === userId ? { ...s, role: r } : s)));
     toast(t('Permission updated'), { type: 'success' });
+  };
+  /**
+   * Someone with access only through a folder above gets a role of their own on this item: a share here, which
+   * wins over the folder's for this item (and what's inside it). Removing it later gives them the folder's again.
+   */
+  const overrideRole = (s, r) => {
+    if (r === s.role) return;
+    api.setShares(item.id, [...item.sharedWith, overrideEntry(s, r, state.meId)]);
+    toast(t('{name} is now {role} on this item. Their access through “{folder}” is unchanged elsewhere.', { name: state.users.find((u) => u.id === s.userId)?.name, role: t(r.charAt(0).toUpperCase() + r.slice(1)), folder: s.inheritedFrom }), { type: 'success' });
   };
   const remove = (userId) => {
     const u = state.users.find((x) => x.id === userId);
@@ -448,6 +467,8 @@ export default function ShareDialog({ id, onClose }) {
                   <RoleSelect value={s.role} onChange={(r) => changeRole(s.userId, r)} small />
                   <button className="icon-btn sm" onClick={() => remove(s.userId)} data-tip={t('Remove access')} aria-label={t('Remove access for {name}', { name: u.name })}><X size={15} /></button>
                 </>
+              ) : manage && s.inheritedFrom && ex !== 'expired' ? (
+                <RoleSelect value={s.role} onChange={(r) => overrideRole(s, r)} small label={t('Access level for {name} on this item', { name: u.name })} />
               ) : <span className="muted small cap">{t(s.role.charAt(0).toUpperCase() + s.role.slice(1))}</span>}
             </div>
           );

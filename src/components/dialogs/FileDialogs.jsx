@@ -278,6 +278,13 @@ export function RenameDialog({ id, onClose }) {
   );
 }
 
+/** What a move renamed because the destination had the name already: "renamed to “Report (1).pdf”" (null: nothing). */
+export function movedRenameNote(t, renamed = []) {
+  if (!renamed.length) return null;
+  return renamed.length === 1 ? t('“{from}” was renamed to “{to}” (the name was taken)', { from: renamed[0].from, to: renamed[0].to })
+    : t('{n, plural, one {# item was renamed (the name was taken)} other {# items were renamed (the names were taken)}}', { n: renamed.length });
+}
+
 export function MoveCopyDialog({ ids, mode = 'move', onClose }) {
   const { api, state } = useDrive();
   const { toast, dismissToast } = useUI();
@@ -318,17 +325,21 @@ export function MoveCopyDialog({ ids, mode = 'move', onClose }) {
 
   const submit = () => {
     if (m === 'move') {
-      const origin = ids.map((id) => ({ id, parentId: state.items[id]?.parentId || null, space: state.items[id]?.space }));
+      const origin = ids.map((id) => ({ id, parentId: state.items[id]?.parentId || null, space: state.items[id]?.space, name: state.items[id]?.name }));
       const res = api.moveItems(ids, d.parentId, d.space);
       if (res.quota) { toast(t('Nothing was moved: {reason}', { reason: res.quota }), { type: 'error' }); return; }
       const why = [res.locked && t('{n} locked', { n: res.locked }), res.denied && t('{n} view-only', { n: res.denied }), res.held && t('{n} on legal hold', { n: res.held }), res.lostAccess && t("{n} you'd lose access to (it isn't yours)", { n: res.lostAccess })].filter(Boolean).join(', ');
       const what = res.moved === ids.length ? label : t('{n} of {total} items', { n: res.moved, total: ids.length });
-      toast(res.moved ? (why ? t('Moved {what} to "{dest}" · skipped {why}', { what, dest: destName, why }) : t('Moved {what} to "{dest}"', { what, dest: destName })) : (why ? t('Nothing was moved: {reason}', { reason: why }) : t('Nothing was moved')), {
+      const renamed = movedRenameNote(t, res.renamed);
+      toast((res.moved ? (why ? t('Moved {what} to "{dest}" · skipped {why}', { what, dest: destName, why }) : t('Moved {what} to "{dest}"', { what, dest: destName })) : (why ? t('Nothing was moved: {reason}', { reason: why }) : t('Nothing was moved'))) + (res.moved && renamed ? ` · ${renamed}` : ''), {
         type: res.moved ? 'success' : 'warning',
+        duration: renamed ? 8000 : undefined,
         action: res.moved ? { label: t('Undo'), onClick: () => {
+          // Back where they were, with the names they had (unless something else took a name meanwhile).
+          const names = Object.fromEntries(origin.map((o) => [o.id, o.name]));
           const groups = new Map();
           origin.forEach((o) => { const k = `${o.space}|${o.parentId || ''}`; if (!groups.has(k)) groups.set(k, { ...o, ids: [] }); groups.get(k).ids.push(o.id); });
-          groups.forEach((g) => api.moveItems(g.ids, g.parentId, g.space));
+          groups.forEach((g) => api.moveItems(g.ids, g.parentId, g.space, { names }));
         } } : null,
       });
     } else if (m === 'shortcut') {

@@ -20,6 +20,7 @@ import { useUI } from '../store/UIContext';
 import { teamUsage, itemList } from '../store/selectors';
 import { formatSize, formatDate, formatDateTime } from '../utils/format';
 import { softBreaks } from '../utils/softBreaks';
+import { auditTarget, auditDetails } from '../utils/productivity';
 import PageHeader from '../components/layout/PageHeader';
 import { Avatar, AvatarStack, Modal, Switch, ProgressBar, EmptyState, FolderGlyph } from '../components/common';
 import { Section, SettingRow, scrollActiveTab } from './SettingsView';
@@ -309,7 +310,7 @@ function UsersTab() {
                   <td className="hide-sm muted col-dept">{u.dept || '—'}</td>
                   <td><span className={`pill pill-${u.status === 'active' ? 'green' : u.status === 'invited' ? 'amber' : 'gray'}`}>{u.status === 'active' ? t('Active') : u.status === 'invited' ? t('Invited') : t('Deactivated')}</span>
                     {u.offboardedAt && <div className="muted small" title={t('Offboarded {date}', { date: formatDateTime(u.offboardedAt) })}>{t('Offboarded')}{u.offboardedTo ? ` → ${u.offboardedTo === state.meId ? t('you') : state.users.find((x) => x.id === u.offboardedTo)?.name.split(' ')[0] || t('someone')}` : ''}</div>}</td>
-                  <td className="hide-sm muted col-storage">{stats.server && !stats.data && !stats.error ? '…' : formatSize(userUsage(state, u.id, stats.data).bytes)}</td>
+                  <td className="hide-sm muted col-storage">{storageCell(stats, () => formatSize(userUsage(state, u.id, stats.data).bytes))}</td>
                   <td className="hide-sm muted col-joined">{formatDate(u.joined)}</td>
                   <td className="t-right"><button className="icon-btn sm" onClick={(e) => menu(e, u)} aria-label={t('Actions for {name}', { name: u.name })}><MoreVertical size={16} /></button></td>
                 </tr>
@@ -324,6 +325,15 @@ function UsersTab() {
       {importing && <Suspense fallback={null}><ImportUsersDialog onClose={() => setImporting(false)} /></Suspense>}
     </>
   );
+}
+
+/**
+ * The Users table's Storage cell: on a server only the server's figures (all of a person's files); "…" while they
+ * load and "—" when they couldn't be loaded (counting here would only add up the files the admin can open).
+ */
+export function storageCell(stats, local) {
+  if (!stats.server || stats.data) return local();
+  return stats.error ? '—' : '…';
 }
 
 function TeamsTab() {
@@ -538,7 +548,7 @@ function OrganizeTab() {
                 <div className="tpl-card-head">
                   <ListPlus size={18} className="muted" />
                   <div className="grow min0"><strong className="truncate block">{tpl.name}</strong>{tpl.description && <span className="muted small truncate block">{tpl.description}</span>}</div>
-                  <button className="icon-btn" onClick={() => ui.openDialog('dataTemplate', { templateId: tpl.id })} aria-label={t('Edit {name}', { name: tpl.name })} data-tip={t('Edit')}><PenLine size={15} /></button>
+                  <button className="icon-btn" onClick={() => ui.openDialog('dataTemplate', { templateId: tpl.id, inUse: n })} aria-label={t('Edit {name}', { name: tpl.name })} data-tip={t('Edit')}><PenLine size={15} /></button>
                   <button className="icon-btn" onClick={() => removeTpl(tpl)} aria-label={t('Delete {name}', { name: tpl.name })} data-tip={t('Delete')}><Trash2 size={15} /></button>
                 </div>
                 <div className="chip-row">{tpl.fields.map((fd) => <span key={fd.id} className="field-pill">{fd.name} · {FIELD_TYPE_LABEL[fd.type] && t(FIELD_TYPE_LABEL[fd.type])}</span>)}</div>
@@ -630,7 +640,7 @@ function AuditTab() {
       <div className="table-tools">
         <div className="input-icon"><Search size={15} /><input className="input" aria-label={t('Search the audit log')} placeholder={t('Search target or details')} value={q} onChange={(e) => setQ(e.target.value)} /></div>
         <select className="select" value={actor} onChange={(e) => setActor(e.target.value)} aria-label={t('Filter by user')}><option value="all">{t('All users')}</option>{state.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
-        <select className="select" value={action} onChange={(e) => setAction(e.target.value)} aria-label={t('Filter by action')}><option value="all">{t('All actions')}</option>{actions.map((a) => <option key={a}>{a}</option>)}</select>
+        <select className="select" value={action} onChange={(e) => setAction(e.target.value)} aria-label={t('Filter by action')}><option value="all">{t('All actions')}</option>{actions.map((a) => <option key={a} value={a}>{t(a)}</option>)}</select>
         <input className="input" type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} aria-label={t('From date')} />
         <input className="input" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label={t('To date')} />
       </div>
@@ -646,9 +656,9 @@ function AuditTab() {
                 <tr key={a.id}>
                   <td className="muted audit-time">{formatDateTime(a.at)}</td>
                   <td className="audit-user"><span className="cell-owner"><Avatar user={u} size={28} /><span className="min0"><span className="truncate block">{u?.name || t('Removed user')}</span>{a.ip && <span className="hide-sm block small muted mono truncate">{a.ip}</span>}</span></span></td>
-                  <td><span className="pill pill-gray audit-action">{a.action}</span></td>
-                  <td className="audit-text" title={a.target}><div className="audit-clamp">{softBreaks(a.target)}</div></td>
-                  <td className="hide-sm muted audit-text" title={a.details || undefined}><div className="audit-clamp">{softBreaks(a.details)}</div></td>
+                  <td><span className="pill pill-gray audit-action">{t(a.action)}</span></td>
+                  <td className="audit-text" title={auditTarget(t, a.target)}><div className="audit-clamp">{softBreaks(auditTarget(t, a.target))}</div></td>
+                  <td className="hide-sm muted audit-text" title={auditDetails(t, a.details) || undefined}><div className="audit-clamp">{softBreaks(auditDetails(t, a.details))}</div></td>
                 </tr>
               );
             })}

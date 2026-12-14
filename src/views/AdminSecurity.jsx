@@ -10,6 +10,7 @@ import { Section, SettingRow } from './SettingsView';
 import { useT } from '../i18n';
 import { featureAvailable } from '../components/common/availability';
 import { isServerMode } from '../data/storage';
+import { useAdminStats } from './StorageAnalytics';
 
 /* ------------------------------------------------------------------ */
 /* Data retention + legal holds                                        */
@@ -46,6 +47,15 @@ export function cleanupWhen(t, server, lastRun) {
   return lastRun ? t('Runs automatically while WorkDrive is open; last run {date} ({target}).', { date: formatDateTime(lastRun.at), target: lastRun.target }) : t('Runs automatically while WorkDrive is open.');
 }
 
+/**
+ * { due, held } counts for a retention of `days`: the server's figures over everyone's Trash when it has them, else
+ * the local candidates `c` ({ due: [], held: [] } as api.retentionCandidates gives them).
+ */
+export function retentionFigures(stats, days, c) {
+  const r = stats?.data?.retention?.[days];
+  return r ? { due: r.due, held: r.held } : { due: c.due.length, held: c.held.length };
+}
+
 export function RetentionTab() {
   const { state, api } = useDrive();
   const t = useT();
@@ -59,21 +69,25 @@ export function RetentionTab() {
   // Only what this admin's cleanup can really delete is counted (the same check the cleanup and the server use).
   const deletable = (c) => ({ ...c, due: c.due.filter((i) => canDeleteTree(state, i.id)) });
   // Worked out when the items, people or policies change, not on each keystroke in the forms below.
-  const { due, held } = useMemo(() => deletable(api.retentionCandidates()), [state.items, state.users, state.teams, state.org, state.meId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const local = useMemo(() => deletable(api.retentionCandidates()), [state.items, state.users, state.teams, state.org, state.meId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // On a server its cleanup empties everyone's expired Trash: counted there (this browser only has what the admin can open).
+  const stats = useAdminStats();
+  const counts = (days, c) => retentionFigures(stats, days, c);
+  const { due, held } = counts(p.trashRetentionDays, local);
   const lastRun = state.audit.find((a) => a.action === 'Retention cleanup');
   const holds = state.org.legalHolds || [];
 
   const changeTrash = (days) => {
-    const preview = deletable(api.retentionCandidates(days));
+    const preview = counts(days, deletable(api.retentionCandidates(days)));
     const apply = () => {
       api.updateOrg({ policies: { trashRetentionDays: days } });
       ui.toast(days ? t('Trash items are now deleted after {n, plural, one {# day} other {# days}}', { n: days }) : t('Trash items are kept until deleted by hand'), { type: 'success' });
     };
-    if (days && preview.due.length) {
+    if (days && preview.due) {
       ui.openDialog('confirm', {
-        title: t('Delete {n, plural, one {# item} other {# items}} from Trash?', { n: preview.due.length }),
-        message: t('{n, plural, one {# item has} other {# items have}} been in Trash longer than {days} days and will be permanently deleted at the next cleanup.', { n: preview.due.length, days })
-          + (preview.held.length ? ' ' + t('{n} on legal hold will be kept.', { n: preview.held.length }) : ''),
+        title: t('Delete {n, plural, one {# item} other {# items}} from Trash?', { n: preview.due }),
+        message: t('{n, plural, one {# item has} other {# items have}} been in Trash longer than {days} days and will be permanently deleted at the next cleanup.', { n: preview.due, days })
+          + (preview.held ? ' ' + t('{n} on legal hold will be kept.', { n: preview.held }) : ''),
         confirmLabel: t('Change policy'), danger: true, onConfirm: apply,
       });
     } else apply();
@@ -98,8 +112,8 @@ export function RetentionTab() {
     confirmLabel: t('Release hold'), danger: true, onConfirm: () => { api.releaseLegalHold(h.id); ui.toast(t('Legal hold released'), { type: 'success' }); },
   });
   const cleanupDesc = [
-    due.length ? t('{n, plural, one {# item is} other {# items are}} past the retention period', { n: due.length }) : t('Nothing is past the retention period'),
-    held.length ? ' · ' + t('{n} kept for legal hold', { n: held.length }) : '',
+    due ? t('{n, plural, one {# item is} other {# items are}} past the retention period', { n: due }) : t('Nothing is past the retention period'),
+    held ? ' · ' + t('{n} kept for legal hold', { n: held }) : '',
     '. ',
     cleanupWhen(t, isServerMode(), lastRun),
   ].join('');
@@ -114,7 +128,7 @@ export function RetentionTab() {
           </select>
         </SettingRow>
         <SettingRow title={t('Cleanup')} desc={cleanupDesc}>
-          <button className="btn btn-secondary btn-sm" onClick={runNow} disabled={!due.length} title={!due.length ? t('Nothing is past the retention period') : undefined}><Play size={14} /> {t('Run cleanup now')}</button>
+          <button className="btn btn-secondary btn-sm" onClick={runNow} disabled={!local.due.length} title={!local.due.length ? t('Nothing is past the retention period') : undefined}><Play size={14} /> {t('Run cleanup now')}</button>
         </SettingRow>
       </Section>
 

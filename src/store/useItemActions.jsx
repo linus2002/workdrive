@@ -6,7 +6,7 @@ import {
   Tag, Palette, ListPlus, Pin, PinOff, Inbox, CornerUpRight, FileArchive, CheckSquare, BadgeCheck, ShieldAlert, GitCompare, PenTool,
 } from 'lucide-react';
 import { signWaitingForMe } from '../signatures/signing';
-import { useDrive, blobRegistry, registerBlob, blobsReady, loadBlob, downloadUrl, canShareItem, canDeleteTree, withContent } from './DriveStore';
+import { useDrive, blobRegistry, registerBlob, blobsReady, loadBlob, downloadUrl, canShareItem, canDeleteTree, withContent, isHiddenShared } from './DriveStore';
 import { isServerMode } from '../data/storage';
 import { prepareServerZip } from './serverZip';
 import { formatSize } from '../utils/format';
@@ -46,6 +46,18 @@ export function permanentlyDeletable(state, items) {
 /** All of these were shared with you directly (others' items in Shared with Me): you remove them, not trash them. */
 export function sharedWithMeAll(state, items) {
   return items.length > 0 && items.every((i) => i.ownerId !== state.meId && i.space === 'user' && (i.sharedWith || []).some((x) => x.userId === state.meId && shareActive(x)));
+}
+
+/** The confirmation before taking items out of Shared with Me: what happens differs on a server (they stay shared). */
+export function removeSharedConfirm(t, items, server) {
+  const one = items.length === 1;
+  return {
+    title: one ? t('Remove “{name}” from Shared with Me?', { name: items[0].name }) : t('Remove {n} items from Shared with Me?', { n: items.length }),
+    message: server
+      ? (one ? t('It stays shared with you: you can still open it, and you can add it back from “Hidden” on the Shared with Me page.') : t('They stay shared with you: you can still open them, and you can add them back from “Hidden” on the Shared with Me page.'))
+      : (one ? t('You’ll lose access to it. Only its owner can share it with you again.') : t('You’ll lose access to them. Only their owners can share them with you again.')),
+    confirmLabel: t('Remove'),
+  };
 }
 
 /** The folder page open now (/folders/:id or /team-folders/:team/:id), if any. */
@@ -377,21 +389,38 @@ export function useItemActions() {
   }, [api, openDialog, state, toast, t]);
 
   /** Shared with Me: take items out of your list (only the owner can delete them). */
-  const removeFromShared = useCallback((items) => {
+  const removeFromShared = useCallback((all) => {
+    const server = isServerMode();
+    // Already hidden ones (the page's "Hidden" list) stay as they are.
+    const items = server ? all.filter((i) => !isHiddenShared(state, i.id)) : all;
+    if (!items.length) return;
     const ids = items.map((i) => i.id);
-    if (isServerMode()) {
-      // Only the owner can change who an item is shared with: hide it from your own Shared with Me instead.
-      api.hideShared(ids, true);
-      toast(items.length === 1 ? t('Removed "{name}" from Shared with Me', { name: items[0].name }) : t('Removed {n} items from Shared with Me', { n: items.length }), {
-        type: 'success', duration: 8000, action: { label: t('Undo'), onClick: () => api.hideShared(ids, false) },
+    const doIt = () => {
+      if (server) {
+        // Only the owner can change who an item is shared with: hide it from your own Shared with Me instead.
+        api.hideShared(ids, true);
+        toast(items.length === 1 ? t('Removed "{name}" from Shared with Me', { name: items[0].name }) : t('Removed {n} items from Shared with Me', { n: items.length }), {
+          type: 'success', duration: 8000, action: { label: t('Undo'), onClick: () => api.hideShared(ids, false) },
+        });
+        return;
+      }
+      const before = items.map((i) => ({ id: i.id, shares: i.sharedWith }));
+      items.forEach((i) => api.removeMyAccess(i.id));
+      toast(items.length === 1 ? t('Removed "{name}" from Shared with Me. You no longer have access.', { name: items[0].name }) : t('Removed {n} items. You no longer have access.', { n: items.length }), {
+        // Put back only your own entry (the owner may have changed other people's access meanwhile).
+        type: 'success', duration: 8000, action: { label: t('Undo'), onClick: () => before.forEach((b) => { const mine = (b.shares || []).find((x) => x.userId === api.get().meId); const cur = api.get().items[b.id]?.sharedWith || []; if (mine && !cur.some((x) => x.userId === mine.userId)) api.setShares(b.id, [...cur, mine]); }) },
       });
-      return;
-    }
-    const before = items.map((i) => ({ id: i.id, shares: i.sharedWith }));
-    items.forEach((i) => api.removeMyAccess(i.id));
-    toast(items.length === 1 ? t('Removed "{name}" from Shared with Me. You no longer have access.', { name: items[0].name }) : t('Removed {n} items. You no longer have access.', { n: items.length }), {
-      // Put back only your own entry (the owner may have changed other people's access meanwhile).
-      type: 'success', duration: 8000, action: { label: t('Undo'), onClick: () => before.forEach((b) => { const mine = (b.shares || []).find((x) => x.userId === api.get().meId); const cur = api.get().items[b.id]?.sharedWith || []; if (mine && !cur.some((x) => x.userId === mine.userId)) api.setShares(b.id, [...cur, mine]); }) },
+    };
+    // Settings → "Confirm before moving to Trash" covers this removal too.
+    if (!state.settings.confirmDelete) { doIt(); return; }
+    openDialog('confirm', { ...removeSharedConfirm(t, items, server), cancelLabel: t('Cancel'), danger: true, onConfirm: doIt });
+  }, [api, openDialog, state, toast, t]);
+  /** Shared with Me → Hidden: put items back in the list. */
+  const unhideShared = useCallback((items) => {
+    const ids = items.map((i) => i.id);
+    api.hideShared(ids, false);
+    toast(items.length === 1 ? t('“{name}” is back in Shared with Me', { name: items[0].name }) : t('{n} items are back in Shared with Me', { n: items.length }), {
+      type: 'success', action: { label: t('Undo'), onClick: () => api.hideShared(ids, true) },
     });
   }, [api, toast, t]);
 
@@ -534,11 +563,13 @@ export function useItemActions() {
         : { label: t('Request approval'), icon: BadgeCheck, onClick: () => openDialog('approval', { itemId: singleFile.id }) }),
       single && { label: t('View details'), icon: Info, onClick: () => showDetails(single), shortcut: 'I' },
       { divider: true },
-      sharedWithMe
+      sharedWithMe && items.every((i) => isHiddenShared(state, i.id))
+        ? { id: 'trash', label: t('Add back to Shared with Me'), icon: RotateCcw, onClick: () => unhideShared(items) }
+        : sharedWithMe
         ? { id: 'trash', label: t('Remove from Shared with Me'), icon: UserMinus, danger: true, onClick: () => removeFromShared(items), shortcut: 'Del' }
         : { id: 'trash', label: t('Move to Trash'), icon: Trash2, danger: true, onClick: () => trash(items), disabled: !modifiable, hint: modifiable ? undefined : why, shortcut: 'Del' },
     ].filter(Boolean);
-  }, [state, lockHolder, open, openDialog, copyLink, download, setFavorite, showDetails, showInFolder, trash, restore, deleteForever, removeFromShared, toggleLock, togglePin, extractZip, t]);
+  }, [state, lockHolder, open, openDialog, copyLink, download, setFavorite, showDetails, showInFolder, trash, restore, deleteForever, removeFromShared, unhideShared, toggleLock, togglePin, extractZip, t]);
 
   return useMemo(() => ({ open, download, copyLink, trash, remove, rename, restore, deleteForever, setFavorite, showDetails, showInFolder, menuFor, toggleLock, togglePin, extractZip }),
     [open, download, copyLink, trash, remove, rename, restore, deleteForever, setFavorite, showDetails, showInFolder, menuFor, toggleLock, togglePin, extractZip]);

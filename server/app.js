@@ -1171,7 +1171,7 @@ export function createApp(config = {}) {
     if (r.removedBlobs.length) await removeItemBlobs(r.removedBlobs);
     // Old versions whose bytes couldn't be moved yet (see settleBytes) are named, so the app can tell.
     const bytesPending = settleBytes(r.superseded, r.droppedBlobs);
-    send(res, 200, { changes: r.changes, rejected: r.rejected, ...(r.transferred ? { transferred: r.transferred } : {}), ...(bytesPending.length ? { bytesPending } : {}) });
+    send(res, 200, { changes: r.changes, rejected: r.rejected, ...(r.transferred ? { transferred: r.transferred } : {}), ...(r.revoked ? { revoked: r.revoked } : {}), ...(bytesPending.length ? { bytesPending } : {}) });
     // Deactivated users and ended sessions lose their live streams (checked only when accounts or sessions changed).
     if (r.accountsChanged) {
       const activeIds = new Set([...ws.userRows.values()].filter((u) => u.status === 'active').map((u) => u.id));
