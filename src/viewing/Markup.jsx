@@ -56,7 +56,11 @@ export function useMarkup(item) {
   listRef.current = list;
   const setFocus = (f) => { focusRef.current = f; setFocusRaw(f); };
 
-  useEffect(() => { setActive(false); setSelected(null); setBase(null); setFocus(null); }, [item?.id]);
+  // Another file (next / previous in the preview): the session ends in the same render, so a markup session (and
+  // its list) never shows over, or is saved to, a file it wasn't started on.
+  const [forId, setForId] = useState(item?.id);
+  if (forId !== item?.id) { setForId(item?.id); setActive(false); setSelected(null); setBase(null); focusRef.current = null; setFocusRaw(null); }
+  const sessionActive = active && forId === item?.id;
 
   // Editors (and the owner) may change anyone's marks; everyone else only their own.
   const editsOthers = !!item && canEdit(accessOf(state, item));
@@ -114,10 +118,10 @@ export function useMarkup(item) {
     setSelected(null);
   };
 
-  const dirty = active && base !== null && list !== base;
+  const dirty = sessionActive && base !== null && list !== base;
 
   return {
-    active, list, tool, color: tool === 'highlight' ? hl : color, stamp, selected, dirty, focus,
+    active: sessionActive, list, tool, color: tool === 'highlight' ? hl : color, stamp, selected, dirty, focus,
     pen: color, hl, editsOthers, mayChange,
     setTool: (t) => { finishTyped(); setTool(t); setSelected(null); },
     setColor: (c) => (tool === 'highlight' ? setHl(c) : setColor(c)),

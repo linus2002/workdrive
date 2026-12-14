@@ -138,7 +138,8 @@ export function pdfErrorText(e) {
  * so bytes of other files arriving don't re-parse a PDF that is on screen.
  */
 export function usePdfDocument(source, key, retry) {
-  const [res, setRes] = useState({ doc: null, sizes: null, error: null });
+  const [res, setRes] = useState({ doc: null, sizes: null, error: null, file: null });
+  const file = pdfFileOf(key);
   const [attempt, setAttempt] = useState(0);
   const failed = useRef(false);
   failed.current = !!res.error;
@@ -152,8 +153,9 @@ export function usePdfDocument(source, key, retry) {
   useEffect(() => {
     let alive = true;
     let doc = null;
-    // Keep the pages on screen while a new copy loads; start blank only when nothing is shown yet.
-    setRes((r) => (r.doc ? r : { doc: null, sizes: null, error: null }));
+    // Keep the pages on screen while a new copy of the same file loads (a new version); another file (next /
+    // previous in the preview) starts blank, so its name is never shown over the previous file's pages.
+    setRes((r) => (r.doc && r.file === file ? r : { doc: null, sizes: null, error: null, file }));
     (async () => {
       try {
         const blob = await (typeof source === 'function' ? source() : source);
@@ -172,20 +174,29 @@ export function usePdfDocument(source, key, retry) {
         if (!alive) { doc.destroy(); doc = null; return; }
         const old = shown.current;
         shown.current = doc;
-        setRes({ doc, sizes, error: null });
+        setRes({ doc, sizes, error: null, file });
         if (old && old !== doc) setTimeout(() => old.destroy(), 1000); // after the pages have moved to the new copy
       } catch (e) {
         if (!alive) return;
         const old = shown.current;
         shown.current = null;
-        setRes({ doc: null, sizes: null, error: pdfErrorText(e) });
+        setRes({ doc: null, sizes: null, error: pdfErrorText(e), file });
         if (old) setTimeout(() => old.destroy(), 1000);
       }
     })();
+    // A load that finishes after the file changed (alive = false) is dropped, never shown for the new file.
     return () => { alive = false; if (doc && doc !== shown.current) doc.destroy(); };
   }, [key, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
-  return res;
+  // From the very render the file changes in (before the effect above runs), another file's pages aren't returned:
+  // nothing would otherwise stop them, and markup drawn on them, from showing under the new file's name.
+  return res.file === file ? res : BLANK_PDF;
 }
+const BLANK_PDF = Object.freeze({ doc: null, sizes: null, error: null, file: null });
+/**
+ * The file a usePdfDocument key names: the part before "@" (keys are `${id}@${version}#${etag}`). A new key for
+ * the same file is a reload (its pages stay up meanwhile); another file is a different document.
+ */
+export const pdfFileOf = (key) => String(key ?? '').split('@')[0];
 
 function PdfPage({ doc, no, cssW, cssH, onMeasure, children }) {
   const t = useT();

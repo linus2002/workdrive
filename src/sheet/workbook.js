@@ -415,6 +415,19 @@ export function filteredRows(s, engine, si) {
   return out;
 }
 export const textOf = (engine, s, si, r, c) => display(engine.value(si, r, c), effFmt(s, r, c)).text;
+/**
+ * The part of a sheet that shows something: its typed cells plus the results formulas spill past them
+ * (=SEQUENCE(3,2), =ROUND(B2:B5,0)), which live in empty cells. Exports, printing, Find and previews go over this,
+ * not usedRange (the typed cells only), so they see every value the grid shows.
+ */
+export function shownRange(engine, s, si) {
+  const u = usedRange(s);
+  if (!engine.hasSpills(si)) return u;
+  const e = engine.used(si);
+  return { rows: Math.max(u.rows, e.rows), cols: Math.max(u.cols, e.cols) };
+}
+/** Does cell (r, c) show a value: something typed in it, or a result spilled into it? */
+export const isShownCell = (engine, s, si, r, c) => getRaw(s, r, c) !== '' || (engine.hasSpills(si) && engine.spillAt(si, r, c) !== undefined);
 
 /** Excel 365's cell metadata that marks a formula (cm="1") as a dynamic array that spills. */
 const DYNAMIC_ARRAY_METADATA = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><metadata xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xda="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray"><metadataTypes count="1"><metadataType name="XLDAPR" minSupportedVersion="120000" copy="1" pasteAll="1" pasteValues="1" merge="1" splitFirst="1" rowColShift="1" clearFormats="1" clearComments="1" assign="1" coerce="1" cellMeta="1"/></metadataTypes><futureMetadata name="XLDAPR" count="1"><bk><extLst><ext uri="{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}"><xda:dynamicArrayProperties fDynamic="1" fCollapsed="0"/></ext></extLst></bk></futureMetadata><cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata></metadata>';
@@ -580,11 +593,14 @@ export function cfFor(s, engine, si, r, c, memo) {
 /** Displayed text of a sheet's used cells, as rows of strings. */
 export function valuesOf(book, si = 0, engine = new Engine(book)) {
   const s = book.sheets[si];
-  const u = usedRange(s);
+  const spills = engine.hasSpills(si);
+  const u = shownRange(engine, s, si);
   const rows = [];
   for (let r = 0; r < u.rows; r++) {
+    const n = s.data[r]?.length || 0;
     const row = [];
-    for (let c = 0; c < (s.data[r]?.length || 0); c++) row.push(textOf(engine, s, si, r, c));
+    for (let c = 0; c < (spills ? u.cols : n); c++) row.push(textOf(engine, s, si, r, c));
+    while (row.length > n && row[row.length - 1] === '') row.pop(); // (no padding past what the row shows)
     rows.push(row);
   }
   return rows;
@@ -1142,7 +1158,7 @@ export function printSheet(bookIn, si, title = 'Sheet') {
   const book = normalizeBook(bookIn);
   const s = book.sheets[si];
   const engine = new Engine(book);
-  const u = usedRange(s);
+  const u = shownRange(engine, s, si); // (spilled results print too)
   const ps = pageSetup(s);
   const font = themeOf(book).font;
   const memo = new Map();

@@ -4,8 +4,8 @@
  * Panes may go. No browser APIs, so they can be tested on their own.
  */
 import { permuteRows } from './structure.js';
-import { setRaw, key } from './workbook.js';
-import { NUMBER_FORMATS, clampDp, safeColor } from './format.js';
+import { setRaw, key, textOf, effFmt, usedRange, shownRange, isShownCell } from './workbook.js';
+import { NUMBER_FORMATS, clampDp, safeColor, editText } from './format.js';
 
 /**
  * setRaw, except that clearing a cell tidies only its own row and the empty rows at the end: setRaw goes through
@@ -32,6 +32,33 @@ export function textMatches(text, find) {
   const t = find.matchCase ? text : text.toLowerCase();
   const n = find.matchCase ? find.text : find.text.toLowerCase();
   return find.whole ? t === n : t.includes(n);
+}
+/**
+ * The cells of sheet si that match the search, in row order ([{ r, c }], at most `max`). Find looks at what cells
+ * show — results spilled into empty cells (=SEQUENCE(3,2)) included; Replace (`find.replace`, as in Excel) at what
+ * the formula bar shows — the formula, a date as typed (1/5/2024, not its serial number) — since that's what it
+ * changes, so a spilled result (nothing typed there) isn't a match for it.
+ */
+export function findCells(engine, s, si, find, max = 10000) {
+  const out = [];
+  const spilled = !find.replace && engine.hasSpills(si);
+  const shown = spilled ? shownRange(engine, s, si) : usedRange(s);
+  for (let r = 0; r < shown.rows; r++) {
+    const row = s.data[r] || [];
+    for (let c = 0; c < (spilled ? shown.cols : row.length); c++) {
+      let text;
+      if ((row[c] ?? '') === '') {
+        if (!spilled || !isShownCell(engine, s, si, r, c)) continue;
+        text = textOf(engine, s, si, r, c);
+      } else {
+        const bar = find.replace && !(s.protect && effFmt(s, r, c).hideFx); // (a hidden formula stays hidden)
+        text = bar ? editText(row[c], effFmt(s, r, c)) : textOf(engine, s, si, r, c);
+      }
+      if (textMatches(text, find)) out.push({ r, c });
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
 }
 /**
  * The text after replacing (`find.repl`) what matches in `text` — what the formula bar shows (a date as 1/5/2024,

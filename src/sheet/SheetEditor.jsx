@@ -38,7 +38,7 @@ import {
   printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt as deleteSheetAt0, xlsxExportGaps,
   isSheetHidden, visibleActive,
 } from './workbook';
-import { setCellRaw, textMatches, replaceText, removeDuplicateRows, clipText, clipAttr, readClip, clampFreeze } from './editorOps';
+import { setCellRaw, findCells, replaceText, removeDuplicateRows, clipText, clipAttr, readClip, clampFreeze } from './editorOps';
 import { permuteRows } from './structure';
 import { ensureSheetIds, diffBook, applyOps as applyBookOps, invertOps, transformOps as transformBookOps, MACROS as BOOK_MACROS, copyBook, trackBook, ownBook } from './collab';
 
@@ -1311,19 +1311,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   /* ----- Find & replace ----- */
   const matches = useMemo(() => {
     if (!find.open || !find.text) return [];
-    const out = [];
-    // Find looks at what cells show; Replace (as in Excel) at what the formula bar shows — the formula, a date as
-    // typed (1/5/2024, not its serial number) — since that's what it changes.
-    for (let r = 0; r < used.rows; r++) {
-      const row = s.data[r];
-      for (let c = 0; c < row.length; c++) {
-        if (row[c] === '') continue;
-        const bar = find.replace && !(s.protect && effFmt(s, r, c).hideFx); // (a hidden formula stays hidden)
-        if (textMatches(bar ? editText(row[c], effFmt(s, r, c)) : textOf(engine, s, si, r, c), find)) out.push({ r, c });
-        if (out.length >= 10000) return out;
-      }
-    }
-    return out;
+    return findCells(engine, s, si, find);
   }, [find.open, find.replace, find.text, find.matchCase, find.whole, engine, s, si]); // eslint-disable-line react-hooks/exhaustive-deps
   const goMatch = (i) => {
     if (!matches.length) return;

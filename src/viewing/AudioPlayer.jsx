@@ -81,6 +81,19 @@ async function peaksOf(blob, bars) {
   } finally { ctx.close?.(); }
 }
 
+/**
+ * The address the <audio> element plays, kept for as long as the same version of the file is open. In server mode
+ * the player starts on the server address; drawing the waveform downloads the bytes, and the file's URL then turns
+ * into a local blob: one. Swapping the element's src at that moment would reload it (playback stops and jumps back
+ * to the start), so the first address stays. It changes only for another file or version, when there was none yet,
+ * or for the generated sample tone (replaced by real bytes, or re-made under a new address).
+ * prev: { key, url, real } | null → the same object when nothing changes.
+ */
+export function pinnedSrc(prev, key, url, real) {
+  if (prev && prev.key === key && prev.url && (prev.real || url === prev.url)) return prev;
+  return { key, url: url || null, real: !!real };
+}
+
 const BARS = 120;
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
 
@@ -96,6 +109,11 @@ export default function AudioPlayer({ item }) {
     return () => URL.revokeObjectURL(u);
   }, [real, item.name]);
   const url = real || sampleUrl;
+  // What the player plays: pinned (see pinnedSrc), so the waveform's download doesn't restart playback.
+  const [pin, setPin] = useState(() => pinnedSrc(null, `${item.id}@${item.version ?? ''}`, url, real));
+  const nextPin = pinnedSrc(pin, `${item.id}@${item.version ?? ''}`, url, real);
+  if (nextPin !== pin) setPin(nextPin);
+  const src = nextPin.url || undefined;
 
   const ref = useRef(null);
   const [playing, setPlaying] = useState(false);
@@ -165,7 +183,7 @@ export default function AudioPlayer({ item }) {
         <div className="audio-title truncate">{item.name.replace(/\.[^.]+$/, '')}</div>
         <div className="audio-sub">{real ? item.ext.toUpperCase() : t('Sample audio · generated preview tone')}</div>
 
-        <audio ref={ref} src={url} preload="metadata" loop={loop}
+        <audio ref={ref} src={src} preload="metadata" loop={loop}
           onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
           onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)} onLoadedMetadata={(e) => { setDur(e.currentTarget.duration); e.currentTarget.playbackRate = speed; }}
           onDurationChange={(e) => setDur(e.currentTarget.duration)} onError={() => setError(true)} />
