@@ -176,15 +176,22 @@ export function bigDataUrls(deck, min, skip) {
 /**
  * Move a deck's big embedded pictures to the media store: store(dataUrl) resolves to its reference (or throws, or
  * gives the data URL back, when it can't be stored). Pictures that can't be stored are added to `skip`, so they
- * aren't tried again. Resolves to how many moved.
+ * aren't tried again. Resolves to how many places now hold a reference.
+ * `deck` may be a function giving the deck as it is now: the references are written into that deck once they are
+ * ready, so a shape replaced meanwhile (moved, resized: a new object) gets its reference too. A picture used in
+ * several places is stored once.
  */
 export async function moveDataUrls(deck, store, min, skip) {
-  let moved = 0;
-  for (const [x, k] of bigDataUrls(deck, min, skip)) {
+  const now = typeof deck === 'function' ? deck : () => deck;
+  const refs = new Map();
+  for (const [x, k] of bigDataUrls(now(), min, skip)) {
     const old = x[k];
+    if (refs.has(old) || skip?.has(old)) continue;
     let ref = old;
     try { ref = await store(old); } catch { /* stays embedded */ } // eslint-disable-line no-await-in-loop
-    if (ref && ref !== old) { x[k] = ref; moved += 1; } else skip?.add(old);
+    if (ref && ref !== old) refs.set(old, ref); else skip?.add(old);
   }
+  let moved = 0;
+  for (const [x, k] of bigDataUrls(now(), min, skip)) { const ref = refs.get(x[k]); if (ref) { x[k] = ref; moved += 1; } }
   return moved;
 }

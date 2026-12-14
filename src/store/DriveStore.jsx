@@ -30,6 +30,11 @@ const endedWhy = (data) => (data?.reason === 'idle' ? 'idle' : 'revoked');
 const parseJson = (text) => { try { return JSON.parse(text); } catch { return null; } };
 export { newLinkToken }; // lives in utils/sharing (the Share dialog makes one before the link exists)
 const newSession = (userId) => ({ id: uid('ss'), userId, device: deviceLabel(), location: 'This browser', ip: '', startedAt: Date.now(), lastActive: Date.now(), endedAt: null, endedBy: null });
+/**
+ * This browser's network address as the server recorded it for its sign-in session (none in the browser-only app,
+ * which can't know it). Shown in a signature's record until the server stamps the address it sees.
+ */
+export const sessionAddress = (s) => (s?.sessions || []).find((x) => x.id === currentSessionId())?.ip || '';
 // All saved data (workspace state + file bytes) is read and written through the data access layer.
 // It is browser-only today; a server-backed stateStore/fileStore can replace it without touching screens.
 import { stateStore, fileStore, requestPersistence, hashSecret, isServerMode, bootInfo, serverApi, fileUrl } from '../data/storage';
@@ -2741,7 +2746,8 @@ export function DriveStoreProvider({ children }) {
           const r = (s.signRequests || []).find((x) => x.id === reqId);
           const sg = r?.signers.find((x) => x.id === signerId);
           if (!r || !sg || sg.status !== 'sent' || !['sent', 'viewed'].includes(r.status)) return s;
-          const signers = r.signers.map((x) => (x.id === signerId ? { ...x, status: 'viewed', viewedAt: Date.now(), device, ip } : x));
+          const addr = ip || sessionAddress(s);
+          const signers = r.signers.map((x) => (x.id === signerId ? { ...x, status: 'viewed', viewedAt: Date.now(), device, ...(addr ? { ip: addr } : {}) } : x));
           const nr = { ...r, signers, status: computeStatus(signers, r.status), events: [...r.events, { at: Date.now(), kind: 'viewed', signerId }] };
           let ns = { ...s, signRequests: s.signRequests.map((x) => (x.id === reqId ? nr : x)) };
           if (r.createdBy === s.meId && sg.userId !== s.meId) {
@@ -2760,7 +2766,7 @@ export function DriveStoreProvider({ children }) {
         const doc = get().items[r.itemId];
         if (!doc || isTrashedDeep(get().items, r.itemId)) return null;
         const now = Date.now();
-        let signers = r.signers.map((x) => (x.id === signerId ? { ...x, status: 'signed', signedAt: now, viewedAt: x.viewedAt || now, device: device || x.device, ip: ip || x.ip } : x));
+        let signers = r.signers.map((x) => (x.id === signerId ? { ...x, status: 'signed', signedAt: now, viewedAt: x.viewedAt || now, device: device || x.device, ip: ip || sessionAddress(get()) || x.ip || '' } : x));
         const events = [...r.events, { at: now, kind: 'signed', signerId }];
         // Signing in order: hand over to the next person.
         if (r.sequential) {

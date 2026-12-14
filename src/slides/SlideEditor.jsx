@@ -1116,6 +1116,9 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const sendChanges = (undoable = true, tryMove = true) => {
     const co = collabRef.current;
     if (!co || readOnly) return;
+    // Pictures of an earlier change are still being stored: this change waits and goes with it (sent now, it would
+    // carry those pictures inline, as their data, instead of their stored references).
+    if (movingRef.current) { queuedSend.current = { undoable: undoable || !!queuedSend.current?.undoable }; return; }
     const before = lastRef.current;
     const after = deckRef.current;
     const ops = diffDeck(before, after);
@@ -1123,11 +1126,17 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     // A very large change: its embedded pictures go to the media store first (once; pictures that can't be stored
     // aren't tried again), then the change is sent whatever happened. Others' changes arriving meanwhile wait (see
     // onRemote), so this change isn't replaced by the room's deck before it is sent.
-    if (tryMove && !movingRef.current && JSON.stringify(ops).length > BIG_OPS && bigDataUrls(after, BIG_DATA_URL, unmovable.current).length) {
+    if (tryMove && JSON.stringify(ops).length > BIG_OPS && bigDataUrls(after, BIG_DATA_URL, unmovable.current).length) {
       movingRef.current = true;
-      moveDataUrls(after, storeDataUrl, BIG_DATA_URL, unmovable.current).catch(() => 0).then(() => {
+      // The references are written into the deck as it is when they're ready (edits meanwhile may have replaced
+      // the shapes holding the pictures).
+      moveDataUrls(() => deckRef.current, storeDataUrl, BIG_DATA_URL, unmovable.current).catch(() => 0).then(() => {
         movingRef.current = false;
-        sendChanges(undoable, false);
+        const queued = queuedSend.current;
+        queuedSend.current = null;
+        // Edits made meanwhile may have added pictures of their own: those are stored too before anything is sent.
+        sendChanges(undoable || !!queued?.undoable, !!queued);
+        if (movingRef.current) return; // storing those first: the held changes wait for that send
         if (heldRemote.current) { heldRemote.current = false; const v = collabRef.current?.view?.(); if (v) showRemote(v); }
       });
       return;
@@ -1144,6 +1153,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     co.send(ops, { slides: deckToSlides(after), size: JSON.stringify(after).length + 8192 });
   };
   const movingRef = useRef(false); // embedded pictures are being moved to the media store before a change is sent
+  const queuedSend = useRef(null); // edits made meanwhile ({ undoable }): sent with that change
   const heldRemote = useRef(false); // others' changes arrived meanwhile (shown once this change is sent)
   const unmovable = useRef(new Set()); // embedded pictures the media store refused (not tried again)
   const changed = () => {
@@ -2647,9 +2657,11 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   };
   /** Zoom: a live thumbnail of another slide that jumps to it in the slide show. */
   const zoomShape = (slideId, x, y, w) => ({ id: uid('sh'), kind: 'zoom', slideId, x, y, w, h: Math.round((w * SH) / SW), rot: 0, line: { color: '#BFBFBF', w: 1 }, name: 'Slide Zoom' });
-  const insertSlideZoom = (slideId) => { setMenu(null); addShapes([zoomShape(slideId, Math.round(SW / 2 - 200), Math.round(SH / 2 - 120), 400)]); };
+  // Zooms jump between slides: not on the master (a summary slide added there would be hidden behind master view).
+  const insertSlideZoom = (slideId) => { setMenu(null); if (inMaster()) return; addShapes([zoomShape(slideId, Math.round(SW / 2 - 200), Math.round(SH / 2 - 120), 400)]); };
   const insertSummaryZoom = () => {
     setMenu(null);
+    if (inMaster()) return;
     commitText();
     const targets = deckRef.current.slides.filter((s) => !s.hidden).slice(0, 12);
     if (!targets.length) { toast('Add more slides first', { type: 'info' }); return; }
@@ -3458,11 +3470,12 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     </>
   );
 
+  // Slide Master view edits the one master: slide commands (New Slide, Zoom to other slides) aren't offered there.
   const insertTab = (
     <>
-      <Group label="Slides">
+      {!masterView && <Group label="Slides">
         <Btn big icon={Plus} label="New Slide" tip="New Slide (Ctrl+M)" onClick={() => addSlide()} />
-      </Group>
+      </Group>}
       <Group label="Tables">
         <Drop id="table" {...P} big icon={Table} label="Table">
           <div className="wd-table-pick"><div className="wd-pal-title">Insert Table</div>
@@ -3493,11 +3506,11 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         <Btn big icon={ChartColumn} label="Chart" onClick={() => { setMenu(null); setDlg({ kind: 'chart' }); }} />
       </Group>
       <Group label="Links">
-        <Drop id="zoom" {...P} big icon={ZoomIcon} label="Zoom">
+        {!masterView && <Drop id="zoom" {...P} big icon={ZoomIcon} label="Zoom">
           <MenuItem label="Summary Zoom" detail="A new slide that jumps to each slide" onClick={insertSummaryZoom} />
           <div className="sx-menu-head">Slide Zoom</div>
           {deck.slides.map((x, i) => <MenuItem key={x.id} label={`${i + 1}. ${deckToSlides(deck)[i]?.title || '(no title)'}`} onClick={() => insertSlideZoom(x.id)} />)}
-        </Drop>
+        </Drop>}
         <Btn big icon={Link2} label="Link" tip="Link (Ctrl+K)" onClick={openLink} />
         <Drop id="action" {...P} big icon={MousePointerClick} label="Action">
           <div className="sx-menu-head">Action Buttons</div>

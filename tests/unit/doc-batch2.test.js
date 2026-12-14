@@ -215,7 +215,7 @@ describe('Track Changes: pasting paragraphs goes at the cursor', () => {
       + '<p class="rev-block"><ins class="rev-ins" data-author="Ann">X</ins></p>'
       + '<table class="rev-block"><tbody><tr><td><ins class="rev-ins" data-author="Ann">T</ins></td></tr></tbody></table>'
       + '<p class="rev-block"><ins class="rev-ins" data-author="Ann">Y</ins></p>'
-      + '<p style="text-align: center">two</p>');
+      + '<p style="text-align: center" class="rev-split">two</p>');
     expect(res.caretIn).toBe('two');
   });
   run('at the start of a paragraph they go before it, which keeps its text and id', async () => {

@@ -28,7 +28,7 @@ import {
 import { CITE_STYLES, CAPTION_LABELS, TA_CATEGORIES, BIBLIO_TITLES, citeText, biblioEntry, sortKey, newId } from './refs';
 import { SourcesDialog } from './references';
 import { MARKUP_VIEWS, PROTECT_MODES, allowEdit, revisionsIn, revEl, trackDelete, markInserted, trackedInsertBlocks, settle as settleRev, revText, BREAK_SEL, isBreak, breakNextTo, docAccessibility, grammarIn, compareTexts } from './docReview';
-import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, importNotes, likeCase, localLinks, clipboardHtml, textPoint, textOffset as textOffsetIn, textChange } from './docEdit';
+import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, importNotes, likeCase, spellingFor, localLinks, clipboardHtml, textPoint, textOffset as textOffsetIn, textChange } from './docEdit';
 import {
   SpellingPane, ThesaurusPane, AccessibilityPane, ReviewingPane, ReadAloudBar, WordCountDialog, LanguageDialog, RestrictDialog, LockTrackingDialog,
   CompareResultDialog,
@@ -1349,10 +1349,11 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     return false;
   };
   const protectedNow = () => !canEdit('text');
+  /** Returns the nodes put in (null when nothing was: protected, or no place for them). */
   const insertBlock = (html, focusSel) => {
-    if (protectedNow()) return;
+    if (protectedNow()) return null;
     const r = restoreSel();
-    if (!r) return;
+    if (!r) return null;
     pushHistory();
     const tracking = setupRef.current.review.track;
     ensureParagraphs();
@@ -1374,6 +1375,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     rangeRef.current = nr.cloneRange();
     target.scrollIntoView?.({ block: 'nearest' });
     changed();
+    return nodes;
   };
 
   const insertHtmlInline = (html) => {
@@ -1852,14 +1854,33 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     return `${t ? `<p class="biblio-title">${escHtml(t)}</p>` : ''}${list.length ? list.map((x, i) => `<p class="biblio-entry">${biblioEntry(x, style, n(x) || i + 1)}</p>`).join('') : '<p>There are no sources in the current document.</p>'}`;
   };
   const REGEN = { toc: ['div.doc-toc', (b) => tocInner(b)], tof: ['div.doc-tof', (b) => tofInner(b)], index: ['div.doc-index', indexInner], toa: ['div.doc-toa', toaInner], biblio: ['div.doc-biblio', (b) => biblioInner(b)] };
-  const regenBlocks = (kinds) => {
+  /** Fill the tables of `kinds` again (only those in `only`, when given). Returns how many there are. */
+  const regenBlocks = (kinds, only = null) => {
     let n = 0;
-    for (const k of kinds) for (const box of ed.current.querySelectorAll(REGEN[k][0])) { const html = REGEN[k][1](box); if (box.innerHTML !== html) box.innerHTML = html; n += 1; }
+    for (const k of kinds) {
+      for (const box of ed.current.querySelectorAll(REGEN[k][0])) {
+        if (only && !only.includes(box)) continue;
+        const html = REGEN[k][1](box); if (box.innerHTML !== html) box.innerHTML = html; n += 1;
+      }
+    }
     return n;
   };
-  /** After inserting a table, fill it again: inserting it moved the text, so the page numbers may have changed. */
-  const settle = (kinds) => { regenBlocks(kinds); const h = hist.current; h.stack[h.i] = snapOf(); emit(); };
-  const insertGenerated = (kind, cls, inner) => { setMenu(null); setDlg(null); insertBlock(`<div class="${cls}" contenteditable="false">${inner}</div>`); settle([kind]); };
+  const insertGenerated = (kind, cls, inner) => {
+    setMenu(null); setDlg(null);
+    // Protected (read only, comments only, or tracked changes without Track Changes): nothing goes in, and the
+    // tables already in the document stay as they are.
+    const nodes = insertBlock(`<div class="${cls}" contenteditable="false">${inner}</div>`);
+    if (!nodes) return;
+    const box = nodes.find((n) => n.nodeType === 1 && n.matches(REGEN[kind][0]));
+    // After inserting a table, fill it again: inserting it moved the text, so the page numbers may have changed.
+    // Updating the tables already there is a change of its own (Update Table), which protection for tracked changes
+    // doesn't allow: then only the new one is filled.
+    const rvw = setupRef.current.review;
+    regenBlocks([kind], allowEdit(rvw, 'format') ? null : [box].filter(Boolean));
+    // Track Changes: the new table shows as inserted (filling it again replaced its marked contents).
+    if (rvw.track && box?.isConnected) markInserted([box], author);
+    const h = hist.current; h.stack[h.i] = snapOf(); emit();
+  };
   const updateTable = (kind, what) => {
     if (!canEdit('format')) return;
     setMenu(null);
@@ -2271,16 +2292,18 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!canEdit('text')) return;
     const is = proof.issue;
     const target = is.text.toLowerCase();
+    // Each occurrence keeps its own capitals ("Teh" at the start of a sentence becomes "The").
+    const spell = spellingFor(is.text, word);
     const jobs = [];
     for (const b of proofBlocks()) {
       const { text, segs } = blockText(b);
-      for (const w of wordsIn(text)) if (w.word.toLowerCase() === target) jobs.push(rangeAt(segs, w.start, w.start + w.word.length));
+      for (const w of wordsIn(text)) if (w.word.toLowerCase() === target) jobs.push({ r: rangeAt(segs, w.start, w.start + w.word.length), to: spell(w.word) });
     }
     // One change (one Undo step, one report to the others), however many words it replaces.
-    const todo = jobs.filter(Boolean);
+    const todo = jobs.filter((j) => j.r);
     if (todo.length) {
       pushHistory();
-      todo.reverse().forEach((r) => replaceRange(r, word));
+      todo.reverse().forEach((j) => replaceRange(j.r, j.to));
       ed.current.normalize();
       changed();
     }
@@ -2679,7 +2702,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     pushHistory();
     const table = cell.closest('table');
     let focus = null;
-    if (['rowAbove', 'rowBelow', 'colLeft', 'colRight', 'delRow', 'delCol'].includes(op)) {
+    if (['rowAbove', 'rowBelow', 'rowEnd', 'colLeft', 'colRight', 'delRow', 'delCol'].includes(op)) {
       // On the grid (as merge / split): merged cells grow or shrink instead of being cut, every row stays as wide.
       const s = selectedCells();
       if (!s || s.table !== table) return;
@@ -3120,7 +3143,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       if (cell) {
         const cells = [...cell.closest('table').querySelectorAll('td,th')];
         let next = cells[cells.indexOf(cell) + (e.shiftKey ? -1 : 1)];
-        if (!next && !e.shiftKey) { tableOp('rowBelow'); return; }
+        if (!next && !e.shiftKey) { tableOp('rowEnd'); return; } // last cell: a new row, the caret in its first cell
         if (!next) return;
         const r = document.createRange(); r.selectNodeContents(next);
         const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r);
