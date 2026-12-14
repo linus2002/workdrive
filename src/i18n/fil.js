@@ -3604,4 +3604,9 @@ export default {
   "The server had a problem saving your changes. Saving again shortly; your work is kept in this browser.": "Nagkaproblema ang server sa pag-save ng iyong mga pagbabago. Susubukang i-save muli sa ilang sandali; nakatago ang iyong gawa sa browser na ito.",
   "Saving folder \"{name}\"… It will be retried until the server confirms it.": "Sine-save ang folder na \"{name}\"… Uulitin ito hanggang kumpirmahin ng server.",
   "Saving \"{name}\"… It will be retried until the server confirms it.": "Sine-save ang \"{name}\"… Uulitin ito hanggang kumpirmahin ng server.",
+  "You can only check out a file as yourself": "Maaari mo lang i-check out ang file sa sarili mong pangalan",
+  "Legal holds must be a list": "Dapat ay listahan ang mga legal hold",
+  "Too many legal holds": "Masyadong maraming legal hold",
+  "Invalid legal hold": "Hindi wastong legal hold",
+  "Invalid legal hold name": "Hindi wastong pangalan ng legal hold",
 };

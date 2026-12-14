@@ -22,7 +22,7 @@ export function sharingPolicyBlock(state, email) {
   const domain = domainOf(email);
   if (domain === String(state.org.domain || '').toLowerCase()) return null;
   if (!policies.externalSharing) return t('External sharing is disabled by your administrator');
-  const allowed = String(policies.allowedDomains || '').split(',').map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
+  const allowed = String(policies.allowedDomains || '').split(/[\s,;]+/).map((d) => d.trim().toLowerCase().replace(/^@+/, '')).filter(Boolean);
   if (allowed.length && !allowed.includes(domain)) return t('Sharing with @{domain} is not allowed by policy', { domain });
   return null;
 }

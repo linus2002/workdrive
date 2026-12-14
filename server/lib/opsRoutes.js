@@ -222,5 +222,8 @@ export function addOpsRoutes(ctx) {
     return true;
   }
 
-  return { welcome, resetAvailable, healthDetails, metricsText, serveMetrics, checkAlerts, warnings, stop() { clearInterval(alertTimer); } };
+  /** A password changed some other way: emailed reset (and welcome) links sent before it no longer work. */
+  const revokePasswordLinks = (userId) => { st.useAll.run(Date.now(), userId); };
+
+  return { welcome, resetAvailable, revokePasswordLinks, healthDetails, metricsText, serveMetrics, checkAlerts, warnings, stop() { clearInterval(alertTimer); } };
 }

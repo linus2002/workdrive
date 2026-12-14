@@ -15,7 +15,7 @@ import { employeeIdOwner } from './users.js';
 import { mediaRefs } from './mediaIndex.js';
 import { scanText, SEVERITY } from '../../src/dlp/detect.js';
 import { computeStatus } from '../../src/signatures/status.js';
-import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem, labelsProblem, templatesProblem, MAX_FIELD_BYTES, MAX_ITEM_BYTES } from './validate.js';
+import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem, labelsProblem, templatesProblem, legalHoldsProblem, MAX_FIELD_BYTES, MAX_ITEM_BYTES } from './validate.js';
 
 export class Reject extends Error {
   /** extra.code / extra.fields go back to the browser with the refusal (e.g. code 'conflict'). */
@@ -28,6 +28,8 @@ export class Reject extends Error {
 const STAMP_FIELDS = new Set(['modifiedAt', 'modifiedBy']);
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+/** The domains in an allowed-domains list ("partner.com, @Other.org; x.net"): lower case, without a leading @. */
+const domainSet = (list) => new Set(String(list || '').toLowerCase().split(/[\s,;]+/).map((d) => d.replace(/^@+/, '')).filter(Boolean));
 /** A stored list, or an empty one if the value isn't a list (old or malformed data must never break a request). */
 const arr = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const READER_FIELDS = new Set(['lastOpened', 'favorite']);
@@ -743,6 +745,7 @@ export class Workspace {
     const myTeams = new Set(this.array('teams').filter((t) => arr(t.members).some((m) => m.userId === userId && shareActive(m))).map((t) => t.id));
     const holds = [];
     for (const h of arr(org.legalHolds)) {
+      if (!isObj(h)) continue;
       const spaces = (Array.isArray(h.spaces) ? h.spaces : []).filter((x) => myTeams.has(x));
       const itemIds = (Array.isArray(h.itemIds) ? h.itemIds : []).filter((x) => seen.has(x));
       if (!spaces.length && !itemIds.length) continue;
@@ -1104,9 +1107,9 @@ export class Workspace {
   checkSharePolicy(prev, next) {
     const p = this.org?.policies || {};
     if (p.externalSharing !== false) {
-      const allowed = new Set(String(p.allowedDomains || '').toLowerCase().split(/[\s,;]+/).map((d) => d.replace(/^@/, '')).filter(Boolean));
+      const allowed = domainSet(p.allowedDomains);
       if (!allowed.size) return;
-      if (this.org?.domain) allowed.add(String(this.org.domain).toLowerCase());
+      for (const d of domainSet(this.org?.domain)) allowed.add(d);
       const had = new Set(arr(prev).map((x) => x.userId));
       for (const x of arr(next)) {
         if (had.has(x.userId)) continue;
@@ -1115,8 +1118,9 @@ export class Workspace {
       }
       return;
     }
-    const allowed = new Set(String(p.allowedDomains || this.org?.domain || '').toLowerCase().split(/[\s,;]+/).filter(Boolean));
-    if (this.org?.domain) allowed.add(String(this.org.domain).toLowerCase());
+    // Written as "partner.com" or "@partner.com", in any case, separated by commas, semicolons or spaces.
+    const allowed = domainSet(p.allowedDomains);
+    for (const d of domainSet(this.org?.domain)) allowed.add(d);
     const had = new Set(arr(prev).map((x) => x.userId));
     for (const x of arr(next)) {
       if (had.has(x.userId)) continue;
@@ -1276,6 +1280,8 @@ export class Workspace {
       if (arr(v.comments).some((c) => c.userId !== userId) || arr(v.annotations).some((a) => a.by != null && a.by !== userId)) throw new Reject('A new item can’t carry other people’s comments', 400);
       const it = { ...v, parentId, space, ownerId: userId, linkLog: [], favoriteBy: v.favorite ? { [userId]: true } : {}, openedBy: v.lastOpened ? { [userId]: v.lastOpened } : {} };
       delete it.favorite; delete it.lastOpened; delete it[BYTES_FIELD]; delete it[LAZY_FIELD]; delete it._loaded; // markers browsers keep, never stored
+      // A new item can be checked out only by its creator (a copy of someone else's checked-out file starts free).
+      if (it.lock != null && !(isObj(it.lock) && it.lock.by === userId)) it.lock = null;
       // Findings marked "not sensitive" come along only from someone who may mark them (see canDismissDlp). A copy
       // of a file carries its source's: they are left behind instead of refusing the copy, so it is checked afresh.
       if (!this.canDismissDlp(userId, it, 'owner')) { delete it.dlpIgnore; delete it.dlpIgnoreOf; }
@@ -1392,6 +1398,14 @@ export class Workspace {
       if (f === 'lock') {
         if (!canEdit(access)) throw new Reject('You can’t edit this item', 403);
         if (locked && !canForceUnlock(S, cur)) throw new Reject('Someone else has checked this file out', 409);
+        // A file is checked out only in the name of whoever does it (never someone else's), and someone else's
+        // check-out can only be ended (force check-in), not taken over or rewritten.
+        const nextLock = f in set ? set.lock : null;
+        if (nextLock != null) {
+          if (!isObj(nextLock) || nextLock.by !== userId) throw new Reject('You can only check out a file as yourself', 400);
+          if (locked) throw new Reject('Someone else has checked this file out', 409);
+          set.lock = { ...nextLock, by: userId, at: Number.isFinite(nextLock.at) ? nextLock.at : Date.now() };
+        }
         continue;
       }
       if (!canEdit(access)) throw new Reject('You can’t edit this item', 403);
@@ -1643,6 +1657,11 @@ export class Workspace {
       if (JSON.stringify(set[f]).length > 2 * 1024 * 1024) throw new Reject(`${f} is too large`, 413);
       if (!ctx.admin) next[f] = this.memberListChange(ctx.userId, this.org[f], set[f]);
     }
+    if ('legalHolds' in set) {
+      const why = legalHoldsProblem(set.legalHolds);
+      if (why) throw new Reject(why, 400);
+      if (JSON.stringify(set.legalHolds).length > 4 * 1024 * 1024) throw new Reject('legalHolds is too large', 413);
+    }
     if ('domain' in set) next.domainSetByAdmin = true;
     this.org = next;
     this.pend.org = true;
@@ -1714,7 +1733,7 @@ export class Workspace {
     const now = Date.now();
     const tops = owned.filter((i) => (i.space === 'my' || !i.space) && !i.parentId);
     if (tops.length) {
-      const taken = new Set((this.kids.get(null) || []).map((id) => this.items[id]).filter((i) => i && i.space === 'my' && i.ownerId === toId).map((i) => i.name.toLowerCase()));
+      const taken = new Set((this.kids.get(null) || []).map((id) => this.items[id]).filter((i) => i && i.space === 'my' && i.ownerId === toId).map((i) => String(i.name ?? '').toLowerCase()));
       let name = `Files from ${from.name || from.email}`.slice(0, 200);
       for (let n = 2; taken.has(name.toLowerCase()); n++) name = `Files from ${from.name || from.email} (${n})`;
       const folder = {
@@ -2006,6 +2025,10 @@ export class Workspace {
     const S = this.stateFor(userId);
     if (op.op === 'put') {
       if (!isObj(op.v) || String(op.v.id) !== op.id) throw new Reject('Invalid entry', 400);
+      // An activity entry that is already in the log is the same entry sent again (a request that timed out, or one
+      // kept in this browser and sent after the first got through): the log keeps the entry as recorded (the server
+      // stamped who and where), and the answer carries it back to the browser. Never refused, never rewritten.
+      if (cur && c === 'audit') return;
       if (cur) { if (hashValue(listOut(c, cur.v)) === hashValue(op.v) || hashValue(cur.v) === hashValue(op.v)) return; throw new Reject('An entry with this id already exists'); }
       let v = { ...op.v };
       // Who did it (and from where) is decided by the server, not the browser.
@@ -2045,9 +2068,11 @@ export class Workspace {
       return;
     }
     if (!cur) { if (op.op === 'del') return; throw new Reject('This entry no longer exists', 404); }
-    // The activity log is append-only, for everyone: a delete (e.g. a browser trimming its copy) leaves the entry
-    // where it is — the answer carries it back to that browser — and nothing is ever rewritten.
-    if (c === 'audit') { if (op.op === 'del') return; throw new Reject('The activity log can’t be changed', 403); }
+    // The activity log is append-only, for everyone: a delete (e.g. a browser trimming its copy) or a change leaves
+    // the entry as it is — the answer carries it back to that browser — and nothing is ever rewritten. A browser's
+    // copy differs from the log's after a retry (its entry lacks what the server stamped on it: actorId, ip, client),
+    // and the "change" it then sends is that difference: refusing it showed people a confusing error.
+    if (c === 'audit') return;
     const sees = (id) => !!this.items[id] && accessOf(S, this.items[id]) !== 'none';
     if (!this.listVisible(c, cur.v, userId, ctx.admin, sees, S)) throw new Reject('Not found', 404);
     if (!this.listAllowed(ctx, c, cur.v, S, op.op === 'del' ? 'del' : 'patch')) throw new Reject('You can’t change this', 403);

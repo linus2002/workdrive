@@ -312,7 +312,23 @@ export const versionNo = (item) => item?.version || 1;
 
 // ---- Legal hold ----
 
-export const activeHolds = (state) => (state.org?.legalHolds || []).filter((h) => h.active);
+/**
+ * The legal holds in force. Read defensively: a hold saved in a bad shape (not a list, a hold that isn't an object,
+ * item ids or spaces that aren't lists) must never make the checks that use it throw (on the server that would stop
+ * Trash retention, deletes and every save of the item). Malformed lists of a hold are read as lists of their strings.
+ */
+const holdList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : typeof v === 'string' && v ? [v] : []);
+export const activeHolds = (state) => {
+  const list = state.org?.legalHolds;
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const h of list) {
+    if (!h || typeof h !== 'object' || !h.active) continue;
+    out.push(Array.isArray(h.itemIds) && Array.isArray(h.spaces) && h.itemIds.every((x) => typeof x === 'string') && h.spaces.every((x) => typeof x === 'string')
+      ? h : { ...h, itemIds: holdList(h.itemIds), spaces: holdList(h.spaces) });
+  }
+  return out;
+};
 
 /** The active hold that covers an item directly, through a parent folder, or through its whole space. */
 export function holdOn(state, id) {

@@ -88,7 +88,7 @@ export function weakPassword(pw, { email = '', name = '' } = {}) {
   const p = String(pw || '').toLowerCase();
   const tooEasy = 'This password is too easy to guess. Use a few words together, or mix in something only you would know.';
   if (COMMON.has(p) || COMMON.has(p.replace(/[!.?@#$]+$/, ''))) return tooEasy;
-  if (/^(.)+$/.test(p)) return tooEasy;
+  if (/^(.)\1+$/.test(p)) return tooEasy;
   const run = '0123456789abcdefghijklmnopqrstuvwxyz'; const back = [...run].reverse().join('');
   if (p.length >= 6 && (run.includes(p) || back.includes(p) || 'qwertyuiopasdfghjklzxcvbnm'.includes(p))) return tooEasy;
   const local = String(email).toLowerCase().split('@')[0].replace(/[^a-z0-9]/g, '');

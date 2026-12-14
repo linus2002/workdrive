@@ -25,6 +25,7 @@ import { createMailer } from './lib/mail.js';
 import { addOpsRoutes } from './lib/opsRoutes.js';
 import { adminStats, offboardSummary } from './lib/adminStats.js';
 import { writeZip, safeZipPath } from './lib/zipStream.js';
+import { safeMime } from './lib/validate.js';
 import { accessOf, isTrashedDeep, descendantIds, canEdit, canManage, canDownload, blocksPermanentDelete, teamRoleOf } from '../src/store/selectors.js';
 import { linkStatus } from '../src/utils/sharing.js';
 import { hashValue } from '../src/data/sync/core.js';
@@ -130,6 +131,14 @@ export function createApp(config = {}) {
   // themselves out, not the colleague whose email they know); this looser per-account limit still stops guessing
   // spread over many addresses.
   const acctLimit = createRateLimiter({ max: config.loginAcctMax ?? 60, windowMs: 15 * 60000 });
+  // That per-account limit could keep the real person out for as long as someone keeps guessing from many addresses.
+  // A browser they have signed in with before carries a signed "known device" mark for their account, and is not
+  // held back by it (only by the per-account-and-address and per-address limits, which still stop guessing from it).
+  // The mark can't be made up (it is signed with the installation's secret) and only skips the lockout: the password
+  // (and two-factor code) are checked as always.
+  const KNOWN_COOKIE = 'wd_known';
+  const knownValue = (userId) => sign(secret, `known|${userId}`);
+  const knownDevice = (req, user) => !!user && safeEqual(parseCookies(req.headers.cookie)[KNOWN_COOKIE] || '', knownValue(user.id));
   const linkLimit = createRateLimiter({ max: 10, windowMs: 15 * 60000 });
   const linkIpLimit = createRateLimiter({ max: 100, windowMs: 15 * 60000 }); // wrong link passwords per address, all links
   const logLimit = createRateLimiter({ max: 60, windowMs: 60000 });
@@ -829,14 +838,15 @@ export function createApp(config = {}) {
     const body = await readJson(req, 64 * 1024);
     const email = String(body.email || '').trim().toLowerCase();
     const ip = ipOf(req);
-    const wait = loginLimit.check(`e:${email}|${ip}`) || acctLimit.check(`e:${email}`) || ipLimit.check(`ip:${ip}`);
+    const user = db.userByEmail(email);
+    const known = knownDevice(req, user);
+    const wait = loginLimit.check(`e:${email}|${ip}`) || (known ? null : acctLimit.check(`e:${email}`)) || ipLimit.check(`ip:${ip}`);
     if (wait) throw new HttpError(429, `Too many sign-in attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`, { retryAfter: wait });
     // Counted before the (slow) password check, so many attempts sent at once can't all get past the limit.
     const giveBackOne = loginLimit.reserve(`e:${email}|${ip}`);
-    const giveBackAcct = acctLimit.reserve(`e:${email}`);
+    const giveBackAcct = known ? () => {} : acctLimit.reserve(`e:${email}`);
     const giveBack = () => { giveBackOne(); giveBackAcct(); };
     const giveBackIp = ipLimit.reserve(`ip:${ip}`);
-    const user = db.userByEmail(email);
     const ok = user ? await verifyPassword(body.password, user.password_hash) : (await burnTime(body.password), false);
     if (!ok || !user) {
       if (user) auditFailedSignIn(user, 'Wrong password', ip);
@@ -858,7 +868,10 @@ export function createApp(config = {}) {
     const device = deviceOf(req.headers['user-agent']);
     const { token, session } = sessions.create(user.id, { remember, device, ip });
     audit(user.id, 'Signed in', user.email, `${device} · ${remember ? 'Kept signed in' : 'This session only'}`, ip);
-    send(res, 200, { user: meOf(user), sessionId: session.id, mustChangePassword: mustChange(user) }, { 'Set-Cookie': cookieHeader(COOKIE, token, { maxAge: sessions.maxAge(remember), secure: secureCookies(req) }) });
+    send(res, 200, { user: meOf(user), sessionId: session.id, mustChangePassword: mustChange(user) }, { 'Set-Cookie': [
+      cookieHeader(COOKIE, token, { maxAge: sessions.maxAge(remember), secure: secureCookies(req) }),
+      cookieHeader(KNOWN_COOKIE, knownValue(user.id), { maxAge: 365 * 86400000, secure: secureCookies(req), path: '/api/auth/' }),
+    ] });
     broadcast();
   });
 
@@ -905,6 +918,7 @@ export function createApp(config = {}) {
     if (mustChange(user) && body.next === body.current) throw new HttpError(400, 'Choose a password different from the temporary one', { code: 'same_password' });
     db.setPassword(user.id, await hashPassword(body.next), false);
     ws.reloadUsers();
+    ops.revokePasswordLinks(user.id); // a reset link emailed earlier can't set another password now
     // Other devices must sign in again with the new password (every one of them, however many sessions there are).
     db.endOtherSessions(user.id, session.id, user.id);
     ws.touchSessions();
@@ -1032,7 +1046,7 @@ export function createApp(config = {}) {
   });
 
   route('POST', '/api/admin/users/:id/password', async (req, res, p) => {
-    const { user } = requireAdmin(req);
+    const { user, session } = requireAdmin(req);
     const target = db.userById(p.id);
     if (!target) throw new HttpError(404, 'Unknown user');
     const body = await readJson(req, 64 * 1024);
@@ -1041,8 +1055,12 @@ export function createApp(config = {}) {
     // Someone else's new password is a temporary one: they choose their own at their next sign-in.
     db.setPassword(target.id, await hashPassword(body.password), target.id !== user.id);
     ws.reloadUsers();
-    if (target.id !== user.id) { db.endUserSessions(target.id, user.id); ws.touchSessions(); endSessionStreams((c) => c.userId === target.id); }
-    audit(user.id, 'Password reset', target.name, `${target.email} · signed out everywhere`, ipOf(req));
+    ops.revokePasswordLinks(target.id); // reset links emailed before this no longer work
+    if (target.id !== user.id) { db.endUserSessions(target.id, user.id); ws.touchSessions(); endSessionStreams((c) => c.userId === target.id); } else {
+      // Their own password, set here: every other device signs in again (as with Settings → Security); this one stays.
+      db.endOtherSessions(user.id, session.id, user.id); ws.touchSessions(); endSessionStreams((c) => c.userId === user.id && c.sessionId !== session.id);
+    }
+    audit(user.id, 'Password reset', target.name, `${target.email} · ${target.id === user.id ? 'signed out on other devices' : 'signed out everywhere'}`, ipOf(req));
     send(res, 200, { ok: true });
     broadcast();
   });
@@ -1276,7 +1294,7 @@ export function createApp(config = {}) {
   const uploads = new Map(); // id -> { key, userId, total, mime, part, busy, at, restoring, hold, saved }
   for (const r of keptUploads) {
     // Kept from before a restart: the part is read back (to go on hashing) when the upload is next used. Its size counts against the storage limit again.
-    uploads.set(r.id, { key: r.key, userId: r.user_id, total: r.total, mime: r.mime || 'application/octet-stream', part: { file: r.file, size: r.size, hash: null }, busy: false, at: r.at, hold: reserve(r.user_id, r.total), saved: true });
+    uploads.set(r.id, { key: r.key, userId: r.user_id, total: r.total, mime: safeMime(r.mime), part: { file: r.file, size: r.size, hash: null }, busy: false, at: r.at, hold: reserve(r.user_id, r.total), saved: true });
   }
   /** Note in the database how far the upload got (saved: it has a row there), so it survives a restart. */
   const saveUpload = (id, u) => {
@@ -1321,7 +1339,7 @@ export function createApp(config = {}) {
     if ([...uploads.values()].filter((x) => x.userId === user.id).length >= 50) throw new HttpError(429, 'Too many uploads at once. Wait for some to finish.');
     const id = randomToken(18);
     // Its size counts against the storage limit from now on (given back if it is cancelled or expires).
-    const u = { key, userId: user.id, total, mime: String(body.type || 'application/octet-stream').slice(0, 200), part: files.newPart(), busy: false, at: Date.now(), hold: reserve(user.id, total), saved: false };
+    const u = { key, userId: user.id, total, mime: safeMime(body.type), part: files.newPart(), busy: false, at: Date.now(), hold: reserve(user.id, total), saved: false };
     uploads.set(id, u);
     send(res, 200, { id, offset: 0, partMax: PART_MAX });
   });
@@ -1394,7 +1412,7 @@ export function createApp(config = {}) {
     const len = declaredLength(req);
     if (len > maxUpload) { req.resume(); throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`); }
     try { refuseIfDiskFull(len); checkWrite(user.id, key, len); settledFirst(key); checkQuota(user.id, len, null, key); if (!key.includes('@')) quotaFor(key, len); } catch (e) { req.resume(); throw e; }
-    const mime = String(req.headers['content-type'] || 'application/octet-stream').slice(0, 200);
+    const mime = safeMime(req.headers['content-type']);
     // While it streams in, its declared size counts against the storage limit; checked again with the real size.
     const hold = reserve(user.id, len);
     let r;
@@ -1480,7 +1498,7 @@ export function createApp(config = {}) {
     const b = db.blob(key);
     if (!b || !files.exists(key)) throw new HttpError(404, 'This file has no stored contents');
     const etag = `"${b.etag}"`;
-    const type = b.mime || 'application/octet-stream';
+    const type = safeMime(b.mime); // also for files stored before types were checked
     const headers = {
       'Content-Type': type, ETag: etag, 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "sandbox; default-src 'none'; img-src data: blob:; media-src blob: data:; style-src 'unsafe-inline'", 'Accept-Ranges': 'bytes',
@@ -1601,7 +1619,7 @@ export function createApp(config = {}) {
       if (!(e instanceof HttpError)) req.resume();
       throw e;
     }
-    const mime = String(req.headers['content-type'] || 'application/octet-stream').slice(0, 200);
+    const mime = safeMime(req.headers['content-type']);
     db.putBlob({ key, itemId: '~media', size: r.size, mime, etag: r.etag, uploader: user.id });
     proveMedia(p.id, user.id);
     send(res, 200, { ok: true, size: r.size });
@@ -1769,7 +1787,7 @@ export function createApp(config = {}) {
     try { refuseIfDiskFull(len); checkQuota(owner, len); } catch (e) { refuse(e); }
     reqUploadLimit.fail(`ru:${ip}`); // every upload counts, sent or not
     const id = `f_${randomToken(12)}`;
-    const mime = String(req.headers['content-type'] || 'application/octet-stream').slice(0, 200);
+    const mime = safeMime(req.headers['content-type']);
     const hold = reserve(owner, len);
     let stored;
     try {
@@ -2039,6 +2057,10 @@ export function createApp(config = {}) {
     for (const e of job.entries) if (e.stored && !files.exists(e.id)) throw new HttpError(404, 'A file in this download is no longer available to you', { code: 'zip_gone' });
     if (v.la && !v.la.hasAccess) {
       checkLinkDownload(v.la);
+      // Checked again now (not just when the job was prepared): other downloads may have used the link's allowance
+      // since. The check and the count happen together (no await in between), so two archives can't both slip in.
+      const st = statusOf(ws.items[v.la.it.id]);
+      if (st.remaining != null && st.remaining < job.entries.length) throw new HttpError(403, 'This link doesn’t allow that many more downloads', { code: 'link_download_limit', limitReached: st.remaining <= 0 });
       queueLinkLog(v.la.it.id, logEntry(req, v.la, 'downloaded', { file: `${job.name} (${job.entries.length} files)` }), job.entries.length);
     }
     job.streaming = true;

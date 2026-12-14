@@ -141,6 +141,27 @@ export function templatesProblem(list) {
   return null;
 }
 
+/**
+ * Legal holds (Admin Console → Legal hold): { id, name, note, itemIds, spaces, active, createdBy, createdAt,
+ * releasedAt }. Checked when saved, so a malformed hold can never reach the code that decides what may be deleted.
+ */
+export function legalHoldsProblem(list) {
+  if (!Array.isArray(list)) return 'Legal holds must be a list';
+  if (list.length > 500) return 'Too many legal holds';
+  const ids = new Set();
+  const strList = (v, maxLen) => v === undefined || v === null || (Array.isArray(v) && v.length <= maxLen && v.every((x) => str(x, 200) && x.length > 0));
+  for (const h of list) {
+    if (!isObj(h) || !idStr(h.id) || ids.has(h.id)) return 'Invalid legal hold';
+    ids.add(h.id);
+    if (typeof h.name !== 'string' || !h.name.trim() || h.name.length > 200) return 'Invalid legal hold name';
+    if (!optStr(h.note, 5000) || !optStr(h.createdBy, 80)) return 'Invalid legal hold';
+    if (typeof h.active !== 'boolean') return 'Invalid legal hold';
+    if (!strList(h.itemIds, 20000) || !strList(h.spaces, 1000)) return 'Invalid legal hold';
+    if (!optNum(h.createdAt) || !optNum(h.releasedAt)) return 'Invalid legal hold';
+  }
+  return null;
+}
+
 /** Share-link password digest: only the parameters the browser really uses (so it can't be made to cost minutes). */
 export function linkSecretProblem(h) {
   if (h == null || (isObj(h) && h.alg === 'hidden')) return null;
@@ -148,4 +169,16 @@ export function linkSecretProblem(h) {
   if (!Number.isInteger(h.iter) || h.iter < 10000 || h.iter > 1000000) return 'Invalid link password';
   if (!str(h.salt, 200) || !str(h.hash, 200)) return 'Invalid link password';
   return null;
+}
+
+/**
+ * A file's type (MIME) as it may be stored and sent back in a Content-Type header: "type/subtype" with optional
+ * parameters, nothing else (no control characters or line breaks, which Node refuses in a header, failing every
+ * download of the file). Anything else is stored and served as application/octet-stream.
+ */
+// type/subtype, then any "; name=value" parameters (value a token, or a quoted string of printable ASCII).
+const MIME_RE = /^[\w!#$%&'*+.^`|~-]+\/[\w!#$%&'*+.^`|~-]+(\s*;\s*[\w!#$%&'*+.^`|~-]+=([\w!#$%&'*+.^`|~-]+|"[ !#-[\]-~]*"))*$/;
+export function safeMime(v) {
+  const s = typeof v === 'string' ? v.trim() : '';
+  return s && s.length <= 200 && MIME_RE.test(s) ? s : 'application/octet-stream';
 }
