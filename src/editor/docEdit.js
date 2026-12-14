@@ -221,6 +221,45 @@ export function syncNotes(root, orphans = new Map()) {
 }
 
 /**
+ * Footnotes and endnotes of a file being inserted (Insert → Text from File) made the inserted file's own. Word's note
+ * ids ("fnw1", "fnw2"…) start again in every file, so they would collide with the notes of the document (another
+ * inserted or uploaded Word file) and its references would show the wrong text. Each reference in `html` gets a new,
+ * unique id, and its note (from the file's notes area) goes with it; the notes area is taken out of the HTML. Returns
+ * { html, notes }: `notes` maps each new id to its note, for syncNotes to put in place (as a note waiting for its
+ * reference) and number in document order with the notes already there.
+ */
+export function importNotes(html, doc = document) {
+  const tpl = doc.createElement('template');
+  tpl.innerHTML = html;
+  const root = tpl.content;
+  const notes = new Map();
+  const boxes = [...root.querySelectorAll('div.doc-notes')];
+  const noteById = new Map();
+  boxes.forEach((b) => b.querySelectorAll('.fn-note').forEach((n) => { if (n.id && !noteById.has(n.id)) noteById.set(n.id, n); }));
+  boxes.forEach((b) => b.remove());
+  for (const kind of ['fn', 'en']) {
+    root.querySelectorAll(`sup.${kind}-ref`).forEach((r) => {
+      const a = r.querySelector('a');
+      const href = a?.getAttribute('href') || '';
+      const old = href.includes('#') ? hashId(href.slice(href.lastIndexOf('#') + 1)) : '';
+      const id = newId(kind);
+      if (!a) return;
+      a.setAttribute('href', `#${id}`);
+      r.id = `${id}r`;
+      const src = old && noteById.get(old);
+      if (!src) return; // no text: syncNotes gives it an empty note
+      const note = src.cloneNode(true);
+      note.id = id;
+      note.querySelector('a.fn-back')?.setAttribute('href', `#${r.id}`);
+      notes.set(id, note);
+    });
+  }
+  const box = doc.createElement('div');
+  box.append(root);
+  return { html: box.innerHTML, notes };
+}
+
+/**
  * Pasted HTML with links into this document made local again. Browsers put in-page links on the clipboard as whole
  * addresses ("#f1" becomes "https://host/files/doc1#f1"), which would turn footnote references, the table of
  * contents, cross-references and bookmark links into links to a web page. A link on this site whose address is this

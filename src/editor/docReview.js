@@ -1,6 +1,7 @@
 // Review tab for documents (no React): tracked changes in the page (<ins class="rev-ins"> / <del class="rev-del">),
 // accepting and rejecting them, the accessibility and grammar checks, and Compare (a word-level redline).
 import { contrast } from '../sheet/review';
+import { t } from '../i18n/core';
 
 export const MARKUP_VIEWS = { all: 'All Markup', simple: 'Simple Markup', none: 'No Markup', original: 'Original' };
 export const PROTECT_MODES = {
@@ -35,6 +36,38 @@ export function allowEdit(review, kind) {
 
 const REV = 'ins.rev-ins, del.rev-del';
 export const revisionsIn = (root) => [...root.querySelectorAll(REV)];
+
+/**
+ * Page and column breaks are empty fixed blocks: Track Changes marks one with an empty <ins> / <del> inside it
+ * (<div class="page-break"><ins class="rev-ins" …></ins></div>), so it can be accepted or rejected like text.
+ */
+export const BREAK_SEL = 'div.page-break, div.col-break';
+export const isBreak = (n) => n?.nodeType === 1 && n.matches(BREAK_SEL);
+/** The tracked change marking break `el`, if any. */
+export const breakRev = (el) => [...el.children].find((k) => k.matches(REV)) || null;
+
+/**
+ * The page / column break Backspace (`backward`) or Delete would remove at the collapsed caret `range` in `root`:
+ * the one just before (after) the caret's paragraph when the caret is at its start (end). Null if none.
+ */
+export function breakNextTo(range, root, backward) {
+  if (!range?.collapsed || !root.contains(range.startContainer)) return null;
+  const c = range.startContainer;
+  if (c === root) return [root.childNodes[range.startOffset - (backward ? 1 : 0)]].find(isBreak) || null;
+  let top = c.nodeType === 1 ? c : c.parentElement;
+  while (top && top.parentElement !== root) top = top.parentElement;
+  if (!top) return null;
+  const r = range.cloneRange();
+  if (backward) r.setStart(top, 0); else r.setEnd(top, top.childNodes.length);
+  if (r.toString().replace(/\u200B/g, '')) return null;
+  const between = r.cloneContents();
+  if (between.querySelector('img, table, hr, [contenteditable="false"]')) return null;
+  // A line break between the caret and the edge is content (a trailing one only keeps the paragraph open).
+  const brs = [...between.querySelectorAll('br')];
+  if (brs.length > (backward ? 0 : 1) || (brs.length && top.lastChild?.nodeName !== 'BR')) return null;
+  const sib = backward ? top.previousElementSibling : top.nextElementSibling;
+  return isBreak(sib) ? sib : null;
+}
 
 /** A tracked-change element for `author` at time `at`. */
 export function revEl(doc, kind, author, at = Date.now()) {
@@ -73,11 +106,24 @@ export function trackDelete(range, author, root) {
       const nr = doc.createRange(); nr.selectNodeContents(n);
       if (r.compareBoundaryPoints(Range.START_TO_START, nr) > 0 || r.compareBoundaryPoints(Range.END_TO_END, nr) < 0) continue;
       items.push(n);
-    } else if (n.tagName === 'IMG') items.push(n);
+    } else if (n.tagName === 'IMG' || isBreak(n)) items.push(n);
   }
   let last = null; let first = null;
   for (const n of items) {
     if (!root.contains(n)) continue;
+    if (isBreak(n)) {
+      const ins = [...n.children].find((k) => k.matches('ins.rev-ins'));
+      if ([...n.children].some((k) => k.matches('del.rev-del'))) { last = n; first = first || n; continue; } // already deleted
+      if (ins && ins.getAttribute('data-author') === author) { // my own insertion: it really goes
+        const mark = doc.createTextNode(''); n.before(mark); n.remove();
+        last = mark; first = first || mark;
+        continue;
+      }
+      // Someone else's insertion that is waiting stays marked too: the deletion goes on top of it, as on text.
+      n.append(revEl(doc, 'del', author));
+      last = n; first = first || n;
+      continue;
+    }
     if (n.parentElement?.closest('del.rev-del')) { last = n.parentElement.closest('del.rev-del'); first = first || last; continue; }
     if (n.parentElement?.closest('[contenteditable="false"]') && n.parentElement.closest('[contenteditable="false"]') !== root) continue;
     const own = n.parentElement?.closest('ins.rev-ins');
@@ -104,6 +150,14 @@ export function trackDelete(range, author, root) {
 /** Accept (keep the change) or reject (undo it) one tracked change. */
 export function settle(el, accept) {
   const keep = el.matches('ins.rev-ins') ? accept : !accept;
+  // A tracked page / column break: kept, it loses its mark; not kept, the break goes.
+  const brk = isBreak(el.parentElement) ? el.parentElement : null;
+  if (brk) {
+    if (!keep) { brk.remove(); return; }
+    el.remove();
+    if (!breakRev(brk)) brk.classList.remove('rev-block');
+    return;
+  }
   // The outermost block (table, list, paragraph…) inserted as a whole while tracking, if any.
   let block = null;
   for (let b = el.parentElement?.closest('.rev-block'); b; b = b.parentElement?.closest('.rev-block')) block = b;
@@ -135,6 +189,7 @@ export function markInserted(nodes, author, doc = document) {
   };
   const visit = (n) => {
     if (n.nodeType !== 1) return;
+    if (isBreak(n)) { if (!breakRev(n)) n.append(revEl(doc, 'ins', author, at)); return; } // nothing to wrap: marked inside
     if (LEAF.test(n.tagName) && ![...n.children].some((k) => LEAF.test(k.tagName) || CONTAINER.test(k.tagName))) { wrapChildren(n); return; }
     if (CONTAINER.test(n.tagName) || LEAF.test(n.tagName)) { [...n.children].forEach(visit); return; }
     wrapChildren(n);
@@ -257,7 +312,10 @@ export function trackedInsertBlocks(range, html, author, root) {
 }
 
 /** Plain-text summary of a revision for the Reviewing Pane. */
-export const revText = (el) => (el.textContent || (el.querySelector('img') ? '[picture]' : '')).replace(/\s+/g, ' ').trim();
+export const revText = (el) => {
+  if (isBreak(el.parentElement)) return t(el.parentElement.classList.contains('col-break') ? '[column break]' : '[page break]');
+  return (el.textContent || (el.querySelector('img') ? '[picture]' : '')).replace(/\s+/g, ' ').trim();
+};
 
 /* ---------------- Accessibility ---------------- */
 

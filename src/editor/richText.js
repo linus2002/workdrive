@@ -1620,6 +1620,20 @@ export function docxParts(html, { title = '' } = {}) {
   // Footnotes and endnotes become real Word notes; index and authority marks become XE / TA fields.
   const notes = { fn: [], en: [] };
   let revId = 1;
+  /** w:id, w:author and w:date of a tracked change (<ins class="rev-ins"> / <del class="rev-del">). */
+  const revWho = (n) => {
+    const at = Number(n.getAttribute('data-at'));
+    return `w:id="${revId++}" w:author="${xmlEsc(n.getAttribute('data-author') || 'Author')}"${at ? ` w:date="${new Date(at).toISOString().replace(/\.\d+Z$/, 'Z')}"` : ''}`;
+  };
+  /** A page / column break's run, inside Word's tracked insertion and/or deletion when Track Changes marked it. */
+  const trackedBreak = (n, type) => {
+    let run = `<w:r><w:br w:type="${type}"/></w:r>`;
+    const del = [...n.children].find((k) => k.matches('del.rev-del'));
+    const ins = [...n.children].find((k) => k.matches('ins.rev-ins'));
+    if (del) run = `<w:del ${revWho(del)}>${run}</w:del>`;
+    if (ins) run = `<w:ins ${revWho(ins)}>${run}</w:ins>`;
+    return run;
+  };
   const field = (instr) => `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">${xmlEsc(instr)}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`;
   const q = (v) => String(v || '').replace(/"/g, "''");
   const f0 = (fmt) => ({ ...fmt });
@@ -1700,8 +1714,7 @@ export function docxParts(html, { title = '' } = {}) {
       if (t === 'IMG') { out += imageRun(n); continue; }
       if (t === 'SUP' && (n.classList.contains('fn-ref') || n.classList.contains('en-ref'))) { out += noteRef(n); continue; }
       if ((t === 'INS' || t === 'DEL') && n.classList.contains(t === 'INS' ? 'rev-ins' : 'rev-del')) {
-        const at = Number(n.getAttribute('data-at'));
-        const who = `w:id="${revId++}" w:author="${xmlEsc(n.getAttribute('data-author') || 'Author')}"${at ? ` w:date="${new Date(at).toISOString().replace(/\.\d+Z$/, 'Z')}"` : ''}`;
+        const who = revWho(n);
         const runs = inline(n, fmt);
         out += t === 'INS' ? `<w:ins ${who}>${runs}</w:ins>` : `<w:del ${who}>${runs.replace(/<w:t( |>)/g, '<w:delText$1').replace(/<\/w:t>/g, '</w:delText>')}</w:del>`;
         continue;
@@ -1960,9 +1973,9 @@ export function docxParts(html, { title = '' } = {}) {
           if (!nx || nx.tagName === 'TABLE') out += '<w:p/>';
         }
         else if (t === 'HR') out += '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="auto"/></w:pBdr></w:pPr></w:p>';
-        else if (t === 'DIV' && n.classList.contains('page-break')) out += '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+        else if (t === 'DIV' && n.classList.contains('page-break')) out += `<w:p>${trackedBreak(n, 'page')}</w:p>`;
         else if (t === 'DIV' && n.classList.contains('doc-notes')) { /* written as Word footnotes / endnotes */ }
-        else if (t === 'DIV' && n.classList.contains('col-break')) out += '<w:p><w:r><w:br w:type="column"/></w:r></w:p>';
+        else if (t === 'DIV' && n.classList.contains('col-break')) out += `<w:p>${trackedBreak(n, 'column')}</w:p>`;
         else if (t === 'DIV' && n.querySelector('p,h1,h2,h3,h4,h5,h6,ul,ol,table,blockquote,pre,div')) out += blocks(n, opts);
         else out += para(n, opts);
       } else {
@@ -2183,6 +2196,11 @@ export const PAGE_CSS = `
 .wd-body.mk-simple del.rev-del,.wd-body.mk-none del.rev-del,.wd-body.mk-original ins.rev-ins{display:none;}
 .wd-body.mk-simple ins.rev-ins,.wd-body.mk-none ins.rev-ins,.wd-body.mk-original del.rev-del{color:inherit;text-decoration:none;}
 .wd-body.mk-simple :is(p,li,h1,h2,h3,h4,td,th):has(ins.rev-ins,del.rev-del){box-shadow:-14px 0 0 -12px #d13438;}
+.wd-body :is(.page-break,.col-break):has(>ins.rev-ins){border-top-color:#b4009e;}
+.wd-body :is(.page-break,.col-break):has(>ins.rev-ins)::after{color:#b4009e;text-decoration:underline;}
+.wd-body :is(.page-break,.col-break):has(>del.rev-del){border-top-color:#d13438;}
+.wd-body :is(.page-break,.col-break):has(>del.rev-del)::after{color:#d13438;text-decoration:line-through;}
+.wd-body:is(.mk-simple,.mk-none) :is(.page-break,.col-break):has(>del.rev-del),.wd-body.mk-original :is(.page-break,.col-break):has(>ins.rev-ins){display:none;}
 .wd-body.mk-none .doc-comment,.wd-body.mk-original .doc-comment,.wd-body.mk-nocomments .doc-comment{background:none;border-bottom:0;}
 .wd-body .doc-comment[data-resolved="1"]{background:none;border-bottom:1px dotted #b0b0b0;}
 .wd-body .doc-toc,.wd-body .doc-tof,.wd-body .doc-toa,.wd-body .doc-index,.wd-body .doc-biblio{margin:0 0 12pt;}

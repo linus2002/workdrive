@@ -27,8 +27,8 @@ import {
 } from './mailUI';
 import { CITE_STYLES, CAPTION_LABELS, TA_CATEGORIES, BIBLIO_TITLES, citeText, biblioEntry, sortKey, newId } from './refs';
 import { SourcesDialog } from './references';
-import { MARKUP_VIEWS, PROTECT_MODES, allowEdit, revisionsIn, revEl, trackDelete, markInserted, trackedInsertBlocks, settle as settleRev, revText, docAccessibility, grammarIn, compareTexts } from './docReview';
-import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, likeCase, localLinks, clipboardHtml, textPoint, textOffset as textOffsetIn, textChange } from './docEdit';
+import { MARKUP_VIEWS, PROTECT_MODES, allowEdit, revisionsIn, revEl, trackDelete, markInserted, trackedInsertBlocks, settle as settleRev, revText, BREAK_SEL, isBreak, breakNextTo, docAccessibility, grammarIn, compareTexts } from './docReview';
+import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, importNotes, likeCase, localLinks, clipboardHtml, textPoint, textOffset as textOffsetIn, textChange } from './docEdit';
 import {
   SpellingPane, ThesaurusPane, AccessibilityPane, ReviewingPane, ReadAloudBar, WordCountDialog, LanguageDialog, RestrictDialog, LockTrackingDialog,
   CompareResultDialog,
@@ -1535,7 +1535,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const blankPage = () => {
     insertBlock(`${PB}<p class="wd-blank-target"><br></p>${PB}`, 'p.wd-blank-target');
     const p = ed.current.querySelector('.wd-blank-target');
-    if (p) { p.removeAttribute('class'); emit(); }
+    // Only its marker class goes: with Track Changes on it is also marked as inserted (rev-block).
+    if (p) { p.classList.remove('wd-blank-target'); if (!p.classList.length) p.removeAttribute('class'); emit(); }
   };
 
   /* Illustrations */
@@ -2055,8 +2056,26 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     }
     if (t === 'insertParagraph' || t === 'insertLineBreak' || t.startsWith('format') || t === 'insertCompositionText') return; // paragraph marks and formatting aren't tracked
     if (t.startsWith('delete')) {
+      // Backspace / Delete next to a page or column break: the break is marked deleted (the browser would remove it
+      // untracked), or, already marked, stepped over.
+      const back = t.includes('Backward');
+      const brk = breakNextTo(sel.getRangeAt(0), ed.current, back);
+      if (brk) {
+        e.preventDefault();
+        if ([...brk.children].some((k) => k.matches('del.rev-del'))) {
+          const to = back ? brk.previousElementSibling : brk.nextElementSibling;
+          if (to && !isBreak(to)) { const nr = document.createRange(); nr.selectNodeContents(to); nr.collapse(!back); sel.removeAllRanges(); sel.addRange(nr); rangeRef.current = nr.cloneRange(); }
+          return;
+        }
+        pushHistory();
+        const br = document.createRange(); br.selectNode(brk);
+        trackDelete(br, author, ed.current);
+        if (sel.rangeCount) rangeRef.current = sel.getRangeAt(0).cloneRange();
+        changed();
+        return;
+      }
       const r = (e.getTargetRanges?.()[0] && toRange(e.getTargetRanges()[0])) || sel.getRangeAt(0);
-      if (!r || r.collapsed || (!r.toString() && !r.cloneContents().querySelector?.('img'))) return; // joining paragraphs: let it happen
+      if (!r || r.collapsed || (!r.toString() && !r.cloneContents().querySelector?.(`img, ${BREAK_SEL}`))) return; // joining paragraphs: let it happen
       e.preventDefault();
       pushHistory();
       const res = trackDelete(r, author, ed.current);
@@ -2607,7 +2626,13 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       else { toast('Choose a Word document (.docx), web page (.html) or text file (.txt)', { type: 'warning' }); return; }
       const clean = sanitizeHtml(body);
       if (!clean.trim()) { toast('That file has no text to insert', { type: 'info' }); return; }
-      insertBlock(clean);
+      if (protectedNow()) return;
+      // The file's footnotes get ids of their own (Word's start at 1 in every file) and join the document's notes,
+      // numbered in document order (see importNotes, syncNotes).
+      const { html, notes } = importNotes(clean);
+      if (!html.trim()) { toast('That file has no text to insert', { type: 'info' }); return; }
+      notes.forEach((note, id) => noteOrphans.current.set(id, note));
+      insertBlock(html);
     } catch (e) {
       toast(e?.message || 'Could not read that file', { type: 'error' });
     }

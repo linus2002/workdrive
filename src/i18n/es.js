@@ -3596,4 +3596,6 @@ export default {
   "Respond by {date}": "Responder antes del {date}",
   "Ask {name} to share it with you.": "Pide a {name} que lo comparta contigo.",
   "the requester": "el solicitante",
+  "[page break]": "[salto de página]",
+  "[column break]": "[salto de columna]",
 };

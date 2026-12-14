@@ -3596,4 +3596,6 @@ export default {
   "Respond by {date}": "Tumugon bago ang {date}",
   "Ask {name} to share it with you.": "Hilingin kay {name} na ibahagi ito sa iyo.",
   "the requester": "ang humiling",
+  "[page break]": "[putol ng pahina]",
+  "[column break]": "[putol ng hanay]",
 };
