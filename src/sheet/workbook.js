@@ -301,9 +301,30 @@ const range = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) =>
 // One collator for every comparison: localeCompare with options builds a new one per call (a 100,000-row sort
 // went from ~26 s to well under a second).
 export const SORT_TEXT = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-/** Sort the rows of `g` by column `col` (values, then text, blanks last). */
-/** Sort the rows of g by column `col` (or by several keys: col = [{ c, desc }], first key first). */
+/** Excel's message when a sort (or Remove Duplicates) meets merged cells of different sizes. */
+export const MERGE_SORT_MSG = 'To do this, all the merged cells need to be the same size.';
+/**
+ * Would reordering rows g.r1 … g.r2 (columns g.c1 … g.c2) break merged cells? As in Excel, it may go ahead only if
+ * every cell there has the same size: no merge touches the block, or every row of it is merged the same way
+ * (one-row merges over the same columns, which then stay as they are). Otherwise the rows would move but not
+ * their merges, hiding values under a merge.
+ */
+export function mergesBlockSort(s, g) {
+  const hit = (s.merges || []).filter((m) => m.r2 >= g.r1 && m.r1 <= g.r2 && m.c2 >= g.c1 && m.c1 <= g.c2);
+  if (!hit.length) return false;
+  if (hit.some((m) => m.r1 !== m.r2 || m.c1 < g.c1 || m.c2 > g.c2)) return true;
+  const spans = (r) => hit.filter((m) => m.r1 === r).map((m) => `${m.c1}:${m.c2}`).sort().join();
+  const first = spans(g.r1);
+  for (let r = g.r1 + 1; r <= g.r2; r++) if (spans(r) !== first) return true;
+  return false;
+}
+/**
+ * Sort the rows of g by column `col` (values, then text, blanks last; or by several keys: col = [{ c, desc }],
+ * first key first). Nothing changes, and null is returned, when merged cells of different sizes are in the way
+ * (see mergesBlockSort).
+ */
 export function sortRows(s, engine, si, g, col, desc) {
+  if (mergesBlockSort(s, g)) return null;
   const keys = Array.isArray(col) ? col : [{ c: col, desc }];
   const rows = [];
   for (let r = g.r1; r <= g.r2; r++) {

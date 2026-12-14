@@ -5168,4 +5168,5 @@ export default {
   "First admin account created": "Ginawa ang unang admin account",
   "From trash": "Mula sa Trash",
   "Run manually": "Pinatakbo nang mano-mano",
+  "To do this, all the merged cells need to be the same size.": "Para magawa ito, kailangang magkakapareho ng laki ang lahat ng pinagsamang cell.",
 };

@@ -5168,4 +5168,5 @@ export default {
   "First admin account created": "Primera cuenta de administrador creada",
   "From trash": "Desde la papelera",
   "Run manually": "Ejecutada manualmente",
+  "To do this, all the merged cells need to be the same size.": "Para hacer esto, todas las celdas combinadas deben tener el mismo tamaño.",
 };
