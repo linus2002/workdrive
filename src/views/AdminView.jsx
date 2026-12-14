@@ -125,9 +125,21 @@ function ResetPasswordDialog({ user, onClose }) {
   );
 }
 
+/**
+ * The confirmation to show before a role change that grants or removes Admin (who can run the whole organization),
+ * or null when none is needed. Every way of changing a role (the row's role menu, Edit user, adding a user as Admin)
+ * asks the same question. from: the current role (null for a new user); admins: active admins now.
+ */
+export function roleChangeConfirm(t, name, from, to, admins) {
+  if (from === to || (to !== 'Admin' && from !== 'Admin')) return null;
+  return to === 'Admin'
+    ? { title: t('Make {name} an admin?', { name }), message: t('{name} will be able to manage users, policies, security and all data in the organization.', { name }), confirmLabel: t('Make admin') }
+    : { title: t('Remove admin rights from {name}?', { name }), message: t('{name} will become a {role} and lose access to the Admin Console.', { name, role: t(to) }) + (admins <= 1 ? ` ${t('This is the last active admin.')}` : ''), confirmLabel: t('Change role'), danger: true };
+}
+
 function UserDialog({ user, onClose }) {
   const { state, api } = useDrive();
-  const { toast } = useUI();
+  const { toast, openDialog } = useUI();
   const t = useT();
   const server = isServerMode();
   const [f, setF] = useState(user ? { employeeId: '', ...user } : { name: '', email: '', employeeId: '', role: 'Member', title: '', dept: '', password: '' });
@@ -141,9 +153,17 @@ function UserDialog({ user, onClose }) {
   const lastAdmin = user?.role === 'Admin' && f.role !== 'Admin' && state.users.filter((x) => x.role === 'Admin' && x.status !== 'disabled').length <= 1;
   const err = !f.name.trim() ? t('Name is required') : lastAdmin ? t('This is the last active admin. Make someone else an admin first.') : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email) ? t('Enter a valid email') : emailTaken ? t('A user with this email already exists') : empTaken ? t('Another user already has this employee ID')
     : server && !user && (f.password || '').length < 8 ? t('Set a temporary password of at least 8 characters') : null;
-  const submit = async (e) => {
+  const submit = (e) => {
     e.preventDefault();
     if (err || busy) return;
+    // Granting or removing Admin asks first, as it does from the role menu on the user's row.
+    const newRole = isSelf ? user.role : f.role;
+    const admins = state.users.filter((x) => x.role === 'Admin' && x.status !== 'disabled').length;
+    const ask = roleChangeConfirm(t, f.name.trim() || user?.name || '', user ? user.role : null, newRole, admins);
+    if (ask) openDialog('confirm', { ...ask, onConfirm: save }, { stack: true });
+    else save();
+  };
+  const save = async () => {
     if (server && !user) {
       // The server creates the account with a temporary password and, when email is set up, emails them a link to
       // choose their own (welcomeEmail says whether it went out); otherwise the admin passes the details on.
@@ -208,11 +228,9 @@ function UsersTab() {
   const changeRole = (u, role) => {
     if (role === u.role) return;
     const apply = () => { api.updateUser(u.id, { role }); ui.toast(t('{name} is now {role}', { name: u.name, role: t(role) }), { type: 'success' }); };
-    if (role !== 'Admin' && u.role !== 'Admin') { apply(); return; }
     const admins = state.users.filter((x) => x.role === 'Admin' && x.status !== 'disabled').length;
-    ui.openDialog('confirm', role === 'Admin'
-      ? { title: t('Make {name} an admin?', { name: u.name }), message: t('{name} will be able to manage users, policies, security and all data in the organization.', { name: u.name }), confirmLabel: t('Make admin'), onConfirm: apply }
-      : { title: t('Remove admin rights from {name}?', { name: u.name }), message: t('{name} will become a {role} and lose access to the Admin Console.', { name: u.name, role: t(role) }) + (admins <= 1 ? ` ${t('This is the last active admin.')}` : ''), confirmLabel: t('Change role'), danger: true, onConfirm: apply });
+    const ask = roleChangeConfirm(t, u.name, u.role, role, admins);
+    if (ask) ui.openDialog('confirm', { ...ask, onConfirm: apply }); else apply();
   };
   // There's no mail server yet, so the admin sends the invitation themselves: copy a ready-to-paste message.
   const copyInvite = (u) => {
@@ -274,7 +292,7 @@ function UsersTab() {
             <option value="all">{t('All users')}</option><option value="Admin">{t('Admins')}</option><option value="Member">{t('Members')}</option><option value="Guest">{t('Guests')}</option><option value="invited">{t('Invited')}</option><option value="disabled">{t('Deactivated')}</option>
           </select>
         </div>
-        <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Table')}>
+        <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Users')}>
           <table className="table users-table">
             <thead><tr><th>{t('User')}</th><th className="hide-sm col-empid">{t('Employee ID')}</th><th>{t('Role')}</th><th className="hide-sm col-dept">{t('Department')}</th><th>{t('Status')}</th><th className="hide-sm col-storage">{t('Storage')}</th><th className="hide-sm col-joined">{t('Joined')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
             <tbody>
@@ -315,7 +333,7 @@ function TeamsTab() {
   const stats = useAdminStats();
   return (
     <Section title={t('Team management')} desc={t('All team folders in the organization.')} actions={<button className="btn btn-primary btn-sm" onClick={() => ui.openDialog('teamCreate')}>{t('Create team folder')}</button>}>
-      <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Table')}>
+      <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Team folders')}>
         <table className="table">
           <thead><tr><th>{t('Team folder')}</th><th>{t('Members')}</th><th className="hide-sm">{t('Admins')}</th><th>{t('Storage')}</th><th className="hide-sm">{t('Quota')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
           <tbody>
@@ -486,7 +504,7 @@ function OrganizeTab() {
     <>
       <Section title={t('Labels')} desc={t('Coloured tags everyone in the organization can apply to files and folders.')}
         actions={<button className="btn btn-primary btn-sm" onClick={() => ui.openDialog('labelEdit', {})}><Plus size={15} /> {t('New label')}</button>}>
-        <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Table')}>
+        <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Labels')}>
           <table className="table">
             <thead><tr><th>{t('Label')}</th><th>{t('Used on')}</th><th><span className="sr-only">{t('Actions')}</span></th></tr></thead>
             <tbody>
@@ -612,7 +630,7 @@ function AuditTab() {
       </div>
       <p className="muted small" aria-live="polite">{t('{n, plural, one {# event} other {# events}}', { n: list.length })}{list.length > shown ? ` · ${t('showing the newest {n}', { n: shown })}` : ''}</p>
       {/* Fits a laptop screen (1366 px) without scrolling sideways: Target and Details wrap, the IP sits under the user. */}
-      <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Table')}>
+      <div className="table-wrap" tabIndex={0} role="region" aria-label={t('Audit logs')}>
         <table className="table audit-table">
           <thead><tr><th>{t('Time')}</th><th>{t('User')}<span className="hide-sm"> · {t('IP address')}</span></th><th>{t('Action')}</th><th>{t('Target')}</th><th className="hide-sm">{t('Details')}</th></tr></thead>
           <tbody>

@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { Users, Link2, Lock, ShieldCheck } from 'lucide-react';
 import { Avatar } from '../common';
 import { formatDate, formatSize } from '../../utils/format';
-import { getFileType } from '../../utils/fileTypes';
+import { typeName } from '../../utils/fileTypes';
 import { t } from '../../i18n';
 import { effectiveShares, folderSize, itemCount, locationOf, ancestors, spaceLabel, parentRoute, shortcutTarget, holdOn, blocksPermanentDelete } from '../../store/selectors';
 
@@ -57,7 +57,7 @@ export const COLUMNS = {
   modified: { get label() { return t('Modified'); }, width: '150px', sort: (i) => i.modifiedAt, render: (i, s) => <span className="cell-muted" title={new Date(i.modifiedAt).toLocaleString()}>{formatDate(i.modifiedAt)}{i.modifiedBy && i.modifiedBy !== s.meId ? <span className="cell-sub"> {t('by {name}', { name: s.users.find((u) => u.id === i.modifiedBy)?.name.split(' ')[0] })}</span> : null}</span> },
   size: { get label() { return t('Size'); }, width: '110px', sort: (i, s) => (i.type === 'folder' ? -1 : i.size), render: (i, s) => <span className="cell-muted">{i.type === 'folder' ? t('{n, plural, one {# item} other {# items}}', { n: itemCount(s.items, i.id) }) : i.type === 'shortcut' ? <ShortcutCell item={i} state={s} /> : formatSize(i.size)}</span> },
   shared: { get label() { return t('Shared'); }, width: '140px', sort: (i, s) => effectiveShares(s.items, i.id).length + (i.link?.enabled ? 0.5 : 0), render: (i, s) => <SharedCell item={i} state={s} /> },
-  type: { get label() { return t('Type'); }, width: '130px', sort: (i) => (i.type === 'folder' ? '' : i.type === 'shortcut' ? 'Shortcut' : getFileType(i.ext).name), render: (i) => <span className="cell-muted">{i.type === 'folder' ? t('Folder') : i.type === 'shortcut' ? t('Shortcut') : getFileType(i.ext).name}</span> },
+  type: { get label() { return t('Type'); }, width: '130px', sort: (i) => (i.type === 'folder' ? '' : i.type === 'shortcut' ? t('Shortcut') : typeName(i.ext)), render: (i) => <span className="cell-muted">{i.type === 'folder' ? t('Folder') : i.type === 'shortcut' ? t('Shortcut') : typeName(i.ext)}</span> },
   sharedBy: { get label() { return t('Shared by'); }, width: '170px', sort: (i, s) => s.users.find((u) => u.id === sharerId(i, s))?.name || '', render: (i, s) => <OwnerCell userId={sharerId(i, s)} state={s} /> },
   sharedOn: { get label() { return t('Shared on'); }, width: '130px', sort: (i, s) => i.sharedWith.find((x) => x.userId === s.meId)?.sharedAt || 0, render: (i, s) => <span className="cell-muted">{formatDate(i.sharedWith.find((x) => x.userId === s.meId)?.sharedAt)}</span> },
   permission: { get label() { return t('Permission'); }, width: '120px', sort: (i, s) => ROLE_RANK[myRole(i, s)] || 0, render: (i, s) => { const r = myRole(i, s); return <span className={`pill pill-${r === 'editor' ? 'green' : r === 'commenter' ? 'amber' : 'gray'}`}>{ROLE_LABEL[r] ? t(ROLE_LABEL[r]) : '—'}</span>; } },

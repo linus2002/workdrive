@@ -196,7 +196,9 @@ export default function BackupPanel() {
   return (
     <>
       <BackupSection onChanged={() => setN((x) => x + 1)} />
-      <StorageSection refreshKey={n} />
+      {/* On a server the workspace lives on the server, not in this browser: the browser-storage figures and
+          "the browser may clear this workspace" warnings don't apply. */}
+      {!isServerMode() && <StorageSection refreshKey={n} />}
     </>
   );
 }

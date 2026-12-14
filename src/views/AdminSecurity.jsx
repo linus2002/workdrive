@@ -21,6 +21,23 @@ export function defaultRestoreTarget(teams, folderOptions) {
   return folderOptions[0] ? `folder:${folderOptions[0].id}` : '';
 }
 
+/**
+ * The restore target to show: the one picked, while it still exists; otherwise the default for what exists now. So
+ * a folder or team folder added after the tab opened makes the control usable, and a deleted one isn't kept.
+ */
+export function effectiveRestoreTarget(chosen, teams, folderOptions) {
+  const [k, id] = String(chosen || '').split(':');
+  const exists = k === 'space' ? teams.some((tm) => tm.id === id) : k === 'folder' ? folderOptions.some((f) => f.id === id) : false;
+  return exists ? chosen : defaultRestoreTarget(teams, folderOptions);
+}
+
+/** The idle timeout as people read it, in their language: "Off", "30 minutes", "4 hours" (as Permission policies lists them). */
+export function idleTimeoutLabel(t, minutes) {
+  const m = Number(minutes) || 0;
+  if (!m) return t('Off');
+  return m >= 60 && m % 60 === 0 ? t('{n, plural, one {# hour} other {# hours}}', { n: m / 60 }) : t('{n} minutes', { n: m });
+}
+
 /** When Trash cleanup runs: on a server the server runs it on a schedule; in the browser-only version, while WorkDrive is open. */
 export function cleanupWhen(t, server, lastRun) {
   if (server) {
@@ -37,7 +54,8 @@ export function RetentionTab() {
   const [creating, setCreating] = useState(false);
   const folderOptions = useMemo(() => Object.values(state.items).filter((i) => i.type === 'folder' && !isTrashedDeep(state.items, i.id))
     .map((i) => ({ id: i.id, path: locationOf(state, i) + ' / ' + i.name })).sort((a, b) => a.path.localeCompare(b.path)), [state.items, state.teams]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [restoreTarget, setRestoreTarget] = useState(() => defaultRestoreTarget(state.teams, folderOptions));
+  const [chosenTarget, setRestoreTarget] = useState('');
+  const restoreTarget = effectiveRestoreTarget(chosenTarget, state.teams, folderOptions);
   // Only what this admin's cleanup can really delete is counted (the same check the cleanup and the server use).
   const deletable = (c) => ({ ...c, due: c.due.filter((i) => canDeleteTree(state, i.id)) });
   // Worked out when the items, people or policies change, not on each keystroke in the forms below.
@@ -256,7 +274,7 @@ export function SearchTab() {
       </div>
       <Section title={t('Search inside files')} desc={t('WorkDrive reads the text inside documents, PDFs, spreadsheets, slides and ZIP listings so search can find words in them, not just in file names.')}>
         <SettingRow title={t('Read text in images and scanned PDFs (OCR)')} desc={t("Runs in each person's browser; files are not sent anywhere. The first time, the browser downloads the text-recognition engine (about 10 MB).")}>
-          <Switch checked={p.ocr !== false} onChange={(v) => set({ ocr: v }, v ? t('OCR turned on: images will be read in the background') : t('OCR turned off'))} label="OCR" />
+          <Switch checked={p.ocr !== false} onChange={(v) => set({ ocr: v }, v ? t('OCR turned on: images will be read in the background') : t('OCR turned off'))} label={t('Read text in images and scanned PDFs (OCR)')} />
         </SettingRow>
         <SettingRow title={t('Rebuild the search index')} desc={t("Re-reads every file. Use it if results look out of date or some files couldn't be read.")}>
           <button className="btn btn-secondary btn-sm" onClick={() => { clearIndex(); ui.toast(t('Rebuilding the search index in the background'), { type: 'success' }); }}><RefreshCw size={14} /> {t('Rebuild')}</button>
@@ -315,7 +333,7 @@ export function SessionsTab() {
         <div className="stat-tile"><div className="stat-label">{t('Active sessions')}</div><div className="stat-value">{live.length}</div></div>
         <div className="stat-tile"><div className="stat-label">{t('People signed in')}</div><div className="stat-value">{usersOnline}</div><div className="stat-sub">{t('of {n, plural, one {# user} other {# users}}', { n: state.users.length })}</div></div>
         <div className="stat-tile"><div className="stat-label">{t('Active in the last hour')}</div><div className="stat-value">{recentHour}</div></div>
-        <div className="stat-tile"><div className="stat-label">{t('Idle timeout')}</div><div className="stat-value">{state.org.policies.sessionTimeout >= 60 ? `${state.org.policies.sessionTimeout / 60} h` : `${state.org.policies.sessionTimeout} min`}</div><div className="stat-sub">{t('Set in Permission policies')}</div></div>
+        <div className="stat-tile"><div className="stat-label">{t('Idle timeout')}</div><div className="stat-value">{idleTimeoutLabel(t, state.org.policies.sessionTimeout)}</div><div className="stat-sub">{t('Set in Permission policies')}</div></div>
       </div>
       <Section title={t('Active sessions')} desc={t('Every device currently signed in to your organization.')}
         actions={<div className="btn-row">

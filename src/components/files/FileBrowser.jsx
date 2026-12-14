@@ -120,6 +120,16 @@ export function sortStorageKey({ sortScope, inFolder = false, context = 'browse'
 }
 
 /**
+ * The sort a list starts with: its default, or the sort last chosen for this kind of list (when it remembers one and
+ * that sort still applies to its columns). Relevance (search with a term) always starts fresh.
+ */
+export function startingSort({ defaultSort, sortKey, columns = [], remember = true, storage = globalThis.localStorage }) {
+  if (defaultSort.key === 'relevance' || !remember) return defaultSort;
+  try { const v = JSON.parse(storage?.getItem(sortKey) || 'null'); if (v?.key && (v.key === 'name' || columns.includes(v.key)) && ['asc', 'desc'].includes(v.dir)) return v; } catch { /* none */ }
+  return defaultSort;
+}
+
+/**
  * Sort a list for display. Each item's sort value is worked out once (not again in every comparison), then the
  * pairs are sorted. With foldersFirst, folders come before everything else; files and shortcuts sort together.
  */
@@ -139,6 +149,17 @@ export function sortItems(list, sort, state, foldersFirst) {
   return keyed.map((k) => k.i);
 }
 
+const NO_FILTERS = { type: 'all', modified: 'any', owner: 'any' };
+/**
+ * What to do with a ?highlight=<id> request: 'show' it (it's in the list as shown), 'clear-filters' (it's in this
+ * list but a filter hides it), or 'missing' (it isn't in this list at all).
+ */
+export function highlightPlan(id, shown, all, filters) {
+  if (shown.some((i) => i.id === id)) return 'show';
+  const filtered = Object.keys(NO_FILTERS).some((k) => (filters?.[k] ?? NO_FILTERS[k]) !== NO_FILTERS[k]);
+  return filtered && all.some((i) => i.id === id) ? 'clear-filters' : 'missing';
+}
+
 function matchesModified(ts, f) {
   if (f === 'any') return true;
   const now = new Date();
@@ -152,7 +173,7 @@ function matchesModified(ts, f) {
 export default function FileBrowser({
   items, context = 'browse', columns = ['owner', 'modified', 'size', 'shared'], emptyState, query = '',
   dropTarget, loadingKey, defaultSort = { key: 'name', dir: 'asc' }, foldersFirst = true, showFilters = true, relevanceSort = false,
-  backgroundMenu, fallbackDetailsItem, teamColor, initialFilters, inFolder = false, toolbarFilters, showSnippets = false, sortScope,
+  backgroundMenu, fallbackDetailsItem, teamColor, initialFilters, inFolder = false, toolbarFilters, showSnippets = false, sortScope, rememberSort = true,
 }) {
   const t = useT();
   const { state, api } = useDrive();
@@ -168,22 +189,19 @@ export default function FileBrowser({
 
   // The sort chosen for this kind of list is remembered in this browser, separately for each kind (all folders share
   // one; Recent, Shared with Me, Favorites, Trash… each keep their own), so sorting a folder by Name doesn't re-sort
-  // Recent. A list that doesn't name its kind gets one from its columns. Search results start from their own default
-  // (Relevance) each time.
+  // Recent. A list that doesn't name its kind gets one from its columns. Search results (rememberSort={false}) don't
+  // remember a sort: every new search starts from its own default (Relevance with a term, Modified without).
   const sortKey = sortStorageKey({ sortScope, inFolder, context, columns });
-  const remembered = () => {
-    if (defaultSort.key === 'relevance') return defaultSort;
-    try { const v = JSON.parse(localStorage.getItem(sortKey) || 'null'); if (v?.key && (v.key === 'name' || columns.includes(v.key)) && ['asc', 'desc'].includes(v.dir)) return v; } catch { /* none */ }
-    return defaultSort;
-  };
+  const remembered = () => startingSort({ defaultSort, sortKey, columns, remember: rememberSort });
   const [sort, setSortState] = useState(remembered);
   const setSort = useCallback((v) => setSortState((cur) => {
     const next = typeof v === 'function' ? v(cur) : v;
-    if (next.key !== 'relevance') { try { localStorage.setItem(sortKey, JSON.stringify(next)); } catch { /* storage off */ } }
+    if (rememberSort && next.key !== 'relevance') { try { localStorage.setItem(sortKey, JSON.stringify(next)); } catch { /* storage off */ } }
     return next;
-  }), [sortKey]);
-  // A different default (Search: Relevance once there's a search term, Modified without one) takes over.
-  useEffect(() => { setSortState(remembered()); }, [defaultSort.key, sortKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }), [sortKey, rememberSort]);
+  // A different default (Search: Relevance once there's a search term, Modified without one) takes over, and so
+  // does a new search term: a sort picked for one search doesn't carry over to the next.
+  useEffect(() => { setSortState(remembered()); }, [defaultSort.key, sortKey, query]); // eslint-disable-line react-hooks/exhaustive-deps
   const [filters, setFilters] = useState({ type: 'all', modified: 'any', owner: 'any', ...(initialFilters || {}) });
   const [selected, setSelected] = useState(() => new Set());
   const [anchor, setAnchor] = useState(null);
@@ -233,10 +251,18 @@ export default function FileBrowser({
     });
   }, [processed]);
 
-  // ?highlight=<id> (from "Show in folder" / notifications): select and scroll to that item once loaded.
+  // ?highlight=<id> (from "Show in folder" / notifications): select and scroll to that item once loaded. If a
+  // filter hides it, the filters are cleared first (and the person told), instead of quietly showing nothing.
   const highlightId = new URLSearchParams(location.search).get('highlight');
   useEffect(() => {
     if (loading || !highlightId) return;
+    const plan = highlightPlan(highlightId, processed, items, filters);
+    if (plan === 'clear-filters') {
+      setFilters(NO_FILTERS);
+      const it = items.find((i) => i.id === highlightId);
+      ui.toast(t('Filters cleared to show “{name}”', { name: it?.name || '' }), { type: 'info' });
+      return; // runs again once the list is unfiltered
+    }
     const idx = processed.findIndex((i) => i.id === highlightId);
     if (idx >= 0) {
       setVisible((v) => Math.max(v, idx + 1));
@@ -248,7 +274,7 @@ export default function FileBrowser({
     const p = new URLSearchParams(location.search);
     p.delete('highlight');
     navigate({ pathname: location.pathname, search: p.toString() ? `?${p}` : '' }, { replace: true, state: location.state });
-  }, [loading, highlightId]); // eslint-disable-line
+  }, [loading, highlightId, processed]); // eslint-disable-line
 
   // Big folders render only the rows on screen (windowing) instead of paging in 40 at a time.
   const virtual = !loading && processed.length > VIRTUAL_MIN && !(showSnippets && query); // snippet rows vary in height

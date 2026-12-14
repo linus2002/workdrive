@@ -11,6 +11,7 @@ import {
 import { formatDate, formatDateTime, formatSize, splitName } from '../../utils/format';
 import { getFileType } from '../../utils/fileTypes';
 import { saveBlob } from '../../utils/exporters';
+import { settleToast } from '../../utils/saveNotice';
 import { Avatar, EmptyState } from '../common';
 import { t, useT } from '../../i18n';
 
@@ -271,6 +272,22 @@ async function versionDownload(item, v0) {
   return false;
 }
 
+/**
+ * A version's note in the current language. WorkDrive writes some notes itself, in English, into the file's
+ * history ("Edited", "Restored from version 3", "Uploaded report.pdf", "Replaced by upload"): those are shown
+ * translated. A note someone typed is shown as they wrote it.
+ */
+export function versionNoteText(note, tr = t) {
+  if (!note) return '';
+  if (note === 'Edited') return tr('Edited');
+  if (note === 'Replaced by upload') return tr('Replaced by upload');
+  let m = /^Restored from version (\d+)$/.exec(note);
+  if (m) return tr('Restored from version {n}', { n: Number(m[1]) });
+  m = /^Uploaded (.+)$/s.exec(note);
+  if (m) return tr('Uploaded {name}', { name: m[1] });
+  return note;
+}
+
 export function VersionsTab({ item }) {
   const t = useT();
   const { state, api } = useDrive();
@@ -330,8 +347,7 @@ export function VersionsTab({ item }) {
       const progress = typeof res?.then === 'function' ? ui.toast(t('Restoring version {n}…', { n: v.no }), { type: 'info', duration: 60000 }) : null;
       const ok = await res;
       const msg = ok ? t('Restored version {n}', { n: v.no }) : t(api.restoreVersion.lastError || 'Could not restore this version');
-      if (progress) ui.updateToast(progress, msg, { type: ok ? 'success' : 'error', duration: ok ? 4000 : 6000 });
-      else ui.toast(msg, { type: ok ? 'success' : 'error' });
+      settleToast(ui, progress, msg, { type: ok ? 'success' : 'error', duration: ok ? 4000 : 6000 });
     },
   });
 
@@ -381,7 +397,7 @@ export function VersionsTab({ item }) {
           <div className="min0 grow">
             <div className="version-head"><strong>{t('Current version')}</strong><span className="pill pill-blue">{t('Latest')}</span></div>
             <div className="muted small">{nameOf(state, item.modifiedBy)} · {formatDateTime(item.modifiedAt)} · {formatSize(item.size)}</div>
-            {item.versionNote && <div className="version-note">{item.versionNote}</div>}
+            {item.versionNote && <div className="version-note">{versionNoteText(item.versionNote, t)}</div>}
           </div>
         </li>
         {versions.map((v) => (
@@ -390,7 +406,7 @@ export function VersionsTab({ item }) {
             <div className="min0 grow">
               <div className="version-head"><strong>{t('Version {n}', { n: v.no })}</strong></div>
               <div className="muted small">{nameOf(state, v.by)} · {formatDateTime(v.at)} · {formatSize(v.size)}</div>
-              {v.note && <div className="version-note">{v.note}</div>}
+              {v.note && <div className="version-note">{versionNoteText(v.note, t)}</div>}
               <div className="comment-actions">
                 {comparable(item) && <button className="link-btn" onClick={() => ui.openDialog('compareVersions', { itemId: item.id, left: v.id, right: 'current' })}><GitCompare size={13} /> {t('Compare with current')}</button>}
                 <button className="link-btn" onClick={() => download(v)}><Download size={13} /> {t('Download')}</button>

@@ -21,6 +21,26 @@ export function diskOf(dir) {
 }
 
 /**
+ * The Monitoring warnings, as patterns: the console translates the pattern with its values (the app's catalogs have
+ * these exact sentences); alert emails and older consoles use the English `text`.
+ */
+export const WARNING_TEXT = {
+  diskData: 'Low disk space: {mb} MB free for the data folder.',
+  diskBackups: 'Low disk space: {mb} MB free for backups.',
+  backupFailed: 'The last backup failed: {error}',
+  backupIncomplete: 'The last backup is incomplete: {details}',
+  backupStale: 'No successful backup in the last 36 hours.',
+  copyFailed: 'The second copy of the last backup failed: {error}',
+  mailFailing: 'Email is failing: {error}',
+  sameDisk: 'Backups are on the same disk as the data.',
+};
+
+/** One warning: { key, text (English), msg (pattern), vars }. */
+export function warning(key, msg, vars = {}) {
+  return { key, text: msg.replace(/\{(\w+)\}/g, (m, k) => (vars[k] == null ? m : String(vars[k]))), msg, vars };
+}
+
+/**
  * addOpsRoutes(ctx) registers the routes and returns { welcome, healthDetails, metricsText, checkAlerts, stop }.
  * ctx: { route, db, ws, mail, backups, dataDir, send, readJson, HttpError, requireAdmin, sessionOf, ipOf, audit,
  *        broadcast, endSessions(userId), liveCount(), version, minFreeBytes, env, log }
@@ -158,18 +178,18 @@ export function addOpsRoutes(ctx) {
   function warnings(b = backups.status()) {
     const out = [];
     const d = diskOf(dataDir);
-    if (d && d.free < lowDiskBytes) out.push({ key: 'disk-data', text: `Low disk space: ${Math.round(d.free / MB)} MB free for the data folder.` });
+    if (d && d.free < lowDiskBytes) out.push(warning('disk-data', WARNING_TEXT.diskData, { mb: Math.round(d.free / MB) }));
     const bd = diskOf(b.dir);
-    if (bd && !b.sameDisk && bd.free < lowDiskBytes) out.push({ key: 'disk-backups', text: `Low disk space: ${Math.round(bd.free / MB)} MB free for backups.` });
-    if (b.last?.ok === false) out.push({ key: `backup-failed:${b.last.at}`, text: `The last backup failed: ${b.last.error}` });
+    if (bd && !b.sameDisk && bd.free < lowDiskBytes) out.push(warning('disk-backups', WARNING_TEXT.diskBackups, { mb: Math.round(bd.free / MB) }));
+    if (b.last?.ok === false) out.push(warning(`backup-failed:${b.last.at}`, WARNING_TEXT.backupFailed, { error: b.last.error }));
     else if (b.last?.ok && b.last.info?.warnings?.length) {
       // Made, but incomplete (stored files missing or changed on disk): not a backup to rely on.
-      out.push({ key: `backup-warnings:${b.last.at}`, text: `The last backup is incomplete: ${b.last.info.warnings.join('; ')}` });
-    } else if (b.enabled && (b.lastSuccessAt ?? b.last?.at) && Date.now() - (b.lastSuccessAt ?? b.last.at) > 36 * 3600000) out.push({ key: 'backup-stale', text: 'No successful backup in the last 36 hours.' });
-    if (b.last?.ok && b.last.copy?.ok === false) out.push({ key: `backup-copy-failed:${b.last.at}`, text: `The second copy of the last backup failed: ${b.last.copy.error}` });
+      out.push(warning(`backup-warnings:${b.last.at}`, WARNING_TEXT.backupIncomplete, { details: b.last.info.warnings.join('; ') }));
+    } else if (b.enabled && (b.lastSuccessAt ?? b.last?.at) && Date.now() - (b.lastSuccessAt ?? b.last.at) > 36 * 3600000) out.push(warning('backup-stale', WARNING_TEXT.backupStale));
+    if (b.last?.ok && b.last.copy?.ok === false) out.push(warning(`backup-copy-failed:${b.last.at}`, WARNING_TEXT.copyFailed, { error: b.last.copy.error }));
     const m = mail.stats();
-    if (m.enabled && (m.consecutiveFailures >= 5 || m.failed24h >= 5)) out.push({ key: 'mail-failing', text: `Email is failing: ${m.lastError?.message || 'messages can’t be sent'}` });
-    if (b.sameDisk) out.push({ key: 'backup-same-disk', quiet: true, text: 'Backups are on the same disk as the data.' });
+    if (m.enabled && (m.consecutiveFailures >= 5 || m.failed24h >= 5)) out.push(warning('mail-failing', WARNING_TEXT.mailFailing, { error: m.lastError?.message || 'messages can’t be sent' }));
+    if (b.sameDisk) out.push({ ...warning('backup-same-disk', WARNING_TEXT.sameDisk), quiet: true });
     return out;
   }
   /** Email the admins about each problem (each kind at most every 6 hours; a failed backup once per failure). */

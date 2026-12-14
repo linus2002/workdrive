@@ -407,24 +407,106 @@ export function EmptyState({ icon: Icon, title, text, action, compact, heading =
   );
 }
 
+/** The timestamp a date field should save for its text, or null: only a complete date from today on that differs. */
+export function dateToCommit(text, value, now = Date.now()) {
+  const ts = fromDateInput(text);
+  return ts && ts >= now && ts !== value ? ts : null;
+}
+
 /**
- * A date field that saves as you go (no Save button), but only a complete date from today on. Browsers report
- * every digit while a year is typed (0002, 0020, 0202, 2027): those partial, past dates are never saved.
- * value: timestamp | null; onCommit(timestamp) runs for each valid date picked.
+ * A date field that saves without a Save button, but only once the date is finished: when the field loses focus,
+ * on Enter, or after a short pause in typing (so a date picked from the calendar saves too). While a date is typed
+ * the browser reports every digit (day 1 before 15, year 0002 before 2027): those in-between dates are never saved.
+ * value: timestamp | null; onCommit(timestamp) runs for each valid, changed date.
  */
-export function CommitDateInput({ value, onCommit, className = 'input input-date', ...rest }) {
+export function CommitDateInput({ value, onCommit, className = 'input input-date', onBlur, onKeyDown, ...rest }) {
   const [text, setText] = useState(toDateInput(value));
   const [error, setError] = useState('');
   const t = useActiveT();
+  const timer = useRef(null);
+  const latest = useRef({ text, value, onCommit });
+  latest.current = { text, value, onCommit };
   useEffect(() => { setText(toDateInput(value)); }, [value]);
-  const valid = (str) => { const ts = fromDateInput(str); return ts && ts >= Date.now() ? ts : null; };
+  const commit = useCallback(() => {
+    clearTimeout(timer.current);
+    timer.current = null;
+    const { text: str, value: cur, onCommit: save } = latest.current;
+    const ts = dateToCommit(str, cur);
+    if (ts) save(ts);
+    return ts;
+  }, []);
+  // Leaving the dialog before the pause is over still saves a finished date.
+  useEffect(() => () => { if (timer.current) commit(); }, [commit]);
   return (
     <span className="date-commit">
       <input type="date" className={className} value={text} min={toDateInput(Date.now())} aria-invalid={!!error || undefined}
-        onChange={(e) => { setText(e.target.value); setError(''); const ts = valid(e.target.value); if (ts && ts !== value) onCommit(ts); }}
-        onBlur={() => { if (text && !valid(text)) { setError(t('Choose today or a later date')); setText(toDateInput(value)); } }} {...rest} />
+        onChange={(e) => {
+          setText(e.target.value); setError('');
+          latest.current = { ...latest.current, text: e.target.value };
+          clearTimeout(timer.current);
+          timer.current = setTimeout(commit, 1500);
+        }}
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } onKeyDown?.(e); }}
+        onBlur={(e) => {
+          commit();
+          const ts = fromDateInput(text);
+          if (text && !(ts && ts >= Date.now())) { setError(t('Choose today or a later date')); setText(toDateInput(value)); }
+          onBlur?.(e);
+        }} {...rest} />
       {error && <span className="field-error" role="alert">{error}</span>}
     </span>
+  );
+}
+
+/** Tabs pattern: the tab a key moves to (Left/Right wrap around, Home/End go to the ends), or null for other keys. */
+export function nextTabId(ids, current, key) {
+  if (!ids.length) return null;
+  const i = Math.max(0, ids.indexOf(current));
+  if (key === 'ArrowRight') return ids[(i + 1) % ids.length];
+  if (key === 'ArrowLeft') return ids[(i - 1 + ids.length) % ids.length];
+  if (key === 'Home') return ids[0];
+  if (key === 'End') return ids[ids.length - 1];
+  return null;
+}
+
+/**
+ * Ids for <Tabs idPrefix> and its role="tabpanel": the tab button, the one shared panel, and (panelPerTab, when
+ * every tab keeps its own panel mounted) that tab's own panel.
+ */
+export const tabIds = (prefix, id) => ({ tab: `${prefix}-tab-${id}`, panel: `${prefix}-panel`, ownPanel: `${prefix}-panel-${id}` });
+
+/**
+ * A row of tabs (WAI-ARIA tabs pattern): a labelled tablist, only the selected tab in the Tab order, and the arrow
+ * keys (and Home / End) move to the next tab and select it. tabs: [{ id, label, icon?, count? }]. Give the content a
+ * role="tabpanel" with id={tabIds(idPrefix).panel} and aria-labelledby={tabIds(idPrefix, value).tab}; where the
+ * content can't be wrapped in one, pass hasPanel={false} so the tabs don't point at a panel that isn't there. With
+ * panelPerTab, each tab controls its own panel (id={tabIds(idPrefix, id).ownPanel}).
+ */
+export function Tabs({ tabs, value, onChange, label, idPrefix, className = 'tabs', hasPanel = true, panelPerTab = false }) {
+  const auto = useId().replace(/:/g, '');
+  const prefix = idPrefix || `tabs${auto}`;
+  const listRef = useRef(null);
+  const ids = tabs.map((x) => x.id);
+  const focusId = ids.includes(value) ? value : ids[0]; // the one tab in the Tab order (the first, if none is selected)
+  const onKeyDown = (e) => {
+    const next = nextTabId(ids, value, e.key);
+    if (!next) return;
+    e.preventDefault();
+    onChange(next);
+    listRef.current?.querySelector(`[data-tab="${next}"]`)?.focus();
+  };
+  return (
+    <div className={className} role="tablist" aria-label={label} ref={listRef} onKeyDown={onKeyDown}>
+      {tabs.map(({ id, label: text, icon: Icon, count }) => {
+        const { tab, panel, ownPanel } = tabIds(prefix, id);
+        return (
+          <button key={id} type="button" role="tab" id={tab} data-tab={id} aria-selected={value === id} aria-controls={!hasPanel ? undefined : panelPerTab ? ownPanel : panel}
+            tabIndex={id === focusId ? 0 : -1} className={value === id ? 'active' : ''} onClick={() => onChange(id)}>
+            {Icon && <Icon size={14} />}{Icon ? ' ' : null}{text}{count ? <span className="tab-count">{count}</span> : null}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

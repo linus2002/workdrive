@@ -68,7 +68,7 @@ export default function FileRequestDialog({ folderId, onClose }) {
           <input className="input" readOnly value={url} onFocus={(e) => e.target.select()} aria-label={t('Upload link')} />
           <button className="btn btn-secondary" onClick={() => copy(url)}><Copy size={14} /> {t('Copy')}</button>
         </div>
-        <button className="btn btn-secondary btn-sm qr-inline" onClick={() => ui.openDialog('linkTools', { requestId: created })}><QrCode size={14} /> {t('Get a QR code')}</button>
+        <button className="btn btn-secondary btn-sm qr-inline" onClick={() => ui.pushDialog('linkTools', { requestId: created })}><QrCode size={14} /> {t('Get a QR code')}</button>
       </Modal>
     );
   }

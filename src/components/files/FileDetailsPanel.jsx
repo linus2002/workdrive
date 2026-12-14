@@ -12,8 +12,8 @@ import TextPanel from '../../search/TextPanel';
 import SensitivePanel from '../../dlp/SensitivePanel';
 import { CommentsTab, VersionsTab, LockBanner, PresenceStack, useLockActions } from './Collaboration';
 import { formatDateTime, formatSize, formatDate } from '../../utils/format';
-import { getFileType } from '../../utils/fileTypes';
-import { Avatar, EmptyState, FileIcon, thumbUrl, FolderGlyph } from '../common';
+import { typeName } from '../../utils/fileTypes';
+import { Avatar, EmptyState, FileIcon, thumbUrl, FolderGlyph, Tabs } from '../common';
 import { usePdfThumb } from './usePdfThumb';
 import { useT } from '../../i18n';
 import { canShareItem } from '../../sharing/canShare';
@@ -125,7 +125,7 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
           <div className="details-icon">{item.type === 'folder' ? <FolderGlyph size={56} shared={item.sharedWith?.length > 0} color={item.color || team?.color || undefined} /> : <FileIcon item={item} size={52} />}</div>
         )}
         <div className="details-name" title={item.name}>{item.name}</div>
-        <div className="details-type">{item.type === 'folder' ? t('Folder') : getFileType(item.ext).name}</div>
+        <div className="details-type">{item.type === 'folder' ? t('Folder') : typeName(item.ext)}</div>
         {!item.trashed && (
           <div className="details-actions">
             <button className="icon-btn bordered" onClick={() => actions.open(item, [item])} data-tip={t('Open')} aria-label={t('Open')}><ExternalLink size={16} /></button>
@@ -147,16 +147,12 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
       </div>
       {isFile && item.lock && <div className="details-lock"><LockBanner item={item} /></div>}
 
-      <div className="tabs small" role="tablist">
-        <button role="tab" aria-selected={tab === 'details'} className={tab === 'details' ? 'active' : ''} onClick={() => setTab('details')}><Info size={14} /> {t('Details')}</button>
-        <button role="tab" aria-selected={tab === 'activity'} className={tab === 'activity' ? 'active' : ''} onClick={() => setTab('activity')}><Activity size={14} /> {t('Activity')}</button>
-        {isFile && (
-          <button role="tab" aria-selected={tab === 'comments'} className={tab === 'comments' ? 'active' : ''} onClick={() => setTab('comments')}>
-            <MessageSquare size={14} /> {t('Comments')}{comments > 0 && <span className="tab-count">{comments}</span>}
-          </button>
-        )}
-        {isFile && <button role="tab" aria-selected={tab === 'versions'} className={tab === 'versions' ? 'active' : ''} onClick={() => setTab('versions')}><History size={14} /> {t('Versions')}</button>}
-      </div>
+      <Tabs className="tabs small" label={t('File information')} value={tab} onChange={setTab} hasPanel={false}
+        tabs={[
+          { id: 'details', label: t('Details'), icon: Info },
+          { id: 'activity', label: t('Activity'), icon: Activity },
+          ...(isFile ? [{ id: 'comments', label: t('Comments'), icon: MessageSquare, count: comments }, { id: 'versions', label: t('Versions'), icon: History }] : []),
+        ]} />
 
       {tab === 'comments' && isFile ? <CommentsTab item={item} /> : tab === 'versions' && isFile ? <VersionsTab item={item} /> : tab === 'details' ? (
         <div className="details-body">
@@ -165,7 +161,7 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
           {!item.trashed && <WorkflowSection item={item} />}
           <SignSection item={item} />
           <dl className="info-list">
-            <dt>{t('Type')}</dt><dd>{item.type === 'folder' ? t('Folder') : `${getFileType(item.ext).name} (.${item.ext})`}</dd>
+            <dt>{t('Type')}</dt><dd>{item.type === 'folder' ? t('Folder') : `${typeName(item.ext)} (.${item.ext})`}</dd>
             {isFile && <><dt>{t('Version')}</dt><dd><button className="link-btn" onClick={() => setTab('versions')}>v{versionNo(item)}{item.versions?.length ? ` · ${t('{n} earlier', { n: item.versions.length })}` : ''}</button></dd></>}
             <dt>{t('Size')}</dt><dd>{item.type === 'folder' ? `${formatSize(folderSize(state.items, item.id))} · ${t('{n, plural, one {# item} other {# items}}', { n: itemCount(state.items, item.id) })}` : formatSize(item.size)}</dd>
             <dt>{t('Location')}</dt><dd><button className="link-btn wrap" onClick={goLocation}>{locationOf(state, item)}</button></dd>

@@ -17,7 +17,7 @@ import { linkStatus, requestStatus, deviceLabel } from '../utils/sharing';
 import { verifySecret, hasSecret, storedSecret } from '../data/storage/secrets';
 import { checkShare, scanPending } from '../dlp/dlp';
 import { isServerMode, bootInfo } from '../data/storage/mode';
-import { sendRequestFile, stopsBatch, uploadErrorText } from './publicUpload';
+import { sendRequestFile, stopsBatch, uploadErrorText, failureList } from './publicUpload';
 import { prepareServerZip } from '../store/serverZip';
 import { isGuest } from '../sharing/guests';
 import { useSearchIndex, indexStatus } from '../search/searchIndex';
@@ -557,8 +557,7 @@ function ServerFileRequestView() {
   const [busy, setBusy] = useState(0);
   const [done, setDone] = useState(null);
   const [touched, setTouched] = useState(false);
-  const [failed, setFailed] = useState([]);
-  const [reasons, setReasons] = useState({}); // file name -> why the server didn't take it
+  const [failures, setFailures] = useState(() => failureList([])); // the files the server didn't take, and why (per file)
   const inputRef = useRef(null);
   const base = `/api/requests/${encodeURIComponent(id)}`;
 
@@ -613,26 +612,23 @@ function ServerFileRequestView() {
     if (idErr || !files.length) return;
     if (email.trim() && !EMAIL.test(email.trim())) { ui.toast(t('Enter a valid email address'), { type: 'error' }); return; }
     setBusy(1);
-    setFailed([]);
-    setReasons({});
+    setFailures(failureList([]));
     const batch = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
     const names = [];
-    const bad = [];
-    const why = {};
+    const bad = []; // [file, reason]
     let stop = null;
     // Progress by bytes sent, across all the files (a big file moves the bar while it uploads).
     const total = files.reduce((n, f) => n + (f.size || 0), 0) || 1;
     let sent = 0;
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
-      if (stop) { bad.push(f); why[f.name] = uploadErrorText(t, stop, maxSize); continue; }
+      if (stop) { bad.push([f, uploadErrorText(t, stop, maxSize)]); continue; }
       const q = new URLSearchParams({ name: f.name, uploader: name.trim(), email: email.trim(), batch });
       try {
         const r = await sendRequestFile(`${base}/files?${q}`, f, (n) => setBusy(Math.max(1, Math.min(99, Math.round(((sent + n) / total) * 100)))));
         names.push(r.name || f.name);
       } catch (e) {
-        bad.push(f);
-        why[f.name] = uploadErrorText(t, e, maxSize);
+        bad.push([f, uploadErrorText(t, e, maxSize)]);
         if (stopsBatch(e)) stop = e;
       }
       sent += f.size || 0;
@@ -641,11 +637,11 @@ function ServerFileRequestView() {
     setBusy(0);
     if (stop?.code === 'request_locked') { setReload((n) => n + 1); return; }
     if (bad.length) {
-      setFiles(bad);
-      setFailed(bad.map((f) => f.name));
-      setReasons(why);
+      const result = failureList(bad);
+      setFiles(result.files);
+      setFailures(result);
       // The server's reason, not a generic "try again" (storage full, too big, request closed, …).
-      const reasonsSeen = [...new Set(bad.map((f) => why[f.name]))];
+      const reasonsSeen = result.distinctReasons;
       ui.toast(reasonsSeen.length === 1
         ? t('{n, plural, one {# file wasn’t sent: {reason}} other {# files weren’t sent: {reason}}}', { n: bad.length, reason: reasonsSeen[0] })
         : t('{n, plural, one {# file wasn’t sent. See the reason next to it.} other {# files weren’t sent. See the reason next to each.}}', { n: bad.length }), { type: 'error' });
@@ -660,8 +656,8 @@ function ServerFileRequestView() {
         <Gate icon={CheckCircle2} tone="ok" title={t('{n, plural, one {# file sent} other {# files sent}}', { n: done.length })} text={requesterName
           ? t('{name} has been notified. You can close this page.', { name: requesterName }) : t('The requester has been notified. You can close this page.')}>
           <ul className="sent-list">{done.map((n, i) => <li key={`${n}-${i}`}><CheckCircle2 size={14} /> {n}</li>)}</ul>
-          {failed.map((n) => <p key={n} className="field-error"><AlertTriangle size={13} /> {t('Not sent: {names}', { names: n })}{reasons[n] ? ` — ${reasons[n]}` : ''}</p>)}
-          <button className="btn btn-secondary" onClick={() => setDone(null)}><FileUp size={15} /> {failed.length ? t('Retry the files that failed') : t('Send more files')}</button>
+          {failures.files.map((f, i) => <p key={i} className="field-error"><AlertTriangle size={13} /> {t('Not sent: {names}', { names: f.name })}{failures.reasonOf(f) ? ` — ${failures.reasonOf(f)}` : ''}</p>)}
+          <button className="btn btn-secondary" onClick={() => setDone(null)}><FileUp size={15} /> {failures.files.length ? t('Retry the files that failed') : t('Send more files')}</button>
         </Gate>
       </PublicShell>
     );
@@ -704,9 +700,9 @@ function ServerFileRequestView() {
                 <FileIcon item={{ type: 'file', ext: splitName(f.name)[1], name: f.name }} size={22} />
                 <span className="grow truncate">{f.name}</span>
                 <span className="muted small">{formatSize(f.size)}</span>
-                {failed.includes(f.name) && <span className="pill pill-red" title={reasons[f.name] || undefined}>{t('Failed')}</span>}
+                {failures.failed(f) && <span className="pill pill-red" title={failures.reasonOf(f) || undefined}>{t('Failed')}</span>}
                 {!busy && <button className="icon-btn sm" onClick={() => setFiles(files.filter((_, j) => j !== i))} aria-label={t('Remove {name}', { name: f.name })} data-tip={t('Remove')}><X size={15} /></button>}
-                {failed.includes(f.name) && reasons[f.name] && <span className="field-error small request-file-reason">{reasons[f.name]}</span>}
+                {failures.failed(f) && failures.reasonOf(f) && <span className="field-error small request-file-reason">{failures.reasonOf(f)}</span>}
               </li>
             ))}
           </ul>
@@ -742,7 +738,7 @@ function LocalFileRequestView() {
   const [busy, setBusy] = useState(0); // progress 0..100 while sending
   const [done, setDone] = useState(null); // names sent
   const [touched, setTouched] = useState(false);
-  const [failed, setFailed] = useState([]); // names that couldn't be sent in the last attempt
+  const [failed, setFailed] = useState([]); // the files (File objects, not names) that couldn't be sent in the last attempt
   const inputRef = useRef(null);
 
   if (st === 'missing' || st === 'closed') {
@@ -818,7 +814,7 @@ function LocalFileRequestView() {
     }
     if (bad.length) {
       setFiles(bad);
-      setFailed(bad.map((f) => f.name));
+      setFailed(bad);
       ui.toast(t('{n, plural, one {# file couldn’t be uploaded. Try again.} other {# files couldn’t be uploaded. Try again.}}', { n: bad.length }), { type: 'error' });
       if (!ids.length) return;
     } else setFiles([]);
@@ -831,7 +827,7 @@ function LocalFileRequestView() {
         <Gate icon={CheckCircle2} tone="ok" title={t('{n, plural, one {# file sent} other {# files sent}}', { n: done.length })} text={requester?.name
           ? t('{name} has been notified. You can close this page.', { name: requester.name }) : t('The requester has been notified. You can close this page.')}>
           <ul className="sent-list">{done.map((n) => <li key={n}><CheckCircle2 size={14} /> {n}</li>)}</ul>
-          {failed.length > 0 && <p className="field-error"><AlertTriangle size={13} /> {t('Not sent: {names}', { names: failed.join(', ') })}</p>}
+          {failed.length > 0 && <p className="field-error"><AlertTriangle size={13} /> {t('Not sent: {names}', { names: failed.map((f) => f.name).join(', ') })}</p>}
           <button className="btn btn-secondary" onClick={() => setDone(null)}><FileUp size={15} /> {failed.length ? t('Retry the files that failed') : t('Send more files')}</button>
         </Gate>
       </PublicShell>
@@ -875,7 +871,7 @@ function LocalFileRequestView() {
                 <FileIcon item={{ type: 'file', ext: splitName(f.name)[1], name: f.name }} size={22} />
                 <span className="grow truncate">{f.name}</span>
                 <span className="muted small">{formatSize(f.size)}</span>
-                {failed.includes(f.name) && <span className="pill pill-red">{t('Failed')}</span>}
+                {failed.includes(f) && <span className="pill pill-red">{t('Failed')}</span>}
                 {!busy && <button className="icon-btn sm" onClick={() => setFiles(files.filter((_, j) => j !== i))} aria-label={t('Remove {name}', { name: f.name })} data-tip={t('Remove')}><X size={15} /></button>}
               </li>
             ))}

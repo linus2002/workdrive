@@ -25,6 +25,23 @@ export function taskGroup(t, now = Date.now()) {
   return days < 0 ? 'overdue' : days === 0 ? 'today' : 'upcoming';
 }
 
+const PRIORITY_RANK = { high: 0, normal: 1, low: 2 };
+const TITLE_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+/**
+ * Order of open tasks: soonest due first and tasks with no due date last; then high priority before normal before
+ * low; then the oldest first; then by title. A total order, so the list never shuffles between renders.
+ */
+export function compareTasks(a, b) {
+  const da = a.due || Infinity;
+  const db = b.due || Infinity;
+  if (da !== db) return da < db ? -1 : 1;
+  const pa = PRIORITY_RANK[a.priority] ?? 1;
+  const pb = PRIORITY_RANK[b.priority] ?? 1;
+  if (pa !== pb) return pa - pb;
+  if ((a.createdAt || 0) !== (b.createdAt || 0)) return (a.createdAt || 0) - (b.createdAt || 0);
+  return TITLE_COLLATOR.compare(a.title || '', b.title || '') || String(a.id).localeCompare(String(b.id));
+}
+
 export const PRIORITY = { high: { label: 'High', tone: 'red' }, normal: { label: 'Normal', tone: 'gray' }, low: { label: 'Low', tone: 'blue' } };
 
 /** Item still exists, isn't in Trash, and you can see it. */

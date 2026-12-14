@@ -3,7 +3,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { PenTool, Search } from 'lucide-react';
 import { useDrive, useMe } from '../store/DriveStore';
 import PageHeader from '../components/layout/PageHeader';
-import { EmptyState, Toasts } from '../components/common';
+import { EmptyState, Toasts, Tabs, tabIds } from '../components/common';
 import { displayStatus, isOpen, signWaitingForMe } from './signing';
 import { SignRequestCard } from './SignUI';
 import { SignDocument } from './SignDocument';
@@ -41,13 +41,9 @@ export default function SignaturesView() {
       <PageHeader title={t('Signatures')} subtitle={waiting.length ? t('{n, plural, one {# document waiting for your signature} other {# documents waiting for your signature}}', { n: waiting.length }) : t('Send PDFs for signing and track every request')}
         actions={<div className="input-icon search-sm"><Search size={15} /><input className="input" placeholder={t('Search requests')} value={q} onChange={(e) => setQ(e.target.value)} aria-label={t('Search signature requests')} /></div>} />
       <div className="page-scroll">
-        <div className="tabs page-tabs" role="tablist" aria-label={t('Signature requests')}>
-          {TABS.map(([id, label]) => (
-            <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'active' : ''} onClick={() => setParams({ tab: id }, { replace: true })}>
-              {t(label)}{counts[id] ? <span className="tab-count">{counts[id]}</span> : null}
-            </button>
-          ))}
-        </div>
+        <Tabs className="tabs page-tabs" idPrefix="sign" label={t('Signature requests')} value={tab} onChange={(id) => setParams({ tab: id }, { replace: true })}
+          tabs={TABS.map(([id, label]) => ({ id, label: t(label), count: counts[id] }))} />
+        <div role="tabpanel" id={tabIds('sign').panel} aria-labelledby={tabIds('sign', tab).tab}>
         {!list.length ? (
           <EmptyState icon={PenTool}
             title={q ? t('No matching requests') : tab === 'waiting' ? t('Nothing to sign') : tab === 'sent' ? t('No open requests') : tab === 'completed' ? t('No completed documents yet') : t('Nothing here')}
@@ -55,6 +51,7 @@ export default function SignaturesView() {
         ) : (
           <div className="approval-list">{list.map((r) => <SignRequestCard key={r.id} r={r} />)}</div>
         )}
+        </div>
       </div>
     </div>
   );

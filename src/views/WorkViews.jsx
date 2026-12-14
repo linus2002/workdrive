@@ -7,23 +7,11 @@ import { isServerMode, serverApi } from '../data/storage';
 import { useItemActions } from '../store/useItemActions';
 import { spaceLabel } from '../store/selectors';
 import { formatDateTime, formatDay } from '../utils/format';
-import { taskGroup, itemVisible, approvalsWaitingOnMe, activityEntries, activityPhrase, ACTIVITY_CATEGORIES } from '../utils/productivity';
+import { taskGroup, compareTasks, itemVisible, approvalsWaitingOnMe, activityEntries, activityPhrase, ACTIVITY_CATEGORIES } from '../utils/productivity';
 import PageHeader from '../components/layout/PageHeader';
-import { EmptyState, Avatar, FileIcon } from '../components/common';
+import { EmptyState, Avatar, FileIcon, Tabs, tabIds } from '../components/common';
 import { TaskRow, ApprovalCard } from '../components/files/Workflow';
 import { useT } from '../i18n';
-
-function Tabs({ tabs, value, onChange, label }) {
-  return (
-    <div className="tabs page-tabs" role="tablist" aria-label={label}>
-      {tabs.map(([id, text, count]) => (
-        <button key={id} role="tab" aria-selected={value === id} className={value === id ? 'active' : ''} onClick={() => onChange(id)}>
-          {text}{count ? <span className="tab-count">{count}</span> : null}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 /* ------------------------------------------------------------------ */
 /* Tasks                                                               */
@@ -41,7 +29,8 @@ export function TasksView() {
   const done = all.filter((x) => x.status === 'done' && (x.assigneeId === state.meId || x.createdBy === state.meId)).sort((a, b) => b.completedAt - a.completedAt);
   const list = (tab === 'mine' ? mine : tab === 'created' ? created : done)
     .filter((x) => !q || `${x.title} ${x.note} ${state.items[x.itemId]?.name}`.toLowerCase().includes(q.toLowerCase()));
-  const sorted = [...list].sort((a, b) => (a.due || Infinity) - (b.due || Infinity) || (a.priority === 'high' ? -1 : 0));
+  // Completed: most recently completed first (as `done` is ordered). Open: see compareTasks.
+  const sorted = tab === 'done' ? list : [...list].sort(compareTasks);
   const overdue = mine.filter((x) => taskGroup(x) === 'overdue').length;
 
   return (
@@ -49,7 +38,9 @@ export function TasksView() {
       <PageHeader title={t('Tasks')} subtitle={overdue ? t('{open} open · {overdue} overdue', { open: mine.length, overdue }) : t('{n, plural, one {# open task assigned to you} other {# open tasks assigned to you}}', { n: mine.length })}
         actions={<div className="input-icon search-sm"><Search size={15} /><input className="input" placeholder={t('Search tasks')} value={q} onChange={(e) => setQ(e.target.value)} aria-label={t('Search tasks')} /></div>} />
       <div className="page-scroll">
-        <Tabs label={t('Task lists')} value={tab} onChange={setTab} tabs={[['mine', t('Assigned to me'), mine.length], ['created', t('Assigned by me'), created.length], ['done', t('Completed')]]} />
+        <Tabs className="tabs page-tabs" idPrefix="tasks" label={t('Task lists')} value={tab} onChange={setTab}
+          tabs={[{ id: 'mine', label: t('Assigned to me'), count: mine.length }, { id: 'created', label: t('Assigned by me'), count: created.length }, { id: 'done', label: t('Completed') }]} />
+        <div role="tabpanel" id={tabIds('tasks').panel} aria-labelledby={tabIds('tasks', tab).tab}>
         {!sorted.length ? (
           <EmptyState icon={CheckSquare} title={q ? t('No matching tasks') : tab === 'done' ? t('Nothing completed yet') : tab === 'created' ? t("You haven't assigned any tasks") : t("You're all caught up")}
             text={tab === 'done' ? '' : t('Open the ⋮ menu on any file or folder (or right-click it) and choose “Add task” to create one.')} />
@@ -67,6 +58,7 @@ export function TasksView() {
             );
           })
         )}
+        </div>
       </div>
     </div>
   );
@@ -133,7 +125,9 @@ export function ApprovalsView() {
     <div className="page">
       <PageHeader title={t('Approvals')} subtitle={waitingCount ? t('{n} waiting for your decision', { n: waitingCount }) : t('Nothing is waiting for you')} />
       <div className="page-scroll">
-        <Tabs label={t('Approval lists')} value={tab} onChange={setTab} tabs={[['waiting', t('Waiting for me'), waitingCount], ['requested', t('Requested by me'), requested.length], ['history', t('History')]]} />
+        <Tabs className="tabs page-tabs" idPrefix="approvals" label={t('Approval lists')} value={tab} onChange={setTab}
+          tabs={[{ id: 'waiting', label: t('Waiting for me'), count: waitingCount }, { id: 'requested', label: t('Requested by me'), count: requested.length }, { id: 'history', label: t('History') }]} />
+        <div role="tabpanel" id={tabIds('approvals').panel} aria-labelledby={tabIds('approvals', tab).tab}>
         {tab === 'waiting' && blocked.length > 0 && <div className="approval-list">{blocked.map((a) => <NoAccessApproval key={a.id} approval={a} />)}</div>}
         {tab === 'waiting' && blocked.length > 0 && !list.length ? null : !list.length ? (
           <EmptyState icon={BadgeCheck} title={tab === 'waiting' ? t('No approvals waiting for you') : tab === 'requested' ? t('No open requests') : t('No past approvals')}
@@ -141,6 +135,7 @@ export function ApprovalsView() {
         ) : (
           <div className="approval-list">{list.map((a) => <ApprovalCard key={a.id} approval={a} />)}</div>
         )}
+        </div>
       </div>
     </div>
   );
