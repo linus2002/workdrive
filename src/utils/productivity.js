@@ -40,6 +40,11 @@ export function approvalFor(state, itemId) {
 
 export const myDecision = (state, a) => a.approvers.find((p) => p.userId === state.meId)?.decision || null;
 export const waitingOnMe = (state, a) => a.status === 'pending' && myDecision(state, a) === 'pending';
+/**
+ * Approval requests waiting for my decision: the Approvals page's "Waiting for me" list and the sidebar badge both
+ * count these. It includes requests for files I can't open (the page offers to ask for access to them).
+ */
+export const approvalsWaitingOnMe = (state) => (state.approvals || []).filter((a) => waitingOnMe(state, a));
 
 export const APPROVAL_STATUS = {
   pending: { label: 'Awaiting approval', short: 'Pending', tone: 'amber' },
@@ -131,6 +136,6 @@ export function productivityCounts(state) {
   return {
     tasks: openMine.length,
     overdue: openMine.filter((t) => taskGroup(t) === 'overdue').length,
-    approvals: (state.approvals || []).filter((a) => waitingOnMe(state, a) && itemVisible(state, a.itemId)).length,
+    approvals: approvalsWaitingOnMe(state).length,
   };
 }

@@ -7,7 +7,7 @@ import { isServerMode, serverApi } from '../data/storage';
 import { useItemActions } from '../store/useItemActions';
 import { spaceLabel } from '../store/selectors';
 import { formatDateTime, formatDay } from '../utils/format';
-import { taskGroup, itemVisible, waitingOnMe, activityEntries, activityPhrase, ACTIVITY_CATEGORIES } from '../utils/productivity';
+import { taskGroup, itemVisible, approvalsWaitingOnMe, activityEntries, activityPhrase, ACTIVITY_CATEGORIES } from '../utils/productivity';
 import PageHeader from '../components/layout/PageHeader';
 import { EmptyState, Avatar, FileIcon } from '../components/common';
 import { TaskRow, ApprovalCard } from '../components/files/Workflow';
@@ -118,7 +118,7 @@ export function ApprovalsView() {
   const location = useLocation();
   const all = (state.approvals || []).filter((a) => state.items[a.itemId]);
   // Waiting on me includes requests for files I can't open: they're shown with a way to ask for access.
-  const mine = (state.approvals || []).filter((a) => waitingOnMe(state, a));
+  const mine = approvalsWaitingOnMe(state);
   const waiting = mine.filter((a) => itemVisible(state, a.itemId));
   const blocked = mine.filter((a) => !itemVisible(state, a.itemId));
   const waitingCount = waiting.length + blocked.length;

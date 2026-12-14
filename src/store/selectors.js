@@ -488,6 +488,10 @@ function siblingNames(items, parentId, space) {
     siblingNameCache.set(items, byFolder);
   }
   const pid = parentId || null;
+  // "Shared with me" top level is not a folder: items there sit in other people's folders that this person can't
+  // see (the server hands them over with no parent), so two of them sharing a name don't clash, and nothing here
+  // tells us what their real neighbours are called.
+  if (!pid && space === 'user') return EMPTY_NAMES;
   return byFolder.get(pid ? `p:${pid}` : `s:${space}`) || EMPTY_NAMES;
 }
 

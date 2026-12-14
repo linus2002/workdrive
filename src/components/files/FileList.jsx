@@ -68,7 +68,16 @@ export const openOnDoubleClick = (onOpen, item) => () => { if (!coarsePointer())
  * click (and the double-click itself, see the button) are ignored, or it would open twice (two history entries,
  * or a second preview).
  */
-export const openOnNameClick = (onOpen, item) => (e) => { e.stopPropagation(); if (e.detail > 1) return; onOpen(item); };
+export const openOnNameClick = (onOpen, item) => (e) => {
+  // Ctrl/Cmd/Shift-click selects, as anywhere else on the row: leave it to the row's click handler.
+  if (e.shiftKey || e.ctrlKey || e.metaKey) return;
+  // On touch the row decides too: a tap opens, or toggles the item while selecting (see useTapBehaviour), so a
+  // tapped name doesn't open a file or leave the folder in the middle of a selection.
+  if (coarsePointer()) { if (e.detail > 1) e.stopPropagation(); return; }
+  e.stopPropagation();
+  if (e.detail > 1) return;
+  onOpen(item);
+};
 
 function Checkbox({ checked, indeterminate, onChange, label }) {
   return (

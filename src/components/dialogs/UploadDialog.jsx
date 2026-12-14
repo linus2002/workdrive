@@ -9,6 +9,25 @@ import { Modal, FileGlyph, ProgressBar } from '../common';
 import { FolderSelect } from './FileDialogs';
 import { useT } from '../../i18n';
 
+const pathOf = (f) => f.webkitRelativePath || f.relativePath || '';
+const pickedKey = (f) => `${f.name}\u0000${f.size}\u0000${pathOf(f)}`;
+
+/**
+ * The files already picked plus `list`, without the ones picked twice (same name, size and path). Keyed lookups,
+ * so adding a folder of thousands of files (or the same folder again) takes one pass, not one scan per file.
+ */
+export function mergePicked(current, list) {
+  const seen = new Set(current.map(pickedKey));
+  const out = current.slice();
+  for (const f of list) {
+    const k = pickedKey(f);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(f);
+  }
+  return out.length === current.length ? current : out;
+}
+
 export function UploadDialog({ onClose, initialFiles = [] }) {
   const ui = useUI();
   const t = useT();
@@ -20,13 +39,17 @@ export function UploadDialog({ onClose, initialFiles = [] }) {
   const fileRef = useRef(null);
   const folderRef = useRef(null);
 
-  const pathOf = (f) => f.webkitRelativePath || f.relativePath || '';
+  const [limit, setLimit] = useState(UPLOAD_LIST_STEP); // rows of the picked list drawn (a folder can hold thousands)
   const add = (list) => {
-    setFiles((f) => [...f, ...[...list].filter((n) => !f.some((x) => x.name === n.name && x.size === n.size && pathOf(x) === pathOf(n)))]);
+    setFiles((f) => mergePicked(f, list));
     if (list.emptyDirs?.length) setEmptyDirs((d) => [...new Set([...d, ...list.emptyDirs])]);
   };
-  const total = files.reduce((s, f) => s + f.size, 0);
-  const tooBig = files.filter((f) => f.size > maxFileSize()).length;
+  const { total, tooBig } = useMemo(() => {
+    const max = maxFileSize();
+    let sum = 0; let big = 0;
+    for (const f of files) { sum += f.size; if (f.size > max) big++; }
+    return { total: sum, tooBig: big };
+  }, [files]);
 
   const start = () => {
     const [space, id] = dest.split('|');
@@ -60,7 +83,7 @@ export function UploadDialog({ onClose, initialFiles = [] }) {
 
       {files.length > 0 && (
         <ul className="pending-files">
-          {files.map((f, i) => (
+          {files.slice(0, limit).map((f, i) => (
             <li key={i} className={f.size > maxFileSize() ? 'bad' : ''}>
               <FileGlyph ext={splitName(f.name)[1]} size={24} />
               <div className="min0 grow">
@@ -70,6 +93,12 @@ export function UploadDialog({ onClose, initialFiles = [] }) {
               <button className="icon-btn sm" onClick={() => setFiles(files.filter((_, j) => j !== i))} aria-label={t('Remove {name}', { name: f.name })}><X size={15} /></button>
             </li>
           ))}
+          {files.length > limit && (
+            <li className="up-more">
+              <span className="muted small grow">{t('…and {n} more', { n: files.length - limit })}</span>
+              <button className="link-btn" onClick={() => setLimit((l) => l + UPLOAD_LIST_STEP)}>{t('Show more')}</button>
+            </li>
+          )}
         </ul>
       )}
       {tooBig > 0 && <div className="field-warn">{t('{n, plural, one {# file exceeds the {limit} limit and will fail.} other {# files exceed the {limit} limit and will fail.}}', { n: tooBig, limit: formatSize(maxFileSize()) })}</div>}
@@ -99,6 +128,7 @@ export function UploadConflictDialog({ files, parentId, space, conflicts, onClos
     onClose();
   };
   const OPTIONS = [['replace', 'Replace'], ['keep', 'Keep both'], ['skip', 'Skip']];
+  const [limit, setLimit] = useState(UPLOAD_LIST_STEP); // re-uploading a big folder can clash thousands of times
   return (
     <Modal title={conflicts.length === 1 ? t('A file with this name already exists') : t('{n} files already exist', { n: conflicts.length })} onClose={onClose} width={620} icon={<Copy size={20} />}
       footer={<>
@@ -114,7 +144,7 @@ export function UploadConflictDialog({ files, parentId, space, conflicts, onClos
         </div>
       )}
       <ul className="conflict-list">
-        {conflicts.map((c) => {
+        {conflicts.slice(0, limit).map((c) => {
           const existing = state.items[c.existingId];
           const file = files[c.index];
           return (
@@ -136,6 +166,12 @@ export function UploadConflictDialog({ files, parentId, space, conflicts, onClos
             </li>
           );
         })}
+        {conflicts.length > limit && (
+          <li className="up-more">
+            <span className="muted small grow">{t('…and {n} more', { n: conflicts.length - limit })}</span>
+            <button className="link-btn" onClick={() => setLimit((l) => l + UPLOAD_LIST_STEP)}>{t('Show more')}</button>
+          </li>
+        )}
       </ul>
     </Modal>
   );
