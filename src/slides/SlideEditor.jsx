@@ -444,6 +444,17 @@ const caseOf = (mode, text) => {
 /** The Presenter View's audience window (kept across a remount). */
 const audience = { win: null, closing: 0 };
 
+/**
+ * What Escape does in a slide show, one thing at a time: close the open menu ('menu') or slide grid ('grid'), else
+ * put the pen / laser away ('tool'), else end the show ('finish').
+ */
+export function showEscapeStep({ menu, grid, tool }) {
+  if (menu) return 'menu';
+  if (grid) return 'grid';
+  if (tool && tool !== 'arrow') return 'tool';
+  return 'finish';
+}
+
 function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimings, onNarration, onInk, subs = false }) {
   const drags = useDrags();
   useSlideCss();
@@ -606,6 +617,10 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
   // The fullscreen listener is set up once; it calls the current finish (with this moment's timings and ink).
   const finishRef = useRef(finish);
   finishRef.current = finish;
+  // A menu (pen / laser tools) or the slide grid open: Escape closes that first, the show only on the next Escape.
+  const openRef = useRef(null);
+  openRef.current = { menu: toolMenu, grid };
+  const closeOpen = (step) => { if (step === 'menu') setToolMenu(false); else if (step === 'grid') setGrid(false); };
   // Record: ask for the microphone and start the first clip.
   useEffect(() => {
     if (mode !== 'record') return undefined;
@@ -657,7 +672,14 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     const onResize = () => setView({ w: window.innerWidth, h: window.innerHeight });
     // Esc leaves fullscreen: end the show the same way as its End button, so rehearsal timings, recorded narration
     // and the "keep your ink?" question aren't lost.
-    const onFs = () => { if (!windowed && !document.fullscreenElement && el?.isConnected) finishRef.current(); };
+    // The browser leaves fullscreen on Esc by itself; with a menu or the slide grid open that Esc only closes it (the
+    // show goes on in the window, and the next Esc ends it).
+    const onFs = () => {
+      if (windowed || document.fullscreenElement || !el?.isConnected) return;
+      const step = showEscapeStep({ ...openRef.current, tool: 'arrow' }); // (the pen tool doesn't keep fullscreen)
+      if (step !== 'finish') { closeOpen(step); el.focus(); return; } // (reads openRef; the setters never change)
+      finishRef.current();
+    };
     window.addEventListener('resize', onResize);
     document.addEventListener('fullscreenchange', onFs);
     return () => { window.removeEventListener('resize', onResize); document.removeEventListener('fullscreenchange', onFs); if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {}); };
@@ -702,7 +724,11 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter', 'n', 'N'].includes(e.key)) { e.preventDefault(); next(); }
     else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace', 'p', 'P'].includes(e.key)) { e.preventDefault(); back(); }
     else if (e.key === 'Home') { e.preventDefault(); toSlide(0, true); } else if (e.key === 'End') { e.preventDefault(); toSlide(order.length - 1); }
-    else if (e.key === 'Escape') { e.preventDefault(); if (tool !== 'arrow') setTool('arrow'); else finish(); }
+    else if (e.key === 'Escape') {
+      e.preventDefault();
+      const step = showEscapeStep({ menu: toolMenu, grid, tool });
+      if (step === 'tool') setTool('arrow'); else if (step === 'finish') finish(); else closeOpen(step);
+    }
   };
   // Pointer: links, ink and the laser.
   const toStage = (e) => { const r = stageEl.current.getBoundingClientRect(); return [(e.clientX - r.left) / k, (e.clientY - r.top) / k]; };
@@ -1041,6 +1067,14 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   live.current = { cur, sel, editing, master: masterView };
   useMenuDismiss(menu, setMenu);
   useMenuPlacement(rootRef, menu, setMenu);
+  // The right-click menu: Escape closes only the menu. Taken before anything else sees it, so the file preview
+  // around the editor doesn't treat it as "close the presentation"; the next Escape does that.
+  useEffect(() => {
+    if (!ctx) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setCtx(null); focusCanvas(); } };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [ctx]); // eslint-disable-line react-hooks/exhaustive-deps
   // Phones: when the on-screen keyboard comes up, keep the text being typed in view above it.
   useEffect(() => {
     if (phone && kb) (textRef.current || (document.activeElement?.closest?.('.pp-root') ? document.activeElement : null))?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
