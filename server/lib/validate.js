@@ -93,10 +93,11 @@ export function itemSizeProblem(item, changed) {
 }
 
 /** A team entry (list collection 'teams'). */
-export function teamProblem(t) {
+/** prev: the team as stored, when this is a change; a description that was already long is kept until it is edited. */
+export function teamProblem(t, prev) {
   if (!isObj(t)) return 'Invalid team';
   if (!str(t.name ?? '', 200)) return 'Invalid team name';
-  if (!optStr(t.description, 2000)) return 'The team’s description is too long';
+  if ((!prev || prev.description !== t.description) && !optStr(t.description, 2000)) return 'The team’s description is too long';
   if (!optStr(t.color, 40)) return 'Invalid team';
   if (!Array.isArray(t.members)) return 'Team members must be a list';
   if (t.members.length > 5000) return 'Too many team members';

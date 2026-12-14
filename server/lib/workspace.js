@@ -2175,7 +2175,7 @@ export class Workspace {
     for (const f of unset) delete v[f];
     if (JSON.stringify(v).length > Math.max(LIST_ENTRY_BYTES[c] ?? LIST_ENTRY_DEFAULT, JSON.stringify(cur.v).length)) throw new Reject('This entry is too large', 413);
     if (c === 'teams') {
-      const why = teamProblem(v); if (why) throw new Reject(why, 400);
+      const why = teamProblem(v, cur.v); if (why) throw new Reject(why, 400);
       this.checkTeamMembers(op.id, cur.v.members, v.members);
     }
     if (c === 'fileRequests') this.checkRequestSecret(v, cur.v);
