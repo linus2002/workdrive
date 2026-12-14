@@ -83,7 +83,8 @@ const TOKEN_RE = new RegExp([
   String.raw`(?<num>(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)`,
   String.raw`(?<bool>TRUE|FALSE)(?![\w(])`,
   String.raw`(?<name>[A-Za-z_][\w.]*)`,
-  String.raw`(?<op><>|<=|>=|[-+*/^&=<>%(),:;{}])`,
+  // (# after a cell is Excel's spill reference, A1#: the whole array the formula in A1 spilled.)
+  String.raw`(?<op><>|<=|>=|[-+*/^&=<>%(),:;{}#])`,
 ].join('|'), 'iyu');
 
 /**
@@ -200,19 +201,10 @@ export function parse(src) {
         return { t: 'range', sheet, r1: Math.min(a, b), r2: Math.max(a, b), c1: 0, c2: MAX_COLS - 1 };
       }
       case 'fn': {
-        const name = t.text.toUpperCase();
+        // (A LET / LAMBDA parameter called as a function is stored in files as _xlpm.name too.)
+        const name = t.text.toUpperCase().replace(XLPM_RE, '');
         next(); // (
-        const args = [];
-        if (peek()?.text !== ')') {
-          for (;;) {
-            if (peek()?.text === ',' || peek()?.text === ';' || peek()?.text === ')') args.push({ t: 'missing' });
-            else args.push(expr(0));
-            if (peek()?.text === ',' || peek()?.text === ';') { next(); continue; }
-            break;
-          }
-        }
-        if (next()?.text !== ')') fail();
-        return { t: 'fn', name, args };
+        return { t: 'fn', name, args: argList() };
       }
       case 'name': return { t: 'name', v: t.text.toUpperCase().replace(XLPM_RE, '') };
       case 'qname': { const { sheet, ref } = splitSheet(t.text); return { t: 'name', v: ref.toUpperCase().replace(XLPM_RE, ''), sheet }; }
@@ -247,12 +239,30 @@ export function parse(src) {
     }
     return null;
   }
+  /** A call's arguments after its "(" up to and including the ")"; an empty one is { t: 'missing' }. */
+  function argList() {
+    const args = [];
+    if (peek()?.text !== ')') {
+      for (;;) {
+        if (peek()?.text === ',' || peek()?.text === ';' || peek()?.text === ')') args.push({ t: 'missing' });
+        else args.push(expr(0));
+        if (peek()?.text === ',' || peek()?.text === ';') { next(); continue; }
+        break;
+      }
+    }
+    if (next()?.text !== ')') fail();
+    return args;
+  }
   function expr(minPrec) {
     let left = primary();
     for (;;) {
       const t = peek();
       if (!t || t.type !== 'op') break;
       if (t.text === '%') { next(); left = { t: 'pct', a: left }; continue; }
+      // A1#: the spill range of the formula in A1 (only after a single cell, as in Excel).
+      if (t.text === '#') { next(); if (left.t !== 'ref') fail(); left = { t: 'spill', sheet: left.sheet, r: left.r, c: left.c }; continue; }
+      // LAMBDA(x, x + 1)(5): a value called with arguments (a LAMBDA, or something that gives one).
+      if (t.text === '(') { next(); left = { t: 'call', f: left, args: argList() }; continue; }
       const p = BIN[t.text];
       if (!p || p < minPrec) break;
       next();
@@ -347,6 +357,7 @@ function toNum(v0) {
   if (v == null || v === '') return 0;
   if (typeof v === 'number') return v;
   if (typeof v === 'boolean') return v ? 1 : 0;
+  if (typeof v === 'object') throw ERR.calc; // a LAMBDA used as a value
   const n = literal(v);
   if (typeof n === 'number') return n;
   const x = numberFromText(v);
@@ -361,15 +372,20 @@ function toStr(v0) {
   if (v == null) return '';
   if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
   if (typeof v === 'number') return numText(v);
+  if (typeof v === 'object') throw ERR.calc; // a LAMBDA used as a value
   return String(v);
 }
-/** A number turned into text by a formula (="x"&A1, CONCAT, TEXTJOIN): up to 15 significant digits, as Excel does. */
+/**
+ * A number turned into text by a formula (="x"&A1, CONCAT, TEXTJOIN): up to 15 significant digits, as Excel does,
+ * in scientific notation (1E-07, 1.5E+20) below 0.0001 and from 10^15 up — Excel's General conversion, which is
+ * C's %.15G.
+ */
 export function numText(n) {
   if (!Number.isFinite(n)) return '#NUM!';
   if (n === 0) return '0';
   const p = Number(n.toPrecision(15));
   const a = Math.abs(p);
-  if (a >= 1e15 || a < 1e-9) {
+  if (a >= 1e15 || a < 1e-4) {
     const [m, e] = p.toExponential(14).split('e');
     const ex = Number(e);
     return `${m.replace(/\.?0+$/, '')}E${ex < 0 ? '-' : '+'}${String(Math.abs(ex)).padStart(2, '0')}`;
@@ -388,6 +404,7 @@ function toBool(v0) {
   if (typeof v === 'boolean') return v;
   if (v == null || v === '') return false;
   if (typeof v === 'number') return v !== 0;
+  if (typeof v === 'object') throw ERR.calc; // a LAMBDA used as a value
   const u = String(v).toUpperCase();
   if (u === 'TRUE') return true;
   if (u === 'FALSE') return false;
@@ -586,6 +603,7 @@ export class Engine {
       const ast = parseFormula(raw.slice(1));
       v = ast ? this.eval(ast, si) : ERR.name;
       const spills = spillsRaw(raw);
+      if (v instanceof Lambda) v = ERR.calc; // a LAMBDA that isn't called, as in Excel
       if (v instanceof ColView && !spills) v = v.at(0); // a range used as a value: its first cell
       if (isArr(v)) {
         // Dynamic-array functions (and functions worked out over a range, =LEN(A1:A3)) spill their result into the
@@ -663,6 +681,8 @@ export class Engine {
             for (let c = n.c1; c <= Math.min(n.c2, row.length - 1); c++) if (row[c] && row[c][0] === '=') push(s, r, c);
           }
         }
+      } else if (n.t === 'spill') {
+        try { push(this.sheetOf(n.sheet, si), n.r, n.c); } catch { /* a sheet that doesn't exist */ }
       } else if (n.t === 'name') {
         const def = this.nameDef(n.v, si, n.sheet);
         if (!def || names.has(n.v)) continue;
@@ -670,6 +690,7 @@ export class Engine {
         const a = parsed(String(def.ref).replace(/^=/, ''));
         if (a) nodes.push(a);
       } else if (n.t === 'fn') nodes.push(...n.args);
+      else if (n.t === 'call') nodes.push(n.f, ...n.args);
       else if (n.t === 'un' || n.t === 'pct') nodes.push(n.a);
       else if (n.t === 'bin') nodes.push(n.a, n.b);
     }
@@ -822,6 +843,7 @@ export class Engine {
     const node = (sheet, r1, c1, r2, c2) => (r1 === r2 && c1 === c2 ? { t: 'ref', sheet, r: r1, c: c1 } : { t: 'range', sheet, r1, c1, r2, c2 });
     switch (n.t) {
       case 'ref': case 'range': return n;
+      case 'spill': return this.spillRef(n, si);
       case 'name': {
         const def = this.nameDef(n.v, si, n.sheet);
         if (!def) return ERR.name;
@@ -881,6 +903,23 @@ export class Engine {
       default: return ERR.value;
     }
   }
+  /**
+   * A1#: the range the formula in A1 spilled over (just A1 when its dynamic-array result is a single value);
+   * #REF! when A1 holds no formula that spills (or its spill is blocked), as in Excel.
+   */
+  spillRef(n, si) {
+    const s = this.sheetOf(n.sheet, si);
+    const raw = this.raw(s, n.r, n.c);
+    if (!(typeof raw === 'string' && raw.length > 1 && raw[0] === '=') || this.quoted(s, n.r, n.c) || !spillsRaw(raw)) return ERR.ref;
+    const v = this.value(s, n.r, n.c);
+    const sp = this.spills?.get(`${s}:${n.r}:${n.c}`);
+    if (sp) {
+      const r2 = n.r + sp.rows.length - 1; const c2 = n.c + (sp.rows[0]?.length || 1) - 1;
+      return r2 === n.r && c2 === n.c ? { t: 'ref', sheet: n.sheet, r: n.r, c: n.c } : { t: 'range', sheet: n.sheet, r1: n.r, c1: n.c, r2, c2 };
+    }
+    if (v === ERR.spill || v === ERR.circ) return ERR.ref;
+    return isErr(v) ? v : { t: 'ref', sheet: n.sheet, r: n.r, c: n.c };
+  }
   readRange(n, s) {
     const H = n.r2 - n.r1 + 1; const W = n.c2 - n.c1 + 1;
     const u = this.used(s);
@@ -908,6 +947,8 @@ export class Engine {
         return this.value(span[0], n.r, n.c);
       }
       case 'range': return this.rangeValues(n, si);
+      case 'spill': { const g = this.spillRef(n, si); return isErr(g) ? g : this.eval(g, si); }
+      case 'call': return callLambda(this, this.eval(n.f, si), this.lambdaArgs(n.args, si));
       case 'arr': return { rows: n.rows };
       case 'name': {
         if (n.v === 'TRUE' || n.v === 'FALSE') return n.v === 'TRUE';
@@ -933,7 +974,11 @@ export class Engine {
       }
       case 'fn': {
         const f = FUNCS[n.name] || FUNCS[stripXlfn(n.name)];
-        if (!f) return ERR.name;
+        if (!f) {
+          // A LAMBDA kept in a LET name or a defined name (Name Manager), called like a function: =MYFN(2).
+          const fv = this.eval({ t: 'name', v: n.name }, si);
+          return fv instanceof Lambda ? callLambda(this, fv, this.lambdaArgs(n.args, si)) : ERR.name;
+        }
         if (f.lazy) return f.fn(n.args, (x) => this.eval(x, si), this, si);
         const name = stripXlfn(n.name);
         const lift = LIFT[name];
@@ -963,6 +1008,8 @@ export class Engine {
     }
     return v;
   }
+  /** A LAMBDA call's argument values (an empty argument, =F(1,), is left out: ISOMITTED is TRUE for it). */
+  lambdaArgs(args, si) { return args.map((a) => (a.t === 'missing' ? OMITTED : this.eval(a, si))); }
 }
 
 Engine.filterHook = null;
@@ -1119,7 +1166,9 @@ const firstOf = (v) => (v instanceof ColView ? v.at(0) : v && typeof v === 'obje
 const scalar = firstOf;
 const isArr = (v) => !!(v && typeof v === 'object' && (v instanceof ColView || v.rows));
 /** Formulas using these functions spill their array result over the cells below / right. */
-const SPILL_FN_RE = /\b(UNIQUE|FILTER|SEQUENCE|SORT|TRANSPOSE|FREQUENCY|MMULT|TREND)\s*\(/i;
+const SPILL_FN_RE = /\b(UNIQUE|FILTER|SEQUENCE|SORT|SORTBY|TRANSPOSE|FREQUENCY|MMULT|TREND|VSTACK|HSTACK|TOCOL|TOROW|TAKE|DROP|CHOOSECOLS|CHOOSEROWS|TEXTSPLIT|EXPAND|WRAPROWS|WRAPCOLS|RANDARRAY|MODE\.MULT|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i;
+/** A spill reference (A1#, Sheet2!$B$3#) in a formula's text: its result spills like the range it refers to. */
+const SPILL_REF_RE = /[A-Za-z]\$?\d{1,7}#/;
 /** An array's real size (a whole-column range is read only as far as the used area, but is 1,048,576 rows). */
 const dims = (a) => (isArr(a) ? { h: a.h ?? a.rows.length, w: a.w ?? (a.rows[0]?.length || 0) } : { h: 1, w: 1 });
 /** Blank cells of a range past the part that was read (they count for COUNTBLANK, COUNTIF(…, "")…). */
@@ -1149,6 +1198,42 @@ const DEEP = { deep: true };
 const DEPTH_LIMIT = 200;
 const PAD_LIMIT = 4096;
 const passDeep = (e) => { if (e === DEEP || isOverflow(e)) throw DEEP; };
+
+/* LAMBDA values: parameters, body, the sheet it was written on and the LET names it can see. */
+class Lambda {
+  constructor(params, body, si, scopes) { this.params = params; this.body = body; this.si = si; this.scopes = scopes; }
+}
+/** An argument left empty in a LAMBDA call (=F(1,)): ISOMITTED says TRUE for it. */
+const OMITTED = Object.freeze({ omitted: true });
+/** Calls deeper than this (a LAMBDA that calls itself without end) give #NUM!. */
+const LAMBDA_DEPTH = 150;
+/** Call LAMBDA value `fn` with argument values `vals` (#VALUE! for a wrong number of them, as in Excel). */
+function callLambda(eng, fn, vals) {
+  if (isErr(fn)) return fn;
+  if (!(fn instanceof Lambda)) return ERR.value;
+  if (vals.length !== fn.params.length) return ERR.value;
+  const scope = new Map();
+  scope.omitted = new Set();
+  fn.params.forEach((p, i) => {
+    if (vals[i] === OMITTED) { scope.set(p, null); scope.omitted.add(p); } else scope.set(p, vals[i]);
+  });
+  if ((eng.lambdaDepth || 0) >= LAMBDA_DEPTH) return ERR.num;
+  const saved = eng.scopes;
+  eng.scopes = [...fn.scopes, scope];
+  eng.lambdaDepth = (eng.lambdaDepth || 0) + 1;
+  try { return eng.eval(fn.body, fn.si); } finally { eng.scopes = saved; eng.lambdaDepth -= 1; }
+}
+/** One item of a LAMBDA helper's result (MAP, SCAN, BYROW…): an array there is #CALC!, as in Excel (1×1 is its value). */
+const lambdaItem = (v) => {
+  if (v instanceof Lambda) return ERR.calc;
+  if (!isArr(v)) return v ?? 0;
+  const d = dims(v);
+  return d.h === 1 && d.w === 1 ? itemAt(v, 0, 0) ?? 0 : ERR.calc;
+};
+/** The part of an array that was read (a whole column stops at the used area): { h, w }. */
+const readDims = (a) => (a instanceof ColView ? { h: a.n, w: 1 } : isArr(a) ? { h: a.rows.length, w: a.rows[0]?.length || 0 } : { h: 1, w: 1 });
+/** The LAMBDA given as a helper's last argument, or the error to return. */
+const lambdaArg = (v) => (v instanceof Lambda ? v : isErr(v) ? v : ERR.value);
 
 function binop(op, a, b) {
   if (isErr(a)) return a;
@@ -1227,14 +1312,14 @@ function liftSpills(n) {
 /** Does an argument give a range or array (directly, through operators or through a lifted function)? */
 function arrayArg(n) {
   if (!n) return false;
-  if (n.t === 'range' || n.t === 'arr') return true;
+  if (n.t === 'range' || n.t === 'arr' || n.t === 'spill') return true;
   if (n.t === 'bin') return n.op === ':' || arrayArg(n.a) || arrayArg(n.b);
   if (n.t === 'un' || n.t === 'pct') return arrayArg(n.a);
   return n.t === 'fn' && liftSpills(n);
 }
 /** Does the formula `raw` (with its "=") spill its array result over the cells below / right? */
 function spillsRaw(raw) {
-  if (SPILL_FN_RE.test(raw)) return true;
+  if (SPILL_FN_RE.test(raw) || SPILL_REF_RE.test(raw)) return true;
   if (!/[:{]/.test(raw) || !LIFT_RE.test(raw)) return false;
   return liftSpills(parsed(raw.slice(1)));
 }
@@ -1363,6 +1448,17 @@ function maskOf(g, crit) {
 }
 /** Does cell (i, j) meet the mask's criterion? Cells past the part that was read are blank. */
 const meets = (m, i, j) => { const v = m.rows[i]?.[j]; return v === undefined ? m.blank : v; };
+
+/** Excel wildcard text (? one character, * any run, ~ before ? * ~ for the character itself) as a regex, ignoring case. */
+function wildRegex(pat) {
+  let src = '';
+  for (let i = 0; i < pat.length; i++) {
+    const ch = pat[i];
+    if (ch === '~' && i + 1 < pat.length && '?*~'.includes(pat[i + 1])) { src += `\\${pat[++i]}`; continue; }
+    src += ch === '?' ? '[\\s\\S]' : ch === '*' ? '[\\s\\S]*?' : ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(src, 'i');
+}
 
 /** COUNTIF-style criteria: 5, ">5", "<>x", "a*", "=". */
 /** A criteria test as COUNTIF uses it: 5, ">5", "<>x", "a*", "=" (also used by Advanced Filter and validation). */
@@ -1558,7 +1654,7 @@ function numsA(args) {
  * meeting `criteria` (a header row, then rows of conditions: one row's conditions all apply, any row may match).
  * Text conditions match values that begin with them, as Excel's database functions and Advanced Filter do.
  */
-function dbValues(database, field, criteria) {
+function dbValues(database, field, criteria, ctx = null) {
   const db = grid(database); const cr = grid(criteria);
   const heads = (db[0] || []).map((h) => toStr(h ?? '').trim().toLowerCase());
   let col;
@@ -1566,21 +1662,51 @@ function dbValues(database, field, criteria) {
   else if (typeof scalar(field) === 'number') col = Math.trunc(scalar(field)) - 1;
   else col = heads.indexOf(toStr(scalar(field)).trim().toLowerCase());
   if (col !== null && (col < 0 || col >= heads.length)) throw ERR.value;
-  const crHeads = (cr[0] || []).map((h) => heads.indexOf(toStr(h ?? '').trim().toLowerCase()));
-  const conds = cr.slice(1).map((row) => row.map((v, j) => {
+  const crText = (cr[0] || []).map((h) => toStr(h ?? '').trim().toLowerCase());
+  const crHeads = crText.map((h) => (h === '' ? -1 : heads.indexOf(h)));
+  const computed = computedCriterion(ctx);
+  const conds = cr.slice(1).map((row, i) => row.map((v, j) => {
     if (v === null || v === undefined || v === '') return null;
-    if (crHeads[j] < 0) throw ERR.value;
-    return [crHeads[j], safeTest(matcher(typeof v === 'string' && !/^[<>=]/.test(v) ? `${v}*` : v))];
+    if (crHeads[j] < 0) {
+      // Excel's computed criteria: under a blank header (or one that isn't a column of the database), a formula
+      // like =C2>100 written for the first record, worked out again for each record.
+      const test = computed && computed(i + 1, j);
+      if (!test) throw ERR.value;
+      return [-1, test];
+    }
+    const t = safeTest(matcher(typeof v === 'string' && !/^[<>=]/.test(v) ? `${v}*` : v));
+    return [crHeads[j], (rec) => t(rec[crHeads[j]] ?? null)];
   }).filter(Boolean));
   const out = [];
   for (let i = 1; i < db.length; i++) {
     const rec = db[i];
-    if (conds.length && !conds.some((row) => row.every(([j, t]) => t(rec[j] ?? null)))) continue;
+    if (conds.length && !conds.some((row) => row.every(([, t]) => t(rec, i - 1)))) continue;
     out.push(col === null ? true : rec[col] ?? null);
   }
   return out;
 }
-const dbNums = (d, f, c) => dbValues(d, f, c).filter((v) => { if (isErr(v)) throw v; return typeof v === 'number'; });
+/**
+ * For DSUM & co.: the test of a computed criterion in cell (row i, column j) of the criteria range, or null when
+ * that cell holds no formula. Its relative references move down with the record (k: 0 for the first record), as
+ * if the formula were filled down beside the database; TRUE (or a number other than 0) means the record matches.
+ */
+function computedCriterion(ctx) {
+  if (!ctx?.eng || !ctx.cr || isErr(ctx.cr)) return null;
+  const { eng, si } = ctx;
+  let s;
+  try { s = eng.sheetOf(ctx.cr.sheet, si); } catch { return null; }
+  const r0 = ctx.cr.r ?? ctx.cr.r1; const c0 = ctx.cr.c ?? ctx.cr.c1;
+  return (i, j) => {
+    const r = r0 + i; const c = c0 + j;
+    const raw = eng.raw(s, r, c);
+    if (!(typeof raw === 'string' && raw.length > 1 && raw[0] === '=') || eng.quoted(s, r, c)) return null;
+    return (rec, k) => {
+      const v = scalar(eng.formulaAt(raw, s, r + k, c, { r, c }));
+      return v === true || (typeof v === 'number' && v !== 0);
+    };
+  };
+}
+const dbNums = (d, f, c, x) => dbValues(d, f, c, x).filter((v) => { if (isErr(v)) throw v; return typeof v === 'number'; });
 
 /* Financial helpers (Excel's sign convention: money paid out is negative). */
 function pmt(r, k, p, f, t) {
@@ -1850,7 +1976,14 @@ const fns = {
     return t.slice(0, at) + to + t.slice(at + from.length);
   },
   FIND: (needle, hay, start) => { const i = toStr(hay).indexOf(toStr(needle), (start == null ? 1 : toNum(start)) - 1); return i < 0 ? ERR.value : i + 1; },
-  SEARCH: (needle, hay, start) => { const i = toStr(hay).toLowerCase().indexOf(toStr(needle).toLowerCase(), (start == null ? 1 : toNum(start)) - 1); return i < 0 ? ERR.value : i + 1; },
+  // SEARCH ignores case and takes Excel's wildcards: ? any one character, * any run of them, ~ before ? * ~ for the
+  // character itself ("~?" finds a real question mark). FIND takes neither.
+  SEARCH: (needle, hay, start) => {
+    const t = toStr(hay); const st = start == null ? 1 : Math.trunc(toNum(start));
+    if (st < 1 || (st > 1 && st > t.length)) return ERR.value;
+    const m = wildRegex(toStr(needle)).exec(t.slice(st - 1));
+    return m ? m.index + st : ERR.value;
+  },
   VALUE: (s) => toNum(scalar(s)),
   TEXT: (v, f) => formatWith(scalar(v), toStr(f)),
   EXACT: (a, b) => toStr(a) === toStr(b),
@@ -2427,14 +2560,133 @@ const fns = {
   NORMSDIST: (z) => normCdf(toNum(z)),
   'NORM.S.INV': (p) => normInv(toNum(p)),
   NORMSINV: (p) => normInv(toNum(p)),
-  DSUM: (d, f, c) => dbNums(d, f, c).reduce((s, x) => s + x, 0),
-  DCOUNT: (d, f, c) => (f == null ? dbValues(d, null, c).length : dbNums(d, f, c).length),
-  DCOUNTA: (d, f, c) => dbValues(d, f, c).filter((v) => v !== null && v !== undefined).length,
-  DAVERAGE: (d, f, c) => { const v = dbNums(d, f, c); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : ERR.div0; },
-  DMAX: (d, f, c) => { const v = dbNums(d, f, c); return v.length ? maxOf(v) : 0; },
-  DMIN: (d, f, c) => { const v = dbNums(d, f, c); return v.length ? minOf(v) : 0; },
-  DGET: (d, f, c) => { const v = dbValues(d, f, c); return v.length === 1 ? v[0] ?? 0 : v.length ? ERR.num : ERR.value; },
+  // Database functions; x: where the database and criteria are (for computed criteria), see the DB loop below.
+  DSUM: (d, f, c, x) => dbNums(d, f, c, x).reduce((s, n) => s + n, 0),
+  DCOUNT: (d, f, c, x) => (f == null ? dbValues(d, null, c, x).length : dbNums(d, f, c, x).length),
+  DCOUNTA: (d, f, c, x) => dbValues(d, f, c, x).filter((v) => v !== null && v !== undefined).length,
+  DAVERAGE: (d, f, c, x) => { const v = dbNums(d, f, c, x); return v.length ? v.reduce((s, n) => s + n, 0) / v.length : ERR.div0; },
+  DMAX: (d, f, c, x) => { const v = dbNums(d, f, c, x); return v.length ? maxOf(v) : 0; },
+  DMIN: (d, f, c, x) => { const v = dbNums(d, f, c, x); return v.length ? minOf(v) : 0; },
+  DPRODUCT: (d, f, c, x) => dbNums(d, f, c, x).reduce((s, n) => s * n, 1),
+  DSTDEV: (d, f, c, x) => { const v = variance(dbNums(d, f, c, x), true); return isErr(v) ? v : Math.sqrt(v); },
+  DSTDEVP: (d, f, c, x) => { const v = variance(dbNums(d, f, c, x), false); return isErr(v) ? v : Math.sqrt(v); },
+  DVAR: (d, f, c, x) => variance(dbNums(d, f, c, x), true),
+  DVARP: (d, f, c, x) => variance(dbNums(d, f, c, x), false),
+  DGET: (d, f, c, x) => { const v = dbValues(d, f, c, x); return v.length === 1 ? v[0] ?? 0 : v.length ? ERR.num : ERR.value; },
+  // More statistics (numbers only; text and blanks in ranges are skipped, as in Excel).
+  GEOMEAN: (...a) => { const n = nums(a); if (!n.length || n.some((x) => x <= 0)) return ERR.num; return Math.exp(n.reduce((s, x) => s + Math.log(x), 0) / n.length); },
+  HARMEAN: (...a) => { const n = nums(a); if (!n.length || n.some((x) => x <= 0)) return ERR.num; return n.length / n.reduce((s, x) => s + 1 / x, 0); },
+  'PERCENTILE.EXC': (r, k) => percentileExc(nums([r]), toNum(k)),
+  'QUARTILE.EXC': (r, q) => { const k = Math.trunc(toNum(q)); return k < 1 || k > 3 ? ERR.num : percentileExc(nums([r]), k / 4); },
+  // MODE.MULT: every most frequent value (seen more than once), in the order they first appear, as a column.
+  'MODE.MULT': (...a) => {
+    const counts = new Map();
+    for (const x of nums(a)) counts.set(x, (counts.get(x) || 0) + 1);
+    const most = Math.max(0, ...counts.values());
+    if (most < 2) return ERR.na;
+    return { rows: [...counts].filter(([, n]) => n === most).map(([x]) => [x]) };
+  },
+  AVEDEV: (...a) => { const n = nums(a); if (!n.length) return ERR.num; const m = n.reduce((s, x) => s + x, 0) / n.length; return n.reduce((s, x) => s + Math.abs(x - m), 0) / n.length; },
+  DEVSQ: (...a) => { const n = nums(a); if (!n.length) return ERR.num; const m = n.reduce((s, x) => s + x, 0) / n.length; return n.reduce((s, x) => s + (x - m) ** 2, 0); },
+  SKEW: (...a) => {
+    const n = nums(a); const k = n.length; const v = variance(n, true);
+    if (k < 3 || isErr(v) || v === 0) return ERR.div0;
+    const m = n.reduce((s, x) => s + x, 0) / k; const sd = Math.sqrt(v);
+    return (k / ((k - 1) * (k - 2))) * n.reduce((s, x) => s + ((x - m) / sd) ** 3, 0);
+  },
+  KURT: (...a) => {
+    const n = nums(a); const k = n.length; const v = variance(n, true);
+    if (k < 4 || isErr(v) || v === 0) return ERR.div0;
+    const m = n.reduce((s, x) => s + x, 0) / k; const sd = Math.sqrt(v);
+    const sum4 = n.reduce((s, x) => s + ((x - m) / sd) ** 4, 0);
+    return ((k * (k + 1)) / ((k - 1) * (k - 2) * (k - 3))) * sum4 - (3 * (k - 1) ** 2) / ((k - 2) * (k - 3));
+  },
+  STANDARDIZE: (x, mean, sd) => { const s = toNum(sd); if (s <= 0) return ERR.num; return (toNum(x) - toNum(mean)) / s; },
+  'COVARIANCE.P': (a, b) => covariance(a, b, false),
+  'COVARIANCE.S': (a, b) => covariance(a, b, true),
+  COVAR: (a, b) => covariance(a, b, false),
+  // TRIMMEAN(array, percent): the mean without the top and bottom `percent` of the values (half from each end).
+  TRIMMEAN: (r, pct) => {
+    const n = nums([r]).sort((x, y) => x - y); const p = toNum(pct);
+    if (!n.length || p < 0 || p >= 1) return ERR.num;
+    const cut = Math.floor((n.length * p) / 2);
+    const kept = n.slice(cut, n.length - cut);
+    return kept.reduce((s, x) => s + x, 0) / kept.length;
+  },
+  PERMUT: (n0, k0) => {
+    const n = Math.trunc(toNum(n0)); const k = Math.trunc(toNum(k0));
+    if (n < 0 || k < 0 || n < k) return ERR.num;
+    let p = 1; for (let i = 0; i < k; i++) p *= n - i;
+    return p;
+  },
+  // Trigonometry (angles in radians).
+  SIN: (n) => Math.sin(toNum(n)),
+  COS: (n) => Math.cos(toNum(n)),
+  TAN: (n) => Math.tan(toNum(n)),
+  ASIN: (n) => { const x = toNum(n); return x < -1 || x > 1 ? ERR.num : Math.asin(x); },
+  ACOS: (n) => { const x = toNum(n); return x < -1 || x > 1 ? ERR.num : Math.acos(x); },
+  ATAN: (n) => Math.atan(toNum(n)),
+  ATAN2: (x0, y0) => { const x = toNum(x0); const y = toNum(y0); return x === 0 && y === 0 ? ERR.div0 : Math.atan2(y, x); },
+  SINH: (n) => Math.sinh(toNum(n)),
+  COSH: (n) => Math.cosh(toNum(n)),
+  TANH: (n) => Math.tanh(toNum(n)),
+  // RANDARRAY([rows], [columns], [min], [max], [whole_number]): random numbers that spill.
+  RANDARRAY: (rows, cols, min, max, whole) => {
+    const R = rows == null ? 1 : Math.trunc(toNum(rows)); const C = cols == null ? 1 : Math.trunc(toNum(cols));
+    const lo = min == null ? 0 : toNum(min); const hi = max == null ? 1 : toNum(max);
+    const int = whole != null && toBool(scalar(whole));
+    if (R < 1 || C < 1 || hi < lo) return ERR.value;
+    if (R * C > 1_000_000) return ERR.num;
+    const one = () => (int ? Math.ceil(lo) + Math.floor(Math.random() * (Math.floor(hi) - Math.ceil(lo) + 1)) : lo + Math.random() * (hi - lo));
+    return { rows: Array.from({ length: R }, () => Array.from({ length: C }, one)) };
+  },
+  // EXPAND(array, rows, [columns], [pad_with]): the array made bigger, new places filled with pad_with (#N/A).
+  EXPAND: (arr, rows, cols, pad) => {
+    const g = grid(arr); const h = g.length; const w = g[0]?.length || 0;
+    const R = rows == null ? h : Math.trunc(toNum(scalar(rows))); const C = cols == null ? w : Math.trunc(toNum(scalar(cols)));
+    if (R < h || C < w) return ERR.value;
+    if (R * C > 1_000_000) return ERR.num;
+    const fill = pad == null ? ERR.na : scalar(pad);
+    return { rows: Array.from({ length: R }, (_, i) => Array.from({ length: C }, (__, j) => (i < h && j < w ? g[i][j] : fill))) };
+  },
+  // WRAPROWS / WRAPCOLS(vector, wrap_count, [pad_with]): a row or column cut into rows (columns) of wrap_count.
+  WRAPROWS: (vec, count, pad) => wrapVector(vec, count, pad, false),
+  WRAPCOLS: (vec, count, pad) => wrapVector(vec, count, pad, true),
+  // ERROR.TYPE(error_val): 1 #NULL!, 2 #DIV/0!, 3 #VALUE!, 4 #REF!, 5 #NAME?, 6 #NUM!, 7 #N/A, 9 #SPILL!, 14 #CALC!.
+  'ERROR.TYPE': (v) => {
+    const x = scalar(v);
+    const n = isErr(x) ? { '#NULL!': 1, '#DIV/0!': 2, '#VALUE!': 3, '#REF!': 4, '#NAME?': 5, '#NUM!': 6, '#N/A': 7, '#SPILL!': 9, '#CALC!': 14 }[x.code] : undefined;
+    return n ?? ERR.na;
+  },
 };
+/** PERCENTILE.EXC / QUARTILE.EXC: like PERCENTILE but p is placed among n + 1 slots, so 0 and 1 (and close to them) are #NUM!. */
+function percentileExc(list, p) {
+  const n = [...list].sort((x, y) => x - y);
+  const pos = p * (n.length + 1);
+  if (!n.length || p <= 0 || p >= 1 || pos < 1 || pos > n.length) return ERR.num;
+  const lo = Math.floor(pos);
+  return lo >= n.length ? n[n.length - 1] : n[lo - 1] + (pos - lo) * (n[lo] - n[lo - 1]);
+}
+/** COVARIANCE.P / .S over pairs of numbers in the same places (#N/A when the arrays differ in size). */
+function covariance(a, b, sample) {
+  const [ys, xs] = xyPairs(a, b);
+  const k = ys.length;
+  if (k < (sample ? 2 : 1)) return ERR.div0;
+  const my = ys.reduce((s, x) => s + x, 0) / k; const mx = xs.reduce((s, x) => s + x, 0) / k;
+  return ys.reduce((s, y, i) => s + (y - my) * (xs[i] - mx), 0) / (k - (sample ? 1 : 0));
+}
+/** WRAPROWS / WRAPCOLS: a one-row or one-column array cut into pieces of `count` (#VALUE! for a 2-D one). */
+function wrapVector(vec, count, pad, byCol) {
+  const g = grid(vec);
+  if (g.length > 1 && (g[0]?.length || 0) > 1) return ERR.value;
+  const items = g.flat(); const k = Math.trunc(toNum(scalar(count)));
+  if (k < 1) return ERR.num;
+  const fill = pad == null ? ERR.na : scalar(pad);
+  const pieces = [];
+  for (let i = 0; i < items.length; i += k) { const p = items.slice(i, i + k); while (p.length < k) p.push(fill); pieces.push(p); }
+  if (!pieces.length) return ERR.calc;
+  return { rows: byCol ? transpose(pieces) : pieces };
+}
 
 /** The reference a text names ("B3", "Sheet2!A1:B4", a defined name) as a parse node, or null. */
 function refFromText(t) {
@@ -2602,10 +2854,122 @@ for (const name of ['COUNTIFS', 'SUMIFS']) {
     return k < 0 ? f(...a) : mapItems(a[k], (c) => fns[name](...a.slice(0, k), c, ...a.slice(k + 1)));
   };
 }
+// Database functions see where their criteria range is, so a computed criterion (=C2>100 under a blank header)
+// can be worked out for each record.
+for (const name of ['DSUM', 'DCOUNT', 'DCOUNTA', 'DAVERAGE', 'DMAX', 'DMIN', 'DPRODUCT', 'DSTDEV', 'DSTDEVP', 'DVAR', 'DVARP', 'DGET']) {
+  const f = fns[name];
+  delete fns[name];
+  lazy[name] = (args, ev, eng, si) => {
+    const val = (k) => (args[k] ? ev(args[k]) : undefined);
+    let cr = null;
+    try { cr = args[2] ? eng.evalRef(args[2], si) : null; } catch (e) { passDeep(e); }
+    return f(val(0), val(1), val(2), { eng, si, cr });
+  };
+}
+
+// LAMBDA and the functions that call one for each item, row or column of an array.
+Object.assign(lazy, {
+  // LAMBDA(param1, …, calculation): a function of its own, called as =LAMBDA(x, x*2)(5), from a LET name or a
+  // defined name (=MYFN(5)), or given to MAP / REDUCE / SCAN / BYROW / BYCOL / MAKEARRAY.
+  LAMBDA: (args, ev, eng, si) => {
+    if (!args.length) return ERR.value;
+    const params = args.slice(0, -1);
+    if (params.some((p) => p?.t !== 'name')) return ERR.value;
+    const names = params.map((p) => p.v);
+    if (new Set(names).size !== names.length) return ERR.value;
+    return new Lambda(names, args[args.length - 1], si, [...(eng.scopes || [])]);
+  },
+  // ISOMITTED(param): was this LAMBDA argument left empty (=F(1,))?
+  ISOMITTED: (args, ev, eng) => {
+    const a = args[0];
+    if (a?.t !== 'name') return false;
+    for (let k = (eng.scopes?.length || 0) - 1; k >= 0; k--) if (eng.scopes[k].has(a.v)) return !!eng.scopes[k].omitted?.has(a.v);
+    return false;
+  },
+  // MAP(array1, [array2, …], lambda): the LAMBDA of each item (of each set of items in the same place).
+  MAP: (args, ev, eng) => {
+    if (args.length < 2) return ERR.value;
+    const vals = args.map((a) => ev(a));
+    const fn = lambdaArg(vals.pop());
+    if (isErr(fn)) return fn;
+    const ds = vals.map(readDims);
+    const H = Math.max(...ds.map((d) => d.h)); const W = Math.max(...ds.map((d) => d.w));
+    if (H * W > 1_000_000) return ERR.num;
+    const rows = [];
+    for (let i = 0; i < H; i++) {
+      const row = [];
+      for (let j = 0; j < W; j++) row.push(lambdaItem(callLambda(eng, fn, vals.map((v) => { const x = pickItem(v, i, j); return x === undefined ? ERR.na : x; }))));
+      rows.push(row);
+    }
+    return { rows };
+  },
+  // REDUCE([initial_value], array, lambda(accumulator, value)): the array folded into one value, item by item.
+  REDUCE: (args, ev, eng) => {
+    if (args.length !== 3) return ERR.value;
+    const fn = lambdaArg(ev(args[2]));
+    if (isErr(fn)) return fn;
+    const arr = ev(args[1]);
+    const { h, w } = readDims(arr);
+    let acc = args[0].t === 'missing' ? OMITTED : ev(args[0]);
+    for (let i = 0; i < h; i++) for (let j = 0; j < w; j++) acc = callLambda(eng, fn, [acc, itemAt(arr, i, j) ?? null]);
+    return acc === OMITTED ? ERR.calc : acc;
+  },
+  // SCAN([initial_value], array, lambda(accumulator, value)): every step of REDUCE, in the array's shape.
+  SCAN: (args, ev, eng) => {
+    if (args.length !== 3) return ERR.value;
+    const fn = lambdaArg(ev(args[2]));
+    if (isErr(fn)) return fn;
+    const arr = ev(args[1]);
+    const { h, w } = readDims(arr);
+    let acc = args[0].t === 'missing' ? OMITTED : ev(args[0]);
+    const rows = [];
+    for (let i = 0; i < h; i++) {
+      const row = [];
+      for (let j = 0; j < w; j++) { acc = callLambda(eng, fn, [acc, itemAt(arr, i, j) ?? null]); row.push(lambdaItem(acc)); }
+      rows.push(row);
+    }
+    return { rows };
+  },
+  // BYROW(array, lambda(row)) / BYCOL(array, lambda(column)): one value per row (a column) or per column (a row).
+  BYROW: (args, ev, eng) => {
+    if (args.length !== 2) return ERR.value;
+    const fn = lambdaArg(ev(args[1]));
+    if (isErr(fn)) return fn;
+    const g = grid(ev(args[0]));
+    return { rows: g.map((row) => [lambdaItem(callLambda(eng, fn, [{ rows: [row] }]))]) };
+  },
+  BYCOL: (args, ev, eng) => {
+    if (args.length !== 2) return ERR.value;
+    const fn = lambdaArg(ev(args[1]));
+    if (isErr(fn)) return fn;
+    const g = grid(ev(args[0]));
+    return { rows: [(g[0] || []).map((_, j) => lambdaItem(callLambda(eng, fn, [{ rows: g.map((row) => [row[j]]) }])))] };
+  },
+  // MAKEARRAY(rows, columns, lambda(row, column)): an array worked out from each item's row and column numbers.
+  MAKEARRAY: (args, ev, eng) => {
+    if (args.length !== 3) return ERR.value;
+    const R = Math.trunc(toNum(scalar(ev(args[0])))); const C = Math.trunc(toNum(scalar(ev(args[1]))));
+    const fn = lambdaArg(ev(args[2]));
+    if (isErr(fn)) return fn;
+    if (R < 1 || C < 1) return ERR.value;
+    if (R * C > 1_000_000) return ERR.num;
+    return { rows: Array.from({ length: R }, (_, i) => Array.from({ length: C }, (__, j) => lambdaItem(callLambda(eng, fn, [i + 1, j + 1])))) };
+  },
+  // ISREF(value): is it a reference (a cell, a range, A1#, a name or INDEX / OFFSET… giving one)?
+  ISREF: (args, ev, eng, si) => {
+    const a = args[0];
+    if (!a || a.t === 'missing') return false;
+    let g = null;
+    try { g = eng.evalRef(a, si); } catch (e) { passDeep(e); return false; }
+    return !!g && !isErr(g) && (g.t === 'ref' || g.t === 'range');
+  },
+});
+
 /** Functions that read a single-cell reference as a range (text and logicals in it are skipped, not converted). */
 const REF_AS_RANGE = new Set(['SUM', 'PRODUCT', 'AVERAGE', 'MIN', 'MAX', 'MEDIAN', 'COUNT', 'SUMSQ', 'STDEV', 'STDEV.S', 'STDEVP', 'STDEV.P',
   'VAR', 'VAR.S', 'VARP', 'VAR.P', 'MODE', 'MODE.SNGL', 'LARGE', 'SMALL', 'PERCENTILE', 'PERCENTILE.INC', 'QUARTILE', 'QUARTILE.INC',
-  'AVERAGEA', 'MAXA', 'MINA', 'NPV', 'CORREL', 'SLOPE', 'INTERCEPT', 'RSQ', 'FORECAST', 'FORECAST.LINEAR', 'AND', 'OR', 'XOR']);
+  'AVERAGEA', 'MAXA', 'MINA', 'NPV', 'CORREL', 'SLOPE', 'INTERCEPT', 'RSQ', 'FORECAST', 'FORECAST.LINEAR', 'AND', 'OR', 'XOR',
+  'GEOMEAN', 'HARMEAN', 'AVEDEV', 'DEVSQ', 'SKEW', 'KURT', 'TRIMMEAN', 'PERCENTILE.EXC', 'QUARTILE.EXC', 'MODE.MULT', 'COVARIANCE.P', 'COVARIANCE.S', 'COVAR']);
 /** Functions whose result can be a reference (so =SUM(INDEX(A1:A4, 1)) reads it as a referenced cell). */
 const REF_FNS = new Set(['INDEX', 'OFFSET', 'INDIRECT', 'CHOOSE', 'IF', 'XLOOKUP']);
 /**
@@ -2616,12 +2980,14 @@ const REF_FNS = new Set(['INDEX', 'OFFSET', 'INDIRECT', 'CHOOSE', 'IF', 'XLOOKUP
 const LIFT = {
   ...Object.fromEntries(['LEN', 'UPPER', 'LOWER', 'PROPER', 'TRIM', 'VALUE', 'N', 'ISNUMBER', 'ISTEXT', 'ISNONTEXT', 'ISBLANK', 'ISERROR', 'ISERR',
     'ISNA', 'ISLOGICAL', 'ISEVEN', 'ISODD', 'NOT', 'MONTH', 'YEAR', 'DAY', 'HOUR', 'MINUTE', 'SECOND', 'ABS', 'INT', 'SQRT', 'LN', 'LOG10', 'EXP',
-    'SIGN', 'CHAR', 'CODE', 'CLEAN', 'DATEVALUE', 'TIMEVALUE'].map((k) => [k, [0]])),
+    'SIGN', 'CHAR', 'CODE', 'CLEAN', 'DATEVALUE', 'TIMEVALUE', 'SIN', 'COS', 'TAN', 'ASIN', 'ACOS', 'ATAN', 'SINH', 'COSH', 'TANH',
+    'ERROR.TYPE'].map((k) => [k, [0]])),
   ...Object.fromEntries(['LEFT', 'RIGHT', 'TEXT', 'EXACT', 'REPT', 'WEEKDAY', 'EOMONTH', 'EDATE', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'TRUNC', 'MOD',
-    'LOG', 'POWER', 'CEILING', 'FLOOR', 'MROUND', 'QUOTIENT'].map((k) => [k, [0, 1]])),
+    'LOG', 'POWER', 'CEILING', 'FLOOR', 'MROUND', 'QUOTIENT', 'ATAN2', 'PERMUT'].map((k) => [k, [0, 1]])),
+  STANDARDIZE: [0, 1, 2],
   ...Object.fromEntries(['MID', 'FIND', 'SEARCH', 'DATE', 'TIME'].map((k) => [k, [0, 1, 2]])),
   ...Object.fromEntries(['SUBSTITUTE', 'REPLACE'].map((k) => [k, [0, 1, 2, 3]])),
-  ...Object.fromEntries(['LARGE', 'SMALL', 'PERCENTILE', 'PERCENTILE.INC', 'QUARTILE', 'QUARTILE.INC'].map((k) => [k, [1]])),
+  ...Object.fromEntries(['LARGE', 'SMALL', 'PERCENTILE', 'PERCENTILE.INC', 'QUARTILE', 'QUARTILE.INC', 'PERCENTILE.EXC', 'QUARTILE.EXC'].map((k) => [k, [1]])),
   ...Object.fromEntries(['MATCH', 'VLOOKUP', 'HLOOKUP', 'XLOOKUP', 'XMATCH'].map((k) => [k, [0]])),
   INDEX: [1, 2],
 };
@@ -2633,15 +2999,15 @@ export const FUNCS = {
 
 /** Function names grouped like Excel's Formulas tab (also used for autocomplete hints). */
 export const FUNCTION_GROUPS = {
-  'Math & Trig': ['SUBTOTAL', 'SUM', 'SUMIF', 'SUMIFS', 'SUMPRODUCT', 'PRODUCT', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'INT', 'TRUNC', 'ABS', 'SQRT', 'POWER', 'MOD', 'CEILING', 'FLOOR', 'EXP', 'LN', 'LOG', 'LOG10', 'PI', 'RAND', 'RANDBETWEEN', 'SIGN', 'MROUND', 'QUOTIENT', 'FACT', 'SUMSQ', 'GCD', 'LCM', 'COMBIN', 'RADIANS', 'DEGREES', 'EVEN', 'ODD', 'MMULT'],
-  Statistical: ['AVERAGE', 'AVERAGEIF', 'AVERAGEIFS', 'MAXIFS', 'MINIFS', 'COUNT', 'COUNTA', 'COUNTBLANK', 'COUNTIF', 'COUNTIFS', 'MAX', 'MIN', 'MEDIAN', 'MODE', 'STDEV', 'STDEV.S', 'STDEV.P', 'STDEVP', 'VAR', 'VAR.S', 'VAR.P', 'VARP', 'PERCENTILE', 'PERCENTILE.INC', 'QUARTILE', 'QUARTILE.INC', 'PERCENTRANK', 'PERCENTRANK.INC', 'PERCENTRANK.EXC', 'LARGE', 'SMALL', 'RANK', 'MAXA', 'MINA', 'CORREL', 'PEARSON', 'RSQ', 'SLOPE', 'INTERCEPT', 'FORECAST', 'FORECAST.LINEAR', 'TREND', 'FREQUENCY', 'NORM.DIST', 'NORM.INV', 'NORM.S.DIST', 'NORM.S.INV'],
-  Logical: ['IF', 'IFS', 'IFERROR', 'IFNA', 'SWITCH', 'AND', 'OR', 'XOR', 'NOT', 'TRUE', 'FALSE'],
+  'Math & Trig': ['SUBTOTAL', 'SUM', 'SUMIF', 'SUMIFS', 'SUMPRODUCT', 'PRODUCT', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'INT', 'TRUNC', 'ABS', 'SQRT', 'POWER', 'MOD', 'CEILING', 'FLOOR', 'EXP', 'LN', 'LOG', 'LOG10', 'PI', 'RAND', 'RANDBETWEEN', 'SIGN', 'MROUND', 'QUOTIENT', 'FACT', 'SUMSQ', 'GCD', 'LCM', 'COMBIN', 'PERMUT', 'RADIANS', 'DEGREES', 'EVEN', 'ODD', 'MMULT', 'SIN', 'COS', 'TAN', 'ASIN', 'ACOS', 'ATAN', 'ATAN2', 'SINH', 'COSH', 'TANH', 'RANDARRAY'],
+  Statistical: ['AVERAGE', 'AVERAGEIF', 'AVERAGEIFS', 'MAXIFS', 'MINIFS', 'COUNT', 'COUNTA', 'COUNTBLANK', 'COUNTIF', 'COUNTIFS', 'MAX', 'MIN', 'MEDIAN', 'MODE', 'STDEV', 'STDEV.S', 'STDEV.P', 'STDEVP', 'VAR', 'VAR.S', 'VAR.P', 'VARP', 'PERCENTILE', 'PERCENTILE.INC', 'PERCENTILE.EXC', 'QUARTILE', 'QUARTILE.INC', 'QUARTILE.EXC', 'PERCENTRANK', 'PERCENTRANK.INC', 'PERCENTRANK.EXC', 'LARGE', 'SMALL', 'RANK', 'MAXA', 'MINA', 'CORREL', 'PEARSON', 'RSQ', 'SLOPE', 'INTERCEPT', 'FORECAST', 'FORECAST.LINEAR', 'TREND', 'FREQUENCY', 'NORM.DIST', 'NORM.INV', 'NORM.S.DIST', 'NORM.S.INV', 'GEOMEAN', 'HARMEAN', 'MODE.MULT', 'AVEDEV', 'DEVSQ', 'SKEW', 'KURT', 'STANDARDIZE', 'TRIMMEAN', 'COVARIANCE.P', 'COVARIANCE.S'],
+  Logical: ['IF', 'IFS', 'IFERROR', 'IFNA', 'SWITCH', 'AND', 'OR', 'XOR', 'NOT', 'TRUE', 'FALSE', 'LET', 'LAMBDA', 'MAP', 'REDUCE', 'SCAN', 'BYROW', 'BYCOL', 'MAKEARRAY'],
   Text: ['CONCAT', 'CONCATENATE', 'TEXTJOIN', 'LEFT', 'RIGHT', 'MID', 'LEN', 'UPPER', 'LOWER', 'PROPER', 'TRIM', 'SUBSTITUTE', 'REPLACE', 'FIND', 'SEARCH', 'REPT', 'TEXT', 'VALUE', 'EXACT', 'CHAR', 'CODE', 'CLEAN'],
   'Date & Time': ['TODAY', 'NOW', 'DATE', 'TIME', 'YEAR', 'MONTH', 'DAY', 'HOUR', 'MINUTE', 'SECOND', 'WEEKDAY', 'WEEKNUM', 'ISOWEEKNUM', 'EDATE', 'EOMONTH', 'DAYS', 'DATEDIF', 'DATEVALUE', 'TIMEVALUE', 'YEARFRAC', 'NETWORKDAYS', 'WORKDAY'],
-  'Lookup & Reference': ['VLOOKUP', 'HLOOKUP', 'XLOOKUP', 'LOOKUP', 'INDEX', 'MATCH', 'CHOOSE', 'INDIRECT', 'OFFSET', 'XMATCH', 'ROWS', 'COLUMNS', 'ADDRESS', 'HYPERLINK', 'TRANSPOSE', 'SORT', 'UNIQUE', 'FILTER', 'SEQUENCE', 'FORMULATEXT'],
-  Information: ['ISBLANK', 'ISNUMBER', 'ISTEXT', 'ISNONTEXT', 'ISLOGICAL', 'ISERROR', 'ISERR', 'ISNA', 'ISEVEN', 'ISODD', 'N', 'NA', 'SHEET', 'SHEETS'],
+  'Lookup & Reference': ['VLOOKUP', 'HLOOKUP', 'XLOOKUP', 'LOOKUP', 'INDEX', 'MATCH', 'CHOOSE', 'INDIRECT', 'OFFSET', 'XMATCH', 'ROWS', 'COLUMNS', 'ADDRESS', 'HYPERLINK', 'TRANSPOSE', 'SORT', 'UNIQUE', 'FILTER', 'SEQUENCE', 'FORMULATEXT', 'EXPAND', 'WRAPROWS', 'WRAPCOLS'],
+  Information: ['ISBLANK', 'ISNUMBER', 'ISTEXT', 'ISNONTEXT', 'ISLOGICAL', 'ISERROR', 'ISERR', 'ISNA', 'ISEVEN', 'ISODD', 'ISREF', 'ISOMITTED', 'ERROR.TYPE', 'N', 'NA', 'SHEET', 'SHEETS'],
   Financial: ['FV', 'IPMT', 'IRR', 'NPER', 'NPV', 'PMT', 'PPMT', 'PV', 'RATE', 'SLN', 'CUMIPMT', 'CUMPRINC', 'XNPV'],
-  Database: ['DSUM', 'DCOUNT', 'DCOUNTA', 'DAVERAGE', 'DMAX', 'DMIN', 'DGET'],
+  Database: ['DSUM', 'DCOUNT', 'DCOUNTA', 'DAVERAGE', 'DMAX', 'DMIN', 'DGET', 'DPRODUCT', 'DSTDEV', 'DSTDEVP', 'DVAR', 'DVARP'],
 };
 export const FUNCTION_NAMES = Object.keys(FUNCS).sort();
 
@@ -2862,7 +3228,10 @@ export function formatWith(v0, f0) {
  * { sheet, kind: 'cell'|'range'|'col'|'row', a: {r,c,ar,ac}, b } and returns a replacement object, or null for #REF!.
  */
 function rewrite(src, map, onName = null) {
+  let lost = false; // the reference just before became #REF! (a spill reference's # then goes too: A1# → #REF!)
   return tokenize(src).map((t) => {
+    const after = lost; lost = false;
+    if (t.type === 'op' && t.text === '#' && after) return '';
     if (t.type === 'qname' && onName) {
       const { sheet, ref } = splitSheet(t.text);
       const res = onName(sheet);
@@ -2883,7 +3252,7 @@ function rewrite(src, map, onName = null) {
       b = { r: Number(parts[1].replace('$', '')) - 1, ar: parts[1].startsWith('$'), c: MAX_COLS - 1, ac: true };
     }
     const res = map({ sheet, kind, a, b });
-    if (!res) return '#REF!';
+    if (!res) { lost = true; return '#REF!'; }
     const cell = (p) => `${p.ac ? '$' : ''}${colName(p.c)}${p.ar ? '$' : ''}${p.r + 1}`;
     const pre = res.sheet !== undefined ? (res.sheet ? `${quoteSheetRef(res.sheet)}!` : '') : prefix;
     if (kind === 'col') return `${pre}${res.a.ac ? '$' : ''}${colName(res.a.c)}:${res.b.ac ? '$' : ''}${colName(res.b.c)}`;
@@ -2991,7 +3360,8 @@ export function deleteSheetInFormula(raw, name, sheets = null) {
 }
 
 /** Functions newer than Excel 2007, which .xlsx files store with an _xlfn. prefix (FILTER / SORT also _xlws.). */
-const XLFN = new Set(['AGGREGATE', 'NORM.DIST', 'NORM.INV', 'NORM.S.DIST', 'NORM.S.INV', 'ARABIC', 'BASE', 'BITAND', 'BITLSHIFT', 'BITOR', 'BITRSHIFT', 'BITXOR', 'CEILING.MATH', 'CEILING.PRECISE', 'CONCAT', 'COT', 'COTH', 'CSC', 'CSCH', 'DAYS', 'DECIMAL', 'FLOOR.MATH', 'FLOOR.PRECISE', 'FORECAST.LINEAR', 'FORMULATEXT', 'IFNA', 'IFS', 'IMAGE', 'ISFORMULA', 'ISOWEEKNUM', 'LAMBDA', 'LET', 'MAXIFS', 'MINIFS', 'MODE.MULT', 'MODE.SNGL', 'NUMBERVALUE', 'PERCENTILE.EXC', 'PERCENTILE.INC', 'PERCENTRANK.EXC', 'PERCENTRANK.INC', 'QUARTILE.EXC', 'QUARTILE.INC', 'RANDARRAY', 'RANK.AVG', 'RANK.EQ', 'SEQUENCE', 'SHEET', 'SHEETS', 'SORTBY', 'STDEV.P', 'STDEV.S', 'SWITCH', 'TEXTAFTER', 'TEXTBEFORE', 'TEXTJOIN', 'TEXTSPLIT', 'UNICHAR', 'UNICODE', 'UNIQUE', 'VAR.P', 'VAR.S', 'VSTACK', 'HSTACK', 'XLOOKUP', 'XMATCH', 'XOR', 'TOCOL', 'TOROW', 'TAKE', 'DROP', 'CHOOSECOLS', 'CHOOSEROWS', 'EXPAND', 'WRAPROWS', 'WRAPCOLS']);
+const XLFN = new Set(['AGGREGATE', 'NORM.DIST', 'NORM.INV', 'NORM.S.DIST', 'NORM.S.INV', 'ARABIC', 'BASE', 'BITAND', 'BITLSHIFT', 'BITOR', 'BITRSHIFT', 'BITXOR', 'CEILING.MATH', 'CEILING.PRECISE', 'CONCAT', 'COT', 'COTH', 'CSC', 'CSCH', 'DAYS', 'DECIMAL', 'FLOOR.MATH', 'FLOOR.PRECISE', 'FORECAST.LINEAR', 'FORMULATEXT', 'IFNA', 'IFS', 'IMAGE', 'ISFORMULA', 'ISOWEEKNUM', 'LAMBDA', 'LET', 'MAXIFS', 'MINIFS', 'MODE.MULT', 'MODE.SNGL', 'NUMBERVALUE', 'PERCENTILE.EXC', 'PERCENTILE.INC', 'PERCENTRANK.EXC', 'PERCENTRANK.INC', 'QUARTILE.EXC', 'QUARTILE.INC', 'RANDARRAY', 'RANK.AVG', 'RANK.EQ', 'SEQUENCE', 'SHEET', 'SHEETS', 'SORTBY', 'STDEV.P', 'STDEV.S', 'SWITCH', 'TEXTAFTER', 'TEXTBEFORE', 'TEXTJOIN', 'TEXTSPLIT', 'UNICHAR', 'UNICODE', 'UNIQUE', 'VAR.P', 'VAR.S', 'VSTACK', 'HSTACK', 'XLOOKUP', 'XMATCH', 'XOR', 'TOCOL', 'TOROW', 'TAKE', 'DROP', 'CHOOSECOLS', 'CHOOSEROWS', 'EXPAND', 'WRAPROWS', 'WRAPCOLS',
+  'MAP', 'REDUCE', 'SCAN', 'BYROW', 'BYCOL', 'MAKEARRAY', 'ISOMITTED', 'COVARIANCE.P', 'COVARIANCE.S']);
 const XLWS = new Set(['FILTER', 'SORT']);
 /** Names a formula's LET / LAMBDA calls declare as parameters (upper case). */
 function letParams(toks) {
@@ -3021,7 +3391,8 @@ export function toFileFormula(src) {
   const toks = tokenize(src);
   const params = /\b(LET|LAMBDA)\s*\(/i.test(src) ? letParams(toks) : new Set();
   return toks.map((t) => {
-    if (t.type === 'name' && params.has(t.text.toUpperCase().replace(XLPM_RE, ''))) return `_xlpm.${t.text.replace(XLPM_RE, '')}`;
+    const called = t.type === 'fn' && !FUNCS[stripXlfn(t.text).toUpperCase()]; // =LET(f, LAMBDA(…), f(2))
+    if ((t.type === 'name' || called) && params.has(t.text.toUpperCase().replace(XLPM_RE, ''))) return `_xlpm.${t.text.replace(XLPM_RE, '')}`;
     if (t.type !== 'fn') return t.text;
     const name = stripXlfn(t.text).toUpperCase();
     if (XLWS.has(name)) return `_xlfn._xlws.${name}`;
@@ -3031,7 +3402,7 @@ export function toFileFormula(src) {
 /** A formula (without "=") read from an .xlsx file: the _xlfn. / _xlws. / _xlpm. prefixes dropped. */
 export function fromFileFormula(src) {
   if (!/_xl(fn|ws|pm)\./i.test(src)) return src;
-  return tokenize(src).map((t) => (t.type === 'fn' ? stripXlfn(t.text) : t.type === 'name' ? stripXlfn(t.text).replace(XLPM_RE, '') : t.text)).join('');
+  return tokenize(src).map((t) => (t.type === 'fn' || t.type === 'name' ? stripXlfn(t.text).replace(XLPM_RE, '') : t.text)).join('');
 }
 
 /**
