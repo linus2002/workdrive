@@ -6,6 +6,7 @@ import {
   ThumbsDown, Smile, Lock, Shield, Settings, Globe, Cloud, Sun, Zap, Bell, BookOpen, Rocket, Gift, Camera, Music, Leaf, Coffee, Car, Plane,
 } from 'lucide-react';
 import { ChartSvg } from './charts';
+import { t } from '../i18n/core';
 
 /** Icons offered by Insert → Icons, stored on the object by name. */
 export const ICONS = {
@@ -65,8 +66,8 @@ const MAX_IMG = 1280;
 /** Read an image file as a data URL, scaled down to at most 1280 px and re-encoded, so workbooks stay small. */
 export function readImageFile(file) {
   return new Promise((resolve, reject) => {
-    if (!file || !/^image\//.test(file.type)) { reject(new Error('That file isn’t a picture.')); return; }
-    if (file.size > 20 * 1024 * 1024) { reject(new Error('Pictures can be up to 20 MB.')); return; }
+    if (!file || !/^image\//.test(file.type)) { reject(new Error(t('That file isn’t a picture.'))); return; }
+    if (file.size > 20 * 1024 * 1024) { reject(new Error(t('Pictures can be up to 20 MB.'))); return; }
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
@@ -80,7 +81,7 @@ export function readImageFile(file) {
       const keepAlpha = /png|gif|svg|webp/.test(file.type);
       resolve({ src: cv.toDataURL(keepAlpha ? 'image/png' : 'image/jpeg', 0.85), w, h });
     };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('This picture couldn’t be opened.')); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error(t('This picture couldn’t be opened.'))); };
     img.src = url;
   });
 }
@@ -126,10 +127,10 @@ export function SheetObject({ obj, left, top, data, colors, selected, handles = 
   return (
     <div className={`sx-obj sx-obj-${obj.type} ${selected ? 'on' : ''} ${readOnly ? 'ro' : ''}`} style={{ left, top, width: w, height: h, ...boxStyle, transform: transformOf(obj) }} data-obj={obj.id}
       onMouseDown={(e) => onDown?.(e, 'move')} onDoubleClick={onDouble} onContextMenu={onContext}
-      role="img" aria-label={obj.type === 'chart' ? `Chart: ${obj.title || 'untitled'}` : obj.type === 'image' ? obj.alt || 'Picture' : obj.type === 'icon' ? `${obj.icon} icon` : text || obj.type}>
+      role="img" aria-label={obj.type === 'chart' ? t('Chart: {title}', { title: obj.title || t('untitled') }) : obj.type === 'image' ? obj.alt || t('Picture') : obj.type === 'icon' ? t('{name} icon', { name: t(obj.icon) }) : text || obj.type}>
       {body}
       {hasText && (editing ? (
-        <textarea className="sx-obj-edit" style={textStyle} value={text} autoFocus aria-label="Text"
+        <textarea className="sx-obj-edit" style={textStyle} value={text} autoFocus aria-label={t('Text')}
           onChange={(e) => onText(e.target.value)} onBlur={onTextDone} onMouseDown={(e) => e.stopPropagation()}
           onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); onTextDone(); } }} />
       ) : text ? <div className={`sx-obj-label ${obj.type === 'wordart' ? 'wordart' : ''}`} style={textStyle}>{text}</div> : null)}

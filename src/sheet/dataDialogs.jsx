@@ -5,7 +5,7 @@ import { useDialogFocus } from '../utils/useDialogFocus';
 import { parseDelimited, VALIDATION_TYPES, VALIDATION_OPS, CONSOLIDATE_FNS } from './dataTools';
 import { t } from '../i18n/core.js';
 
-function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', extra, closeLabel }) {
+function Shell({ title, width, children, onCancel, onOk, okLabel = t('OK'), extra, closeLabel }) {
   const dlgRef = useRef(null);
   useDialogFocus(dlgRef, onCancel);
   return (
@@ -18,7 +18,7 @@ function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', extra, 
         <div className="sx-dialog-actions">
           {extra}
           <span className="grow" />
-          <button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>{closeLabel || (onOk ? 'Cancel' : 'Close')}</button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>{closeLabel || (onOk ? t('Cancel') : t('Close'))}</button>
           {onOk && <button type="submit" className="btn btn-primary btn-sm">{okLabel}</button>}
         </div>
       </form>
@@ -27,13 +27,13 @@ function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', extra, 
 }
 const Err = ({ msg }) => (msg ? <p className="sx-dialog-err" role="alert">{msg}</p> : null);
 const Preview = ({ rows, max = 8 }) => (
-  <div className="sx-preview" role="table" aria-label="Preview">
+  <div className="sx-preview" role="table" aria-label={t('Preview')}>
     {rows.slice(0, max).map((r, i) => (
       <div key={i} className={`sx-preview-row ${i === 0 ? 'head' : ''}`} role="row">
         {r.slice(0, 8).map((c, j) => <span key={j} role="cell" className="truncate" title={c}>{c}</span>)}
       </div>
     ))}
-    {rows.length > max && <div className="sx-fc-hint">…and {rows.length - max} more rows</div>}
+    {rows.length > max && <div className="sx-fc-hint">{t('{n, plural, one {…and # more row} other {…and # more rows}}', { n: rows.length - max })}</div>}
   </div>
 );
 
@@ -46,17 +46,17 @@ export function ImportDialog({ source, text, rows: given, here, onLoad, onCancel
   const parsed = useMemo(() => (given ? { rows: given } : parseDelimited(text, delim)), [given, text, delim]);
   const rows = parsed.rows;
   return (
-    <Shell title={source} width={640} onCancel={onCancel} okLabel="Load" onOk={() => rows.length && onLoad({ rows, dest, delimiter: parsed.delimiter })}>
+    <Shell title={source} width={640} onCancel={onCancel} okLabel={t('Load')} onOk={() => rows.length && onLoad({ rows, dest, delimiter: parsed.delimiter })}>
       {!given && (
-        <label className="sx-field">Delimiter
-          <select className="select" value={delim} onChange={(e) => setDelim(e.target.value)}>{DELIMS.map(([v, l]) => <option key={l} value={v}>{l}</option>)}</select>
+        <label className="sx-field">{t('Delimiter')}
+          <select className="select" value={delim} onChange={(e) => setDelim(e.target.value)}>{DELIMS.map(([v, l]) => <option key={l} value={v}>{t(l)}</option>)}</select>
         </label>
       )}
-      {rows.length ? <Preview rows={rows} /> : <p className="sx-fc-hint">No data found.</p>}
-      <p className="sx-fc-hint">{rows.length} rows × {Math.max(0, ...rows.map((r) => r.length))} columns</p>
-      <div className="sx-radio-list" role="radiogroup" aria-label="Load to">
-        <label className="sx-check"><input type="radio" checked={dest === 'new'} onChange={() => setDest('new')} /> Load to a new sheet (as a table)</label>
-        <label className="sx-check"><input type="radio" checked={dest === 'here'} onChange={() => setDest('here')} /> Load here, starting at {here}</label>
+      {rows.length ? <Preview rows={rows} /> : <p className="sx-fc-hint">{t('No data found.')}</p>}
+      <p className="sx-fc-hint">{t('{rows, plural, one {# row} other {# rows}} × {cols, plural, one {# column} other {# columns}}', { rows: rows.length, cols: Math.max(0, ...rows.map((r) => r.length)) })}</p>
+      <div className="sx-radio-list" role="radiogroup" aria-label={t('Load to')}>
+        <label className="sx-check"><input type="radio" checked={dest === 'new'} onChange={() => setDest('new')} /> {t('Load to a new sheet (as a table)')}</label>
+        <label className="sx-check"><input type="radio" checked={dest === 'here'} onChange={() => setDest('here')} /> {t('Load here, starting at {cell}', { cell: here })}</label>
       </div>
     </Shell>
   );
@@ -66,26 +66,26 @@ export function ImportDialog({ source, text, rows: given, here, onLoad, onCancel
 export function SortDialog({ columns, header: header0, onOk, onCancel }) {
   const [header, setHeader] = useState(header0);
   const [levels, setLevels] = useState([{ c: columns[0]?.c ?? 0, desc: false }]);
-  const label = (col) => (header ? col.head || col.letter : `Column ${col.letter}`);
+  const label = (col) => (header ? col.head || col.letter : t('Column {letter}', { letter: col.letter }));
   const set = (i, patch) => setLevels(levels.map((l, k) => (k === i ? { ...l, ...patch } : l)));
   return (
-    <Shell title="Sort" width={520} onCancel={onCancel} onOk={() => onOk({ levels, header })}
+    <Shell title={t('Sort')} width={520} onCancel={onCancel} onOk={() => onOk({ levels, header })}
       extra={(
         <>
-          <button type="button" className="btn btn-secondary btn-sm" disabled={levels.length >= 6} onClick={() => setLevels([...levels, { c: columns[Math.min(levels.length, columns.length - 1)]?.c ?? 0, desc: false }])}>Add Level</button>
-          <button type="button" className="btn btn-secondary btn-sm" disabled={levels.length <= 1} onClick={() => setLevels(levels.slice(0, -1))}>Delete Level</button>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={levels.length >= 6} onClick={() => setLevels([...levels, { c: columns[Math.min(levels.length, columns.length - 1)]?.c ?? 0, desc: false }])}>{t('Add Level')}</button>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={levels.length <= 1} onClick={() => setLevels(levels.slice(0, -1))}>{t('Delete Level')}</button>
         </>
       )}>
-      <label className="sx-check"><input type="checkbox" checked={header} onChange={(e) => setHeader(e.target.checked)} /> My data has headers</label>
+      <label className="sx-check"><input type="checkbox" checked={header} onChange={(e) => setHeader(e.target.checked)} /> {t('My data has headers')}</label>
       <div className="sx-sort-levels">
         {levels.map((l, i) => (
           <div key={i} className="sx-sort-level">
-            <span className="sx-fc-hint">{i === 0 ? 'Sort by' : 'Then by'}</span>
-            <select className="select" value={l.c} onChange={(e) => set(i, { c: Number(e.target.value) })} aria-label={`${i === 0 ? 'Sort by' : 'Then by'} column`}>
+            <span className="sx-fc-hint">{i === 0 ? t('Sort by') : t('Then by')}</span>
+            <select className="select" value={l.c} onChange={(e) => set(i, { c: Number(e.target.value) })} aria-label={i === 0 ? t('Sort by column') : t('Then by column')}>
               {columns.map((col) => <option key={col.c} value={col.c}>{label(col)}</option>)}
             </select>
-            <select className="select" value={l.desc ? 'd' : 'a'} onChange={(e) => set(i, { desc: e.target.value === 'd' })} aria-label="Order">
-              <option value="a">Smallest to Largest / A to Z</option><option value="d">Largest to Smallest / Z to A</option>
+            <select className="select" value={l.desc ? 'd' : 'a'} onChange={(e) => set(i, { desc: e.target.value === 'd' })} aria-label={t('Order')}>
+              <option value="a">{t('Smallest to Largest / A to Z')}</option><option value="d">{t('Largest to Smallest / Z to A')}</option>
             </select>
           </div>
         ))}
@@ -99,20 +99,20 @@ export function AdvancedFilterDialog({ list, onOk, onCancel }) {
   const [v, setV] = useState({ list, crit: '', copy: false, to: '', unique: false });
   const [err, setErr] = useState('');
   return (
-    <Shell title="Advanced Filter" width={420} onCancel={onCancel} onOk={() => {
-      if (!v.crit.trim() && !v.unique) { setErr('Enter a criteria range (headers plus conditions), or tick Unique records only.'); return; }
-      if (v.copy && !v.to.trim()) { setErr('Enter where to copy the results.'); return; }
+    <Shell title={t('Advanced Filter')} width={420} onCancel={onCancel} onOk={() => {
+      if (!v.crit.trim() && !v.unique) { setErr(t('Enter a criteria range (headers plus conditions), or tick Unique records only.')); return; }
+      if (v.copy && !v.to.trim()) { setErr(t('Enter where to copy the results.')); return; }
       onOk(v);
     }}>
-      <div className="sx-radio-list" role="radiogroup" aria-label="Action">
-        <label className="sx-check"><input type="radio" checked={!v.copy} onChange={() => setV({ ...v, copy: false })} /> Filter the list, in-place</label>
-        <label className="sx-check"><input type="radio" checked={v.copy} onChange={() => setV({ ...v, copy: true })} /> Copy to another location</label>
+      <div className="sx-radio-list" role="radiogroup" aria-label={t('Action')}>
+        <label className="sx-check"><input type="radio" checked={!v.copy} onChange={() => setV({ ...v, copy: false })} /> {t('Filter the list, in-place')}</label>
+        <label className="sx-check"><input type="radio" checked={v.copy} onChange={() => setV({ ...v, copy: true })} /> {t('Copy to another location')}</label>
       </div>
-      <label className="sx-field">List range<input className="input mono" value={v.list} onChange={(e) => setV({ ...v, list: e.target.value })} /></label>
-      <label className="sx-field">Criteria range<input className="input mono" value={v.crit} placeholder="e.g. $H$1:$I$2" onChange={(e) => { setV({ ...v, crit: e.target.value }); setErr(''); }} /></label>
-      {v.copy && <label className="sx-field">Copy to<input className="input mono" value={v.to} placeholder="e.g. $K$1" onChange={(e) => setV({ ...v, to: e.target.value })} /></label>}
-      <label className="sx-check"><input type="checkbox" checked={v.unique} onChange={(e) => setV({ ...v, unique: e.target.checked })} /> Unique records only</label>
-      <p className="sx-fc-hint">Criteria: the first row repeats column headers; conditions in one row must all match, separate rows are alternatives (e.g. East / &gt;100).</p>
+      <label className="sx-field">{t('List range')}<input className="input mono" value={v.list} onChange={(e) => setV({ ...v, list: e.target.value })} /></label>
+      <label className="sx-field">{t('Criteria range')}<input className="input mono" value={v.crit} placeholder={t('e.g. {example}', { example: '$H$1:$I$2' })} onChange={(e) => { setV({ ...v, crit: e.target.value }); setErr(''); }} /></label>
+      {v.copy && <label className="sx-field">{t('Copy to')}<input className="input mono" value={v.to} placeholder={t('e.g. {example}', { example: '$K$1' })} onChange={(e) => setV({ ...v, to: e.target.value })} /></label>}
+      <label className="sx-check"><input type="checkbox" checked={v.unique} onChange={(e) => setV({ ...v, unique: e.target.checked })} /> {t('Unique records only')}</label>
+      <p className="sx-fc-hint">{t('Criteria: the first row repeats column headers; conditions in one row must all match, separate rows are alternatives (e.g. East / >100).')}</p>
       <Err msg={err} />
     </Shell>
   );
@@ -129,17 +129,17 @@ export function TextToColumnsDialog({ sample, dest: dest0, onOk, onCancel }) {
     return s.split(re);
   };
   const preview = sample.slice(0, 8).map(split);
-  const box = (k, l) => <label className="sx-check"><input type="checkbox" checked={!!d[k]} onChange={(e) => setD({ ...d, [k]: e.target.checked })} /> {l}</label>;
+  const box = (k, l) => <label className="sx-check"><input type="checkbox" checked={!!d[k]} onChange={(e) => setD({ ...d, [k]: e.target.checked })} /> {t(l)}</label>;
   return (
-    <Shell title="Convert Text to Columns" width={560} onCancel={onCancel} okLabel="Finish" onOk={() => onOk({ split, dest })}>
-      <div className="sx-fc-label">Delimiters</div>
+    <Shell title={t('Convert Text to Columns')} width={560} onCancel={onCancel} okLabel={t('Finish')} onOk={() => onOk({ split, dest })}>
+      <div className="sx-fc-label">{t('Delimiters')}</div>
       <div className="sx-fc-checks">
         {box('tab', 'Tab')}{box('semicolon', 'Semicolon')}{box('comma', 'Comma')}{box('space', 'Space')}
-        <label className="sx-check">Other <input className="input sx-other" maxLength={1} value={d.other} onChange={(e) => setD({ ...d, other: e.target.value })} aria-label="Other delimiter" /></label>
+        <label className="sx-check">{t('Other')} <input className="input sx-other" maxLength={1} value={d.other} onChange={(e) => setD({ ...d, other: e.target.value })} aria-label={t('Other delimiter')} /></label>
       </div>
       {box('merge', 'Treat consecutive delimiters as one')}
       <Preview rows={preview} />
-      <label className="sx-field">Destination<input className="input mono" value={dest} onChange={(e) => setDest(e.target.value)} /></label>
+      <label className="sx-field">{t('Destination')}<input className="input mono" value={dest} onChange={(e) => setDest(e.target.value)} /></label>
     </Shell>
   );
 }
@@ -150,17 +150,17 @@ export function RemoveDuplicatesDialog({ columns, header: header0, onOk, onCance
   const [on, setOn] = useState(() => new Set(columns.map((c) => c.c)));
   const toggle = (c) => { const n = new Set(on); if (n.has(c)) n.delete(c); else n.add(c); setOn(n); };
   return (
-    <Shell title="Remove Duplicates" width={400} onCancel={onCancel} onOk={() => on.size && onOk({ cols: [...on], header })}
+    <Shell title={t('Remove Duplicates')} width={400} onCancel={onCancel} onOk={() => on.size && onOk({ cols: [...on], header })}
       extra={(
         <>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOn(new Set(columns.map((c) => c.c)))}>Select All</button>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOn(new Set())}>Unselect All</button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOn(new Set(columns.map((c) => c.c)))}>{t('Select All')}</button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOn(new Set())}>{t('Unselect All')}</button>
         </>
       )}>
-      <p className="sx-fc-hint">To delete duplicate values, select one or more columns that contain duplicates.</p>
-      <label className="sx-check"><input type="checkbox" checked={header} onChange={(e) => setHeader(e.target.checked)} /> My data has headers</label>
+      <p className="sx-fc-hint">{t('To delete duplicate values, select one or more columns that contain duplicates.')}</p>
+      <label className="sx-check"><input type="checkbox" checked={header} onChange={(e) => setHeader(e.target.checked)} /> {t('My data has headers')}</label>
       <div className="sx-dup-cols">
-        {columns.map((col) => <label key={col.c} className="sx-check"><input type="checkbox" checked={on.has(col.c)} onChange={() => toggle(col.c)} /> {header ? col.head || `Column ${col.letter}` : `Column ${col.letter}`}</label>)}
+        {columns.map((col) => <label key={col.c} className="sx-check"><input type="checkbox" checked={on.has(col.c)} onChange={() => toggle(col.c)} /> {header ? col.head || t('Column {letter}', { letter: col.letter }) : t('Column {letter}', { letter: col.letter })}</label>)}
       </div>
     </Shell>
   );
@@ -174,53 +174,53 @@ export function ValidationDialog({ rule: r0, onOk, onClear, onCancel }) {
   const set = (patch) => { setR({ ...r, ...patch }); setErr(''); };
   const needsB = r.op === 'between' || r.op === 'notBetween';
   const ok = () => {
-    if (r.type === 'list' && !String(r.list || '').trim()) { setErr('Enter the list items (comma-separated) or a range like =$A$1:$A$5.'); setTab('settings'); return; }
+    if (r.type === 'list' && !String(r.list || '').trim()) { setErr(t('Enter the list items (comma-separated) or a range like =$A$1:$A$5.')); setTab('settings'); return; }
     if (r.type === 'custom' && !String(r.a || '').replace(/^=/, '').trim()) { setErr(t('Enter a formula that gives TRUE for allowed entries, like =AND(B2>0,B2<1000).')); setTab('settings'); return; }
-    if (!['any', 'list', 'custom'].includes(r.type) && (r.a == null || r.a === '' || (needsB && (r.b == null || r.b === '')))) { setErr('Enter the limits for this rule.'); setTab('settings'); return; }
+    if (!['any', 'list', 'custom'].includes(r.type) && (r.a == null || r.a === '' || (needsB && (r.b == null || r.b === '')))) { setErr(t('Enter the limits for this rule.')); setTab('settings'); return; }
     onOk(r.type === 'custom' ? { ...r, a: `=${String(r.a).trim().replace(/^=/, '')}` } : r);
   };
   return (
-    <Shell title="Data Validation" width={480} onCancel={onCancel} onOk={ok} extra={<button type="button" className="btn btn-ghost btn-sm" onClick={onClear}>Clear All</button>}>
+    <Shell title={t('Data Validation')} width={480} onCancel={onCancel} onOk={ok} extra={<button type="button" className="btn btn-ghost btn-sm" onClick={onClear}>{t('Clear All')}</button>}>
       <div className="sx-fc-tabs" role="tablist">
-        {[['settings', 'Settings'], ['input', 'Input Message'], ['error', 'Error Alert']].map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>)}
+        {[['settings', t('Settings')], ['input', t('Input Message')], ['error', t('Error Alert')]].map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>)}
       </div>
       {tab === 'settings' && (
         <div className="sx-fc-grid2">
-          <label className="sx-field">Allow
+          <label className="sx-field">{t('Allow')}
             <select className="select" value={r.type} onChange={(e) => set({ type: e.target.value })}>{Object.entries(VALIDATION_TYPES).map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}</select>
           </label>
           {!['any', 'list', 'custom'].includes(r.type) && (
-            <label className="sx-field">Data
-              <select className="select" value={r.op} onChange={(e) => set({ op: e.target.value })}>{Object.entries(VALIDATION_OPS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+            <label className="sx-field">{t('Data')}
+              <select className="select" value={r.op} onChange={(e) => set({ op: e.target.value })}>{Object.entries(VALIDATION_OPS).map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}</select>
             </label>
           )}
-          {r.type === 'list' && <label className="sx-field sx-fc-full">Source<input className="input" value={r.list || ''} placeholder="Yes, No, Maybe   or   =$A$1:$A$5" onChange={(e) => set({ list: e.target.value })} /></label>}
+          {r.type === 'list' && <label className="sx-field sx-fc-full">{t('Source (validation list)') === 'Source (validation list)' ? 'Source' : t('Source (validation list)')}<input className="input" value={r.list || ''} placeholder={t('Yes, No, Maybe   or   =$A$1:$A$5')} onChange={(e) => set({ list: e.target.value })} /></label>}
           {r.type === 'custom' && <label className="sx-field sx-fc-full">{t('Formula')}<input className="input mono" value={r.a ?? ''} placeholder="=AND(B2>0,B2<1000)" onChange={(e) => set({ a: e.target.value })} /></label>}
           {!['any', 'list', 'custom'].includes(r.type) && (
             <>
-              <label className="sx-field">{needsB ? 'Minimum' : 'Value'}<input className="input" value={r.a ?? ''} placeholder={r.type === 'date' ? '1/1/2026' : r.type === 'time' ? '8:00 AM' : ''} onChange={(e) => set({ a: e.target.value })} /></label>
-              {needsB && <label className="sx-field">Maximum<input className="input" value={r.b ?? ''} placeholder={r.type === 'date' ? '12/31/2026' : r.type === 'time' ? '5:00 PM' : ''} onChange={(e) => set({ b: e.target.value })} /></label>}
+              <label className="sx-field">{needsB ? t('Minimum') : t('Value')}<input className="input" value={r.a ?? ''} placeholder={r.type === 'date' ? '1/1/2026' : r.type === 'time' ? '8:00 AM' : ''} onChange={(e) => set({ a: e.target.value })} /></label>
+              {needsB && <label className="sx-field">{t('Maximum')}<input className="input" value={r.b ?? ''} placeholder={r.type === 'date' ? '12/31/2026' : r.type === 'time' ? '5:00 PM' : ''} onChange={(e) => set({ b: e.target.value })} /></label>}
             </>
           )}
-          {r.type !== 'any' && <label className="sx-check sx-fc-full"><input type="checkbox" checked={r.allowBlank !== false} onChange={(e) => set({ allowBlank: e.target.checked })} /> Ignore blank</label>}
-          {r.type === 'list' && <label className="sx-check sx-fc-full"><input type="checkbox" checked={r.dropdown !== false} onChange={(e) => set({ dropdown: e.target.checked })} /> In-cell dropdown</label>}
+          {r.type !== 'any' && <label className="sx-check sx-fc-full"><input type="checkbox" checked={r.allowBlank !== false} onChange={(e) => set({ allowBlank: e.target.checked })} /> {t('Ignore blank')}</label>}
+          {r.type === 'list' && <label className="sx-check sx-fc-full"><input type="checkbox" checked={r.dropdown !== false} onChange={(e) => set({ dropdown: e.target.checked })} /> {t('In-cell dropdown')}</label>}
         </div>
       )}
       {tab === 'input' && (
         <div className="sx-fc-col">
-          <label className="sx-check"><input type="checkbox" checked={r.showInput !== false} onChange={(e) => set({ showInput: e.target.checked })} /> Show input message when cell is selected</label>
-          <label className="sx-field">Title<input className="input" value={r.inputTitle || ''} onChange={(e) => set({ inputTitle: e.target.value })} /></label>
-          <label className="sx-field">Input message<textarea className="input" rows={3} value={r.inputMsg || ''} onChange={(e) => set({ inputMsg: e.target.value })} /></label>
+          <label className="sx-check"><input type="checkbox" checked={r.showInput !== false} onChange={(e) => set({ showInput: e.target.checked })} /> {t('Show input message when cell is selected')}</label>
+          <label className="sx-field">{t('Title')}<input className="input" value={r.inputTitle || ''} onChange={(e) => set({ inputTitle: e.target.value })} /></label>
+          <label className="sx-field">{t('Input message')}<textarea className="input" rows={3} value={r.inputMsg || ''} onChange={(e) => set({ inputMsg: e.target.value })} /></label>
         </div>
       )}
       {tab === 'error' && (
         <div className="sx-fc-col">
-          <label className="sx-check"><input type="checkbox" checked={r.showError !== false} onChange={(e) => set({ showError: e.target.checked })} /> Show error alert after invalid data is entered</label>
-          <label className="sx-field">Style
-            <select className="select" value={r.errorStyle} onChange={(e) => set({ errorStyle: e.target.value })}><option value="stop">Stop</option><option value="warning">Warning</option><option value="info">Information</option></select>
+          <label className="sx-check"><input type="checkbox" checked={r.showError !== false} onChange={(e) => set({ showError: e.target.checked })} /> {t('Show error alert after invalid data is entered')}</label>
+          <label className="sx-field">{t('Style')}
+            <select className="select" value={r.errorStyle} onChange={(e) => set({ errorStyle: e.target.value })}><option value="stop">{t('Stop')}</option><option value="warning">{t('Warning')}</option><option value="info">{t('Information')}</option></select>
           </label>
-          <label className="sx-field">Title<input className="input" value={r.errorTitle || ''} onChange={(e) => set({ errorTitle: e.target.value })} /></label>
-          <label className="sx-field">Error message<textarea className="input" rows={3} value={r.errorMsg || ''} onChange={(e) => set({ errorMsg: e.target.value })} /></label>
+          <label className="sx-field">{t('Title')}<input className="input" value={r.errorTitle || ''} onChange={(e) => set({ errorTitle: e.target.value })} /></label>
+          <label className="sx-field">{t('Error message')}<textarea className="input" rows={3} value={r.errorMsg || ''} onChange={(e) => set({ errorMsg: e.target.value })} /></label>
         </div>
       )}
       <Err msg={err} />
@@ -253,7 +253,7 @@ export function ValidationList({ items, current, style, onPick }) {
           ))}
         </div>
       )}
-      {!items.length && <div className="sx-fc-hint">The list is empty</div>}
+      {!items.length && <div className="sx-fc-hint">{t('The list is empty')}</div>}
     </div>
   );
 }
@@ -261,7 +261,7 @@ export function ValidationList({ items, current, style, onPick }) {
 /** The alert shown when an entry breaks a validation rule (Stop / Warning / Information). */
 export function ValidationAlert({ rule, message, onRetry, onCancel, onAccept }) {
   const style = rule.errorStyle || 'stop';
-  const title = rule.errorTitle || (style === 'stop' ? 'This value doesn’t match the data validation restrictions' : style === 'warning' ? 'Invalid entry' : 'Information');
+  const title = rule.errorTitle || (style === 'stop' ? t('This value doesn’t match the data validation restrictions') : style === 'warning' ? t('Invalid entry') : t('Information'));
   const dlgRef = useRef(null);
   useDialogFocus(dlgRef, onCancel);
   return (
@@ -270,9 +270,9 @@ export function ValidationAlert({ rule, message, onRetry, onCancel, onAccept }) 
         <div className={`sx-dialog-title sx-alert-${style}`}>{title}</div>
         <p className="sx-alert-msg">{rule.errorMsg || message}</p>
         <div className="sx-dialog-actions">
-          {style === 'stop' && (<><button type="button" className="btn btn-primary btn-sm" autoFocus onClick={onRetry}>Retry</button><button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>Cancel</button></>)}
-          {style === 'warning' && (<><span className="sx-fc-hint grow">Continue?</span><button type="button" className="btn btn-primary btn-sm" autoFocus onClick={onAccept}>Yes</button><button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>No</button><button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>Cancel</button></>)}
-          {style === 'info' && (<><button type="button" className="btn btn-primary btn-sm" autoFocus onClick={onAccept}>OK</button><button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>Cancel</button></>)}
+          {style === 'stop' && (<><button type="button" className="btn btn-primary btn-sm" autoFocus onClick={onRetry}>{t('Retry')}</button><button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>{t('Cancel')}</button></>)}
+          {style === 'warning' && (<><span className="sx-fc-hint grow">{t('Continue?')}</span><button type="button" className="btn btn-primary btn-sm" autoFocus onClick={onAccept}>{t('Yes')}</button><button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>{t('No')}</button><button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>{t('Cancel')}</button></>)}
+          {style === 'info' && (<><button type="button" className="btn btn-primary btn-sm" autoFocus onClick={onAccept}>{t('OK')}</button><button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>{t('Cancel')}</button></>)}
         </div>
       </div>
     </div>
@@ -288,24 +288,24 @@ export function ConsolidateDialog({ initialRef, onOk, onCancel }) {
   const [left, setLeft] = useState(true);
   const [err, setErr] = useState('');
   return (
-    <Shell title="Consolidate" width={460} onCancel={onCancel} onOk={() => { const all = refs.length ? refs : ref.trim() ? [ref.trim()] : []; if (!all.length) { setErr('Add at least one reference.'); return; } onOk({ fn, refs: all, top, left }); }}>
-      <label className="sx-field">Function<select className="select" value={fn} onChange={(e) => setFn(e.target.value)}>{Object.entries(CONSOLIDATE_FNS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
-      <label className="sx-field">Reference
+    <Shell title={t('Consolidate')} width={460} onCancel={onCancel} onOk={() => { const all = refs.length ? refs : ref.trim() ? [ref.trim()] : []; if (!all.length) { setErr(t('Add at least one reference.')); return; } onOk({ fn, refs: all, top, left }); }}>
+      <label className="sx-field">{t('Function')}<select className="select" value={fn} onChange={(e) => setFn(e.target.value)}>{Object.entries(CONSOLIDATE_FNS).map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}</select></label>
+      <label className="sx-field">{t('Reference')}
         <span className="sx-row-input">
           <input className="input mono" value={ref} placeholder="Sheet1!$A$1:$C$10" onChange={(e) => { setRef(e.target.value); setErr(''); }} />
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (ref.trim() && !refs.includes(ref.trim())) setRefs([...refs, ref.trim()]); }}>Add</button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (ref.trim() && !refs.includes(ref.trim())) setRefs([...refs, ref.trim()]); }}>{t('Add')}</button>
         </span>
       </label>
-      <div className="sx-fc-label">All references</div>
+      <div className="sx-fc-label">{t('All references')}</div>
       <div className="sx-ref-list">
-        {refs.length ? refs.map((x) => <div key={x} className="sx-ref-item"><code>{x}</code><button type="button" className="link-btn" onClick={() => setRefs(refs.filter((y) => y !== x))}>Delete</button></div>) : <span className="sx-fc-hint">Add the ranges to combine (they can be on different sheets).</span>}
+        {refs.length ? refs.map((x) => <div key={x} className="sx-ref-item"><code>{x}</code><button type="button" className="link-btn" onClick={() => setRefs(refs.filter((y) => y !== x))}>{t('Delete')}</button></div>) : <span className="sx-fc-hint">{t('Add the ranges to combine (they can be on different sheets).')}</span>}
       </div>
-      <div className="sx-fc-label">Use labels in</div>
+      <div className="sx-fc-label">{t('Use labels in')}</div>
       <div className="sx-fc-checks">
-        <label className="sx-check"><input type="checkbox" checked={top} onChange={(e) => setTop(e.target.checked)} /> Top row</label>
-        <label className="sx-check"><input type="checkbox" checked={left} onChange={(e) => setLeft(e.target.checked)} /> Left column</label>
+        <label className="sx-check"><input type="checkbox" checked={top} onChange={(e) => setTop(e.target.checked)} /> {t('Top row')}</label>
+        <label className="sx-check"><input type="checkbox" checked={left} onChange={(e) => setLeft(e.target.checked)} /> {t('Left column')}</label>
       </div>
-      <p className="sx-fc-hint">Results go at the active cell.</p>
+      <p className="sx-fc-hint">{t('Results go at the active cell.')}</p>
       <Err msg={err} />
     </Shell>
   );
@@ -316,13 +316,13 @@ export function GoalSeekDialog({ setCell, onOk, onCancel }) {
   const [v, setV] = useState({ set: setCell, to: '', change: '' });
   const [err, setErr] = useState('');
   return (
-    <Shell title="Goal Seek" width={360} onCancel={onCancel} onOk={() => {
-      if (!v.set.trim() || !v.change.trim() || v.to.trim() === '' || Number.isNaN(Number(v.to))) { setErr('Fill in all three boxes; "To value" must be a number.'); return; }
+    <Shell title={t('Goal Seek')} width={360} onCancel={onCancel} onOk={() => {
+      if (!v.set.trim() || !v.change.trim() || v.to.trim() === '' || Number.isNaN(Number(v.to))) { setErr(t('Fill in all three boxes; “To value” must be a number.')); return; }
       onOk(v);
     }}>
-      <label className="sx-field">Set cell<input className="input mono" value={v.set} onChange={(e) => setV({ ...v, set: e.target.value })} /></label>
-      <label className="sx-field">To value<input className="input" value={v.to} autoFocus onChange={(e) => { setV({ ...v, to: e.target.value }); setErr(''); }} /></label>
-      <label className="sx-field">By changing cell<input className="input mono" value={v.change} onChange={(e) => setV({ ...v, change: e.target.value })} /></label>
+      <label className="sx-field">{t('Set cell')}<input className="input mono" value={v.set} onChange={(e) => setV({ ...v, set: e.target.value })} /></label>
+      <label className="sx-field">{t('To value')}<input className="input" value={v.to} autoFocus onChange={(e) => { setV({ ...v, to: e.target.value }); setErr(''); }} /></label>
+      <label className="sx-field">{t('By changing cell')}<input className="input mono" value={v.change} onChange={(e) => setV({ ...v, change: e.target.value })} /></label>
       <Err msg={err} />
     </Shell>
   );
@@ -334,11 +334,11 @@ export function ForecastDialog({ count, onOk, onCancel }) {
   const [conf, setConf] = useState('0.95');
   const [kind, setKind] = useState('line');
   return (
-    <Shell title="Create Forecast Worksheet" width={380} onCancel={onCancel} okLabel="Create" onOk={() => onOk({ ahead: Math.max(1, Math.min(500, Number(ahead) || 1)), conf: Number(conf), kind })}>
-      <p className="sx-fc-hint">Uses the selected timeline and values ({count} points) to project a trend on a new sheet.</p>
-      <label className="sx-field">Forecast periods ahead<input className="input" type="number" min="1" max="500" value={ahead} onChange={(e) => setAhead(e.target.value)} /></label>
-      <label className="sx-field">Confidence interval<select className="select" value={conf} onChange={(e) => setConf(e.target.value)}><option value="0.8">80%</option><option value="0.9">90%</option><option value="0.95">95%</option><option value="0.99">99%</option></select></label>
-      <label className="sx-field">Chart<select className="select" value={kind} onChange={(e) => setKind(e.target.value)}><option value="line">Line</option><option value="column">Column</option></select></label>
+    <Shell title={t('Create Forecast Worksheet')} width={380} onCancel={onCancel} okLabel={t('Create')} onOk={() => onOk({ ahead: Math.max(1, Math.min(500, Number(ahead) || 1)), conf: Number(conf), kind })}>
+      <p className="sx-fc-hint">{t('{n, plural, one {Uses the selected timeline and values (# point) to project a trend on a new sheet.} other {Uses the selected timeline and values (# points) to project a trend on a new sheet.}}', { n: count })}</p>
+      <label className="sx-field">{t('Forecast periods ahead')}<input className="input" type="number" min="1" max="500" value={ahead} onChange={(e) => setAhead(e.target.value)} /></label>
+      <label className="sx-field">{t('Confidence interval')}<select className="select" value={conf} onChange={(e) => setConf(e.target.value)}><option value="0.8">80%</option><option value="0.9">90%</option><option value="0.95">95%</option><option value="0.99">99%</option></select></label>
+      <label className="sx-field">{t('Chart')}<select className="select" value={kind} onChange={(e) => setKind(e.target.value)}><option value="line">{t('Line')}</option><option value="column">{t('Column')}</option></select></label>
     </Shell>
   );
 }
@@ -352,14 +352,14 @@ export function SubtotalDialog({ columns, onOk, onRemove, onCancel }) {
   const [replace, setReplace] = useState(true);
   const toggle = (c) => { const n = new Set(cols); if (n.has(c)) n.delete(c); else n.add(c); setCols(n); };
   return (
-    <Shell title="Subtotal" width={420} onCancel={onCancel} onOk={() => cols.size && onOk({ by, fn: Number(fn), cols: [...cols], replace })}
-      extra={<button type="button" className="btn btn-ghost btn-sm" onClick={onRemove}>Remove All</button>}>
-      <label className="sx-field">At each change in<select className="select" value={by} onChange={(e) => setBy(Number(e.target.value))}>{columns.map((c) => <option key={c.c} value={c.c}>{c.head}</option>)}</select></label>
-      <label className="sx-field">Use function<select className="select" value={fn} onChange={(e) => setFn(e.target.value)}>{SUB_FNS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
-      <div className="sx-fc-label">Add subtotal to</div>
+    <Shell title={t('Subtotal')} width={420} onCancel={onCancel} onOk={() => cols.size && onOk({ by, fn: Number(fn), cols: [...cols], replace })}
+      extra={<button type="button" className="btn btn-ghost btn-sm" onClick={onRemove}>{t('Remove All')}</button>}>
+      <label className="sx-field">{t('At each change in')}<select className="select" value={by} onChange={(e) => setBy(Number(e.target.value))}>{columns.map((c) => <option key={c.c} value={c.c}>{c.head}</option>)}</select></label>
+      <label className="sx-field">{t('Use function')}<select className="select" value={fn} onChange={(e) => setFn(e.target.value)}>{SUB_FNS.map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}</select></label>
+      <div className="sx-fc-label">{t('Add subtotal to')}</div>
       <div className="sx-dup-cols">{columns.map((c) => <label key={c.c} className="sx-check"><input type="checkbox" checked={cols.has(c.c)} onChange={() => toggle(c.c)} /> {c.head}</label>)}</div>
-      <label className="sx-check"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> Replace current subtotals</label>
-      <p className="sx-fc-hint">Sort the data by the “At each change in” column first, so each group is together.</p>
+      <label className="sx-check"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> {t('Replace current subtotals')}</label>
+      <p className="sx-fc-hint">{t('Sort the data by the “At each change in” column first, so each group is together.')}</p>
     </Shell>
   );
 }

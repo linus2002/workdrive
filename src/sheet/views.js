@@ -4,6 +4,7 @@
 //                           hidden?: { rows, cols, filterHide }, print? }]   View → Custom Views
 
 import { autoBreaks } from './layout';
+import { t } from '../i18n/core';
 
 /** Page starts along one axis: `from`, automatic breaks (page full) and manual breaks inside (from, to]. */
 function starts(size, from, to, room, manual) {
@@ -68,13 +69,13 @@ export function applyViewToSheet(sheet, v) {
 export function navItems(book, si, nameSheet) {
   const s = book.sheets[si];
   const items = [];
-  if (s.filter) items.push({ kind: 'table', label: 'Table', range: { r1: s.filter.r1, c1: s.filter.c1, r2: s.filter.r2, c2: s.filter.c2 } });
+  if (s.filter) items.push({ kind: 'table', label: t('Table'), range: { r1: s.filter.r1, c1: s.filter.c1, r2: s.filter.r2, c2: s.filter.c2 } });
   const count = {};
   for (const o of s.objects || []) {
     const kind = o.type === 'chart' ? 'chart' : o.type === 'image' ? 'image' : 'shape';
     const base = { chart: 'Chart', image: 'Picture', shape: 'Shape', icon: 'Graphic', text: 'TextBox', wordart: 'WordArt' }[o.type] || 'Object';
     count[base] = (count[base] || 0) + 1;
-    items.push({ kind, label: o.name || `${base} ${count[base]}`, objId: o.id, hidden: !!o.hidden });
+    items.push({ kind, label: o.name || `${t(base)} ${count[base]}`, objId: o.id, hidden: !!o.hidden });
   }
   for (const n of Object.values(book.names || {})) if (nameSheet(n) === s.name) items.push({ kind: 'name', label: n.name, name: n.name });
   return items;

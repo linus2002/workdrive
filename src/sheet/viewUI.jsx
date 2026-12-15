@@ -4,8 +4,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Table2, ChartColumn, Image as ImageIcon, Shapes, Tag, Search, FileSpreadsheet } from 'lucide-react';
 import { Pane } from './reviewUI';
 import { useDialogFocus } from '../utils/useDialogFocus';
+import { t } from '../i18n/core';
 
-function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', extra, closeLabel }) {
+function Shell({ title, width, children, onCancel, onOk, okLabel, extra, closeLabel }) {
   const dlgRef = useRef(null);
   useDialogFocus(dlgRef, onCancel);
   return (
@@ -18,8 +19,8 @@ function Shell({ title, width, children, onCancel, onOk, okLabel = 'OK', extra, 
         <div className="sx-dialog-actions">
           {extra}
           <span className="grow" />
-          <button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>{closeLabel || (onOk ? 'Cancel' : 'Close')}</button>
-          {onOk && <button type="submit" className="btn btn-primary btn-sm">{okLabel}</button>}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>{closeLabel || (onOk ? t('Cancel') : t('Close'))}</button>
+          {onOk && <button type="submit" className="btn btn-primary btn-sm">{okLabel || t('OK')}</button>}
         </div>
       </form>
     </div>
@@ -38,17 +39,17 @@ export function ZoomDialog({ zoom, onOk, onCancel }) {
   const ok = () => {
     if (pick === 'fit') { onOk('fit'); return; }
     const v = pick === 'custom' ? Number(custom) : Number(pick);
-    if (!(v >= 10 && v <= 400)) { setErr('Enter a whole number from 10 to 400.'); return; }
+    if (!(v >= 10 && v <= 400)) { setErr(t('Enter a whole number from 10 to 400.')); return; }
     onOk(Math.round(v) / 100);
   };
   return (
-    <Shell title="Zoom" width={260} onCancel={onCancel} onOk={ok}>
-      <div className="sx-fc-label">Magnification</div>
-      <div className="sx-zoom-opts" role="radiogroup" aria-label="Magnification">
+    <Shell title={t('Zoom')} width={260} onCancel={onCancel} onOk={ok}>
+      <div className="sx-fc-label">{t('Magnification')}</div>
+      <div className="sx-zoom-opts" role="radiogroup" aria-label={t('Magnification')}>
         {PRESETS.map((p) => <label key={p} className="sx-check"><input type="radio" name="zoom" checked={pick === String(p)} onChange={() => setPick(String(p))} /> {p}%</label>)}
-        <label className="sx-check"><input type="radio" name="zoom" checked={pick === 'fit'} onChange={() => setPick('fit')} /> Fit selection</label>
-        <label className="sx-check sx-zoom-custom"><input type="radio" name="zoom" checked={pick === 'custom'} onChange={() => setPick('custom')} /> Custom:
-          <input className="input" type="number" min="10" max="400" value={custom} aria-label="Custom zoom percentage" onFocus={() => setPick('custom')} onChange={(e) => { setCustom(e.target.value); setErr(''); }} /> %
+        <label className="sx-check"><input type="radio" name="zoom" checked={pick === 'fit'} onChange={() => setPick('fit')} /> {t('Fit selection')}</label>
+        <label className="sx-check sx-zoom-custom"><input type="radio" name="zoom" checked={pick === 'custom'} onChange={() => setPick('custom')} /> {t('Custom:')}
+          <input className="input" type="number" min="10" max="400" value={custom} aria-label={t('Custom zoom percentage')} onFocus={() => setPick('custom')} onChange={(e) => { setCustom(e.target.value); setErr(''); }} /> %
         </label>
       </div>
       {err && <p className="sx-dialog-err" role="alert">{err}</p>}
@@ -69,32 +70,32 @@ export function CustomViewsDialog({ views, onShow, onAdd, onDelete, onCancel }) 
   if (adding) {
     const ok = () => {
       const n = name.trim();
-      if (!n) { setErr('Type a name for the view.'); return; }
-      if (views.some((v) => v.name.toLowerCase() === n.toLowerCase())) { setErr('A view with this name already exists. Choose another name.'); return; }
+      if (!n) { setErr(t('Type a name for the view.')); return; }
+      if (views.some((v) => v.name.toLowerCase() === n.toLowerCase())) { setErr(t('A view with this name already exists. Choose another name.')); return; }
       onAdd({ name: n, print, hidden });
     };
     return (
-      <Shell title="Add View" width={360} onCancel={() => setAdding(false)} onOk={ok}>
-        <label className="sx-field">Name<input className="input" value={name} autoFocus onChange={(e) => { setName(e.target.value); setErr(''); }} /></label>
-        <div className="sx-fc-label">Include in view</div>
-        <label className="sx-check"><input type="checkbox" checked={print} onChange={(e) => setPrint(e.target.checked)} /> Print settings</label>
-        <label className="sx-check"><input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} /> Hidden rows, columns and filter settings</label>
+      <Shell title={t('Add View')} width={360} onCancel={() => setAdding(false)} onOk={ok}>
+        <label className="sx-field">{t('Name')}<input className="input" value={name} autoFocus onChange={(e) => { setName(e.target.value); setErr(''); }} /></label>
+        <div className="sx-fc-label">{t('Include in view')}</div>
+        <label className="sx-check"><input type="checkbox" checked={print} onChange={(e) => setPrint(e.target.checked)} /> {t('Print settings')}</label>
+        <label className="sx-check"><input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} /> {t('Hidden rows, columns and filter settings')}</label>
         {err && <p className="sx-dialog-err" role="alert">{err}</p>}
       </Shell>
     );
   }
   return (
-    <Shell title="Custom Views" width={400} onCancel={onCancel} closeLabel="Close"
+    <Shell title={t('Custom Views')} width={400} onCancel={onCancel} closeLabel={t('Close')}
       extra={(
         <>
-          <button type="button" className="btn btn-primary btn-sm" disabled={!sel} onClick={() => onShow(sel)}>Show</button>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setAdding(true); setName(''); setErr(''); }}>Add…</button>
-          <button type="button" className="btn btn-secondary btn-sm" disabled={!sel} onClick={() => { onDelete(sel); setSel(null); }}>Delete</button>
+          <button type="button" className="btn btn-primary btn-sm" disabled={!sel} onClick={() => onShow(sel)}>{t('Show')}</button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setAdding(true); setName(''); setErr(''); }}>{t('Add…')}</button>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={!sel} onClick={() => { onDelete(sel); setSel(null); }}>{t('Delete')}</button>
         </>
       )}>
-      <div className="sx-fc-label">Views:</div>
-      <div className="sx-cv-list" role="listbox" aria-label="Views">
-        {views.length === 0 && <div className="sx-fc-hint sx-er-empty">No custom views yet. Choose Add to save the current zoom, view, selection and settings.</div>}
+      <div className="sx-fc-label">{t('Views:')}</div>
+      <div className="sx-cv-list" role="listbox" aria-label={t('Views')}>
+        {views.length === 0 && <div className="sx-fc-hint sx-er-empty">{t('No custom views yet. Choose Add to save the current zoom, view, selection and settings.')}</div>}
         {views.map((v) => (
           <button key={v.id} type="button" role="option" aria-selected={sel === v.id} className={sel === v.id ? 'on' : ''} onClick={() => setSel(v.id)} onDoubleClick={() => onShow(v.id)}>
             <span className="truncate">{v.name}</span><span className="sx-fc-hint">{v.sheet} · {Math.round(v.zoom * 100)}%</span>
@@ -114,9 +115,9 @@ export function NavigationPane({ book, si, itemsOf, onSheet, onItem, onClose }) 
   const [open, setOpen] = useState(() => new Set([si]));
   const ql = q.trim().toLowerCase();
   return (
-    <Pane title="Navigation" onClose={onClose}>
+    <Pane title={t('Navigation')} onClose={onClose}>
       <div className="sx-thes-search">
-        <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search sheets and items" aria-label="Search sheets and items" />
+        <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('Search sheets and items')} aria-label={t('Search sheets and items')} />
         <Search size={15} aria-hidden="true" />
       </div>
       <ul className="sx-nav-list">
@@ -127,7 +128,7 @@ export function NavigationPane({ book, si, itemsOf, onSheet, onItem, onClose }) 
           return (
             <li key={sh.name}>
               <div className={`sx-nav-sheet ${i === si ? 'on' : ''}`}>
-                <button type="button" className="sx-nav-caret" aria-label={expanded ? `Collapse ${sh.name}` : `Expand ${sh.name}`} aria-expanded={expanded} disabled={!items.length}
+                <button type="button" className="sx-nav-caret" aria-label={expanded ? t('Collapse {name}', { name: sh.name }) : t('Expand {name}', { name: sh.name })} aria-expanded={expanded} disabled={!items.length}
                   onClick={() => setOpen((s) => { const n = new Set(s); if (n.has(i)) n.delete(i); else n.add(i); return n; })}>
                   <ChevronRight size={13} style={{ transform: expanded ? 'rotate(90deg)' : undefined, opacity: items.length ? 1 : 0.25 }} />
                 </button>
@@ -180,10 +181,10 @@ function HeaderZone({ kind, value, height, readOnly, onSave }) {
     <div className={`sx-pl-hf ${kind} ${value ? 'has' : ''} ${draft != null ? 'editing' : ''}`} style={{ height }}
       onMouseDown={(e) => e.stopPropagation()} onClick={() => { if (!readOnly && draft == null) setDraft(value || ''); }}>
       {draft != null ? (
-        <input ref={box} className="sx-pl-hf-input" value={draft} aria-label={kind === 'header' ? 'Header' : 'Footer'}
+        <input ref={box} className="sx-pl-hf-input" value={draft} aria-label={kind === 'header' ? t('Header') : t('Footer')}
           onChange={(e) => setDraft(e.target.value)} onBlur={() => { onSave(draft.trim()); setDraft(null); }}
           onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { e.preventDefault(); setDraft(null); } }} />
-      ) : value ? <span className="sx-pl-hf-text">{value}</span> : !readOnly ? <span className="sx-pl-hf-ph">{kind === 'header' ? 'Add header' : 'Add footer'}</span> : null}
+      ) : value ? <span className="sx-pl-hf-text">{value}</span> : !readOnly ? <span className="sx-pl-hf-ph">{kind === 'header' ? t('Add header') : t('Add footer')}</span> : null}
     </div>
   );
 }
@@ -229,7 +230,7 @@ export function PageLayoutView({ layout, ps, zoom, ruler, headings, grid, colLef
   const cols = layout.cols.length;
   return (
     <div className="sx-pl-view" ref={(el) => { scrollRef.current = el; if (viewRef) viewRef.current = el; }} tabIndex={0} onKeyDown={onKeyDown}
-      role="grid" aria-label={`Page Layout view, ${pages.length} page${pages.length === 1 ? '' : 's'}`}>
+      role="grid" aria-label={t('{n, plural, one {Page Layout view, # page} other {Page Layout view, # pages}}', { n: pages.length })}>
       <div className="sx-pl-grid" style={{ gridTemplateColumns: `repeat(${cols}, max-content)` }}>
         {sorted.map((p) => {
           const cw = colLeft[p.c2 + 1] - colLeft[p.c1];
@@ -241,7 +242,7 @@ export function PageLayoutView({ layout, ps, zoom, ruler, headings, grid, colLef
               {ruler && <span className="sx-rl-corner" aria-hidden="true" />}
               {ruler && <Ruler length={pw} inches={ps.pageW} start={ps.m.l} end={ps.m.r} zoom={zoom} />}
               {ruler && <Ruler vertical length={ph} inches={ps.pageH} start={ps.m.t} end={ps.m.b} zoom={zoom} />}
-              <div className="sx-pl-page" style={{ width: pw, height: ph }} aria-label={`Page ${p.n}`}>
+              <div className="sx-pl-page" style={{ width: pw, height: ph }} aria-label={t('Page {n}', { n: p.n })}>
                 <HeaderZone kind="header" value={header} height={ps.m.t * IN} readOnly={readOnly} onSave={onHeader} />
                 {headings && (
                   <>

@@ -11,6 +11,7 @@
 
 import { key, effFmt } from './workbook';
 import { cellName } from './formula';
+import { t } from '../i18n/core';
 
 /* ---------------- Protection ---------------- */
 
@@ -147,12 +148,12 @@ export function recordChanges(book, groups, author, at = Date.now()) {
 
 /** One line describing a change: "Changed B3 from 12 to 15". */
 export function describeChange(x) {
-  const short = (t) => (t.length > 40 ? `${t.slice(0, 39)}…` : t);
-  if (x.range) return `Edited ${x.count.toLocaleString()} cells in ${cellName(x.range.r1, x.range.c1)}:${cellName(x.range.r2, x.range.c2)}`;
+  const short = (s) => (s.length > 40 ? `${s.slice(0, 39)}…` : s);
+  if (x.range) return t('{n, plural, one {Edited # cell in {range}} other {Edited # cells in {range}}}', { n: x.count, range: `${cellName(x.range.r1, x.range.c1)}:${cellName(x.range.r2, x.range.c2)}` });
   const at = cellName(x.r, x.c);
-  if (x.old === '') return `Entered “${short(x.new)}” in ${at}`;
-  if (x.new === '') return `Cleared ${at} (was “${short(x.old)}”)`;
-  return `Changed ${at} from “${short(x.old)}” to “${short(x.new)}”`;
+  if (x.old === '') return t('Entered “{value}” in {cell}', { value: short(x.new), cell: at });
+  if (x.new === '') return t('Cleared {cell} (was “{value}”)', { cell: at, value: short(x.old) });
+  return t('Changed {cell} from “{old}” to “{new}”', { cell: at, old: short(x.old), new: short(x.new) });
 }
 
 /* ---------------- Comments and notes ---------------- */
@@ -274,7 +275,7 @@ export function accessibilityIssues(book) {
     for (const o of s.objects || []) {
       if (o.hidden || o.decorative || String(o.alt || '').trim()) continue;
       if ((o.type === 'text' || o.type === 'wordart') && String(o.text || '').trim()) continue; // the text is read out
-      out.push({ ...base, id: `alt:${si}:${o.id}`, level: 'error', kind: 'alt', objId: o.id, label: `${OBJ_NAMES[o.type] || 'Object'} (${s.name})`,
+      out.push({ ...base, id: `alt:${si}:${o.id}`, level: 'error', kind: 'alt', objId: o.id, label: `${t(OBJ_NAMES[o.type] || 'Object')} (${s.name})`,
         why: 'People who use screen readers rely on alternative text to understand what charts, pictures and shapes show.', fix: 'Add a description, or mark it as decorative.' });
     }
     for (const m of s.merges || []) {
@@ -287,8 +288,8 @@ export function accessibilityIssues(book) {
     }
     for (const [ck, url] of Object.entries(s.links || {})) {
       const [r, c] = ck.split(',').map(Number);
-      const t = String(s.data[r]?.[c] ?? '').trim();
-      if (t && (t === url || t === url.replace(/^mailto:/i, '') || /^https?:\/\//i.test(t))) {
+      const txt = String(s.data[r]?.[c] ?? '').trim();
+      if (txt && (txt === url || txt === url.replace(/^mailto:/i, '') || /^https?:\/\//i.test(txt))) {
         out.push({ ...base, id: `link:${si}:${ck}`, level: 'warning', kind: 'link', r, c, label: `${cellName(r, c)} (${s.name})`,
           why: 'Link text that is a web address doesn’t say where the link goes.', fix: 'Use meaningful link text.' });
       }

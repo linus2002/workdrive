@@ -1,6 +1,7 @@
 // Data tab logic (no React): importing delimited text and JSON, Flash Fill, data validation, Advanced Filter,
 // Consolidate, Goal Seek and Forecast Sheet.
 import { Engine, matcher, isErr, literal, parseDateText, minOf, maxOf, toBoolean } from './formula';
+import { t } from '../i18n/core.js';
 
 /* ---------------- Get Data ---------------- */
 
@@ -218,11 +219,11 @@ export function validates(rule, value, book, si, at = null, engine = null) {
 export const ruleAt = (s, r, c) => (s.validation || []).find((v) => ruleAreas(v).some((g) => inArea(g, r, c))) || null;
 /** A plain-English description of a rule, for error messages. */
 export function describeRule(rule) {
-  if (rule.type === 'list') return 'a value from the list';
-  if (rule.type === 'custom') return `a value for which ${rule.a} is TRUE`;
-  const what = { whole: 'a whole number', decimal: 'a number', date: 'a date', time: 'a time', textLength: 'text whose length is' }[rule.type] || 'a value';
-  const op = VALIDATION_OPS[rule.op || 'between'];
-  return rule.op === 'between' || rule.op === 'notBetween' || !rule.op ? `${what} ${op} ${rule.a} and ${rule.b ?? rule.a}` : `${what} ${op} ${rule.a}`;
+  if (rule.type === 'list') return t('a value from the list');
+  if (rule.type === 'custom') return t('a value for which {formula} is TRUE', { formula: rule.a });
+  const what = { whole: t('a whole number'), decimal: t('a number'), date: t('a date'), time: t('a time'), textLength: t('text whose length is') }[rule.type] || t('a value');
+  const op = t(VALIDATION_OPS[rule.op || 'between']);
+  return rule.op === 'between' || rule.op === 'notBetween' || !rule.op ? t('{what} {op} {a} and {b}', { what, op, a: rule.a, b: rule.b ?? rule.a }) : t('{what} {op} {a}', { what, op, a: rule.a });
 }
 
 /* ---------------- Advanced Filter ---------------- */
