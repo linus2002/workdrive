@@ -8,6 +8,7 @@ import { SIZES } from './deck';
 import { mediaBlob, isMediaRef, deckMediaRefs } from './media';
 import { buildSequence } from './anim';
 import { showOrder, validShow } from './extras';
+import { t } from '../i18n/core';
 
 let viewMod = null;
 const view = async () => { if (!viewMod) viewMod = await import('./SlideEditor.jsx'); return viewMod; };
@@ -87,7 +88,7 @@ export function videoFormat() {
  */
 export async function recordVideo(deck, { width = 1280, perStep = 1.2, perSlide = 4, onProgress = () => {}, signal } = {}) {
   const fmt = videoFormat();
-  if (!fmt) throw new Error('This browser can’t record video.');
+  if (!fmt) throw new Error(t('This browser can’t record video.'));
   await preload(deck);
   const { w, h } = SIZES[deck.size] || SIZES['16:9'];
   const settings = validShow(deck.show);

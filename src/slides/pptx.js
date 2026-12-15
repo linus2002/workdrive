@@ -26,6 +26,7 @@ import { sanitizeHtml, htmlToText } from '../editor/richText';
 import { makeZip } from '../utils/exporters';
 import { readZipIndex, readEntry } from '../utils/zip';
 import { mediaBytes, holdMedia, mediaBlob, isMediaRef, deckMediaRefs } from './media';
+import { t } from '../i18n/core';
 
 /** Pictures bigger than this stay in the file unchanged (shown as a placeholder) instead of being opened. */
 export const MAX_PICTURE = 50 * 1024 * 1024;
@@ -77,7 +78,7 @@ export async function openPackage(input) {
     if (cache.has(path)) return cache.get(path);
     if (e.encrypted) throw new Error('This presentation is password-protected. Remove the password in PowerPoint, then upload it again.');
     const first = !counted.has(path);
-    if (first && unpacked + e.size > MAX_PACKAGE_BYTES) throw new Error('This presentation is too large to open here. Download it to open it in PowerPoint.');
+    if (first && unpacked + e.size > MAX_PACKAGE_BYTES) throw new Error(t('This presentation is too large to open here. Download it to open it in PowerPoint.'));
     // Each part is held to its declared size, so a damaged or hostile file can't unpack into gigabytes.
     const data = await readEntry(bytes, e, first ? MAX_PACKAGE_BYTES - unpacked : e.size);
     if (first) { counted.add(path); unpacked += data.byteLength; }
@@ -89,13 +90,13 @@ export async function openPackage(input) {
   const damaged = [];
   const xml = async (path) => {
     if (!xmlCache.has(path)) {
-      const t = await text(path);
-      let d = t == null ? null : parseXml(t);
+      const raw = await text(path);
+      let d = raw == null ? null : parseXml(raw);
       if (d?.broken) {
         // A damaged slide (or the presentation itself) would open truncated, and a save would then overwrite the
         // original: refused. Any other damaged part (a notes page, comments, a chart, a layout…) is left out and
         // the rest opens, with a notice.
-        if (CORE_PART.test(path)) throw new Error(`This presentation is damaged (${path.split('/').pop()}: ${d.broken}) and can’t be opened safely. Download it and open it in PowerPoint, which may be able to repair it.`);
+        if (CORE_PART.test(path)) throw new Error(t('This presentation is damaged ({part}) and can’t be opened safely. Download it and open it in PowerPoint, which may be able to repair it.', { part: `${path.split('/').pop()}: ${d.broken}` }));
         damaged.push(path);
         d = null;
       }
@@ -630,7 +631,7 @@ export async function deckToPptx(deckIn, opts = {}) {
   const deck = normalizeDeck(deckIn);
   const mediaTotal = await deckMediaSize(deck);
   if (mediaTotal > MAX_EXPORT_BYTES) {
-    throw new Error(`This presentation’s pictures, videos and audio add up to ${Math.round(mediaTotal / 1024 / 1024)} MB — more than the ${MAX_EXPORT_BYTES / 1024 / 1024} MB that can be saved as a PowerPoint file here. Remove or shorten some videos, then try again.`);
+    throw new Error(t('This presentation’s pictures, videos and audio add up to {mb} MB — more than the {max} MB that can be saved as a PowerPoint file here. Remove or shorten some videos, then try again.', { mb: Math.round(mediaTotal / 1024 / 1024), max: MAX_EXPORT_BYTES / 1024 / 1024 }));
   }
   const theme = themeOf(deck);
   const { w, h } = SIZES[deck.size];
@@ -1033,7 +1034,7 @@ async function readChartModel(src, path) {
 export async function pptxToDeck(blob, { keepPackage = true } = {}) {
   const src = await openPackage(blob);
   const pres = await src.xml('ppt/presentation.xml');
-  if (!pres?.documentElement || pres.documentElement.localName !== 'presentation') throw new Error('This file doesn’t look like a PowerPoint presentation.');
+  if (!pres?.documentElement || pres.documentElement.localName !== 'presentation') throw new Error(t('This file doesn’t look like a PowerPoint presentation.'));
   const pkgRef = keepPackage ? await holdMedia(blob instanceof Blob ? blob : new Blob([blob])) : null;
   const sz = desc(pres, NS_P, 'sldSz');
   const cx = Number(sz?.getAttribute('cx')) || 12192000;
@@ -1605,16 +1606,17 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
     const pen = desc(desc(sp, NS_P, 'penClr'), NS_A, 'srgbClr')?.getAttribute('val');
     show = { loop: sp.getAttribute('loop') === '1', kiosk: !!kid(sp, 'kiosk'), narr: sp.getAttribute('showNarration') !== '0', anims: sp.getAttribute('showAnimation') !== '0', timings: sp.getAttribute('useTimings') !== '0', ...(pen ? { pen: `#${pen}` } : {}) };
   }
-  // What the editor shows differently (a one-time notice when the file is opened for editing).
+  // What the editor shows differently (a one-time notice when the file is opened for editing; never saved with the
+  // deck, and shown to the person who opened the file, so it is written in their language).
   const importNotes = [];
-  if (notes.placeholders) importNotes.push(`${notes.placeholders} object${notes.placeholders === 1 ? '' : 's'} (charts, SmartArt, embedded objects, ink or pictures in formats browsers can't show) ${notes.placeholders === 1 ? 'is' : 'are'} shown here as a preview or a placeholder. ${notes.placeholders === 1 ? 'It is' : 'They are'} kept unchanged when you save or download, and can be moved, resized or deleted.`);
-  if (notes.big) importNotes.push(`${notes.big} picture${notes.big === 1 ? ' is' : 's are'} larger than 50 MB and ${notes.big === 1 ? 'is' : 'are'} kept in the file without being opened here.`);
-  if (!keepPackage) importNotes.push('Slide masters, layouts and objects the editor can’t edit are not kept.');
+  if (notes.placeholders) importNotes.push(t('{n, plural, one {# object (charts, SmartArt, embedded objects, ink or pictures in formats browsers can\'t show) is shown here as a preview or a placeholder. It is kept unchanged when you save or download, and can be moved, resized or deleted.} other {# objects (charts, SmartArt, embedded objects, ink or pictures in formats browsers can\'t show) are shown here as a preview or a placeholder. They are kept unchanged when you save or download, and can be moved, resized or deleted.}}', { n: notes.placeholders }));
+  if (notes.big) importNotes.push(t('{n, plural, one {# picture is larger than 50 MB and is kept in the file without being opened here.} other {# pictures are larger than 50 MB and are kept in the file without being opened here.}}', { n: notes.big }));
+  if (!keepPackage) importNotes.push(t('Slide masters, layouts and objects the editor can’t edit are not kept.'));
   if (src.damaged.length) {
-    const kinds = [...new Set(src.damaged.map((p) => (/notesSlide/.test(p) ? 'speaker notes' : /comment/i.test(p) ? 'comments' : /chart/.test(p) ? 'charts' : /diagram/.test(p) ? 'SmartArt' : /slideLayout|slideMaster/.test(p) ? 'layouts' : /theme/.test(p) ? 'the theme' : 'other parts')))];
-    importNotes.unshift(`Some parts of this file are damaged and were left out: ${kinds.join(', ')}. The slides themselves opened; check them before saving over the file.`);
+    const kinds = [...new Set(src.damaged.map((p) => (/notesSlide/.test(p) ? t('speaker notes') : /comment/i.test(p) ? t('comments') : /chart/.test(p) ? t('charts') : /diagram/.test(p) ? 'SmartArt' : /slideLayout|slideMaster/.test(p) ? t('layouts') : /theme/.test(p) ? t('the theme') : t('other parts'))))];
+    importNotes.unshift(t('Some parts of this file are damaged and were left out: {parts}. The slides themselves opened; check them before saving over the file.', { parts: kinds.join(', ') }));
   }
-  importNotes.push('Text keeps its words, sizes, colours and bullets; some advanced effects (text gradients, 3-D, custom tab stops) are shown and saved in a simpler form.');
+  importNotes.push(t('Text keeps its words, sizes, colours and bullets; some advanced effects (text gradients, 3-D, custom tab stops) are shown and saved in a simpler form.'));
   const deck = normalizeDeck({ size, theme: 'office', slides, sections, customShows, ...(show ? { show } : {}), ...(hf ? { hf } : {}), ...(custom ? { custom } : {}),
     ...(keepPackage ? { pkg: { ref: pkgRef, size: blob.size || 0, place: { k, ox: 0, oy: 0 } }, layers } : {}) });
   deck.importNotes = importNotes;

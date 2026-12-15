@@ -5,6 +5,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { keep } from '../editor/ribbon';
 import { useDialogFocus } from '../utils/useDialogFocus';
+import { t } from '../i18n/core';
+
+/** A translation whose key names its context in brackets ('Layout (ribbon tab)'): English shows the word without it. */
+export const tc = (key) => { const s = t(key); return s === key ? key.replace(/ \([^)]*\)$/, '') : s; };
 
 /**
  * A ribbon group. When the ribbon can't fit (useRibbonFold), it shows as one button with its name; the button opens
@@ -40,7 +44,7 @@ export function Group({ label, children, className = '', launcher, launcherTip }
       <div className="wd-group-label">
         {label}
         {launcher && (
-          <button type="button" className="wd-launcher" onMouseDown={keep} onClick={launcher} aria-label={launcherTip || `${label} settings`} data-tip={launcherTip || `${label} settings`}>
+          <button type="button" className="wd-launcher" onMouseDown={keep} onClick={launcher} aria-label={launcherTip || t('{group} settings', { group: label })} data-tip={launcherTip || t('{group} settings', { group: label })}>
             <svg width="9" height="9" viewBox="0 0 9 9" aria-hidden="true"><path d="M1 1h4M1 1v4M3 3l5 5M8 4.5V8H4.5" fill="none" stroke="currentColor" strokeWidth="1.1" /></svg>
           </button>
         )}
@@ -78,7 +82,7 @@ export function useRibbonFold(ref, dep) {
 }
 
 /** A yes / no question in the editor's own dialog (instead of window.confirm). */
-export function ConfirmDialog({ title, message, okLabel = 'OK', cancelLabel = 'Cancel', onOk, onCancel, onSecondary, danger = false, children }) {
+export function ConfirmDialog({ title, message, okLabel = t('OK'), cancelLabel = t('Cancel'), onOk, onCancel, onSecondary, danger = false, children }) {
   const ref = useRef(null);
   useDialogFocus(ref, onCancel);
   return (
