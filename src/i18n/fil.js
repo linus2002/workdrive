@@ -2949,6 +2949,8 @@ export default {
   "{n, plural, one {# file could not be uploaded} other {# files could not be uploaded}}": "{n, plural, one {Hindi ma-upload ang # file} other {Hindi ma-upload ang # file}}",
   "Not saved: {n, plural, one {a picture or video} other {# pictures or videos}} couldn’t be stored (the browser may be out of space). Your changes are still open.": "Hindi na-save: {n, plural, one {hindi maimbak ang isang larawan o video} other {hindi maimbak ang # larawan o video}} (maaaring puno na ang browser). Bukas pa rin ang iyong mga pagbabago.",
   "This file is not a valid ZIP archive.": "Hindi wastong ZIP archive ang file na ito.",
+  "This file is password-protected. Remove the password in Office, then upload it again.": "Protektado ng password ang file na ito. Alisin ang password sa Office, saka i-upload itong muli.",
+  "This presentation is password-protected. Remove the password in PowerPoint, then upload it again.": "Protektado ng password ang presentation na ito. Alisin ang password sa PowerPoint, saka i-upload itong muli.",
   "ZIP64 archives are not supported yet.": "Hindi pa suportado ang mga ZIP64 archive.",
   "The archive is damaged (bad central directory).": "Sira ang archive (maling central directory).",
   "This browser cannot decompress ZIP files.": "Hindi kayang i-decompress ng browser na ito ang mga ZIP file.",

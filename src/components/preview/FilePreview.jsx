@@ -622,7 +622,7 @@ function FilePreviewInner() {
       else if (isLegacyBinary) {
         const blob = await fileBlob(item).catch(() => null);
         if (!blob) { ui.toast(t("This file's contents aren't available in this browser"), { type: 'error' }); return; }
-        try { setSlides(await dm.pptxToDeck(blob)); } catch (e) { ui.toast(e?.message || t('This PowerPoint file can’t be opened for editing'), { type: 'error' }); return; }
+        try { setSlides(await dm.pptxToDeck(blob)); } catch (e) { ui.toast((e?.message && t(e.message)) || t('This PowerPoint file can’t be opened for editing'), { type: 'error' }); return; }
       } else setSlides(dm.deckFromSlides(sampleSlides(item)));
       if (window.innerWidth < 1700) setInfo(false);
     }

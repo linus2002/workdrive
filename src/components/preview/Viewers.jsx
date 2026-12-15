@@ -228,7 +228,7 @@ export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast,
   });
   // Server mode: the live, shared document (see ./coedit.js and ../../editor/docLive.js).
   if (liveDoc) {
-    if (liveDoc.error) return <NoPreview item={item} text={t('This document couldn’t be opened: {error}', { error: liveDoc.error })} />;
+    if (liveDoc.error) return <NoPreview item={item} text={t('This document couldn’t be opened: {error}', { error: t(liveDoc.error) })} />;
     if (liveDoc.closed) return <NoPreview item={item} text={t('You no longer have access to this file.')} />;
     if (!liveDoc.ready) return <Loading />;
     return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={docHtml(liveDoc.content)} name={item.name} toast={toast} author={author} userId={state.meId} onCreateDoc={onCreateDoc} collab={liveDoc.collab} status={liveDoc.status} canManage={state.users?.find((u) => u.id === state.meId)?.role === 'Admin' || canManage(accessOf(state, item))} peers={othersOf(liveDoc.peers, state.meId)} flushRef={flushRef} onPending={onPending} /></Suspense>;
@@ -310,7 +310,7 @@ export function SheetViewer({ item, editing, sheet, setSheet, onSave, toast, flu
   });
   // Server mode: the live, shared workbook (everyone with the file open edits it together; see ./coedit.js).
   if (co) {
-    if (co.error) return <NoPreview item={item} text={t('This spreadsheet couldn’t be opened: {error}', { error: co.error })} />;
+    if (co.error) return <NoPreview item={item} text={t('This spreadsheet couldn’t be opened: {error}', { error: t(co.error) })} />;
     if (co.closed) return <NoPreview item={item} text={t('You no longer have access to this file.')} />;
     if (!co.ready) return <Loading />;
     return <Suspense fallback={<Loading />}><SheetEditor key={item.id} book={co.content} name={item.name} toast={toast} author={author} collab={co.collab} peers={othersOf(co.peers, state.meId)} readOnly={!co.canEdit} flushRef={co.canEdit ? flushRef : undefined} onPending={onPending} /></Suspense>;
@@ -345,7 +345,7 @@ export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast, 
   const pptx = uploadedBinary && item.ext === 'pptx' && !editing && !co;
   const pptxDeck = useOfficeContent(item, pptx, async (b) => {
     const m = await loadDeck();
-    try { return { deck: await m.pptxToDeck(b) }; } catch { /* fall back to the plain text */ }
+    try { return { deck: await m.pptxToDeck(b) }; } catch (e) { if (/password-protected/.test(e?.message || '')) return { locked: e.message }; /* else fall back to the plain text */ }
     const list = await (await loadExtract()).pptxSlides(b);
     return list?.length ? { deck: m.deckFromSlides(list), simplified: true } : null;
   });
@@ -364,13 +364,14 @@ export function SlidesViewer({ item, editing, slides, setSlides, onSave, toast, 
   }, [pptxDeck]);
   // Server mode: the live, shared presentation (see ./coedit.js).
   if (co) {
-    if (co.error) return <NoPreview item={item} text={t('This presentation couldn’t be opened: {error}', { error: co.error })} />;
+    if (co.error) return <NoPreview item={item} text={t('This presentation couldn’t be opened: {error}', { error: t(co.error) })} />;
     if (co.closed) return <NoPreview item={item} text={t('You no longer have access to this file.')} />;
     if (!co.ready) return <Loading />;
     return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={co.content} importNotes={co.importNotes} name={item.name} toast={toast} author={author} collab={co.collab} peers={othersOf(co.peers, state.meId)} readOnly={!co.canEdit} flushRef={co.canEdit ? flushRef : undefined} onPending={onPending} /></Suspense>;
   }
   if (editing) return <Suspense fallback={<Loading />}><SlideEditor key={item.id} deck={slides} onChange={setSlides} name={item.name} onSave={onSave} toast={toast} author={author} flushRef={flushRef} /></Suspense>;
   if (pptx && pptxDeck === undefined) return <Loading />;
+  if (pptx && pptxDeck?.locked) return <NoPreview item={item} text={t(pptxDeck.locked)} />;
   if (uploadedBinary && !(pptx && pptxDeck?.deck)) return <NoPreview item={item} text={t('This presentation can’t be shown here. Download it to open it in PowerPoint or another presentation app.')} />;
   const deck = item.deck || pptxDeck?.deck || (fallback?.id === `${item.id}@${item.version || 1}` ? fallback.deck : null);
   if (!deck) return <Loading />;
