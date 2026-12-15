@@ -2,6 +2,7 @@
 import { getRaw, effFmt } from './workbook';
 import { minOf, maxOf } from './formula';
 import { display, DATE_FORMATS, isDateCode } from './format';
+import { t } from '../i18n/core';
 
 /** Office's default chart colours. */
 export const CHART_COLORS = ['#156082', '#E97132', '#196B24', '#0F9ED5', '#A02B93', '#4EA72E', '#7F7F7F', '#FFC000'];
@@ -82,7 +83,7 @@ const fmtTick = (n) => {
   if (a >= 1e4) return `${+(n / 1e3).toFixed(1)}K`;
   return String(+n.toFixed(2));
 };
-const trunc = (t, n) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+const trunc = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 /** A whole chart (title, plot, axes, legend) filling w × h. */
 export function ChartSvg({ chart, data, w, h, colors = CHART_COLORS }) {
@@ -100,7 +101,7 @@ export function ChartSvg({ chart, data, w, h, colors = CHART_COLORS }) {
 
   let plot = null;
   if (empty) {
-    plot = <text x={w / 2} y={h / 2} textAnchor="middle" className="sx-ch-muted">No numbers in the selected data</text>;
+    plot = <text x={w / 2} y={h / 2} textAnchor="middle" className="sx-ch-muted">{t('No numbers in the selected data')}</text>;
   } else if (radial) {
     const vals = (data.series[0]?.values || []).map((v) => Math.max(0, v || 0));
     const total = vals.reduce((a, b) => a + b, 0) || 1;
@@ -214,7 +215,7 @@ export function ChartSvg({ chart, data, w, h, colors = CHART_COLORS }) {
   }) : null;
 
   return (
-    <svg className="sx-chart-svg" width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`${CHART_KINDS[kind] || 'Chart'}${title ? `: ${title}` : ''}`}>
+    <svg className="sx-chart-svg" width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`${t(CHART_KINDS[kind] || 'Chart')}${title ? `: ${title}` : ''}`}>
       <rect width={w} height={h} className="sx-ch-bg" />
       {title && <text x={w / 2} y={19} textAnchor="middle" className="sx-ch-title">{trunc(title, Math.max(8, Math.floor(w / 8)))}</text>}
       {plot}
