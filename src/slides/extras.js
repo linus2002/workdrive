@@ -236,13 +236,19 @@ export function validCustomShows(list, slides) {
   return (Array.isArray(list) ? list : []).map((c) => ({ id: c.id || xid('cs'), name: String(c.name || 'Custom Show').slice(0, 80), slides: (c.slides || []).filter((x) => ids.has(x)) }))
     .filter((c) => c.slides.length);
 }
-/** The slide indexes a show plays: a custom show's slides, else every slide that isn't hidden (plus the start slide). */
-export function showOrder(deck, { custom, start = 0 } = {}) {
+/**
+ * The slide indexes a show plays: a custom show's slides, else every slide that isn't hidden. As in PowerPoint, a
+ * hidden slide is played when the show starts on it (`start`, given only for "From Current Slide") or when the
+ * presenter jumped to it (`extra`: slide indexes reached by a typed number, a link or a zoom).
+ */
+export function showOrder(deck, { custom, start = null, extra = [] } = {}) {
   if (custom) {
     const c = (deck.customShows || []).find((x) => x.id === custom);
     if (c) return c.slides.map((id) => deck.slides.findIndex((s) => s.id === id)).filter((i) => i >= 0);
   }
-  return deck.slides.map((s, i) => i).filter((i) => !deck.slides[i].hidden || i === start);
+  const out = deck.slides.map((s, i) => i).filter((i) => !deck.slides[i].hidden || i === start || extra.includes(i));
+  // every slide hidden: still show one rather than nothing
+  return out.length || !deck.slides.length ? out : [Math.max(0, Math.min(deck.slides.length - 1, start ?? 0))];
 }
 /** "Rehearse Timings": mm:ss for a number of seconds. */
 export const clock = (sec) => { const s = Math.max(0, Math.floor(sec)); const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const r = s % 60; return `${h ? `${h}:` : ''}${String(m).padStart(h ? 2 : 1, '0')}:${String(r).padStart(2, '0')}`; };

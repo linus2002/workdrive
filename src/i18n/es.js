@@ -2950,6 +2950,8 @@ export default {
   "{n, plural, one {# file could not be uploaded} other {# files could not be uploaded}}": "{n, plural, one {No se pudo subir # archivo} other {No se pudieron subir # archivos}}",
   "Not saved: {n, plural, one {a picture or video} other {# pictures or videos}} couldn’t be stored (the browser may be out of space). Your changes are still open.": "No guardado: {n, plural, one {no se pudo almacenar una imagen o vídeo} other {no se pudieron almacenar # imágenes o vídeos}} (puede que el navegador no tenga espacio). Tus cambios siguen abiertos.",
   "This file is not a valid ZIP archive.": "Este archivo no es un ZIP válido.",
+  "This file is password-protected. Remove the password in Office, then upload it again.": "Este archivo está protegido con contraseña. Quita la contraseña en Office y vuelve a subirlo.",
+  "This presentation is password-protected. Remove the password in PowerPoint, then upload it again.": "Esta presentación está protegida con contraseña. Quita la contraseña en PowerPoint y vuelve a subirla.",
   "ZIP64 archives are not supported yet.": "Los archivos ZIP64 aún no son compatibles.",
   "The archive is damaged (bad central directory).": "El archivo comprimido está dañado (directorio central incorrecto).",
   "This browser cannot decompress ZIP files.": "Este navegador no puede descomprimir archivos ZIP.",

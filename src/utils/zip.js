@@ -17,6 +17,20 @@ export class ZipError extends Error {
 const utf8 = new TextDecoder('utf-8');
 const cp437ish = new TextDecoder('latin1');
 
+/** An OLE compound file (the container Office uses for password-protected .docx/.xlsx/.pptx) with an EncryptionInfo stream. */
+export function isEncryptedOffice(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (b.length < 512 || b[0] !== 0xd0 || b[1] !== 0xcf || b[2] !== 0x11 || b[3] !== 0xe0 || b[4] !== 0xa1 || b[5] !== 0xb1 || b[6] !== 0x1a || b[7] !== 0xe1) return false;
+  // directory entry names are UTF-16LE: look for "EncryptionInfo"
+  const name = 'EncryptionInfo';
+  outer: for (let i = 512; i + name.length * 2 <= b.length; i++) {
+    if (b[i] !== 0x45 || b[i + 1] !== 0) continue;
+    for (let k = 1; k < name.length; k++) if (b[i + k * 2] !== name.charCodeAt(k) || b[i + k * 2 + 1] !== 0) continue outer;
+    return true;
+  }
+  return false;
+}
+
 /** Parse the central directory. Returns [{ path, dir, size, csize, method, offset, encrypted, date }]. */
 export function readZipIndex(buf) {
   const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
@@ -26,7 +40,12 @@ export function readZipIndex(buf) {
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 22 - 0xffff); i--) {
     if (view.getUint32(i, true) === EOCD_SIG) { eocd = i; break; }
   }
-  if (eocd < 0) throw new ZipError('This file is not a valid ZIP archive.');
+  if (eocd < 0) {
+    // Office's "Encrypt with Password" saves an OLE compound file (D0 CF 11 E0 …) holding an EncryptionInfo stream,
+    // not a zip: say so instead of calling it a broken archive.
+    if (isEncryptedOffice(bytes)) throw new ZipError('This file is password-protected. Remove the password in Office, then upload it again.');
+    throw new ZipError('This file is not a valid ZIP archive.');
+  }
   const count = view.getUint16(eocd + 10, true);
   let p = view.getUint32(eocd + 16, true);
   if (count === 0xffff || p === 0xffffffff) throw new ZipError('ZIP64 archives are not supported yet.');

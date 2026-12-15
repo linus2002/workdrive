@@ -455,11 +455,12 @@ export function showEscapeStep({ menu, grid, tool }) {
   return 'finish';
 }
 
-function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimings, onNarration, onInk, subs = false }) {
+function SlideShow({ deck, start, here = false, onClose, mode = 'show', custom = null, onTimings, onNarration, onInk, subs = false }) {
   const drags = useDrags();
   useSlideCss();
   const settings = { ...validShow(deck.show), subs: validShow(deck.show).subs && subs };
-  const order = useMemo(() => showOrder(deck, { custom, start }), [deck, start, custom]);
+  const [jumped, setJumped] = useState([]); // hidden slides the presenter jumped to (they join the show, as in PowerPoint)
+  const order = useMemo(() => showOrder(deck, { custom, start: here ? start : null, extra: jumped }), [deck, start, here, custom, jumped]);
   const seqs = useMemo(() => deck.slides.map((s) => buildSequence(s)), [deck]);
   const trigs = useMemo(() => deck.slides.map((s) => triggerMap(s)), [deck]);
   const [trig, setTrig] = useState({}); // trigger shape id → times clicked on this slide
@@ -571,18 +572,31 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     r.recorder.ondataavailable = (e) => { if (e.data.size) r.chunks.push(e.data); };
     r.recorder.start();
   };
-  const toSlide = (p, back) => {
-    let n = Math.max(0, Math.min(order.length, p));
-    if (n === order.length && (settings.loop || settings.kiosk) && mode !== 'rehearse' && mode !== 'record' && mode !== 'export') n = 0;
-    if (n === at.pos) return;
+  const toSlide = (p, back, ord = order) => { // ord: the order with a just-jumped-to hidden slide in it
+    let n = Math.max(0, Math.min(ord.length, p));
+    if (n === ord.length && (settings.loop || settings.kiosk) && mode !== 'rehearse' && mode !== 'record' && mode !== 'export') n = 0;
+    if (n === at.pos && ord === order) return;
     recordTime();
-    if (n < order.length) setPrev({ i: order[at.pos] ?? null, key: Date.now(), dir: back ? -1 : 1 });
-    const s2 = order[n];
+    if (n < ord.length) setPrev({ i: order[at.pos] ?? null, key: Date.now(), dir: back ? -1 : 1 });
+    const s2 = ord[n];
     setAt((a) => ({ pos: n, step: back || !settings.anims ? seqs[s2]?.length || 0 : first(s2), still: !!back || !settings.anims, offset: back ? 0 : trDur(s2), n: a.n + 1 }));
     if (!back) playSound(deck.slides[s2]?.transition?.sound);
     setRh((r) => ({ ...r, slide: 0 }));
     setTrig({});
-    if (mode === 'record') stopClip().then(() => { if (n < order.length) startClip(deck.slides[order[n]].id); });
+    if (mode === 'record') stopClip().then(() => { if (n < ord.length) startClip(deck.slides[ord[n]].id); });
+  };
+  /** Go to slide index n (a typed number, a link, a zoom): a hidden slide is shown too, and joins the show's order. */
+  const jumpTo = (n) => {
+    if (!(n >= 0 && n < deck.slides.length)) return;
+    const p = order.indexOf(n);
+    if (p >= 0) { toSlide(p, p < pos); return; }
+    if (custom) return; // a custom show plays its own slides
+    const ext = [...jumped, n];
+    const ord = showOrder(deck, { start: here ? start : null, extra: ext });
+    const q = ord.indexOf(n);
+    if (q < 0) return;
+    setJumped(ext);
+    toSlide(q, q <= pos, ord);
   };
   const next = () => {
     setScreen(null);
@@ -715,7 +729,7 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     // Enter or Space on a focused control (End show, the pen menu, Pause, Exit Reading View...) presses that control.
     if ((e.key === 'Enter' || e.key === ' ') && e.target.closest?.('button, a[href], input, textarea, select, [role=menuitem], [role=button]')) return;
     if (/^\d$/.test(e.key)) { setTyped((t) => (t + e.key).slice(-4)); return; }
-    if (e.key === 'Enter' && typed) { e.preventDefault(); const n = Number(typed) - 1; setTyped(''); const p = order.indexOf(n); if (p >= 0) toSlide(p, p < pos); return; }
+    if (e.key === 'Enter' && typed) { e.preventDefault(); const n = Number(typed) - 1; setTyped(''); jumpTo(n); return; }
     const key = e.key.toLowerCase();
     if (screen && !['b', 'w', '.', ','].includes(key)) { e.preventDefault(); setScreen(null); return; }
     if ((e.ctrlKey || e.metaKey) && ['p', 'l', 'i', 'e', 'a'].includes(key)) { e.preventDefault(); setTool({ p: 'pen', l: 'laser', i: 'highlighter', e: 'eraser', a: 'arrow' }[key]); return; }
@@ -771,7 +785,7 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
       e.preventDefault();
       const href = a.getAttribute('href') || '';
       const jump = /^#slide-(.+)$/.exec(href);
-      if (jump) { const n = deck.slides.findIndex((x) => x.id === jump[1]); const p2 = order.indexOf(n); if (p2 >= 0) toSlide(p2, p2 < pos); return; }
+      if (jump) { jumpTo(deck.slides.findIndex((x) => x.id === jump[1])); return; }
       const u = href.startsWith('#') ? null : validUrl(href);
       if (u) window.open(u, '_blank', 'noopener');
       return;
@@ -787,8 +801,8 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     }
     if (sh?.link?.url) { const u = validUrl(sh.link.url); if (u) window.open(u, '_blank', 'noopener'); return; }
     if (sh?.link?.action) { const tgt = actionTarget(sh.link.action, pos, order.length); if (tgt === 'end') finish(); else if (tgt != null) toSlide(tgt, tgt < pos); return; }
-    if (sh?.kind === 'zoom') { const n = deck.slides.findIndex((x) => x.id === sh.slideId); const p2 = order.indexOf(n); if (p2 >= 0) toSlide(p2, p2 < pos); return; }
-    if (sh?.link?.slide) { const n = deck.slides.findIndex((s) => s.id === sh.link.slide); const p = order.indexOf(n); if (p >= 0) toSlide(p, p < pos); return; }
+    if (sh?.kind === 'zoom') { jumpTo(deck.slides.findIndex((x) => x.id === sh.slideId)); return; }
+    if (sh?.link?.slide) { jumpTo(deck.slides.findIndex((s) => s.id === sh.link.slide)); return; }
     if ((cur?.transition?.click === false || settings.kiosk || mode === 'export') && !ended) return;
     if (phone && !ended && pos > 0 && e.clientX < view.w * 0.3) { back(); return; }
     next();
@@ -862,7 +876,7 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
       <div className="pp-show-grid-list">
         {order.map((s2, p) => (
           <button key={deck.slides[s2].id} type="button" className={p === pos ? 'on' : ''} autoFocus={p === Math.min(pos, order.length - 1)} onClick={() => { setGrid(false); toSlide(p, p < pos); }} aria-label={`Slide ${s2 + 1}`}>
-            <Thumb deck={deck} slide={deck.slides[s2]} width={220} /><span>{s2 + 1}</span>
+            <RailThumb deck={deck} slide={deck.slides[s2]} width={220} n={s2} rev={0} sig="" /><span>{s2 + 1}</span>
           </button>
         ))}
       </div>
@@ -1983,7 +1997,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       return; // other keys type into the text (Ctrl+S reaches the preview)
     }
     const handled = () => { e.preventDefault(); e.stopPropagation(); };
-    if (k === 'F5') { handled(); startShow(e.altKey ? { mode: 'presenter' } : { start: e.shiftKey ? cur : 0 }); return; }
+    if (k === 'F5') { handled(); startShow(e.altKey ? { mode: 'presenter' } : e.shiftKey ? {} : { start: 0 }); return; }
     if (k === 'Escape' && drawTool != null) { handled(); setDrawTool(null); return; }
     if ((k === 'Escape' || k === 'Enter') && cropId) { handled(); setCropId(null); return; }
     // Ctrl+Arrow nudges the selection by a single point (handled with the other arrow keys below).
@@ -2696,7 +2710,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     const picked = other.slides.filter((s) => ids.includes(s.id));
     if (!picked.length) return;
     mutate((d) => {
-      const copies = picked.map((s) => { const c = cloneDeck(s); const map = {}; c.id = uid('sl'); c.shapes.forEach((x) => { map[x.id] = uid('sh'); x.id = map[x.id]; }); c.anims = (c.anims || []).filter((a) => map[a.shapeId]).map((a) => ({ ...a, id: animId(), shapeId: map[a.shapeId] })); return c; });
+      // new ids, with animation triggers following their shapes; the other file's comments, layout and original-file links stay behind
+      const copies = picked.map((s) => { const c = copySlide(s, animId); delete c.srcLayout; delete c.srcPkg; return c; });
       d.slides.splice(cur + 1, 0, ...copies);
     });
     toast(`${picked.length} slide${picked.length === 1 ? '' : 's'} added`, { type: 'success' });
@@ -3639,7 +3654,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   /** Start the show; live subtitles (browser speech recognition, which sends audio to the browser maker) are asked for first. */
   const startShow = (opts) => {
     commitText(); setMenu(null);
-    const o = { start: live.current.cur, ...opts };
+    const o = { start: live.current.cur, ...opts, here: opts.start === undefined }; // here: from the current slide (shown even if hidden)
     if (o.mode === 'presenter' && isPhone()) delete o.mode; // a phone has no second screen: the ordinary show
     setMoreOpen(false);
     if (validShow(deckRef.current.show).subs && !consent.speech && o.mode !== 'export') {
@@ -3660,7 +3675,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       e.preventDefault();
       if (document.querySelector('.pp-show') || document.querySelector('.sx-dialog-back')) return;
       e.stopPropagation();
-      startShowRef.current(e.altKey ? { mode: 'presenter' } : { start: e.shiftKey ? live.current.cur : 0 });
+      startShowRef.current(e.altKey ? { mode: 'presenter' } : e.shiftKey ? {} : { start: 0 });
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -4237,12 +4252,12 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       <input ref={bgInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; onBgFile(f); }} />
 
       {sorter ? (
-        <div className="pp-sorter" role="listbox" aria-label="Slides" tabIndex={0} onKeyDown={onRailKey}>
+        <div className="pp-sorter" role="listbox" aria-label="Slides" tabIndex={0} onKeyDown={onRailKey} aria-activedescendant={deck.slides[cur] ? `sort-${deck.slides[cur].id}` : undefined}>
           {deck.slides.map((sl, i) => (
-            <div key={sl.id} className={`pp-sort-item ${i === cur ? 'on' : ''} ${sl.hidden ? 'hidden-slide' : ''}`} role="option" aria-selected={i === cur} draggable={!readOnly}
+            <div key={sl.id} id={`sort-${sl.id}`} className={`pp-sort-item ${i === cur ? 'on' : ''} ${sl.hidden ? 'hidden-slide' : ''}`} role="option" aria-selected={i === cur} draggable={!readOnly}
               onClick={() => goSlide(i)} onDoubleClick={() => { goSlide(i); setSorter(false); }}
               onDragStart={(e) => { setDragSlide(i); e.dataTransfer.effectAllowed = 'move'; }} onDragOver={(e) => { e.preventDefault(); }} onDrop={(e) => { e.preventDefault(); if (dragSlide != null) moveSlide(dragSlide, i); setDragSlide(null); }}>
-              <Thumb deck={deck} slide={sl} width={240} />
+              <RailThumb deck={deck} slide={sl} width={240} n={i} rev={railRevs.current.revs.get(sl.id) || ver} sig={railRevs.current.sig} />
               <span className="pp-sort-n"><span className="sr-only">Slide </span>{i + 1}{sl.hidden ? ' (hidden)' : ''}</span>
             </div>
           ))}
@@ -4270,7 +4285,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
                 ))}
               </div>
             ) : (
-            <div className="pp-rail-list" ref={railListRef} role="listbox" aria-label="Slides (Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D copy, cut, paste and duplicate; Ctrl+Up and Ctrl+Down move)" tabIndex={0} onKeyDown={onRailKey}>
+            <div className="pp-rail-list" ref={railListRef} role="listbox" aria-label="Slides (Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D copy, cut, paste and duplicate; Ctrl+Up and Ctrl+Down move)" tabIndex={0} onKeyDown={onRailKey} aria-activedescendant={deck.slides[cur] ? `rail-${deck.slides[cur].id}` : undefined}>
             {deck.slides.map((sl, i) => {
               const sec = sections.find((x) => x.start === i);
               const folded = sections.find((x) => i >= x.start && i <= x.end)?.collapsed;
@@ -4283,7 +4298,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
                   </button>
                 </div>
               )}
-              {!folded && <div className={`pp-rail-item ${i === cur ? 'on' : ''} ${sl.hidden ? 'hidden-slide' : ''} ${dragSlide != null && dragSlide !== i ? 'drop-ok' : ''}`} role="option" aria-selected={i === cur}
+              {!folded && <div id={`rail-${sl.id}`} className={`pp-rail-item ${i === cur ? 'on' : ''} ${sl.hidden ? 'hidden-slide' : ''} ${dragSlide != null && dragSlide !== i ? 'drop-ok' : ''}`} role="option" aria-selected={i === cur}
                 draggable={!readOnly} onClick={() => goSlide(i)}
                 onContextMenu={(e) => { e.preventDefault(); goSlide(i); if (!readOnly) setCtx({ x: e.clientX, y: e.clientY, kind: 'slide', i }); }}
                 onDragStart={(e) => { setDragSlide(i); e.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => setDragSlide(null)}
@@ -4489,7 +4504,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           </div>
         </>
       )}
-      {show && <SlideShow deck={deck} start={show.start} mode={show.mode} custom={show.custom} subs={!!show.subs} onTimings={keepTimings} onNarration={keepNarration} onInk={readOnly ? undefined : keepInk}
+      {show && <SlideShow deck={deck} start={show.start} here={!!show.here} mode={show.mode} custom={show.custom} subs={!!show.subs} onTimings={keepTimings} onNarration={keepNarration} onInk={readOnly ? undefined : keepInk}
         onClose={() => { if (show.mode === 'export' && exportRec.current?.state === 'recording') exportRec.current.stop(); exportRec.current = null; setShow(null); focusCanvas(); }} />}
       {dlg?.kind === 'handouts' && (
         <Shell title="Print Handouts" width={380} onCancel={() => setDlg(null)} okLabel="Print" onOk={() => { const per = dlg.per; setDlg(null); printDeck(deckRef.current, name, per); }}>

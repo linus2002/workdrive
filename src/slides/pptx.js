@@ -168,7 +168,7 @@ function txBodyXml(shape, theme, link = () => '') {
   const head = `<p:txBody><a:bodyPr wrap="${wrapAttr}" lIns="${insX}" tIns="${insY}" rIns="${insX}" bIns="${insY}" rtlCol="0" anchor="${anchor}">${fit}</a:bodyPr><a:lstStyle/>`;
   const runProps = (f) => {
     const size = Math.round((f.size || d.size) * 100);
-    let x = `<a:rPr lang="en-US" sz="${size}"${f.b ? ' b="1"' : ''}${f.i ? ' i="1"' : ''}${f.u ? ' u="sng"' : ''}${f.s ? ' strike="sngStrike"' : ''} dirty="0">`;
+    let x = `<a:rPr lang="en-US" sz="${size}"${f.b ? ' b="1"' : ''}${f.i ? ' i="1"' : ''}${f.u ? ' u="sng"' : ''}${f.s ? ' strike="sngStrike"' : ''}${f.va === 'sup' ? ' baseline="30000"' : f.va === 'sub' ? ' baseline="-25000"' : ''} dirty="0">`;
     x += `<a:solidFill><a:srgbClr val="${hex(f.color) || hex(d.color) || '000000'}"/></a:solidFill>`;
     if (f.hl && hex(f.hl)) x += `<a:highlight><a:srgbClr val="${hex(f.hl)}"/></a:highlight>`;
     x += `<a:latin typeface="${xmlEsc(f.font || d.font)}"/>${f.link ? link(f.link) : ''}</a:rPr>`;
@@ -224,6 +224,8 @@ function txBodyXml(shape, theme, link = () => '') {
         if (['I', 'EM'].includes(n.tagName)) g.i = true;
         if (n.tagName === 'U') g.u = true;
         if (n.tagName === 'S') g.s = true;
+        if (n.tagName === 'SUP') g.va = 'sup';
+        if (n.tagName === 'SUB') g.va = 'sub';
         if (n.tagName === 'A' && n.getAttribute('href')) g.link = n.getAttribute('href');
         const st = n.style;
         if (st) {
@@ -233,6 +235,7 @@ function txBodyXml(shape, theme, link = () => '') {
           if (/line-through/.test(st.textDecoration || st.textDecorationLine || '')) g.s = true;
           if (st.color) g.color = st.color;
           if (st.backgroundColor) g.hl = st.backgroundColor;
+          if (/^(super|sub)$/.test(st.verticalAlign || '')) g.va = st.verticalAlign === 'super' ? 'sup' : 'sub';
           if (st.fontSize && ptOf(st.fontSize)) g.size = ptOf(st.fontSize);
           if (st.fontFamily) g.font = st.fontFamily.split(',')[0].replace(/['"]/g, '').trim();
         }
@@ -702,7 +705,7 @@ export async function deckToPptx(deckIn, opts = {}) {
       }
     }
   }
-  const masterShapes = (deck.master?.shapes || []).filter((x) => !x.hidden && !x.fromPkg);
+  const masterShapes = (deck.master?.shapes || []).filter((x) => !x.fromPkg); // hidden ones are written with hidden="1" (shapeXml), so PowerPoint can show them again
   if (!masters.length) {
     // Generated master: theme decoration, the Slide Master's own objects, placeholders and the text styles.
     const mp = 'ppt/slideMasters/slideMaster1.xml';
@@ -1222,6 +1225,9 @@ export async function pptxToDeck(blob, { keepPackage = true } = {}) {
           if (italic && !base.i) hh = `<i>${hh}</i>`;
           if (rPr?.getAttribute('u') && rPr.getAttribute('u') !== 'none') hh = `<u>${hh}</u>`;
           if (rPr?.getAttribute('strike') && rPr.getAttribute('strike') !== 'noStrike') hh = `<s>${hh}</s>`;
+          // superscript and subscript (baseline is a percentage of the font size, in thousandths)
+          const bl = Number(rPr?.getAttribute('baseline')) || 0;
+          if (bl > 0) hh = `<sup>${hh}</sup>`; else if (bl < 0) hh = `<sub>${hh}</sub>`;
           const lk = rPr && linkOf(rPr, rels);
           if (lk?.url) hh = `<a href="${esc(lk.url)}">${hh}</a>`;
           else if (lk?.slidePath && idOfPath.has(lk.slidePath)) hh = `<a href="#slide-${idOfPath.get(lk.slidePath)}">${hh}</a>`;
