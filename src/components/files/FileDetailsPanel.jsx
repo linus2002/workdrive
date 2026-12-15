@@ -152,7 +152,7 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
       </div>
       {isFile && item.lock && <div className="details-lock"><LockBanner item={item} /></div>}
 
-      <Tabs className="tabs small" label={t('File information')} value={tab} onChange={setTab} hasPanel={false}
+      <Tabs className="tabs small" label={t('Details')} value={tab} onChange={setTab} hasPanel={false}
         tabs={[
           { id: 'details', label: t('Details'), icon: Info },
           { id: 'activity', label: t('Activity'), icon: Activity },

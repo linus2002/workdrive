@@ -11,11 +11,19 @@ export function safeNext(next) {
 
 // Signing out on purpose sends you to a plain sign-in page: the next person to sign in on this computer must not
 // land on the page the last one was on. A session that ended by itself (idle timeout, ended from another device,
-// expired) keeps the page in ?next= so signing back in returns there. Set by signOut(''), cleared once the sign-in
-// page is showing.
-let userSignedOut = false;
-export const markUserSignOut = () => { userSignedOut = true; };
-export const clearUserSignOut = () => { userSignedOut = false; };
+// expired) keeps the page in ?next= so signing back in returns there. Set by signOut(''); kept (also in this tab's
+// sessionStorage, so Back or a reload can't bring the old page back into ?next=) until the next successful sign-in.
+const SIGNED_OUT_KEY = 'wd-user-signed-out';
+const readFlag = () => { try { return globalThis.sessionStorage?.getItem(SIGNED_OUT_KEY) === '1'; } catch { return false; } };
+let userSignedOut = readFlag();
+export const markUserSignOut = () => {
+  userSignedOut = true;
+  try { globalThis.sessionStorage?.setItem(SIGNED_OUT_KEY, '1'); } catch { /* storage unavailable */ }
+};
+export const clearUserSignOut = () => {
+  userSignedOut = false;
+  try { globalThis.sessionStorage?.removeItem(SIGNED_OUT_KEY); } catch { /* storage unavailable */ }
+};
 export const userJustSignedOut = () => userSignedOut;
 
 /** Where a signed-out visitor to `here` (path + search) is sent. */

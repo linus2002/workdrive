@@ -17,9 +17,12 @@ function SharedCell({ item, state }) {
     return <span className="cell-shared"><Users size={14} /> {t('{n, plural, one {# member} other {# members}}', { n: team?.members.length || 0 })}</span>;
   }
   if (!shares.length && !link) return <span className="cell-shared muted"><Lock size={13} /> {t('Only you')}</span>;
+  // Shared by link only: say so in words (a bare chain icon was unclear), with who the link reaches on hover.
+  const linkWho = item.link?.access === 'anyone' ? t('Anyone with the link') : item.link?.access === 'org' ? t('Anyone at {org}', { org: state.org?.name || '' }) : t('Link sharing on');
+  if (!shares.length) return <span className="cell-shared shared" title={linkWho}><Link2 size={14} /> {t('Shared by link')}</span>;
   return (
     <span className="cell-shared shared">
-      {shares.length > 0 && <><Users size={14} /> {t('{n, plural, one {# person} other {# people}}', { n: shares.length })}</>}
+      <Users size={14} /> {t('{n, plural, one {# person} other {# people}}', { n: shares.length })}
       {link && <span className="link-chip" title={t('Link sharing on')}><Link2 size={12} /></span>}
     </span>
   );

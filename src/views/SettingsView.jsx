@@ -12,6 +12,7 @@ import { colourName } from '../components/dialogs/labels';
 import { lazyNamed } from '../utils/lazy';
 import LanguagePicker from '../i18n/LanguagePicker';
 import { useT } from '../i18n';
+import { THEMES } from '../data/themes';
 import { checkPassword, changeOwnPassword, twoFactorOn } from '../store/account';
 import { isServerMode, serverApi, serverMail } from '../data/storage';
 import { newTotpSecret, verifyTotp, totpUri, groupSecret } from '../utils/totp';
@@ -185,7 +186,8 @@ function Appearance() {
   const { state, api } = useDrive();
   const t = useT();
   const s = state.settings;
-  const themes = [{ id: 'default', label: t('Default'), icon: PanelLeft }, { id: 'light', label: t('Light'), icon: Sun }, { id: 'dark', label: t('Dark'), icon: Moon }, { id: 'system', label: t('System'), icon: Monitor }];
+  const icons = { default: PanelLeft, light: Sun, dark: Moon, system: Monitor };
+  const themes = THEMES.map((th) => ({ ...th, label: t(th.label), desc: t(th.desc), icon: icons[th.id] }));
   return (
     <Section title={t('Appearance')} desc={t('Customize how the workspace looks on this device.')}>
       <div className="theme-cards">
@@ -193,6 +195,7 @@ function Appearance() {
           <button key={th.id} className={`theme-card ${s.theme === th.id ? 'active' : ''}`} onClick={() => api.updateSettings({ theme: th.id })} aria-pressed={s.theme === th.id}>
             <span className={`theme-swatch ${th.id}`}><span /><span /><span /></span>
             <span className="theme-label"><th.icon size={15} /> {th.label}</span>
+            <span className="theme-desc muted">{th.desc}</span>
           </button>
         ))}
       </div>
@@ -200,6 +203,33 @@ function Appearance() {
         <Seg label={t('Density')} value={s.density} options={[['comfortable', t('Comfortable')], ['compact', t('Compact')]]} onChange={(v) => api.updateSettings({ density: v })} />
       </SettingRow>
     </Section>
+  );
+}
+
+/** Every time zone the browser knows, the device's zone first, then UTC; the saved zone is always listed. */
+export function timeZoneList(saved, query = '') {
+  const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  let all = [];
+  try { all = Intl.supportedValuesOf('timeZone'); } catch { /* older browsers: the short list below */ }
+  if (!all.length) all = ['America/New_York', 'Europe/London', 'Asia/Manila', 'Asia/Kolkata', 'Asia/Tokyo'];
+  const list = [device, 'UTC', ...all].filter((z, i, a) => z && a.indexOf(z) === i);
+  const q = query.trim().toLowerCase().replace(/\s+/g, '_');
+  const shown = q ? list.filter((z) => z.toLowerCase().includes(q)) : list;
+  return saved && !shown.includes(saved) ? [saved, ...shown] : shown;
+}
+
+function TimeZonePicker({ value, onChange }) {
+  const t = useT();
+  const [query, setQuery] = useState('');
+  const current = value || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zones = timeZoneList(current, query);
+  return (
+    <div className="tz-picker">
+      <input type="search" className="input" aria-label={t('Search time zones')} placeholder={t('Search time zones')} value={query} onChange={(e) => setQuery(e.target.value)} />
+      <select className="select" aria-label={t('Time zone')} value={current} onChange={(e) => onChange(e.target.value)}>
+        {zones.map((z) => <option key={z} value={z}>{z.replace(/_/g, ' ')}</option>)}
+      </select>
+    </div>
   );
 }
 
@@ -213,10 +243,7 @@ function Language() {
         <LanguagePicker />
       </SettingRow>
       <SettingRow title={t('Time zone')} desc={t('Used for dates and activity timestamps.')}>
-        <select className="select" aria-label={t('Time zone')} value={state.settings.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone}
-          onChange={(e) => { api.updateSettings({ timeZone: e.target.value }); toast(t('Time zone set to {zone}', { zone: e.target.value }), { type: 'success' }); }}>
-          {[state.settings.timeZone, Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC', 'America/New_York', 'Europe/London', 'Asia/Manila', 'Asia/Kolkata', 'Asia/Tokyo'].filter((v, i, a) => v && a.indexOf(v) === i).map((z) => <option key={z}>{z}</option>)}
-        </select>
+        <TimeZonePicker value={state.settings.timeZone} onChange={(zone) => { api.updateSettings({ timeZone: zone }); toast(t('Time zone set to {zone}', { zone }), { type: 'success' }); }} />
       </SettingRow>
       <SettingRow title={t('Date format')} desc={t('How dates appear in file lists.')}>
         <Seg label={t('Date format')} value={state.settings.dateFormat} options={[['relative', t('Relative')], ['absolute', t('Absolute')]]} onChange={(v) => api.updateSettings({ dateFormat: v })} />
@@ -317,9 +344,10 @@ function Security() {
         </form>
       </Section>
       <Section title={t('Sign-in security')}>
-        <SettingRow title={t('Two-factor authentication')} desc={t('Require a verification code from your authenticator app.')}>
-          <Switch checked={twoFactorOn(state) || !!enrol} disabled={required && twoFactorOn(state)} onChange={(v) => {
-            if (v) { startEnrol(); return; }
+        {/* The switch shows what's really on: while setting up it stays off and the text says what's left to do. */}
+        <SettingRow title={t('Two-factor authentication')} desc={enrol ? t('Setting up: it isn’t on until you enter a code from the app below.') : t('Require a verification code from your authenticator app.')}>
+          <Switch checked={twoFactorOn(state)} disabled={required && twoFactorOn(state)} onChange={(v) => {
+            if (v) { if (!enrol) startEnrol(); return; }
             if (enrol) { setEnrol(null); return; }
             setDisabling({ code: '', error: '' });
           }} label={t('Two-factor authentication')} />
@@ -380,7 +408,7 @@ function Security() {
               <span className="notif-sys"><s.icon size={16} /></span>
               <div className="grow min0">
                 <div className="strong">{s.device} {s.current && <span className="pill pill-green">{t('This device')}</span>}</div>
-                <div className="muted small">{s.location} · {s.ip} · {t('signed in {date}', { date: formatDate(s.startedAt) })} · {s.current ? t('active now') : t('last active {date}', { date: formatDate(s.lastActive) })}</div>
+                <div className="muted small">{[s.location, s.ip, t('signed in {date}', { date: formatDate(s.startedAt) }), s.current ? t('active now') : t('last active {date}', { date: formatDate(s.lastActive) })].filter(Boolean).join(' · ')}</div>
               </div>
               {s.current
                 ? <button className="btn btn-secondary btn-sm" onClick={() => api.signOut()}>{t('Sign out')}</button>

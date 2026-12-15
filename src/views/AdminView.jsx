@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { NavLink, useParams, Navigate, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useParams, Navigate, useNavigate } from 'react-router-dom';
 import { DatabaseBackup, Activity } from 'lucide-react';
 import { Users, FolderKanban, HardDrive, Building2, ShieldCheck, ScrollText, UserPlus, Search, MoreVertical, Download, Ban, CheckCircle2, Trash2, PenLine, Mail, Tag, ListPlus, Plus, Archive, MonitorSmartphone, ScanText, ShieldAlert, UserMinus, Palette, UserRoundSearch } from 'lucide-react';
 import GuestsTab from '../sharing/GuestsTab';
@@ -687,7 +687,7 @@ export default function AdminView() {
   const t = useT();
   const navRef = useRef(null);
   useEffect(() => { scrollActiveTab(navRef.current); }, [tab]);
-  if (me?.role !== 'Admin') return <div className="page"><EmptyState heading="h1" icon={ShieldCheck} title={t('Admins only')} text={t('You need administrator access to manage the organization.')} /></div>;
+  if (me?.role !== 'Admin') return <div className="page"><EmptyState heading="h1" icon={ShieldCheck} title={t('Admins only')} text={t('You need administrator access to manage the organization.')} action={<Link className="btn btn-primary" to="/folders">{t('Go to My Folders')}</Link>} /></div>;
   const tabs = TABS.filter((x) => !x.server || isServerMode());
   if (!tabs.find((x) => x.id === tab)) return <Navigate to="/admin/users" replace />;
   const Panel = { backups: BackupsTab, mail: MailTab, monitoring: MonitoringTab, users: UsersTab, teams: TeamsTab, storage: StorageTab, organization: OrgTab, organize: OrganizeTab, policies: PoliciesTab, retention: RetentionTab, sessions: SessionsTab, search: SearchTab, dlp: DataProtectionTab, guests: GuestsTab, branding: BrandingTab, audit: AuditTab }[tab];

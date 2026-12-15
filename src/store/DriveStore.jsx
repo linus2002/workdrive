@@ -11,7 +11,7 @@ import { descendantIds, childIds, lockedInside, isTrashedDeep, uniqueName, ances
 import { deviceLabel, browserVisitorId, newLinkToken } from '../utils/sharing';
 import { DEFAULT_OFFBOARD } from '../offboard/offboard';
 import { canShareItem } from '../sharing/canShare';
-import { markUserSignOut } from '../utils/safeNext';
+import { markUserSignOut, clearUserSignOut } from '../utils/safeNext';
 
 // ---- This browser's sign-in session id (localStorage when "keep me signed in", else this tab session) ----
 const SID_KEY = 'workvault-drive:sid';
@@ -3118,6 +3118,7 @@ export function DriveStoreProvider({ children }) {
       /** Server mode: signed in (LoginView got { user, sessionId }); load the workspace. */
       async serverSignIn({ sessionId, remember = true }) {
         rememberSessionId(sessionId, remember);
+        clearUserSignOut(); // signed in: a later signed-out visit keeps its page in ?next= again
         try { sessionStorage.setItem(SESSION_KEY, '1'); sessionStorage.removeItem(SIGNOUT_REASON_KEY); } catch { /* storage unavailable */ }
         const d = await serverApi.state();
         const next = fromServer(d.state, d.me);
@@ -3152,6 +3153,7 @@ export function DriveStoreProvider({ children }) {
         try { await serverApi.logLink(token, { event: 'downloaded', fileId, via }); return ''; } catch (e) { return e.message || tr('This file can’t be downloaded right now.'); }
       },
       signIn({ remember = true } = {}) {
+        clearUserSignOut(); // signed in: a later signed-out visit keeps its page in ?next= again
         try { sessionStorage.setItem(SESSION_KEY, '1'); sessionStorage.removeItem(SIGNOUT_REASON_KEY); } catch { /* storage unavailable */ }
         const ss = newSession(get().meId); // decided outside the reducer (it may run twice in development)
         rememberSessionId(ss.id, remember);

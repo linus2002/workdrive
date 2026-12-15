@@ -14,6 +14,7 @@ import { Avatar, MenuList, usePopover, ProgressBar, EmptyState, FileGlyph, Switc
 import { isDemoView, setDemoView } from '../../data/storage';
 import SearchBar from './SearchBar';
 import { useT } from '../../i18n';
+import { THEMES } from '../../data/themes';
 import { notificationBody } from '../../notifications/text';
 import { featureAvailable } from '../common/availability';
 
@@ -181,13 +182,6 @@ function NotificationsPanel() {
   );
 }
 
-/** The three themes: Default (navy sidebar), Light (light sidebar), Dark. "System" is chosen in Settings → Preferences. */
-export const THEMES = [
-  { id: 'default', label: 'Default' },
-  { id: 'light', label: 'Light' },
-  { id: 'dark', label: 'Dark' },
-];
-
 function ThemePicker() {
   const { state, api } = useDrive();
   const t = useT();
@@ -200,7 +194,7 @@ function ThemePicker() {
       </div>
       <div className="theme-mini-row">
         {THEMES.map((th) => (
-          <button key={th.id} type="button" className={`theme-mini ${cur === th.id ? 'active' : ''}`} aria-pressed={cur === th.id}
+          <button key={th.id} type="button" className={`theme-mini ${cur === th.id ? 'active' : ''}`} aria-pressed={cur === th.id} title={t(th.desc)}
             onClick={() => api.updateSettings({ theme: th.id })}>
             {t(th.label)}
           </button>

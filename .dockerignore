@@ -19,3 +19,5 @@ Dockerfile
 DEPLOY.md
 SELF-HOSTING.md
 /*.png
+/glass-*.png
+/WorkDrive-System-Overview.html

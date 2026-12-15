@@ -336,7 +336,6 @@ export default {
   "User Agreement": "Acuerdo de usuario",
   "Privacy Policy": "Política de privacidad",
   "Signing in…": "Iniciando sesión…",
-  "Sign In": "Iniciar sesión",
   "New to WorkDrive?": "¿Eres nuevo en WorkDrive?",
   "Use demo account": "Usar cuenta de demostración",
   "Or sign in with": "O inicia sesión con",
@@ -5335,4 +5334,14 @@ export default {
   "signed out on other devices": "sesión cerrada en otros dispositivos",
   "Limited to organization from Data protection": "Limitado a la organización desde Protección de datos",
   "Move or copy": "Mover o copiar",
+  // Batch C4, app UI
+  "Light, with a navy sidebar": "Claro, con barra lateral azul marino",
+  "Light, with a light sidebar": "Claro, con barra lateral clara",
+  "Dark everywhere": "Oscuro en todo",
+  "Follows your device’s light or dark setting": "Sigue el modo claro u oscuro de tu dispositivo",
+  "Setting up: it isn’t on until you enter a code from the app below.": "Configurando: no se activa hasta que escribas abajo un código de la aplicación.",
+  "Search time zones": "Buscar zonas horarias",
+  "Path copied": "Ruta copiada",
+  "Copy path": "Copiar ruta",
+  "Shared by link": "Con enlace",
 };

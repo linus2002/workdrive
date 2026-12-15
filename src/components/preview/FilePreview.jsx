@@ -739,7 +739,7 @@ function FilePreviewInner() {
     }
     // `key` (English) lets more() drop the same commands from the file menu.
     if (!item.trashed && !m.active) out.push({ key: 'File comments', label: t('File comments'), icon: MessageSquare, onClick: () => openInfoTab('comments') });
-    if (!m.active) out.push({ key: 'File information', label: t('File information'), icon: Info, onClick: () => openInfoTab('details') });
+    if (!m.active) out.push({ key: 'File information', label: t('Details'), icon: Info, onClick: () => openInfoTab('details') });
     if (!item.trashed) out.push({ key: 'Share', label: t('Share'), icon: Share2, onClick: () => ui.openDialog('share', { id: item.id }), disabled: !canShareItem(state, item), hint: canShareItem(state, item) ? undefined : t('Only the owner or a manager can share this') });
     out.push({ label: t('Keyboard shortcuts'), icon: Keyboard, onClick: () => setKeysOpen(true) });
     if (out.length) out.push({ divider: true });
@@ -861,7 +861,7 @@ function FilePreviewInner() {
               <MessageSquare size={18} />{openCommentCount(item) > 0 && <span className="btn-count">{openCommentCount(item)}</span>}
             </button>
           )}
-          {!narrow && <button className={`icon-btn on-dark ${info && infoTab !== 'comments' ? 'active' : ''}`} onClick={() => (info ? setInfo(false) : openInfoTab('details'))} aria-label={t('Toggle file information')} aria-pressed={info && infoTab !== 'comments'} data-tip={t('File information')}><Info size={18} /></button>}
+          {!narrow && <button className={`icon-btn on-dark ${info && infoTab !== 'comments' ? 'active' : ''}`} onClick={() => (info ? setInfo(false) : openInfoTab('details'))} aria-label={t('Toggle details panel')} aria-pressed={info && infoTab !== 'comments'} data-tip={info && infoTab !== 'comments' ? t('Hide details') : t('Show details')}><Info size={18} /></button>}
           {!narrow && (
             <div className="kbd-help-wrap hide-sm">
               <button className={`icon-btn on-dark kbd-help-btn ${keysOpen ? 'active' : ''}`} onClick={() => setKeysOpen(!keysOpen)} aria-label={t('Keyboard shortcuts')} aria-expanded={keysOpen} data-tip={t('Keyboard shortcuts (?)')}><Keyboard size={18} /></button>
@@ -918,7 +918,7 @@ function FilePreviewInner() {
         </div>
         {info && !m.active && (
           <aside className="preview-info slide-in">
-            <div className="details-head"><strong>{t('File information')}</strong><button className="icon-btn" onClick={() => setInfo(false)} aria-label={t('Close information')}><X size={18} /></button></div>
+            <div className="details-head"><strong>{t('Details')}</strong><button className="icon-btn" onClick={() => setInfo(false)} aria-label={t('Close details')}><X size={18} /></button></div>
             <div className="details-scroll"><DetailsContent key={item.id} item={item} initialTab={infoTab} onTabChange={setInfoTab} /></div>
           </aside>
         )}
