@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { splitDoc, joinDoc, sanitizeHtml, docHtmlOf, PAGE_SIZES, MARGINS, pageInches, printDoc, htmlToDocx, PAGE_CSS, DEFAULT_FONT, DEFAULT_SIZE_PT, hfFill, docxToHtml, textToHtml, marginsOf, columnStyle, LINE_NUMBERS, htmlToText, DEFAULT_SETUP, commentThread, numberingCss } from './richText';
 import {
-  MERGE_TYPES, ENVELOPES, LABEL_PRODUCTS, hasList, activeRecords, recordObj, mfLabel, mfValue, mergeFieldNames, guessMap, parseCsv, listFromGrid, mergeCopies,
+  MERGE_TYPES, ENVELOPES, LABEL_PRODUCTS, hasList, activeRecords, recordObj, mfLabel, mfValue, mergeFieldNames, guessMap, parseCsv, listFromGrid, mergeCopies, headerLine, encodeHeader,
 } from './mail';
 import {
   AddressListDialog, RecipientsDialog, MatchFieldsDialog, AddressBlockDialog, GreetingDialog, RuleDialog, FinishDialog, EmailsDialog, EnvelopesDialog,
@@ -27,7 +27,8 @@ import {
 } from './mailUI';
 import { CITE_STYLES, CAPTION_LABELS, TA_CATEGORIES, BIBLIO_TITLES, citeText, biblioEntry, sortKey, newId } from './refs';
 import { SourcesDialog } from './references';
-import { MARKUP_VIEWS, PROTECT_MODES, allowEdit, revisionsIn, revEl, trackDelete, markInserted, trackedInsertBlocks, settle as settleRev, revText, BREAK_SEL, isBreak, breakNextTo, docAccessibility, grammarIn, compareTexts } from './docReview';
+import { userKey } from './userData';
+import { MARKUP_VIEWS, PROTECT_MODES, LANGUAGES, allowEdit, revisionsIn, revEl, trackDelete, markInserted, trackedInsertBlocks, settle as settleRev, revText, BREAK_SEL, isBreak, breakNextTo, docAccessibility, grammarIn, compareTexts } from './docReview';
 import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, importNotes, fixDupIds, fixSplit, likeCase, spellingFor, localLinks, clipboardHtml, textPoint, textOffset as textOffsetIn, textChange } from './docEdit';
 import {
   SpellingPane, ThesaurusPane, AccessibilityPane, ReviewingPane, ReadAloudBar, WordCountDialog, LanguageDialog, RestrictDialog, LockTrackingDialog,
@@ -263,9 +264,10 @@ async function inlineWebPictures(html) {
 
 const HISTORY_STEPS = 300;
 const HISTORY_BYTES = 24 * 1024 * 1024; // as the presentation editor's undo (src/slides/history.js)
+const ORPHAN_MS = 30 * 60 * 1000; // how long a cut footnote's note waits for its reference to be pasted back
 const NO_PEERS = []; // one empty list: a new [] each render would set the carets (and render) again and again
 
-export default function DocEditor({ html, onChange, name = 'Document', onSave, toast = () => {}, author = 'You', onCreateDoc, flushRef, collab = null, peers = NO_PEERS, onPending, status = null, canManage = !collab }) {
+export default function DocEditor({ html, onChange, name = 'Document', onSave, toast = () => {}, author = 'You', userId = '', onCreateDoc, flushRef, collab = null, peers = NO_PEERS, onPending, status = null, canManage = !collab }) {
   const drags = useDrags();
   usePageCss();
   useSyncExternalStore(subscribeLanguage, activeLanguage, activeLanguage); // show the ribbon in a newly chosen language
@@ -353,6 +355,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const [markup, setMarkup] = useState({ view: 'all', comments: true, insdel: true, hidden: [] });
   const authorRef = useRef(author); // for listeners set up once
   authorRef.current = author;
+  // Quick Parts, the custom dictionary and the default design are this person's, kept under their user id (see ./userData).
+  const who = userId || author;
+  const whoRef = useRef(who);
+  whoRef.current = who;
   const [proof, setProof] = useState({ issue: null, checked: 0 });
   const [thes, setThes] = useState({ word: '', list: [] });
   const [a11y, setA11y] = useState({ running: false, issues: [] });
@@ -368,7 +374,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const [showComments, setShowComments] = useState(false);
   const [commentDraft, setCommentDraft] = useState('');
   const [iconQuery, setIconQuery] = useState('');
-  const [quickParts, setQuickParts] = useState(() => { try { return JSON.parse(localStorage.getItem(`wd-quickparts:${author}`) || '[]').filter((q) => q && q.name && q.html); } catch { return []; } });
+  const [quickParts, setQuickParts] = useState(() => { try { return JSON.parse(localStorage.getItem(userKey('quickparts', who)) || '[]').filter((q) => q && q.name && q.html); } catch { return []; } });
 
   /* ----- Selection ----- */
   const inEditor = (node) => !!node && !!ed.current && ed.current.contains(node);
@@ -723,7 +729,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     return () => document.removeEventListener('selectionchange', send);
   }, [collab, live.caret]); // eslint-disable-line react-hooks/exhaustive-deps
   const [carets, setCarets] = useState([]);
-  useLayoutEffect(() => { setCarets(collab ? peerCarets(ed.current, peers, pageZoom(pageRef.current, zoom), pageRef.current) : []); }, [collab, peers, live.tick, zoom, effMode]);
+  useLayoutEffect(() => {
+    const next = collab ? peerCarets(ed.current, peers, pageZoom(pageRef.current, zoom), pageRef.current) : [];
+    setCarets((cur) => (JSON.stringify(cur) === JSON.stringify(next) ? cur : next)); // unchanged: no render
+  }, [collab, peers, live.tick, zoom, effMode]);
 
   // The shared document's state (live editing): not saved, offline, or this person can't edit it any more.
   const liveNote = !collab || !status ? null
@@ -740,7 +749,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!el.firstElementChild) el.innerHTML = '<p><br></p>';
     if (!el.textContent.trim() && !el.querySelector('img,table') && isDefaultDesign(setupRef.current.design)) {
       let saved = null;
-      try { saved = JSON.parse(localStorage.getItem('wd-design-default') || 'null'); } catch { /* none */ }
+      try { saved = JSON.parse(localStorage.getItem(userKey('design-default', whoRef.current)) || 'null'); } catch { /* none */ }
       if (saved) { setupRef.current = { ...setupRef.current, design: validDesign(saved) }; setSetupState(setupRef.current); }
     }
     try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch { /* old browsers */ }
@@ -905,6 +914,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   }, [menu]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { updateCounts(); }, [setup, zoom, effMode, immersive]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Design → Fonts / Paragraph Spacing (and undoing them) change the text's font and size: the Home boxes follow.
+  useEffect(() => { refresh(); }, [setup.design, setup.text]); // eslint-disable-line react-hooks/exhaustive-deps
   // Rotating or resizing (tablets, split windows): a page wider than the window is zoomed to fit again.
   useEffect(() => {
     const onResize = () => {
@@ -1359,12 +1370,11 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   const setBorders = (kind) => blockOp((b) => {
-    const target = b.closest('td,th') && b.tagName !== 'LI' ? b : b;
-    ['top', 'right', 'bottom', 'left'].forEach((s) => target.style.removeProperty(`border-${s}`));
-    target.style.removeProperty('padding');
+    ['top', 'right', 'bottom', 'left'].forEach((s) => b.style.removeProperty(`border-${s}`));
+    b.style.removeProperty('padding');
     const sides = { bottom: ['bottom'], top: ['top'], left: ['left'], right: ['right'], outside: ['top', 'right', 'bottom', 'left'], none: [] }[kind] || [];
-    sides.forEach((s) => target.style.setProperty(`border-${s}`, '1px solid #000'));
-    if (sides.length) target.style.setProperty('padding', '1pt 4pt');
+    sides.forEach((s) => b.style.setProperty(`border-${s}`, '1px solid #000'));
+    if (sides.length) b.style.setProperty('padding', '1pt 4pt');
   });
 
   const setShading = (c) => {
@@ -1980,6 +1990,16 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
    * their notes sit in order at the end; captions count per label; citations follow the citation style.
    * Returns true when it changed anything.
    */
+  /** Notes kept aside for a cut reference are let go after half an hour (they used to pile up for the whole session). */
+  const orphanSince = useRef(new Map());
+  const pruneOrphans = (now = Date.now()) => {
+    const since = orphanSince.current; const kept = noteOrphans.current;
+    for (const id of [...since.keys()]) if (!kept.has(id)) since.delete(id);
+    for (const id of kept.keys()) {
+      if (!since.has(id)) since.set(id, now);
+      else if (now - since.get(id) > ORPHAN_MS) { kept.delete(id); since.delete(id); }
+    }
+  };
   const syncRefs = () => {
     const el = ed.current;
     if (!el) return false;
@@ -1989,6 +2009,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     // Ids made twice (a paragraph split or pasted with its id) are made unique first; split notes are joined again.
     if (fixDupIds(el, knownIds.current).length) dirty = true;
     if (syncNotes(el, noteOrphans.current)) dirty = true;
+    pruneOrphans();
     const counts = {};
     el.querySelectorAll('p.doc-caption').forEach((c) => {
       const L = CAPTION_LABELS.find((x) => c.classList.contains(`cap-${x.toLowerCase()}`)) || 'Figure';
@@ -2182,7 +2203,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         return;
       }
       const r = (e.getTargetRanges?.()[0] && toRange(e.getTargetRanges()[0])) || sel.getRangeAt(0);
-      if (!r || r.collapsed || (!r.toString() && !r.cloneContents().querySelector?.(`img, ${BREAK_SEL}`))) return; // joining paragraphs: let it happen
+      // (An empty fixed piece, such as an index entry mark, is content too: it is marked deleted, not removed.)
+      if (!r || r.collapsed || (!r.toString() && !r.cloneContents().querySelector?.(`img, ${BREAK_SEL}, [contenteditable="false"]`))) return; // joining paragraphs: let it happen
       e.preventDefault();
       pushHistory();
       const res = trackDelete(r, author, ed.current);
@@ -2305,7 +2327,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const d = m.loadDictionary();
       wordsMod.current = { ...d, synonyms: (w) => th.docSynonyms(w, m.THESAURUS) };
     }
-    const custom = (() => { try { return JSON.parse(localStorage.getItem(`wd-dict:${authorRef.current}`) || '[]'); } catch { return []; } })();
+    const custom = (() => { try { return JSON.parse(localStorage.getItem(userKey('dict', whoRef.current)) || '[]'); } catch { return []; } })();
     custom.forEach((w) => wordsMod.current.dict.add(String(w).toLowerCase()));
     return wordsMod.current;
   };
@@ -2364,6 +2386,12 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   const startProofing = async () => {
     if (setupRef.current.review.noProof) { toast(t('Proofing is turned off for this document (Review → Language)'), { type: 'info' }); return; }
+    // The word list and grammar rules are English: in another language nearly every word would be flagged.
+    const lang = setupRef.current.review.lang;
+    if (!lang.startsWith('en')) {
+      toast(t('Spelling & Grammar checks English text only. In {lang}, your browser underlines misspelled words as you type.', { lang: t(LANGUAGES.find(([k]) => k === lang)?.[1] || lang) }), { type: 'info' });
+      return;
+    }
     openPane('spell'); setPane('spell');
     const r = restoreSel();
     const b = r && elOf(r.startContainer)?.closest(BLOCK_SEL);
@@ -2400,7 +2428,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const proofIgnoreAll = () => { const is = proof.issue; proofIgnore.current.all.add(is.text.toLowerCase()); proofContinue(is); };
   const proofAdd = () => {
     const is = proof.issue;
-    try { const list = JSON.parse(localStorage.getItem(`wd-dict:${authorRef.current}`) || '[]'); localStorage.setItem(`wd-dict:${authorRef.current}`, JSON.stringify([...new Set([...list, is.text.toLowerCase()])].slice(-2000))); } catch { /* storage blocked */ }
+    try { const list = JSON.parse(localStorage.getItem(userKey('dict', whoRef.current)) || '[]'); localStorage.setItem(userKey('dict', whoRef.current), JSON.stringify([...new Set([...list, is.text.toLowerCase()])].slice(-2000))); } catch { /* storage blocked */ }
     wordsMod.current?.dict.add(is.text.toLowerCase());
     proofContinue(is);
   };
@@ -2583,6 +2611,21 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     changed();
     toast(t('Type or insert merge fields in the first label, then choose Update Labels'), { type: 'info' });
   };
+  /**
+   * Labels and envelopes replace everything in the document: with text (or pictures, tables) in it, ask first, as
+   * Word does. Undo still brings it back; in live editing everyone would see the document emptied.
+   */
+  const confirmReplace = (kind, go) => {
+    if (!canEdit('format') || trackRefused('labels')) return;
+    const el = ed.current;
+    if (!el || (!el.textContent.replace(/[\s\u200B\u00A0]/g, '') && !el.querySelector('img, svg, table, hr, iframe, video'))) { go(); return; }
+    setDlg({
+      kind: 'confirm', title: t('Replace this document’s contents?'), okLabel: t('Replace'), onOk: go,
+      text: kind === 'labels'
+        ? t('Everything in this document, on every page, is replaced by a sheet of labels. You can undo this. To keep this document as it is, choose Cancel and use Mailings → Labels, which makes a new document.')
+        : t('Everything in this document, on every page, is replaced by the envelope. You can undo this. To keep this document as it is, choose Cancel and use Mailings → Envelopes, which prints or downloads the envelope instead.'),
+    });
+  };
   const startEnvelopes = ({ size, ret, omit }) => {
     if (!canEdit('format') || trackRefused('labels')) return;
     setDlg(null);
@@ -2634,7 +2677,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     }
   };
   const downloadEmails = (msgs) => {
-    const eml = (m) => [`To: ${m.to}`, `Subject: ${m.subject}`, 'MIME-Version: 1.0', 'Content-Type: text/html; charset=utf-8', 'X-Unsent: 1', '', `<!doctype html><html><body>${m.html}</body></html>`].join('\r\n');
+    const eml = (m) => [`To: ${headerLine(m.to)}`, `Subject: ${encodeHeader(m.subject)}`, 'MIME-Version: 1.0', 'Content-Type: text/html; charset=utf-8', 'X-Unsent: 1', '', `<!doctype html><html><body>${m.html}</body></html>`].join('\r\n');
     const zip = makeZip(msgs.map((m, i) => ({ path: `${String(i + 1).padStart(3, '0')} ${(m.to || 'recipient').replace(/[^\w@.-]+/g, '_')}.eml`, data: eml(m) })));
     saveBlob(new Blob([zip], { type: 'application/zip' }), `${docTitle} - E-mail messages.zip`);
   };
@@ -2681,7 +2724,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const themeOf = (d) => THEMES.find((t) => t.colors === d.colors && t.fonts === d.fonts && t.effects === d.effects);
   const setAsDefault = () => {
     const { watermark, wmLayout, pageColor, border, borderColor, ...look } = setupRef.current.design; // eslint-disable-line no-unused-vars
-    try { localStorage.setItem('wd-design-default', JSON.stringify(look)); } catch { /* storage blocked */ }
+    try { localStorage.setItem(userKey('design-default', whoRef.current), JSON.stringify(look)); } catch { /* storage blocked */ }
     toast(t('New blank documents will use this design'), { type: 'success' });
   };
 
@@ -2712,7 +2755,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     setDlg(null);
     insertBlock(`<div class="doc-sigline"><p class="sig-x">✕</p><p class="sig-name">${escHtml(signer) || '<br>'}</p>${title ? `<p class="sig-title">${escHtml(title)}</p>` : ''}${email ? `<p class="sig-title">${escHtml(email)}</p>` : ''}</div>`);
   };
-  const saveQuickParts = (list) => { setQuickParts(list); try { localStorage.setItem(`wd-quickparts:${author}`, JSON.stringify(list)); } catch { /* storage full or blocked */ } };
+  const saveQuickParts = (list) => { setQuickParts(list); try { localStorage.setItem(userKey('quickparts', who), JSON.stringify(list)); } catch { /* storage full or blocked */ } };
   const selectionHtml = () => {
     const r = rangeRef.current;
     if (!r || r.collapsed) return '';
@@ -2751,9 +2794,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!canEdit('format')) return;
     let url = link.url.trim();
     if (!url) { toast(t('Enter a web address'), { type: 'warning' }); return; }
+    // Script and data addresses are refused (checked before "https://" is added: it used to make https://javascript:…).
+    if (/^(javascript|data|vbscript):/i.test(url.replace(/[\s\0-\x1F]+/g, ''))) { toast(t('That kind of link isn’t allowed'), { type: 'error' }); return; }
     if (/^[^\s@/]+@[^\s@]+\.[^\s@]+$/.test(url)) url = `mailto:${url}`;
     else if (!/^(https?:|mailto:|tel:|#)/i.test(url)) url = `https://${url}`;
-    if (/^(javascript|data|vbscript):/i.test(url)) { toast(t('That kind of link isn’t allowed'), { type: 'error' }); return; }
     setMenu(null);
     const r = restoreSel();
     if (!r) return;
@@ -3098,6 +3142,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const [findIdx, setFindIdx] = useState(0);
   const [findCount, setFindCount] = useState(0);
   const findInput = useRef(null);
+  const findTimer = useRef(0);
   const matches = () => {
     const root = ed.current;
     if (!root || !findText) return [];
@@ -3141,11 +3186,12 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     return list;
   };
   useEffect(() => {
+    clearTimeout(findTimer.current);
     if (!find.open) { if (typeof CSS !== 'undefined' && CSS.highlights) { CSS.highlights.delete('wd-find'); CSS.highlights.delete('wd-find-current'); } return undefined; }
     const t = setTimeout(() => paintFind(findIdx), 120);
     return () => clearTimeout(t);
   }, [find.open, findText, matchCase, wholeWord, findIdx]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => () => { if (typeof CSS !== 'undefined' && CSS.highlights) { CSS.highlights.delete('wd-find'); CSS.highlights.delete('wd-find-current'); } }, []);
+  useEffect(() => () => { clearTimeout(findTimer.current); if (typeof CSS !== 'undefined' && CSS.highlights) { CSS.highlights.delete('wd-find'); CSS.highlights.delete('wd-find-current'); } }, []);
   const openFind = (replace) => {
     const sel = document.getSelection();
     const picked = sel?.rangeCount && inEditor(sel.getRangeAt(0).commonAncestorContainer) ? sel.toString() : '';
@@ -3237,7 +3283,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     emitTimer.current = setTimeout(emit, 250);
     setPending(true);
     refresh();
-    if (find.open) paintFind(findIdx, false);
+    // Find open: the matches are found again once typing pauses (not on every key: that scans the whole document).
+    clearTimeout(findTimer.current);
+    if (find.open) findTimer.current = setTimeout(() => paintFind(findIdx, false), 300);
   };
 
   const onKeyDown = (e) => {
@@ -3430,12 +3478,13 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* ----- View tab ----- */
   /** Keeps the Navigation pane, Outline view and Split pane in step with the document (runs after each change). */
+  const mirrorDirty = useRef(true); // View → Split: the document changed since the lower pane was copied
   const syncView = (pages) => {
     const el = ed.current;
     const v = vwRef.current;
     if (!el) return;
     if (v.mode === 'outline') setOlCss(outlineCssOf());
-    if (v.split) setMirror(el.innerHTML);
+    if (v.split && mirrorDirty.current) { mirrorDirty.current = false; setMirror(el.innerHTML); } // only after a change
     if (!v.nav) return;
     const hs = [...el.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter((h) => h.textContent.trim());
     navEls.current = hs;
@@ -3460,6 +3509,15 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     }
     setNav({ headings: hs.map((h) => ({ level: Number(h.tagName[1]), text: h.textContent.trim().slice(0, 120) })), current: cur, pages: list });
   };
+  // Split: the lower pane is copied again only when the document changed (not after every click or pause: long
+  // documents with pictures were copied whole each time).
+  useEffect(() => {
+    if (!vw.split || !ed.current || typeof MutationObserver === 'undefined') { mirrorDirty.current = true; return undefined; }
+    mirrorDirty.current = true;
+    const mo = new MutationObserver(() => { mirrorDirty.current = true; });
+    mo.observe(ed.current, { childList: true, subtree: true, characterData: true, attributes: true });
+    return () => mo.disconnect();
+  }, [vw.split]);
   useEffect(() => { syncView(counts.pages); }, [vw.nav, vw.split, vw.mode, outline]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const caretTo = (t) => {
@@ -5044,10 +5102,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       })()}
       {dlg?.kind === 'mmenv' && <FieldsDialog title={t('Envelope Options')} okLabel={t('OK')} onCancel={closeDlg} note={t('This document becomes the envelope: its page size changes and its content is replaced by a return address and the recipient’s address block. (Undo brings it back.)')}
         fields={[{ key: 'size', label: t('Envelope size'), value: 'com10', type: 'select', options: Object.entries(ENVELOPES).map(([k, e]) => [k, `${t(e.label)} (${t(e.detail)})`]) }, { key: 'ret', label: t('Return address (optional)'), placeholder: t('Your name, street, city') }]}
-        onOk={(v) => startEnvelopes({ size: v.size, ret: v.ret.replace(/\s*,\s*/g, '\n'), omit: !v.ret.trim() })} />}
+        onOk={(v) => confirmReplace('envelopes', () => startEnvelopes({ size: v.size, ret: v.ret.replace(/\s*,\s*/g, '\n'), omit: !v.ret.trim() }))} />}
       {dlg?.kind === 'mmlabels' && <FieldsDialog title={t('Label Options')} okLabel={t('OK')} onCancel={closeDlg} note={t('This document becomes a sheet of labels: its page setup changes and its content is replaced. (Undo brings it back.)')}
         fields={[{ key: 'product', label: t('Product'), value: 'avery5160', type: 'select', options: Object.entries(LABEL_PRODUCTS).map(([k, l]) => [k, `${t(l.label)} — ${t(l.detail)}`]) }]}
-        onOk={(v) => startLabels(v.product)} />}
+        onOk={(v) => confirmReplace('labels', () => startLabels(v.product))} />}
       {dlg?.kind === 'mmlist' && <AddressListDialog fields={dlg.fresh ? null : merge.fields} rows={dlg.fresh ? null : merge.rows} onCancel={closeDlg}
         onOk={(l) => { setDlg(null); if (dlg.fresh) applyList(l, 'Typed list'); else { setMerge({ fields: l.fields, rows: l.rows, off: [], map: guessMap(l.fields) }); setPreview({ pos: 0 }); } }} />}
       {dlg?.kind === 'mmrecip' && <RecipientsDialog merge={merge} onCancel={closeDlg} onEdit={() => setDlg({ kind: 'mmlist' })}
@@ -5203,8 +5261,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 export function RichDocView({ html, item, fallbackText = '', zoom = 1 }) {
   usePageCss();
   useSyncExternalStore(subscribeLanguage, activeLanguage, activeLanguage);
-  const { setup, body } = splitDoc(html ?? docHtmlOf(item, fallbackText));
-  const clean = sanitizeHtml(body);
+  // Parsed and cleaned once per document, not on every hover or page count (long documents).
+  const { setup, clean } = useMemo(() => { const d = splitDoc(html ?? docHtmlOf(item, fallbackText)); return { setup: d.setup, clean: sanitizeHtml(d.body) }; }, [html, item, fallbackText]);
   const pin = pageInches(setup);
   const mar = marginsOf(setup);
   // On screens narrower than the page, 100% means "fit the width" (the zoom buttons scale from there).
@@ -5270,7 +5328,7 @@ export function RichDocView({ html, item, fallbackText = '', zoom = 1 }) {
         {!narrow && <PageDecor design={setup.design} pages={pages} pin={pin} />}
         {narrow && setup.header && <div className="wd-hf-flow" style={{ textAlign: setup.headerAlign }}>{hfFill(setup.header, { page: 1, pages, title })}</div>}
         {!narrow && <PageHF setup={setup} mar={mar} pages={pages} pin={pin} title={title} />}
-        <div className={`wd-body ${designClass(setup.design)}${setup.hyphenate ? ' hyph' : ''}`} lang="en" style={columnStyle(setup)} ref={bodyRef} onClick={onClick}
+        <div className={`wd-body ${designClass(setup.design)}${setup.hyphenate ? ' hyph' : ''}`} lang={setup.review.lang} style={columnStyle(setup)} ref={bodyRef} onClick={onClick}
           onMouseOver={(e) => { const c = commentAt(e.target); if (c && cmt?.cid !== c.cid) setCmt(c); }}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { const c = commentAt(e.target); if (c) { e.preventDefault(); setCmt((cur) => (cur?.cid === c.cid ? null : c)); } } }}
           dangerouslySetInnerHTML={{ __html: clean }} />

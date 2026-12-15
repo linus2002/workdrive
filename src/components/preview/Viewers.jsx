@@ -231,9 +231,9 @@ export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast,
     if (liveDoc.error) return <NoPreview item={item} text={t('This document couldn’t be opened: {error}', { error: liveDoc.error })} />;
     if (liveDoc.closed) return <NoPreview item={item} text={t('You no longer have access to this file.')} />;
     if (!liveDoc.ready) return <Loading />;
-    return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={docHtml(liveDoc.content)} name={item.name} toast={toast} author={author} onCreateDoc={onCreateDoc} collab={liveDoc.collab} status={liveDoc.status} canManage={state.users?.find((u) => u.id === state.meId)?.role === 'Admin' || canManage(accessOf(state, item))} peers={othersOf(liveDoc.peers, state.meId)} flushRef={flushRef} onPending={onPending} /></Suspense>;
+    return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={docHtml(liveDoc.content)} name={item.name} toast={toast} author={author} userId={state.meId} onCreateDoc={onCreateDoc} collab={liveDoc.collab} status={liveDoc.status} canManage={state.users?.find((u) => u.id === state.meId)?.role === 'Admin' || canManage(accessOf(state, item))} peers={othersOf(liveDoc.peers, state.meId)} flushRef={flushRef} onPending={onPending} /></Suspense>;
   }
-  if (editing) return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={draft} onChange={setDraft} name={item.name} onSave={onSave} toast={toast} author={author} onCreateDoc={onCreateDoc} flushRef={flushRef} /></Suspense>;
+  if (editing) return <Suspense fallback={<Loading />}><DocEditor key={item.id} html={draft} onChange={setDraft} name={item.name} onSave={onSave} toast={toast} author={author} userId={state.meId} onCreateDoc={onCreateDoc} flushRef={flushRef} /></Suspense>;
   if (uploadedBinary && item.ext === 'docx') {
     if (docx === undefined) return <Loading />;
     if (docx?.html) return <Suspense fallback={<Loading />}><RichDocView html={docx.html} zoom={zoom} /></Suspense>;
@@ -243,8 +243,22 @@ export function DocViewer({ item, editing, draft, setDraft, zoom, onSave, toast,
   return <Suspense fallback={<Loading />}><RichDocView item={item} fallbackText={sampleText(item)} zoom={zoom} /></Suspense>;
 }
 
-/** Carets and selections drawn in an editor: other people's, not this person's own other tabs or devices. */
-const othersOf = (peers, meId) => (peers || []).filter((p) => !meId || p.userId !== meId);
+/**
+ * Carets and selections drawn in an editor: other people's, not this person's own other tabs or devices. The same
+ * list comes back while the peers don't change (a new array on every render made the editor measure carets and
+ * render again each time the room's saving status changed).
+ */
+const NO_OTHERS = [];
+const othersCache = new WeakMap();
+const othersOf = (peers, meId) => {
+  if (!peers?.length) return NO_OTHERS;
+  const hit = othersCache.get(peers);
+  if (hit && hit.meId === meId) return hit.list;
+  const list = peers.filter((p) => !meId || p.userId !== meId);
+  const out = list.length ? list : NO_OTHERS;
+  othersCache.set(peers, { meId, list: out });
+  return out;
+};
 
 /** Most text shown in a preview; bigger files show the start with a note (reading all of it can freeze the tab). */
 export const TEXT_PREVIEW_MAX = 2 * 1024 * 1024;

@@ -208,3 +208,25 @@ export function mergeCopies(bodyHtml, merge, recs) {
   }
   return out;
 }
+
+/** A mail header value on one line: a line break in a recipient's data can't start a header of its own (Bcc: …). */
+export const headerLine = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').replace(/[\0-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim();
+
+/**
+ * A header's text for an .eml file: plain ASCII as it is; anything else as RFC 2047 encoded words (=?UTF-8?B?…?=),
+ * each under 76 characters, a character never split between two of them.
+ */
+export function encodeHeader(v) {
+  const s = headerLine(v);
+  if (/^[\x20-\x7E]*$/.test(s)) return s;
+  const enc = new TextEncoder();
+  const b64 = (w) => btoa(String.fromCharCode(...enc.encode(w)));
+  const words = [];
+  let cur = '';
+  for (const ch of s) {
+    if (cur && enc.encode(cur + ch).length > 45) { words.push(cur); cur = ''; }
+    cur += ch;
+  }
+  if (cur) words.push(cur);
+  return words.map((w) => `=?UTF-8?B?${b64(w)}?=`).join('\r\n ');
+}
