@@ -107,7 +107,10 @@ export function createApp(config = {}) {
   const db = openDb(path.join(dataDir, 'workdrive.db'));
   let secret = db.metaGet('cookie_secret');
   if (!secret) { secret = randomToken(32); db.metaSet('cookie_secret', secret); }
-  const ws = new Workspace(db);
+  // File contents all kept in memory (documents, workbooks, decks…): CONTENT_MEMORY_MB caps them (default: a third
+  // of the memory Node.js may use; 0: no limit). See Workspace.checkContent.
+  const contentMb = config.contentMemoryMb ?? (process.env.CONTENT_MEMORY_MB != null && process.env.CONTENT_MEMORY_MB !== '' ? Number(process.env.CONTENT_MEMORY_MB) : null);
+  const ws = new Workspace(db, { contentBudget: contentMb == null || !Number.isFinite(contentMb) ? null : contentMb * MB });
   // First-run setup needs a one-time token printed in the server's log (or SETUP_TOKEN), so whoever happens to
   // open a new installation first can't make themselves its admin. Tests turn this off.
   const setupToken = db.userCount() > 0 || config.requireSetupToken === false ? null : (config.setupToken || process.env.SETUP_TOKEN || randomToken(18));
@@ -451,7 +454,7 @@ export function createApp(config = {}) {
       if (b.item_id === '~media') {
         if (!usedMedia) usedMedia = new Set([...mediaIndex.used(), ...rooms.media()]); // decks, old versions' decks (lib/mediaIndex.js) and decks open live
         const id = b.key.slice('media_'.length);
-        if (!usedMedia.has(id) && !recentMedia.has(id)) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); }
+        if (!usedMedia.has(id) && !recentMedia.has(id)) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); ws.refreshMediaUsage(); }
         continue;
       }
       if (!ws.items[b.item_id]) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); ws.bytesChanged(b.item_id); }
@@ -1665,6 +1668,11 @@ export function createApp(config = {}) {
       }
       refuseIfDiskFull(len);
       checkQuota(user.id, len);
+      // Admin Console quotas too: media count against the uploader's My Folders (Workspace.refreshMediaUsage).
+      try { ws.checkMediaQuota(user.id, len); } catch (e) {
+        if (e instanceof Reject) throw new HttpError(e.status || 413, e.message, { code: 'quota_exceeded' });
+        throw e;
+      }
       r = await files.write(key, req, maxUpload, { fnv, verify: (x) => mediaMatches(p.id, x) });
     } catch (e) {
       if (e.code === 'TOO_LARGE') throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`);
@@ -1674,6 +1682,7 @@ export function createApp(config = {}) {
     }
     const mime = safeMime(req.headers['content-type']);
     db.putBlob({ key, itemId: '~media', size: r.size, mime, etag: r.etag, uploader: user.id });
+    ws.refreshMediaUsage();
     proveMedia(p.id, user.id);
     send(res, 200, { ok: true, size: r.size });
   });

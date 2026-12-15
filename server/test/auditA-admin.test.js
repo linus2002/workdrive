@@ -15,10 +15,12 @@ describe('admin stats (server)', () => {
     ada = client(s.base); bo = client(s.base);
     await ada.login('ada@example.com'); await bo.login('bo@example.com');
     s.app.ws.org = { ...s.app.ws.org, domain: 'example.com', policies: { ...s.app.ws.org.policies, dlp: { enabled: true, action: 'monitor', minSeverity: 'medium', publicLinks: true, external: true, detectors: {} } } };
-    // Bo's private things: Ada can see none of them.
+    // Bo's private things: Ada can see none of them. What they store is what counts (bytes, first, and contents).
+    const body = 'card 4111 1111 1111 1111 SECRET-BODY';
+    for (const [id, n] of [['f_bo1', 100 - body.length], ['f_bo2', 50], ['f_bo3', 50], ['f_old', 30]]) assert.equal((await bo.put(`/api/files/${id}`, Buffer.alloc(n, 7))).status, 200);
     const r = await bo.ops([
       { c: 'items', id: 'd_bo', op: 'put', v: newItem({ id: 'd_bo', name: 'Payroll', type: 'folder' }) },
-      { c: 'items', id: 'f_bo1', op: 'put', v: newItem({ id: 'f_bo1', name: 'March.txt', parentId: 'd_bo', size: 100, content: 'card 4111 1111 1111 1111 SECRET-BODY' }) },
+      { c: 'items', id: 'f_bo1', op: 'put', v: newItem({ id: 'f_bo1', name: 'March.txt', parentId: 'd_bo', size: 100, content: body }) },
       { c: 'items', id: 'f_bo2', op: 'put', v: newItem({ id: 'f_bo2', name: 'Notes.txt', size: 50 }) },
       { c: 'items', id: 'f_bo3', op: 'put', v: newItem({ id: 'f_bo3', name: 'Notes (1).txt', size: 50 }) },
       { c: 'items', id: 'd_old', op: 'put', v: newItem({ id: 'd_old', name: 'Old', type: 'folder' }) },

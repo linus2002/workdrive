@@ -140,6 +140,7 @@ export function openDb(file, { checkpoints = true } = {}) {
     blobAll: q('SELECT key, item_id, size, etag, uploader, created_at FROM blobs'),
     blobsOfUploader: q('SELECT key, item_id, size, created_at FROM blobs WHERE uploader = ?'),
     bytesOfUploader: q('SELECT COALESCE(SUM(size), 0) AS n FROM blobs WHERE uploader = ?'),
+    mediaByUploader: q("SELECT uploader, SUM(size) AS n FROM blobs WHERE item_id = '~media' AND uploader IS NOT NULL GROUP BY uploader"),
 
     vdPut: q('INSERT INTO version_data (item_id, version_id, data) VALUES (?, ?, ?) ON CONFLICT(item_id, version_id) DO UPDATE SET data = excluded.data'),
     vdGet: q('SELECT data FROM version_data WHERE item_id = ? AND version_id = ?'),
@@ -203,7 +204,15 @@ export function openDb(file, { checkpoints = true } = {}) {
     recentSessions: (since) => st.sessionRecent.all(since),
     pruneSessions: (before) => st.sessionPrune.run(before, Date.now()),
 
-    entities: () => st.entityAll.all().map((r) => ({ coll: r.coll, id: r.id, ord: r.ord, data: json(r.data) })),
+    /**
+     * Every entity, parsed. Rows are read one at a time where SQLite allows (Node.js 22.13+), so start-up never holds
+     * all the stored text and everything parsed from it at once.
+     */
+    entities: () => {
+      const out = [];
+      for (const r of typeof st.entityAll.iterate === 'function' ? st.entityAll.iterate() : st.entityAll.all()) out.push({ coll: r.coll, id: r.id, ord: r.ord, data: json(r.data) });
+      return out;
+    },
     putEntity: (coll, id, ord, data) => st.entityUpsert.run(coll, id, ord, JSON.stringify(data), Date.now()),
     deleteEntity: (coll, id) => st.entityDelete.run(coll, id),
 
@@ -217,6 +226,8 @@ export function openDb(file, { checkpoints = true } = {}) {
     allBlobs: () => st.blobAll.all(),
     blobsOfUploader: (userId) => st.blobsOfUploader.all(userId),
     bytesOfUploader: (userId) => st.bytesOfUploader.get(userId).n,
+    /** Presentation media stored, per uploader: [{ uploader, n }] (they count against the uploader's My Folders). */
+    mediaBytesByUploader: () => st.mediaByUploader.all(),
 
     putVersionData: (itemId, versionId, data) => st.vdPut.run(itemId, versionId, JSON.stringify(data)),
     versionData: (itemId, versionId) => json(st.vdGet.get(itemId, versionId)?.data, null),

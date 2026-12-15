@@ -380,6 +380,7 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
         // The same limits as any other change to the file (Admin Console quotas, field and item sizes).
         const big = itemSizeProblem(n, [field, 'sheet', 'content', 'slides']);
         if (big) throw new SaveError(big, 'too_large');
+        try { ws.checkContent?.(it, n); } catch (e) { throw new SaveError(e.message, e.extra?.code === 'too_large' ? 'too_large' : 'quota'); }
         try { ws.checkQuota(n, ws.sizeOf(n) - (ws.counted?.get(it.id) || 0)); } catch (e) { throw new SaveError(e.message, 'quota'); }
         return n;
       });

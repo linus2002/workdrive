@@ -7,6 +7,7 @@
  * settings, and so on. Changes arrive as field-level operations (see src/data/sync/core.js); each one is
  * checked against the user's permissions and against concurrent edits before it is applied.
  */
+import v8 from 'node:v8';
 import { accessOf, audienceOf, adoptChildIndex, shareActive, canEdit, canManage, canCommentAccess, isTrashedDeep, ancestors, teamRoleOf, blocksPermanentDelete, canForceUnlock, descendantIds, activeHolds } from '../../src/store/selectors.js';
 import { hashValue, entityKey, LIST_COLLECTIONS, delMeta, VERSION_HEAVY } from '../../src/data/sync/core.js';
 import { ORG, LABELS, DATA_TEMPLATES, BRANDING } from '../../src/data/defaults.js';
@@ -229,6 +230,33 @@ export function lazyOf(it) {
   lazyCache.set(it, v);
   return v;
 }
+/**
+ * What an item holds in the server's memory beyond its few small details: its contents (CONTENT_FIELDS) and its
+ * meta. Counted against storage quotas like stored bytes (see sizeOf) and against the memory all contents may take
+ * (see checkContent). Characters of the JSON, as for lazyOf.
+ */
+const HEAVY_FIELDS = [...CONTENT_FIELDS, 'meta'];
+const heavyCache = new WeakMap(); // stored item -> its heavy size (stored items are replaced, never changed)
+export function contentBytes(it) {
+  if (!it || typeof it !== 'object') return 0;
+  let n = heavyCache.get(it);
+  if (n !== undefined) return n;
+  n = 0;
+  for (const f of HEAVY_FIELDS) {
+    const x = it[f];
+    if (x == null) continue;
+    n += typeof x === 'string' ? x.length : valueSize(x);
+  }
+  heavyCache.set(it, n);
+  return n;
+}
+/** Most contents one item may hold (all of CONTENT_FIELDS and meta together). */
+export const MAX_CONTENT_TOTAL = 40 * 1024 * 1024;
+/**
+ * Most contents all items together may hold by default (the server keeps them all in memory, and reads them all
+ * at start-up): a third of the memory Node.js may use. CONTENT_MEMORY_MB sets it (0: no limit).
+ */
+export const defaultContentBudget = () => Math.floor(v8.getHeapStatistics().heap_size_limit / 3);
 /** The item as browsers get it: without its contents when they're large (see lazyOf). */
 function lightItem(it) {
   const lz = lazyOf(it);
@@ -339,9 +367,13 @@ function fieldChanges(prev, cur) {
 }
 
 export class Workspace {
-  /** db: see ./db.js. */
-  constructor(db) {
+  /**
+   * db: see ./db.js. opts.contentBudget: most bytes of file contents all items together may hold (see checkContent;
+   * 0: no limit, default: defaultContentBudget()).
+   */
+  constructor(db, opts = {}) {
     this.db = db;
+    if (opts.contentBudget != null && Number.isFinite(opts.contentBudget)) this.contentBudget = opts.contentBudget;
     this.load();
   }
 
@@ -381,7 +413,13 @@ export class Workspace {
     for (const b of this.db.allBlobs()) this.bytes.set(b.item_id, { ...(this.bytes.get(b.item_id) || {}), [b.key]: b.etag });
     this.usage = new Map(); // usageKey -> bytes of files stored there (each person's My Folders, each team folder)
     this.counted = new Map(); // file id -> the bytes it counts for in `usage` (see sizeOf)
+    this.contentTotal = 0; // contents of every item together (see contentBytes, checkContent)
+    this.refreshMediaUsage();
     for (const it of Object.values(this.items)) this.index(it);
+    const budget = this.contentBudget ?? defaultContentBudget();
+    if (budget > 0 && this.contentTotal > budget) {
+      console.warn(`[workspace] Stored file contents (${Math.round(this.contentTotal / 1048576)} MB) are more than the server keeps in memory (${Math.round(budget / 1048576)} MB): larger contents are refused until some are deleted. Set CONTENT_MEMORY_MB, or give Node.js more memory (NODE_OPTIONS=--max-old-space-size=…).`);
+    }
     adoptChildIndex(this.items, this.kids);
     this.arrays = new Map();
     this.pend = newJournal();
@@ -418,6 +456,29 @@ export class Workspace {
     if (!it || it.type !== 'file') return; // bytes before their item: counted when the item arrives
     this.checkQuota(it, this.sizeOf(it, key, size) - (this.counted.get(it.id) || 0));
   }
+  /**
+   * Presentation media (PUT /api/media, stored once and shared by every deck that uses them) count against the My
+   * Folders of whoever uploaded them: userId -> bytes. Re-read after media are stored or deleted.
+   */
+  refreshMediaUsage() { this.mediaUse = new Map(this.db.mediaBytesByUploader().map((r) => [r.uploader, Number(r.n) || 0])); }
+  /** Refuses (Reject) when `adding` bytes of new media would take userId's My Folders over its quota. */
+  checkMediaQuota(userId, adding) { this.checkQuota({ space: 'my', ownerId: userId }, adding); }
+  /**
+   * Contents (contentBytes) an item gains when it goes from prev to next: refused when the item would hold more than
+   * MAX_CONTENT_TOTAL, or all contents together more than the server keeps in memory (contentBudget). Shrinking, or
+   * any change that doesn't add contents, is always allowed.
+   */
+  checkContent(prev, next) {
+    const now = contentBytes(next);
+    const adding = now - contentBytes(prev);
+    if (!(adding > 0)) return;
+    if (now > MAX_CONTENT_TOTAL) throw new Reject('This file is too large to save. Its contents can be at most 40 MB.', 413, { code: 'too_large' });
+    const budget = this.contentBudget ?? defaultContentBudget();
+    if (budget > 0 && this.contentTotal + adding > budget) {
+      console.warn(`[workspace] Refused ${adding} more bytes of file contents: the server holds ${this.contentTotal} of ${budget} (CONTENT_MEMORY_MB)`);
+      throw new Reject('The server has no room for more file contents. Ask your admin to free up space.', 507, { code: 'content_full' });
+    }
+  }
 
   reloadUsers() {
     const old = this.userRows || new Map();
@@ -442,22 +503,22 @@ export class Workspace {
     addTo(this.bySpace, it.space, it.id);
     if (it.ownerId) addTo(this.ownedBy, it.ownerId, it.id);
     for (const s of arr(it.sharedWith)) if (s.userId) addTo(this.sharedTo, s.userId, it.id);
-    if (it.type === 'file') { const n = this.sizeOf(it); this.counted.set(it.id, n); if (n > 0) { const k = usageKey(it); this.usage.set(k, (this.usage.get(k) || 0) + n); } }
+    this.contentTotal += contentBytes(it);
+    // Every item counts (a folder only for contents it holds, normally none).
+    { const n = this.sizeOf(it); this.counted.set(it.id, n); if (n > 0) { const k = usageKey(it); this.usage.set(k, (this.usage.get(k) || 0) + n); } }
   }
   /**
-   * The bytes a file counts for against a quota: what it says (its size) or what is really stored for it, whichever
-   * is more. A browser can't make a file count for less than it takes on disk.
-   */
-  /**
-   * Its versions' bytes (and staged uploads, id@v9xxxxx) count too. With key and size: as if `size` bytes were
-   * stored under key.
+   * The bytes an item counts for against a quota: what is really stored for it — its contents (contentBytes) and
+   * its stored bytes, versions' and staged uploads' (id@v9xxxxx) included. Never the size it says: anyone who can
+   * edit a file can set that, so it can't use up (or reserve) anyone's storage. With key and size: as if `size`
+   * bytes were stored under key.
    */
   sizeOf(it, key = null, size = 0) {
     const sz = (k) => (k === key ? Number(size) || 0 : Number(this.db.blob(k)?.size) || 0);
-    let n = Math.max(Number(it?.size) || 0, sz(it?.id));
+    let n = contentBytes(it);
     const keys = new Set(Object.keys(this.bytes?.get(it?.id) || {}));
     if (key) keys.add(key);
-    for (const k of keys) if (k !== it?.id) n += sz(k);
+    for (const k of keys) n += sz(k);
     return n;
   }
   unindex(it) {
@@ -467,7 +528,8 @@ export class Workspace {
     takeFrom(this.bySpace, it.space, it.id);
     if (it.ownerId) takeFrom(this.ownedBy, it.ownerId, it.id);
     for (const s of arr(it.sharedWith)) if (s.userId) takeFrom(this.sharedTo, s.userId, it.id);
-    if (it.type === 'file') { const n = this.counted.get(it.id) ?? (Number(it.size) || 0); this.counted.delete(it.id); if (n > 0) { const k = usageKey(it); this.usage.set(k, Math.max(0, (this.usage.get(k) || 0) - n)); } }
+    this.contentTotal = Math.max(0, this.contentTotal - contentBytes(it));
+    { const n = this.counted.get(it.id) || 0; this.counted.delete(it.id); if (n > 0) { const k = usageKey(it); this.usage.set(k, Math.max(0, (this.usage.get(k) || 0) - n)); } }
   }
   /**
    * Storage quotas set in Admin Console, checked here so they hold whatever the browser does: each person's My
@@ -480,7 +542,8 @@ export class Workspace {
     let quota = 0; let where = 'My Folders';
     if (k.startsWith('my:')) quota = Number(this.org?.userQuota) || 0;
     else { const team = this.lists.get('teams')?.map.get(item.space)?.v; quota = Number(team?.quota) || 0; where = team?.name || 'this team folder'; }
-    if (quota > 0 && (this.usage.get(k) || 0) + adding > quota) throw new Reject(`Not enough storage space in ${where}`, 413);
+    const used = (this.usage.get(k) || 0) + (k.startsWith('my:') ? this.mediaUse?.get(k.slice(3)) || 0 : 0); // + their media
+    if (quota > 0 && used + adding > quota) throw new Reject(`Not enough storage space in ${where}`, 413);
   }
   /** Remember an item's value before its first change (for live updates, and for the request being applied). */
   noteItem(id, prev) {
@@ -1339,7 +1402,10 @@ export class Workspace {
       Object.assign(it, this.externalize(it, ctx.versionData, true)); // version contents are stored apart (externalize)
       const big = itemSizeProblem(it, Object.keys(it));
       if (big) throw new Reject(big, 413);
-      if (it.type === 'file') this.checkQuota(it, this.sizeOf(it)); // bytes that arrived first count, whatever it says
+      this.checkContent(null, it);
+      // Bytes that arrived first and its contents count, whatever it says. A size it says that doesn't fit is
+      // refused up front too (but never counted: see sizeOf).
+      this.checkQuota(it, Math.max(this.sizeOf(it), it.type === 'file' ? Number(it.size) || 0 : 0));
       this.setItem(it);
       ctx.dirty.add(entityKey('items', it.id));
       return;
@@ -1538,10 +1604,16 @@ export class Workspace {
     const arrived = next.parentId !== cur.parentId || next.space !== cur.space || ['name', ...CONTENT_FIELDS].some((f) => f in set || unset.includes(f));
     if ('link' in set || 'sharedWith' in set || arrived) this.checkDlp(cur, next, arrived);
     // Storage: a file growing, or anything moving to another person's My Folders or another team folder.
+    this.checkContent(cur, next);
     if (usageKey(next) !== usageKey(cur)) {
-      const bytes = cur.type === 'file' ? this.sizeOf(next) : descendantIds(this.items, cur.id).reduce((n, d) => n + (this.counted.get(d) || 0), 0);
+      const bytes = this.sizeOf(next) + (cur.type === 'file' ? 0 : descendantIds(this.items, cur.id).reduce((n, d) => n + (this.counted.get(d) || 0), 0));
       this.checkQuota(next, bytes);
-    } else if (cur.type === 'file') this.checkQuota(next, this.sizeOf(next) - (this.counted.get(cur.id) || 0));
+    } else {
+      // A file that says it grew (its size isn't counted, see sizeOf) must still fit, as for a new one.
+      const was = this.counted.get(cur.id) || 0;
+      const says = 'size' in set && cur.type === 'file' && (Number(next.size) || 0) > (Number(cur.size) || 0) ? (Number(next.size) || 0) - was : 0;
+      this.checkQuota(next, Math.max(this.sizeOf(next) - was, says));
+    }
     this.setItem(next);
     ctx.dirty.add(entityKey('items', cur.id));
     // Stored bytes that this change makes outdated (handled by the server once the change is saved): a new version

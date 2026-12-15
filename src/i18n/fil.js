@@ -2944,6 +2944,8 @@ export default {
   "Could not replace (locked, removed, or not enough storage)": "Hindi mapalitan (naka-lock, inalis, o kulang ang storage)",
   "Exceeds {size} file limit": "Lumampas sa {size} na limitasyon ng file",
   "Not enough storage space": "Kulang ang storage space",
+  "This file is too large to save. Its contents can be at most 40 MB.": "Masyadong malaki ang file na ito para ma-save. Hanggang 40 MB lang ang maaaring laman nito.",
+  "The server has no room for more file contents. Ask your admin to free up space.": "Wala nang puwang ang server para sa mas maraming laman ng file. Hilingin sa iyong admin na magbakante ng espasyo.",
   "Empty or unsupported item": "Walang laman o hindi suportadong item",
   "{n, plural, one {Created # folder} other {Created # folders}}": "{n, plural, one {Nakagawa ng # folder} other {Nakagawa ng # folder}}",
   "{n, plural, one {# file could not be uploaded} other {# files could not be uploaded}}": "{n, plural, one {Hindi ma-upload ang # file} other {Hindi ma-upload ang # file}}",
