@@ -84,7 +84,8 @@ const TOKEN_RE = new RegExp([
   String.raw`(?<bool>TRUE|FALSE)(?![\w(])`,
   String.raw`(?<name>[A-Za-z_][\w.]*)`,
   // (# after a cell is Excel's spill reference, A1#: the whole array the formula in A1 spilled.)
-  String.raw`(?<op><>|<=|>=|[-+*/^&=<>%(),:;{}#])`,
+  // (@ is Excel's implicit intersection: =@A1:A9 is the cell of A1:A9 in the formula's row.)
+  String.raw`(?<op><>|<=|>=|[-+*/^&=<>%(),:;{}#@])`,
 ].join('|'), 'iyu');
 
 /**
@@ -167,8 +168,17 @@ const BIN = { '=': 1, '<>': 1, '<': 1, '>': 1, '<=': 1, '>=': 1, '&': 2, '+': 3,
 /** LET / LAMBDA parameters are stored in files as _xlpm.name. */
 const XLPM_RE = /^_xlpm\./i;
 
+/** Tokens that start a reference: the right side of the intersection operator (a space: =SUM(A1:B4 B2:C9)). */
+const REF_START = new Set(['range', 'colrange', 'rowrange', 'name', 'qname', 'fn']);
+/** Can parse node n give a reference (so a space after it is the intersection operator)? */
+const refNode = (n) => ['ref', 'range', 'name', 'spill', 'union', 'at'].includes(n.t) || (n.t === 'bin' && (n.op === ':' || n.op === ' '))
+  || (n.t === 'fn' && ['INDEX', 'OFFSET', 'INDIRECT', 'CHOOSE', 'IF', 'XLOOKUP'].includes(stripXlfn(n.name)));
+
 export function parse(src) {
-  const toks = tokenize(src).filter((t) => t.type !== 'ws');
+  // Spaces are dropped, but a token remembers one before it (sp): between two references it is an operator.
+  const toks = [];
+  let gap = false;
+  for (const t of tokenize(src)) { if (t.type === 'ws') { gap = true; continue; } toks.push(gap ? { ...t, sp: true } : t); gap = false; }
   let i = 0;
   const peek = () => toks[i];
   const next = () => toks[i++];
@@ -231,8 +241,21 @@ export function parse(src) {
           if (rows.some((r) => r.length !== rows[0].length)) fail();
           return { t: 'arr', rows };
         }
-        if (t.text === '(') { const e = expr(0); if (next()?.text !== ')') fail(); return e; }
+        if (t.text === '(') {
+          const e = expr(0);
+          // (A1:A2,B5): the union of several references, as one argument (=SUM((A1:A2,B5)), =AREAS((A1,B2))).
+          if (peek()?.text === ',') {
+            const items = [e];
+            while (peek()?.text === ',') { next(); items.push(expr(0)); }
+            if (next()?.text !== ')') fail();
+            return { t: 'union', args: items };
+          }
+          if (next()?.text !== ')') fail();
+          return e;
+        }
         if (t.text === '-' || t.text === '+') return { t: 'un', op: t.text, a: expr(6) };
+        // @x: implicit intersection (the one cell of a range in the formula's row or column; an array's first item).
+        if (t.text === '@') return { t: 'at', a: expr(7) };
         fail();
         break;
       default: fail();
@@ -257,6 +280,8 @@ export function parse(src) {
     let left = primary();
     for (;;) {
       const t = peek();
+      // A space between two references: their intersection (binds tighter than everything but ':').
+      if (t && t.sp && minPrec <= 7 && REF_START.has(t.type) && refNode(left)) { left = { t: 'bin', op: ' ', a: left, b: expr(8) }; continue; }
       if (!t || t.type !== 'op') break;
       if (t.text === '%') { next(); left = { t: 'pct', a: left }; continue; }
       // A1#: the spill range of the formula in A1 (only after a single cell, as in Excel).
@@ -354,10 +379,11 @@ export function numberFromText(s0) {
 function toNum(v0) {
   const v = firstOf(v0); // an array used as a single value: its first item
   if (isErr(v)) throw v;
-  if (v == null || v === '') return 0;
+  if (v == null) return 0; // an empty cell
   if (typeof v === 'number') return v;
   if (typeof v === 'boolean') return v ? 1 : 0;
   if (typeof v === 'object') throw ERR.calc; // a LAMBDA used as a value
+  if (v === '') throw ERR.value; // "" (an IF's empty text) isn't 0 in arithmetic: =""+1 is #VALUE!, as in Excel
   const n = literal(v);
   if (typeof n === 'number') return n;
   const x = numberFromText(v);
@@ -416,7 +442,8 @@ export function formatGeneral(n) {
   if (!Number.isFinite(n)) return '#NUM!';
   if (Number.isInteger(n) && Math.abs(n) < 1e11) return String(n);
   const a = Math.abs(n);
-  if (a !== 0 && (a >= 1e11 || a < 1e-9)) return n.toExponential(5).replace(/\.?0+e/, 'E').replace('e', 'E');
+  // Scientific from 10^11 up and below 0.0001, as Excel's General shows them: 1E-07, 6.66667E-06, 1.23457E+11.
+  if (a !== 0 && (a >= 1e11 || a < 1e-4)) return n.toExponential(5).replace(/\.?0+e/, 'e').replace(/e([+-])(\d)$/, 'e$10$2').replace('e', 'E');
   const s = String(Number(n.toPrecision(11)));
   if (s.replace('-', '').length <= 11 || /e/i.test(s)) return s;
   // General shows at most 11 characters in a standard-width cell: 123456789.12 is shown as 123456789.1.
@@ -750,8 +777,9 @@ export class Engine {
         if (a) nodes.push(a);
       } else if (n.t === 'fn') nodes.push(...n.args);
       else if (n.t === 'call') nodes.push(n.f, ...n.args);
-      else if (n.t === 'un' || n.t === 'pct') nodes.push(n.a);
+      else if (n.t === 'un' || n.t === 'pct' || n.t === 'at') nodes.push(n.a);
       else if (n.t === 'bin') nodes.push(n.a, n.b);
+      else if (n.t === 'union') nodes.push(...n.args);
     }
   }
   sheetOf(name, si) {
@@ -916,13 +944,21 @@ export class Engine {
         try { return this.evalRef(ast, si); } finally { this.busy.delete(k); }
       }
       case 'bin': {
-        if (n.op !== ':') return ERR.value;
+        if (n.op !== ':' && n.op !== ' ') return ERR.value;
         const a = this.evalRef(n.a, si); if (isErr(a)) return a;
         const b = this.evalRef(n.b, si); if (isErr(b)) return b;
         const sa = this.sheetSpan(a.sheet, si); const sb = this.sheetSpan(b.sheet, si);
         if (sa.join() !== sb.join()) return ERR.value;
         const x = box(a); const y = box(b);
+        if (n.op === ' ') { // the intersection: the cells in both (#NULL! when there are none)
+          const r1 = Math.max(x.r1, y.r1); const c1 = Math.max(x.c1, y.c1); const r2 = Math.min(x.r2, y.r2); const c2 = Math.min(x.c2, y.c2);
+          return r1 > r2 || c1 > c2 ? ERR.null : node(a.sheet ?? b.sheet, r1, c1, r2, c2);
+        }
         return node(a.sheet ?? b.sheet, Math.min(x.r1, y.r1), Math.min(x.c1, y.c1), Math.max(x.r2, y.r2), Math.max(x.c2, y.c2));
+      }
+      case 'at': { // @range: the one cell in the formula's row (a column) or column (a row)
+        const g = this.evalRef(n.a, si);
+        return isErr(g) ? g : this.implicitRef(g);
       }
       case 'fn': {
         const name = stripXlfn(n.name);
@@ -941,7 +977,7 @@ export class Engine {
           return node(base.sheet, r1, c1, r2, c2);
         }
         if (name === 'OFFSET') return offsetRef(a, ev, this, si);
-        if (name === 'INDIRECT') { const r = refFromText(toStr(scalar(ev(a[0])))); return r ? this.evalRef(r, si) : ERR.ref; }
+        if (name === 'INDIRECT') { const r = indirectNode(a, ev, this); return isErr(r) ? r : r ? this.evalRef(r, si) : ERR.ref; }
         if (name === 'CHOOSE') { const k = num(a[0]); return k >= 1 && k < a.length ? this.evalRef(a[k], si) : ERR.value; }
         if (name === 'IF') { const c = scalar(ev(a[0])); if (isErr(c)) return c; return toBool(c) ? this.evalRef(a[1], si) : a[2] ? this.evalRef(a[2], si) : ERR.value; }
         if (name === 'XLOOKUP') {
@@ -1012,6 +1048,20 @@ export class Engine {
       }
       case 'range': return this.rangeValues(n, si);
       case 'spill': { const g = this.spillRef(n, si); return isErr(g) ? g : this.eval(g, si); }
+      case 'at': return this.implicit(n.a, si);
+      case 'union': { // (A1:A2,B5) used as a value: every cell of its areas in one row (SUM, COUNT… read them all)
+        const row = [];
+        for (const a of n.args) {
+          const g = this.evalRef(a, si);
+          if (isErr(g)) return g;
+          if (g.t !== 'ref' && g.t !== 'range') return ERR.value;
+          const v = this.eval(g, si);
+          if (v instanceof ColView) for (let r = v.from; r <= v.to; r++) row.push(v.arr[r] ?? null);
+          else if (isArr(v)) for (const rr of v.rows) row.push(...rr);
+          else row.push(v);
+        }
+        return { rows: [row] };
+      }
       case 'call': return callLambda(this, this.eval(n.f, si), this.lambdaArgs(n.args, si));
       case 'arr': return { rows: n.rows };
       case 'name': {
@@ -1030,10 +1080,11 @@ export class Engine {
         try { return this.eval(ast, si); } finally { this.busy.delete(k); }
       }
       // Operators work element by element on ranges and arrays (=SUM(A1:A3*2), =SUMPRODUCT((A1:A3>1)*B1:B3)).
-      case 'un': return lift1(this.eval(n.a, si), (v) => { const x = toNum(v); return n.op === '-' ? -x : x; });
+      // Unary + changes nothing (=+"a" is "a", as in Excel); unary - makes a number.
+      case 'un': { const v0 = this.eval(n.a, si); return n.op === '+' ? v0 : lift1(v0, (v) => -toNum(v)); }
       case 'pct': return lift1(this.eval(n.a, si), (v) => toNum(v) / 100);
       case 'bin': {
-        if (n.op === ':') { const g = this.evalRef(n, si); return isErr(g) ? g : this.eval(g, si); }
+        if (n.op === ':' || n.op === ' ') { const g = this.evalRef(n, si); return isErr(g) ? g : this.eval(g, si); }
         return lift2(this.eval(n.a, si), this.eval(n.b, si), (a, b) => binop(n.op, a, b));
       }
       case 'fn': {
@@ -1059,6 +1110,30 @@ export class Engine {
       }
       default: return ERR.value;
     }
+  }
+  /**
+   * Implicit intersection (=@A1:A9, SINGLE): a range gives its cell in the formula's row (a column) or column (a
+   * row) — #VALUE! when there's none —, an array its first item, a single value itself.
+   */
+  implicit(a, si) {
+    let g = null;
+    if (refNode(a)) { try { g = this.evalRef(a, si); } catch (e) { passDeep(e); g = null; } }
+    if (g && !isErr(g) && (g.t === 'ref' || g.t === 'range')) return this.implicitCell(g, si);
+    const v = this.eval(a, si);
+    return isArr(v) ? firstOf(v) ?? null : v;
+  }
+  /** The cell of reference g that implicit intersection picks, as a value. */
+  implicitCell(g, si) {
+    const x = this.implicitRef(g);
+    return isErr(x) ? x : this.eval(x, si);
+  }
+  /** The cell (a ref node) of reference g that implicit intersection picks, or #VALUE!. */
+  implicitRef(g) {
+    if (g.t === 'ref') return g;
+    const cur = this.cur || { r: 0, c: 0 };
+    const pick = (lo, hi, at) => (lo === hi ? lo : at >= lo && at <= hi ? at : -1);
+    const r = pick(g.r1, g.r2, cur.r); const c = pick(g.c1, g.c2, cur.c);
+    return r < 0 || c < 0 ? ERR.value : { t: 'ref', sheet: g.sheet, r, c };
   }
   /**
    * An argument of a SUM-like function: a reference (typed, or given by INDEX / OFFSET / INDIRECT / CHOOSE / IF)
@@ -1196,8 +1271,8 @@ function critKeys(crit) {
   if (m[1] && m[1] !== '=') return null;
   const rhs = m[2];
   if (rhs === '') return null;
-  let num = literal(rhs);
-  if (typeof num !== 'number' && rhs.trim() !== '') { const d = parseDateText(rhs); if (d != null && !Number.isNaN(d)) num = d; }
+  if (critError(rhs)) return null; // "#N/A": the error cells, which aren't indexed
+  const num = critNumber(rhs);
   if (typeof num === 'number') return [`n:${r15(num)}`, `t:${r15(num)}`];
   if (/[*?~]/.test(rhs)) return null;
   return [`s:${rhs.toLowerCase()}`, `sb:${rhs.toLowerCase()}`];
@@ -1252,7 +1327,7 @@ const firstOf = (v) => (v instanceof ColView ? v.at(0) : v && typeof v === 'obje
 const scalar = firstOf;
 const isArr = (v) => !!(v && typeof v === 'object' && (v instanceof ColView || v.rows));
 /** Formulas using these functions spill their array result over the cells below / right. */
-const SPILL_FN_RE = /\b(UNIQUE|FILTER|SEQUENCE|SORT|SORTBY|TRANSPOSE|FREQUENCY|MMULT|TREND|VSTACK|HSTACK|TOCOL|TOROW|TAKE|DROP|CHOOSECOLS|CHOOSEROWS|TEXTSPLIT|EXPAND|WRAPROWS|WRAPCOLS|RANDARRAY|MODE\.MULT|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i;
+const SPILL_FN_RE = /\b(UNIQUE|FILTER|SEQUENCE|SORT|SORTBY|TRANSPOSE|FREQUENCY|MMULT|TREND|VSTACK|HSTACK|TOCOL|TOROW|TAKE|DROP|CHOOSECOLS|CHOOSEROWS|TEXTSPLIT|EXPAND|WRAPROWS|WRAPCOLS|RANDARRAY|MODE\.MULT|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY|MINVERSE|MUNIT|LINEST)\s*\(/i;
 /** A spill reference (A1#, Sheet2!$B$3#) in a formula's text: its result spills like the range it refers to. */
 const SPILL_REF_RE = /[A-Za-z]\$?\d{1,7}#/;
 /** An array's real size (a whole-column range is read only as far as the used area, but is 1,048,576 rows). */
@@ -1321,6 +1396,13 @@ const readDims = (a) => (a instanceof ColView ? { h: a.n, w: 1 } : isArr(a) ? { 
 /** The LAMBDA given as a helper's last argument, or the error to return. */
 const lambdaArg = (v) => (v instanceof Lambda ? v : isErr(v) ? v : ERR.value);
 
+/** x^y as Excel works it out: 0^0 is #NUM!, 0 to a negative power #DIV/0!, a negative to a fraction #NUM!. */
+function power(x, y) {
+  if (x === 0 && y === 0) return ERR.num;
+  if (x === 0 && y < 0) return ERR.div0;
+  const v = x ** y;
+  return Number.isFinite(v) ? v : ERR.num;
+}
 function binop(op, a, b) {
   if (isErr(a)) return a;
   if (isErr(b)) return b;
@@ -1329,7 +1411,7 @@ function binop(op, a, b) {
     case '-': return toNum(a) - toNum(b);
     case '*': return toNum(a) * toNum(b);
     case '/': { const d = toNum(b); if (d === 0) return ERR.div0; return toNum(a) / d; }
-    case '^': return toNum(a) ** toNum(b);
+    case '^': return power(toNum(a), toNum(b));
     case '&': return toStr(a) + toStr(b);
     default: return compare(a, b, op);
   }
@@ -1697,7 +1779,21 @@ function wildRegex(pat) {
   return new RegExp(src, 'i');
 }
 
-/** COUNTIF-style criteria: 5, ">5", "<>x", "a*", "=". */
+/** The error a criterion's text names ("#N/A", "#DIV/0!"), or null. */
+const critError = (rhs) => ERR_BY_CODE[rhs.trim().toUpperCase()] || null;
+/**
+ * The number a criterion's text stands for, read as a typed entry is: "5", "50%", "$1,000", "(100)", ">=1/1/2024";
+ * null when it isn't one.
+ */
+function critNumber(rhs) {
+  const num = literal(rhs);
+  if (typeof num === 'number') return num;
+  if (rhs.trim() === '') return null;
+  const x = numberFromText(rhs);
+  if (x != null) return x;
+  const d = parseDateText(rhs);
+  return d != null && !Number.isNaN(d) ? d : null;
+}
 /** A criteria test as COUNTIF uses it: 5, ">5", "<>x", "a*", "=" (also used by Advanced Filter and validation). */
 export function matcher(crit) {
   if (isErr(crit)) throw crit;
@@ -1706,8 +1802,10 @@ export function matcher(crit) {
   const m = /^(<=|>=|<>|<|>|=)?(.*)$/s.exec(s);
   const op = m[1] || '=';
   const rhs = m[2];
-  let num = literal(rhs);
-  if (typeof num !== 'number' && rhs.trim() !== '') { const d = parseDateText(rhs); if (d != null && !Number.isNaN(d)) num = d; } // ">=1/1/2024"
+  // "#N/A", "<>#DIV/0!": cells holding that error (or not), as in Excel.
+  const err = critError(rhs);
+  if (err) return op === '=' ? (v) => v === err : op === '<>' ? (v) => v !== err : () => false;
+  const num = critNumber(rhs);
   if (typeof num === 'number' && rhs !== '') {
     const eq = (v) => (typeof v === 'number' && compare(v, num, '=')) || (typeof v === 'string' && literal(v) === num);
     // "<>5" counts everything that isn't 5: blanks and text too, as in Excel.
@@ -2177,15 +2275,16 @@ const fns = {
   TRUNC: (n, d) => roundBy(toNum(n), toNum(d ?? 0), Math.trunc),
   ABS: (n) => Math.abs(toNum(n)),
   SQRT: (n) => { const x = toNum(n); return x < 0 ? ERR.num : Math.sqrt(x); },
-  POWER: (a, b) => toNum(a) ** toNum(b),
+  POWER: (a, b) => power(toNum(a), toNum(b)),
   EXP: (n) => Math.exp(toNum(n)),
   LN: (n) => { const x = toNum(n); return x <= 0 ? ERR.num : Math.log(x); },
   LOG10: (n) => { const x = toNum(n); return x <= 0 ? ERR.num : Math.log10(x); },
-  LOG: (n, b) => { const x = toNum(n); const base = b == null ? 10 : toNum(b); return x <= 0 || base <= 0 ? ERR.num : Math.log(x) / Math.log(base); },
+  LOG: (n, b) => { const x = toNum(n); const base = b == null ? 10 : toNum(b); return x <= 0 || base <= 0 ? ERR.num : base === 1 ? ERR.div0 : Math.log(x) / Math.log(base); },
   MOD: (a, b) => { const d = toNum(b); if (d === 0) return ERR.div0; const x = toNum(a); return x - d * Math.floor(x / d); },
   // The number of steps is cut to 15 significant digits first (0.3 / 0.1 is 2.9999999999999996): FLOOR(0.3, 0.1) is 0.3.
-  CEILING: (n, s) => { const st = toNum(s ?? 1); return st === 0 ? 0 : r15(Math.ceil(r15(toNum(n) / st)) * st); },
-  FLOOR: (n, s) => { const st = toNum(s ?? 1); return st === 0 ? ERR.div0 : r15(Math.floor(r15(toNum(n) / st)) * st); },
+  // (A positive number with a negative significance is #NUM!, as in Excel: CEILING(2.5, -2).)
+  CEILING: (n, s) => { const x = toNum(n); const st = toNum(s ?? 1); if (x > 0 && st < 0) return ERR.num; return st === 0 ? 0 : r15(Math.ceil(r15(x / st)) * st); },
+  FLOOR: (n, s) => { const x = toNum(n); const st = toNum(s ?? 1); if (x > 0 && st < 0) return ERR.num; return st === 0 ? ERR.div0 : r15(Math.floor(r15(x / st)) * st); },
   SIGN: (n) => Math.sign(toNum(n)),
   PI: () => Math.PI,
   RAND: () => Math.random(),
@@ -2240,7 +2339,8 @@ const fns = {
   UPPER: (s) => toStr(scalar(s)).toUpperCase(),
   LOWER: (s) => toStr(scalar(s)).toLowerCase(),
   PROPER: (s) => toStr(scalar(s)).toLowerCase().replace(/(^|[^\p{L}])(\p{L})/gu, (_, a, b) => a + b.toUpperCase()),
-  TRIM: (s) => toStr(scalar(s)).trim().replace(/ {2,}/g, ' '),
+  // Only spaces (code 32) go: a non-breaking space (CHAR(160)), a tab or a line break stays, as in Excel.
+  TRIM: (s) => toStr(scalar(s)).replace(/^ +| +$/g, '').replace(/ {2,}/g, ' '),
   CONCATENATE: (...a) => a.map((x) => toStr(scalar(x))).join(''),
   CONCAT: (...a) => flat(a).map(({ v }) => toStr(v)).join(''),
   TEXTJOIN: (d, ignore, ...a) => flat(a).map(({ v }) => v).filter((v) => !(toBool(ignore) && (v === null || v === ''))).map(toStr).join(toStr(d)),
@@ -2255,7 +2355,12 @@ const fns = {
     for (let i = 0; i < k; i++) { at = t.indexOf(from, at + 1); if (at < 0) return t; }
     return t.slice(0, at) + to + t.slice(at + from.length);
   },
-  FIND: (needle, hay, start) => { const i = toStr(hay).indexOf(toStr(needle), (start == null ? 1 : toNum(start)) - 1); return i < 0 ? ERR.value : i + 1; },
+  FIND: (needle, hay, start) => {
+    const t = toStr(hay); const st = start == null ? 1 : Math.trunc(toNum(start));
+    if (st < 1 || (st > 1 && st > t.length)) return ERR.value; // a start past the text, even for "": #VALUE!
+    const i = t.indexOf(toStr(needle), st - 1);
+    return i < 0 ? ERR.value : i + 1;
+  },
   // SEARCH ignores case and takes Excel's wildcards: ? any one character, * any run of them, ~ before ? * ~ for the
   // character itself ("~?" finds a real question mark). FIND takes neither.
   SEARCH: (needle, hay, start) => {
@@ -2450,7 +2555,11 @@ const fns = {
     const i = xIndex(scalar(needle), list, mode, search);
     return i < 0 ? ERR.na : i + 1;
   },
-  CHOOSE: (k, ...a) => { const i = Math.trunc(toNum(scalar(k))); return i >= 1 && i <= a.length ? a[i - 1] ?? null : ERR.value; },
+  CHOOSE: (k, ...a) => {
+    // An array of indexes picks item by item: CHOOSE({1,2}, 10, 20) is {10,20}.
+    if (isArr(k)) return mapItems(k, (x, i, j) => { const n = isErr(x) ? x : Math.trunc(toNum(x)); return isErr(n) ? n : n >= 1 && n <= a.length ? pickItem(a[n - 1] ?? null, i, j) ?? null : ERR.value; });
+    const i = Math.trunc(toNum(scalar(k))); return i >= 1 && i <= a.length ? a[i - 1] ?? null : ERR.value;
+  },
   // LOOKUP(value, lookup_vector, [result_vector]): approximate match in sorted data (array form without result_vector).
   LOOKUP: (needle, look, ret) => {
     const g = grid(look);
@@ -2974,6 +3083,78 @@ function refFromText(t) {
   const ast = String(t).trim() ? parsed(String(t).trim()) : null;
   return ast && ['ref', 'range', 'name'].includes(ast.t) ? ast : null;
 }
+/**
+ * INDIRECT's arguments → the reference node its text names: A1 style, or R1C1 style when a1 is FALSE (R2C3,
+ * R[-1]C[2], R1C1:R3C2, R2 / C3 for a whole row / column, with a sheet name before "!"). null when it names none.
+ */
+function indirectNode(args, ev, eng) {
+  const text = toStr(scalar(ev(args[0])));
+  const a1 = args[1] && args[1].t !== 'missing' ? scalar(ev(args[1])) : true;
+  if (isErr(a1)) return a1;
+  if (toBool(a1)) return refFromText(text);
+  const t = text.trim();
+  const bang = t.lastIndexOf('!');
+  const sheet = bang >= 0 ? unquote(t.slice(0, bang)) : null;
+  const cur = eng.cur || { r: 0, c: 0 };
+  const part = (p) => {
+    const m = /^(R(\[-?\d+\]|\d+)?)?(C(\[-?\d+\]|\d+)?)?$/i.exec(p);
+    if (!p || !m || (!m[1] && !m[3])) return null;
+    const at = (x, base) => (x == null ? base : x[0] === '[' ? base + Number(x.slice(1, -1)) : Number(x) - 1);
+    return { r: m[1] ? at(m[2], cur.r) : null, c: m[3] ? at(m[4], cur.c) : null };
+  };
+  const ps = (bang >= 0 ? t.slice(bang + 1) : t).split(':').map(part);
+  if (!ps.length || ps.length > 2 || ps.some((p) => !p)) { const n = refFromText(t); return n?.t === 'name' ? n : null; } // a defined name
+  const [p, q = p] = ps;
+  const ok = (x, max) => x == null || (x >= 0 && x < max);
+  if (![p, q].every((x) => ok(x.r, MAX_ROWS) && ok(x.c, MAX_COLS))) return null;
+  if ((p.r == null) !== (q.r == null) || (p.c == null) !== (q.c == null)) return null;
+  const r1 = p.r ?? 0; const r2 = q.r ?? MAX_ROWS - 1; const c1 = p.c ?? 0; const c2 = q.c ?? MAX_COLS - 1;
+  if (r1 === r2 && c1 === c2 && p.r != null && p.c != null) return { t: 'ref', sheet, r: r1, c: c1 };
+  return { t: 'range', sheet, r1: Math.min(r1, r2), c1: Math.min(c1, c2), r2: Math.max(r1, r2), c2: Math.max(c1, c2) };
+}
+/** CELL(info_type, [reference]) — see lazy.CELL. */
+function cellInfo(args, ev, eng, si) {
+  const info = toStr(scalar(ev(args[0]))).trim().toLowerCase();
+  let g = null;
+  if (args[1] && args[1].t !== 'missing') {
+    g = eng.evalRef(args[1], si);
+    if (isErr(g)) return g;
+    if (g.t !== 'ref' && g.t !== 'range') return ERR.value;
+  } else g = { t: 'ref', sheet: null, r: eng.cur?.r ?? 0, c: eng.cur?.c ?? 0 };
+  const r = g.r ?? g.r1; const c = g.c ?? g.c1;
+  const s = eng.sheetSpan(g.sheet, si)[0];
+  const sheetName = eng.book.sheets[s]?.name ?? '';
+  const raw = eng.raw(s, r, c);
+  const f = eng.book.sheets[s]?.fmt?.[`${r},${c}`] || {};
+  switch (info) {
+    case 'address': return `${s !== si ? `${quoteSheet(sheetName)}!` : ''}$${colName(c)}$${r + 1}`;
+    case 'col': return c + 1;
+    case 'row': return r + 1;
+    case 'contents': { const v = eng.value(s, r, c); return isArr(v) ? firstOf(v) : v ?? 0; }
+    case 'type': { const v = eng.value(s, r, c); return v == null && (raw == null || raw === '') ? 'b' : typeof v === 'string' && !(typeof raw === 'string' && raw[0] === '=') ? 'l' : 'v'; }
+    case 'filename': return `[${eng.book.name || eng.book.title || 'Book1'}]${sheetName}`;
+    case 'prefix': { const v = eng.value(s, r, c); if (typeof v !== 'string' || (typeof raw === 'string' && raw[0] === '=')) return ''; return f.ha === 'right' ? '"' : f.ha === 'center' ? '^' : "'"; }
+    case 'protect': return f.unlocked ? 0 : 1;
+    case 'width': { const w = eng.book.sheets[s]?.colW?.[c]; return Math.max(1, Math.round((w ?? 64) / 7)); }
+    case 'format': {
+      const dp = f.dp ?? 2;
+      switch (f.nf) {
+        case 'number': return `${f.sep ? ',' : 'F'}${dp}`;
+        case 'comma': return `,${dp}`;
+        case 'currency': case 'accounting': return `C${dp}`;
+        case 'percent': return `P${dp}`;
+        case 'scientific': return `S${dp}`;
+        case 'shortDate': case 'dateTime': return 'D4';
+        case 'longDate': return 'D1';
+        case 'time': return 'D7';
+        default: return 'G';
+      }
+    }
+    case 'color': return 0;
+    case 'parentheses': return 0;
+    default: return ERR.value;
+  }
+}
 /** OFFSET's arguments → the reference node it points to (or an error). */
 function offsetRef(args, ev, eng, si) {
   const base = eng.evalRef(args[0], si); // a cell, a range, a name, INDIRECT, INDEX, another OFFSET…
@@ -3074,11 +3255,25 @@ const lazy = {
     for (; i + 1 < args.length; i += 2) { const w = scalar(ev(args[i])); if (isErr(w)) return w; if (compare(v, w, '=')) return ev(args[i + 1]); }
     return i < args.length ? ev(args[i]) : ERR.na;
   },
-  // INDIRECT("B3"), INDIRECT("Sheet2!A1:B4"), INDIRECT(name): the reference a text names (A1 style).
+  // INDIRECT("B3"), INDIRECT("Sheet2!A1:B4"), INDIRECT(name): the reference a text names (A1 style);
+  // INDIRECT("R2C3", FALSE), INDIRECT("R[-1]C", FALSE): R1C1 style, R[n] / C[n] counted from the formula's cell.
   INDIRECT: (args, ev, eng, si) => {
-    const ast = refFromText(toStr(scalar(ev(args[0]))));
-    return ast ? eng.eval(ast, si) : ERR.ref;
+    const ast = indirectNode(args, ev, eng);
+    return isErr(ast) ? ast : ast ? eng.eval(ast, si) : ERR.ref;
   },
+  // @x stored in files as _xlfn.SINGLE(x): implicit intersection.
+  SINGLE: (args, ev, eng, si) => (args[0] && args[0].t !== 'missing' ? eng.implicit(args[0], si) : ERR.value),
+  // AREAS(reference): how many areas — (A1:B2,D4) has 2.
+  AREAS: (args, ev, eng, si) => {
+    const a = args[0];
+    if (!a || a.t === 'missing') return ERR.value;
+    if (a.t === 'union') return a.args.length;
+    const g = eng.evalRef(a, si);
+    return isErr(g) ? g : g.t === 'ref' || g.t === 'range' ? 1 : ERR.value;
+  },
+  // CELL(info_type, [reference]): "address", "col", "row", "contents", "type" (b blank, l text, v other),
+  // "filename", "format" (G, F2, C2, P0, D1…), "width", "prefix", "protect" about the reference's top-left cell.
+  CELL: (args, ev, eng, si) => cellInfo(args, ev, eng, si),
   // OFFSET(reference, rows, cols, [height], [width]): a reference moved from a starting cell / range.
   OFFSET: (args, ev, eng, si) => {
     const g = offsetRef(args, ev, eng, si);
@@ -3264,6 +3459,476 @@ Object.assign(lazy, {
   },
 });
 
+/* ---------------- Special functions (gamma, beta) for the distributions ---------------- */
+
+const LANCZOS = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059,
+  12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+/** ln Γ(x) for x > 0 (Lanczos, g = 7). */
+function lnGamma(x) {
+  if (x < 0.5) return Math.log(Math.PI / Math.abs(Math.sin(Math.PI * x))) - lnGamma(1 - x);
+  const z = x - 1;
+  let a = LANCZOS[0];
+  const t = z + 7.5;
+  for (let i = 1; i < 9; i++) a += LANCZOS[i] / (z + i);
+  return 0.5 * Math.log(2 * Math.PI) + (z + 0.5) * Math.log(t) - t + Math.log(a);
+}
+/** Γ(x) (negative non-integers too, by the reflection formula). */
+function gammaFn(x) {
+  if (Number.isInteger(x) && x > 0 && x < 171) { let f = 1; for (let i = 2; i < x; i++) f *= i; return f; }
+  if (x < 0.5) return Math.PI / (Math.sin(Math.PI * x) * gammaFn(1 - x));
+  return Math.exp(lnGamma(x));
+}
+/** The regularized lower incomplete gamma P(a, x). */
+function gammaP(a, x) {
+  if (x <= 0) return 0;
+  const lead = Math.exp(-x + a * Math.log(x) - lnGamma(a));
+  if (x < a + 1) { // the series
+    let sum = 1 / a; let term = sum; let n = a;
+    for (let i = 0; i < 1000; i++) { n += 1; term *= x / n; sum += term; if (Math.abs(term) < Math.abs(sum) * 1e-16) break; }
+    return Math.min(1, sum * lead);
+  }
+  // The continued fraction for Q(a, x) (modified Lentz).
+  let b = x + 1 - a; let c = 1 / 1e-300; let d = 1 / b; let h = d;
+  for (let i = 1; i < 1000; i++) {
+    const an = -i * (i - a); b += 2;
+    d = an * d + b; if (Math.abs(d) < 1e-300) d = 1e-300;
+    c = b + an / c; if (Math.abs(c) < 1e-300) c = 1e-300;
+    d = 1 / d; const del = d * c; h *= del;
+    if (Math.abs(del - 1) < 1e-16) break;
+  }
+  return Math.max(0, 1 - lead * h);
+}
+function betaCf(x, a, b) {
+  const qab = a + b; const qap = a + 1; const qam = a - 1;
+  let c = 1; let d = 1 - (qab * x) / qap;
+  if (Math.abs(d) < 1e-300) d = 1e-300;
+  d = 1 / d; let h = d;
+  for (let m = 1; m <= 1000; m++) {
+    const m2 = 2 * m;
+    let aa = (m * (b - m) * x) / ((qam + m2) * (a + m2));
+    d = 1 + aa * d; if (Math.abs(d) < 1e-300) d = 1e-300;
+    c = 1 + aa / c; if (Math.abs(c) < 1e-300) c = 1e-300;
+    d = 1 / d; h *= d * c;
+    aa = (-(a + m) * (qab + m) * x) / ((a + m2) * (qap + m2));
+    d = 1 + aa * d; if (Math.abs(d) < 1e-300) d = 1e-300;
+    c = 1 + aa / c; if (Math.abs(c) < 1e-300) c = 1e-300;
+    d = 1 / d; const del = d * c; h *= del;
+    if (Math.abs(del - 1) < 1e-16) break;
+  }
+  return h;
+}
+/** The regularized incomplete beta I_x(a, b). */
+function betaI(x, a, b) {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const bt = Math.exp(lnGamma(a + b) - lnGamma(a) - lnGamma(b) + a * Math.log(x) + b * Math.log(1 - x));
+  return x < (a + 1) / (a + b + 2) ? (bt * betaCf(x, a, b)) / a : 1 - (bt * betaCf(1 - x, b, a)) / b;
+}
+/** Student's t: P(T <= t) with df degrees of freedom. */
+function tCdf(t, df) {
+  const tail = 0.5 * betaI(df / (df + t * t), df / 2, 0.5);
+  return t > 0 ? 1 - tail : tail;
+}
+const tPdf = (t, df) => Math.exp(lnGamma((df + 1) / 2) - lnGamma(df / 2) - 0.5 * Math.log(df * Math.PI) - ((df + 1) / 2) * Math.log(1 + (t * t) / df));
+const chiCdf = (x, df) => gammaP(df / 2, x / 2);
+/** x with f(x) = p for an increasing f, by bisection between lo and hi (widened until they hold p). */
+function solveUp(f, p, lo0, hi0) {
+  let lo = lo0; let hi = hi0;
+  for (let i = 0; i < 200 && f(hi) < p; i++) hi *= 2;
+  for (let i = 0; i < 200 && f(lo) > p; i++) lo = lo < 0 ? lo * 2 : lo / 2;
+  for (let i = 0; i < 300; i++) {
+    const mid = (lo + hi) / 2;
+    if (mid === lo || mid === hi) break;
+    if (f(mid) < p) lo = mid; else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+const tInv = (p, df) => (p === 0.5 ? 0 : p < 0.5 ? -solveUp((t) => tCdf(t, df), 1 - p, 0, 1) : solveUp((t) => tCdf(t, df), p, 0, 1));
+const erfOf = (x) => (x < 0 ? -gammaP(0.5, x * x) : gammaP(0.5, x * x));
+const erfcOf = (x) => (x < 0 ? 1 + gammaP(0.5, x * x) : 1 - gammaP(0.5, x * x));
+/** ln C(n, k). */
+const lnChoose = (n, k) => lnGamma(n + 1) - lnGamma(k + 1) - lnGamma(n - k + 1);
+function binomPmf(k, n, p) {
+  if (p === 0) return k === 0 ? 1 : 0;
+  if (p === 1) return k === n ? 1 : 0;
+  if (n <= 1000) { // exactly, while C(n, k) stays a finite number: BINOM.DIST(3, 10, 0.5, FALSE) is 0.1171875
+    let c = 1; for (let i = 1; i <= Math.min(k, n - k); i++) c = (c * (n - i + 1)) / i;
+    const v = Math.round(c) * p ** k * (1 - p) ** (n - k);
+    if (Number.isFinite(v) && v > 0) return v;
+  }
+  return Math.exp(lnChoose(n, k) + k * Math.log(p) + (n - k) * Math.log(1 - p));
+}
+const df1 = (v) => { const d = Math.trunc(toNum(v)); if (d < 1 || d > 1e10) throw ERR.num; return d; };
+const prob = (v, open) => { const p = toNum(v); if (open ? !(p > 0 && p < 1) : !(p >= 0 && p <= 1)) throw ERR.num; return p; };
+
+/* ---------------- Matrices ---------------- */
+
+/** A grid of numbers only (#VALUE! for text or blanks), as MDETERM / MINVERSE read it. */
+function numGrid(a) {
+  return grid(a).map((row) => row.map((x) => { if (isErr(x)) throw x; if (typeof x !== 'number') throw ERR.value; return x; }));
+}
+/** Square grid's LU decomposition with partial pivoting: { lu, perm, sign } or null when singular. */
+function luOf(m) {
+  const n = m.length;
+  const lu = m.map((r) => r.slice()); const perm = m.map((_, i) => i); let sign = 1;
+  for (let k = 0; k < n; k++) {
+    let p = k;
+    for (let i = k + 1; i < n; i++) if (Math.abs(lu[i][k]) > Math.abs(lu[p][k])) p = i;
+    if (lu[p][k] === 0) return { lu, perm, sign: 0 };
+    if (p !== k) { [lu[p], lu[k]] = [lu[k], lu[p]]; [perm[p], perm[k]] = [perm[k], perm[p]]; sign = -sign; }
+    for (let i = k + 1; i < n; i++) {
+      lu[i][k] /= lu[k][k];
+      for (let j = k + 1; j < n; j++) lu[i][j] -= lu[i][k] * lu[k][j];
+    }
+  }
+  return { lu, perm, sign };
+}
+function square(a) {
+  const m = numGrid(a);
+  if (!m.length || m.some((r) => r.length !== m.length)) throw ERR.value;
+  return m;
+}
+function invert(m) {
+  const n = m.length;
+  const { lu, perm, sign } = luOf(m);
+  if (!sign) throw ERR.num;
+  const inv = m.map(() => new Array(n).fill(0));
+  for (let j = 0; j < n; j++) {
+    const x = new Array(n);
+    for (let i = 0; i < n; i++) { let s = perm[i] === j ? 1 : 0; for (let k = 0; k < i; k++) s -= lu[i][k] * x[k]; x[i] = s; }
+    for (let i = n - 1; i >= 0; i--) { let s = x[i]; for (let k = i + 1; k < n; k++) s -= lu[i][k] * x[k]; x[i] = s / lu[i][i]; }
+    for (let i = 0; i < n; i++) inv[i][j] = x[i];
+  }
+  return inv;
+}
+
+/* ---------------- Number bases and units ---------------- */
+
+/** A whole number as text in base `radix`, negatives as `bits`-bit two's complement (DEC2BIN, DEC2HEX…). */
+function toBase(n0, radix, bits, places) {
+  const n = Math.trunc(toNum(n0));
+  const half = 2 ** (bits - 1);
+  if (n < -half || n >= half) throw ERR.num;
+  if (n < 0) return (2 ** bits + n).toString(radix).toUpperCase();
+  const t = n.toString(radix).toUpperCase();
+  if (places == null) return t;
+  const k = Math.trunc(toNum(places));
+  if (k < 1 || k > 10 || k < t.length) throw ERR.num;
+  return t.padStart(k, '0');
+}
+/** Text of up to 10 digits in base `radix` as a number, ten digits with the top bit set being negative. */
+function fromBase(v, radix, bits) {
+  const t = toStr(scalar(v)).trim();
+  if (t === '') return 0;
+  const ok = { 2: /^[01]+$/, 8: /^[0-7]+$/, 16: /^[0-9a-f]+$/i }[radix];
+  if (t.length > 10 || !ok.test(t)) throw ERR.num;
+  const n = parseInt(t, radix);
+  return n >= 2 ** (bits - 1) ? n - 2 ** bits : n;
+}
+const BASES = { BIN: [2, 10], OCT: [8, 30], DEC: [10, 0], HEX: [16, 40] };
+const baseFns = {};
+for (const [from, [fr, fb]] of Object.entries(BASES)) {
+  for (const [to, [tr, tb]] of Object.entries(BASES)) {
+    if (from === to) continue;
+    if (from === 'DEC') baseFns[`DEC2${to}`] = (n, places) => toBase(n, tr, tb, places);
+    else if (to === 'DEC') baseFns[`${from}2DEC`] = (v) => fromBase(v, fr, fb);
+    else baseFns[`${from}2${to}`] = (v, places) => toBase(fromBase(v, fr, fb), tr, tb, places);
+  }
+}
+/** Roman numerals, form 0 (classic) to 4 (most concise), as Excel's ROMAN writes them. */
+function roman(n, form) {
+  const ch = 'MDCLXVI'; const val = [1000, 500, 100, 50, 10, 5, 1];
+  let v = n; let out = '';
+  for (let i = 0; i <= 3; i++) {
+    let idx = 2 * i;
+    const digit = Math.floor(v / val[idx]);
+    if (digit % 5 === 4) {
+      const idx2 = digit === 4 ? idx - 1 : idx - 2;
+      let steps = 0;
+      while (steps < form && idx < 6) {
+        steps++;
+        if (val[idx2] - val[idx + 1] <= v) idx++; else steps = form;
+      }
+      out += ch[idx] + ch[idx2];
+      v = v + val[idx] - val[idx2];
+    } else {
+      if (digit > 4) out += ch[idx - 1];
+      out += ch[idx].repeat(digit % 5);
+      v %= val[idx];
+    }
+  }
+  return out;
+}
+/**
+ * CONVERT's units: [group, size in the group's base unit, takes metric prefixes]. Temperatures are worked out apart.
+ */
+const UNITS = {
+  // mass (base: gram)
+  g: ['mass', 1, 1], sg: ['mass', 14593.9029372064, 0], lbm: ['mass', 453.59237, 0], u: ['mass', 1.66053906660e-24, 1], ozm: ['mass', 28.349523125, 0],
+  grain: ['mass', 0.06479891, 0], cwt: ['mass', 45359.237, 0], shweight: ['mass', 45359.237, 0], uk_cwt: ['mass', 50802.34544, 0], lcwt: ['mass', 50802.34544, 0],
+  stone: ['mass', 6350.29318, 0], ton: ['mass', 907184.74, 0], uk_ton: ['mass', 1016046.9088, 0], LTON: ['mass', 1016046.9088, 0], brton: ['mass', 1016046.9088, 0],
+  // distance (base: metre)
+  m: ['len', 1, 1], mi: ['len', 1609.344, 0], Nmi: ['len', 1852, 0], in: ['len', 0.0254, 0], ft: ['len', 0.3048, 0], yd: ['len', 0.9144, 0],
+  ang: ['len', 1e-10, 1], ell: ['len', 1.143, 0], ly: ['len', 9460730472580800, 1], parsec: ['len', 30856775812815500, 1], pc: ['len', 30856775812815500, 1],
+  Pica: ['len', 0.0254 / 72, 0], Picapt: ['len', 0.0254 / 72, 0], pica: ['len', 0.0254 / 6, 0], survey_mi: ['len', 1609.3472186944373, 0],
+  // time (base: second)
+  yr: ['time', 31557600, 0], day: ['time', 86400, 0], d: ['time', 86400, 0], hr: ['time', 3600, 0], mn: ['time', 60, 0], min: ['time', 60, 0], sec: ['time', 1, 1], s: ['time', 1, 1],
+  // pressure (base: pascal)
+  Pa: ['press', 1, 1], p: ['press', 1, 1], atm: ['press', 101325, 1], at: ['press', 101325, 1], mmHg: ['press', 133.322387415, 1], psi: ['press', 6894.75729316836, 0], Torr: ['press', 101325 / 760, 0],
+  // force (base: newton)
+  N: ['force', 1, 1], dyn: ['force', 1e-5, 1], dy: ['force', 1e-5, 1], lbf: ['force', 4.4482216152605, 0], pond: ['force', 0.00980665, 1],
+  // energy (base: joule)
+  J: ['energy', 1, 1], e: ['energy', 1e-7, 1], c: ['energy', 4.184, 1], cal: ['energy', 4.1868, 1], eV: ['energy', 1.602176634e-19, 1], ev: ['energy', 1.602176634e-19, 1],
+  HPh: ['energy', 2684519.53769617, 0], hh: ['energy', 2684519.53769617, 0], Wh: ['energy', 3600, 1], wh: ['energy', 3600, 1], flb: ['energy', 0.0421401100938048, 0],
+  BTU: ['energy', 1055.05585262, 0], btu: ['energy', 1055.05585262, 0],
+  // power (base: watt)
+  W: ['power', 1, 1], w: ['power', 1, 1], HP: ['power', 745.69987158227, 0], h: ['power', 745.69987158227, 0], PS: ['power', 735.49875, 0],
+  // magnetism (base: tesla)
+  T: ['mag', 1, 1], ga: ['mag', 1e-4, 1],
+  // volume (base: cubic metre)
+  l: ['vol', 1e-3, 1], L: ['vol', 1e-3, 1], lt: ['vol', 1e-3, 1], m3: ['vol', 1, 1], tsp: ['vol', 4.92892159375e-6, 0], tspm: ['vol', 5e-6, 0], tbs: ['vol', 1.478676478125e-5, 0],
+  oz: ['vol', 2.95735295625e-5, 0], cup: ['vol', 2.365882365e-4, 0], pt: ['vol', 4.73176473e-4, 0], us_pt: ['vol', 4.73176473e-4, 0], uk_pt: ['vol', 5.6826125e-4, 0],
+  qt: ['vol', 9.46352946e-4, 0], uk_qt: ['vol', 1.1365225e-3, 0], gal: ['vol', 3.785411784e-3, 0], uk_gal: ['vol', 4.54609e-3, 0], ft3: ['vol', 0.028316846592, 0],
+  in3: ['vol', 1.6387064e-5, 0], yd3: ['vol', 0.764554857984, 0], mi3: ['vol', 4168181825.44058, 0], barrel: ['vol', 0.158987294928, 0], bushel: ['vol', 0.03523907016688, 0],
+  // area (base: square metre)
+  m2: ['area', 1, 1], ha: ['area', 1e4, 0], ar: ['area', 100, 1], uk_acre: ['area', 4046.8564224, 0], us_acre: ['area', 4046.87260987425, 0],
+  ft2: ['area', 0.09290304, 0], in2: ['area', 6.4516e-4, 0], yd2: ['area', 0.83612736, 0], mi2: ['area', 2589988.110336, 0], Nmi2: ['area', 3429904, 0],
+  // information (base: bit)
+  bit: ['info', 1, 2], byte: ['info', 8, 2],
+  // speed (base: metre per second)
+  'm/s': ['speed', 1, 1], 'm/sec': ['speed', 1, 1], 'm/h': ['speed', 1 / 3600, 1], 'm/hr': ['speed', 1 / 3600, 1], mph: ['speed', 0.44704, 0], kn: ['speed', 1852 / 3600, 0], admkn: ['speed', 0.514773333333333, 0],
+};
+const PREFIX = { Y: 1e24, Z: 1e21, E: 1e18, P: 1e15, T: 1e12, G: 1e9, M: 1e6, k: 1e3, h: 1e2, da: 1e1, e: 1e1, d: 1e-1, c: 1e-2, m: 1e-3, u: 1e-6, n: 1e-9, p: 1e-12, f: 1e-15, a: 1e-18, z: 1e-21, y: 1e-24 };
+const BIN_PREFIX = { Yi: 2 ** 80, Zi: 2 ** 70, Ei: 2 ** 60, Pi: 2 ** 50, Ti: 2 ** 40, Gi: 2 ** 30, Mi: 2 ** 20, ki: 2 ** 10 };
+const TEMPS = { C: 'C', cel: 'C', F: 'F', fah: 'F', K: 'K', kel: 'K', Rank: 'R', Reau: 'Re' };
+/** A unit as [group, size]; squared / cubed metric units (km2, cm3) scale by the prefix squared / cubed. */
+function unitOf(u) {
+  if (UNITS[u]) return UNITS[u];
+  for (const [table, kind] of [[BIN_PREFIX, 2], [PREFIX, 1]]) {
+    for (const [p, f] of Object.entries(table)) {
+      if (!u.startsWith(p)) continue;
+      const base = UNITS[u.slice(p.length)];
+      if (!base || (kind === 1 ? base[2] < 1 : base[2] !== 2)) continue;
+      const pow = /2$/.test(u) && base[0] === 'area' ? 2 : /3$/.test(u) && base[0] === 'vol' ? 3 : 1;
+      return [base[0], base[1] * f ** pow];
+    }
+  }
+  return null;
+}
+function toKelvin(x, t) { return t === 'K' ? x : t === 'C' ? x + 273.15 : t === 'F' ? ((x - 32) * 5) / 9 + 273.15 : t === 'R' ? (x * 5) / 9 : (x * 5) / 4 + 273.15; }
+function fromKelvin(k, t) { return t === 'K' ? k : t === 'C' ? k - 273.15 : t === 'F' ? ((k - 273.15) * 9) / 5 + 32 : t === 'R' ? (k * 9) / 5 : ((k - 273.15) * 4) / 5; }
+
+/** T.TEST: the probability for two samples (type 1 paired, 2 equal variances, 3 unequal variances). */
+function tTest(a, b, tails0, type0) {
+  const tails = Math.trunc(toNum(tails0)); const type = Math.trunc(toNum(type0));
+  if (tails !== 1 && tails !== 2) throw ERR.num;
+  if (type < 1 || type > 3) throw ERR.num;
+  const mean = (v) => v.reduce((s, x) => s + x, 0) / v.length;
+  const ss = (v, m) => v.reduce((s, x) => s + (x - m) ** 2, 0);
+  let t; let df;
+  if (type === 1) {
+    const [ys, xs] = xyPairs(a, b);
+    const d = ys.map((y, i) => y - xs[i]);
+    if (d.length < 2) throw ERR.div0;
+    const m = mean(d); const sd = Math.sqrt(ss(d, m) / (d.length - 1));
+    if (sd === 0) throw ERR.div0;
+    t = m / (sd / Math.sqrt(d.length)); df = d.length - 1;
+  } else {
+    const x = nums([a]); const y = nums([b]);
+    if (x.length < 2 || y.length < 2) throw ERR.div0;
+    const mx = mean(x); const my = mean(y);
+    const vx = ss(x, mx) / (x.length - 1); const vy = ss(y, my) / (y.length - 1);
+    if (type === 2) {
+      df = x.length + y.length - 2;
+      const sp = ((x.length - 1) * vx + (y.length - 1) * vy) / df;
+      t = (mx - my) / Math.sqrt(sp * (1 / x.length + 1 / y.length));
+    } else {
+      const qx = vx / x.length; const qy = vy / y.length;
+      t = (mx - my) / Math.sqrt(qx + qy);
+      df = (qx + qy) ** 2 / (qx ** 2 / (x.length - 1) + qy ** 2 / (y.length - 1));
+    }
+    if (!Number.isFinite(t)) throw ERR.div0;
+  }
+  return tails * (1 - tCdf(Math.abs(t), df));
+}
+/** LINEST(known_ys, [known_xs], [const], [stats]): least-squares fit y = m1·x1 + … + b, as Excel lays it out. */
+function linest(ky, kx, cst, stats) {
+  const Y = numGrid(ky);
+  const ys = Y.flat();
+  const n = ys.length;
+  let X; // n rows of k x values
+  if (kx == null) X = ys.map((_, i) => [i + 1]);
+  else {
+    const G = numGrid(kx);
+    if (G.length * (G[0]?.length || 0) === n && (G.length === 1 || G[0].length === 1)) X = G.flat().map((x) => [x]);
+    else if (Y[0].length === 1 && G.length === n) X = G.map((r) => r.slice());
+    else if (Y.length === 1 && (G[0]?.length || 0) === n) X = G[0].map((_, i) => G.map((r) => r[i]));
+    else throw ERR.ref;
+  }
+  const useB = cst == null || toBool(scalar(cst));
+  const k = X[0].length;
+  const cols = useB ? k + 1 : k;
+  const A = X.map((r) => (useB ? [...r, 1] : r));
+  const AtA = Array.from({ length: cols }, (_, i) => Array.from({ length: cols }, (__, j) => A.reduce((s, r) => s + r[i] * r[j], 0)));
+  const Aty = Array.from({ length: cols }, (_, i) => A.reduce((s, r, q) => s + r[i] * ys[q], 0));
+  const inv = invert(AtA);
+  const coef = inv.map((row) => row.reduce((s, x, j) => s + x * Aty[j], 0));
+  const out = [...coef.slice(0, k).reverse(), useB ? coef[k] : 0].map(r15);
+  if (!(stats != null && toBool(scalar(stats)))) return { rows: [out] };
+  const fit = A.map((r) => r.reduce((s, x, j) => s + x * coef[j], 0));
+  const sse = ys.reduce((s, y, i) => s + (y - fit[i]) ** 2, 0);
+  const my = ys.reduce((s, y) => s + y, 0) / n;
+  const sst = ys.reduce((s, y) => s + (useB ? (y - my) ** 2 : y * y), 0);
+  const df = n - cols;
+  const ssreg = sst - sse;
+  const sey = df > 0 ? Math.sqrt(sse / df) : ERR.num;
+  const se = inv.map((row, i) => (df > 0 ? Math.sqrt((row[i] * sse) / df) : ERR.num));
+  const seRow = [...se.slice(0, k).reverse(), useB ? se[k] : ERR.na];
+  const W = k + 1;
+  const pad = (row) => [...row, ...new Array(W - row.length).fill(ERR.na)];
+  const rows = [out, seRow, pad([sst ? ssreg / sst : ERR.num, sey]), pad([df > 0 && sse ? (ssreg / k) / (sse / df) : ERR.num, df]), pad([ssreg, sse])];
+  return { rows: rows.map((row) => row.map((x) => (typeof x === 'number' ? r15(x) : x))) };
+}
+
+Object.assign(fns, {
+  // Hyperbolic and reciprocal trigonometry.
+  ACOSH: (n) => { const x = toNum(n); return x < 1 ? ERR.num : Math.acosh(x); },
+  ASINH: (n) => Math.asinh(toNum(n)),
+  ATANH: (n) => { const x = toNum(n); return x <= -1 || x >= 1 ? ERR.num : Math.atanh(x); },
+  COT: (n) => { const x = toNum(n); if (Math.abs(x) >= 2 ** 27) return ERR.num; return x === 0 ? ERR.div0 : 1 / Math.tan(x); },
+  COTH: (n) => { const x = toNum(n); return x === 0 ? ERR.div0 : 1 / Math.tanh(x); },
+  CSC: (n) => { const x = toNum(n); if (Math.abs(x) >= 2 ** 27) return ERR.num; return x === 0 ? ERR.div0 : 1 / Math.sin(x); },
+  CSCH: (n) => { const x = toNum(n); return x === 0 ? ERR.div0 : 1 / Math.sinh(x); },
+  SEC: (n) => { const x = toNum(n); if (Math.abs(x) >= 2 ** 27) return ERR.num; return 1 / Math.cos(x); },
+  SECH: (n) => 1 / Math.cosh(toNum(n)),
+  ACOT: (n) => Math.PI / 2 - Math.atan(toNum(n)),
+  ACOTH: (n) => { const x = toNum(n); return Math.abs(x) <= 1 ? ERR.num : 0.5 * Math.log((x + 1) / (x - 1)); },
+  // Text and characters.
+  UNICODE: (s) => { const t = toStr(scalar(s)); return t ? t.codePointAt(0) : ERR.value; },
+  UNICHAR: (n) => {
+    const k = Math.trunc(toNum(scalar(n)));
+    if (k < 1 || k > 0x10FFFF) return ERR.value;
+    if (k >= 0xD800 && k <= 0xDFFF) return ERR.na; // half of a surrogate pair isn't a character
+    return String.fromCodePoint(k);
+  },
+  ROMAN: (n, form) => {
+    const x = Math.trunc(toNum(n));
+    const f = form == null ? 0 : typeof form === 'boolean' ? (form ? 0 : 4) : Math.trunc(toNum(form));
+    if (x < 0 || x > 3999 || f < 0 || f > 4) return ERR.value;
+    return roman(x, f);
+  },
+  ARABIC: (s) => {
+    let t = toStr(scalar(s)).trim().toUpperCase();
+    if (t.length > 255) return ERR.value;
+    const neg = t.startsWith('-');
+    if (neg) t = t.slice(1);
+    const val = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 };
+    let total = 0;
+    for (let i = 0; i < t.length; i++) {
+      const v = val[t[i]]; const nx = val[t[i + 1]] || 0;
+      if (!v) return ERR.value;
+      total += v < nx ? -v : v;
+    }
+    return neg ? -total : total;
+  },
+  BASE: (n, radix, minLen) => {
+    const x = Math.trunc(toNum(n)); const r = Math.trunc(toNum(radix));
+    if (x < 0 || x >= 2 ** 53 || r < 2 || r > 36) return ERR.num;
+    const k = minLen == null ? 0 : Math.trunc(toNum(minLen));
+    if (k < 0 || k > 255) return ERR.num;
+    return x.toString(r).toUpperCase().padStart(k, '0');
+  },
+  DECIMAL: (s, radix) => {
+    const t = toStr(scalar(s)).trim(); const r = Math.trunc(toNum(radix));
+    if (r < 2 || r > 36 || t.length > 255) return ERR.num;
+    const digits = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'.slice(0, r);
+    let x = 0;
+    for (const ch of t.toUpperCase()) { const d = digits.indexOf(ch); if (d < 0) return ERR.num; x = x * r + d; }
+    return x;
+  },
+  ...baseFns,
+  CONVERT: (n, from0, to0) => {
+    const x = toNum(n); const from = toStr(scalar(from0)); const to = toStr(scalar(to0));
+    if (TEMPS[from] || TEMPS[to]) return TEMPS[from] && TEMPS[to] ? fromKelvin(toKelvin(x, TEMPS[from]), TEMPS[to]) : ERR.na;
+    const a = unitOf(from); const b = unitOf(to);
+    if (!a || !b || a[0] !== b[0]) return ERR.na;
+    return r15((x * a[1]) / b[1]);
+  },
+  // Error function and gamma.
+  ERF: (lo, hi) => { const a = toNum(lo); return hi == null ? erfOf(a) : erfOf(toNum(hi)) - erfOf(a); },
+  'ERF.PRECISE': (x) => erfOf(toNum(x)),
+  ERFC: (x) => erfcOf(toNum(x)),
+  'ERFC.PRECISE': (x) => erfcOf(toNum(x)),
+  GAMMA: (n) => { const x = toNum(n); if (x === 0 || (x < 0 && Number.isInteger(x))) return ERR.num; const g = gammaFn(x); return Number.isFinite(g) ? g : ERR.num; },
+  GAMMALN: (n) => { const x = toNum(n); return x <= 0 ? ERR.num : lnGamma(x); },
+  'GAMMALN.PRECISE': (n) => { const x = toNum(n); return x <= 0 ? ERR.num : lnGamma(x); },
+  // Distributions.
+  'BINOM.DIST': (k0, n0, p0, cum) => {
+    const k = Math.trunc(toNum(k0)); const n = Math.trunc(toNum(n0)); const p = prob(p0);
+    if (k < 0 || n < 0 || k > n) return ERR.num;
+    if (!toBool(scalar(cum))) return binomPmf(k, n, p);
+    let s = 0; for (let i = 0; i <= k; i++) s += binomPmf(i, n, p);
+    return Math.min(1, s);
+  },
+  BINOMDIST: (k, n, p, cum) => fns['BINOM.DIST'](k, n, p, cum),
+  'POISSON.DIST': (k0, m0, cum) => {
+    const k = Math.trunc(toNum(k0)); const m = toNum(m0);
+    if (k < 0 || m < 0) return ERR.num;
+    const pmf = (i) => (m === 0 ? (i === 0 ? 1 : 0) : Math.exp(i * Math.log(m) - m - lnGamma(i + 1)));
+    if (!toBool(scalar(cum))) return pmf(k);
+    let s = 0; for (let i = 0; i <= k; i++) s += pmf(i);
+    return Math.min(1, s);
+  },
+  POISSON: (k, m, cum) => fns['POISSON.DIST'](k, m, cum),
+  'EXPON.DIST': (x0, l0, cum) => { const x = toNum(x0); const l = toNum(l0); if (x < 0 || l <= 0) return ERR.num; return toBool(scalar(cum)) ? 1 - Math.exp(-l * x) : l * Math.exp(-l * x); },
+  EXPONDIST: (x, l, cum) => fns['EXPON.DIST'](x, l, cum),
+  'T.DIST': (x0, d0, cum) => { const x = toNum(x0); const df = df1(d0); return toBool(scalar(cum)) ? tCdf(x, df) : tPdf(x, df); },
+  'T.DIST.2T': (x0, d0) => { const x = toNum(x0); const df = df1(d0); if (x < 0) return ERR.num; return 2 * (1 - tCdf(x, df)); },
+  'T.DIST.RT': (x0, d0) => 1 - tCdf(toNum(x0), df1(d0)),
+  TDIST: (x0, d0, t0) => { const x = toNum(x0); const df = df1(d0); const tails = Math.trunc(toNum(t0)); if (x < 0 || (tails !== 1 && tails !== 2)) return ERR.num; return tails * (1 - tCdf(x, df)); },
+  'T.INV': (p, d0) => tInv(prob(p, true), df1(d0)),
+  'T.INV.2T': (p0, d0) => { const p = toNum(p0); if (!(p > 0 && p <= 1)) return ERR.num; return tInv(1 - p / 2, df1(d0)); },
+  TINV: (p, d) => fns['T.INV.2T'](p, d),
+  'T.TEST': (a, b, tails, type) => tTest(a, b, tails, type),
+  TTEST: (a, b, tails, type) => tTest(a, b, tails, type),
+  'CHISQ.DIST': (x0, d0, cum) => {
+    const x = toNum(x0); const df = df1(d0);
+    if (x < 0) return ERR.num;
+    if (toBool(scalar(cum))) return chiCdf(x, df);
+    if (x === 0) return df === 2 ? 0.5 : df === 1 ? ERR.num : 0;
+    return Math.exp((df / 2 - 1) * Math.log(x) - x / 2 - (df / 2) * Math.log(2) - lnGamma(df / 2));
+  },
+  'CHISQ.DIST.RT': (x0, d0) => { const x = toNum(x0); const df = df1(d0); return x < 0 ? ERR.num : 1 - chiCdf(x, df); },
+  CHIDIST: (x, d) => fns['CHISQ.DIST.RT'](x, d),
+  'CHISQ.INV': (p0, d0) => { const p = prob(p0); const df = df1(d0); if (p === 1) return ERR.num; return p === 0 ? 0 : solveUp((x) => chiCdf(x, df), p, 0, df + 10); },
+  'CHISQ.INV.RT': (p0, d0) => { const p = prob(p0); const df = df1(d0); if (p === 0) return ERR.num; return p === 1 ? 0 : solveUp((x) => chiCdf(x, df), 1 - p, 0, df + 10); },
+  CHIINV: (p, d) => fns['CHISQ.INV.RT'](p, d),
+  'CHISQ.TEST': (act, exp) => {
+    const A = numGrid(act); const E = numGrid(exp);
+    if (A.length !== E.length || A[0].length !== E[0].length) return ERR.na;
+    let chi = 0;
+    for (let i = 0; i < A.length; i++) for (let j = 0; j < A[0].length; j++) { if (E[i][j] === 0) return ERR.div0; chi += (A[i][j] - E[i][j]) ** 2 / E[i][j]; }
+    const r = A.length; const c = A[0].length;
+    const df = r > 1 && c > 1 ? (r - 1) * (c - 1) : r * c - 1;
+    if (df < 1) return ERR.na;
+    return 1 - chiCdf(chi, df);
+  },
+  CHITEST: (a, e) => fns['CHISQ.TEST'](a, e),
+  'CONFIDENCE.NORM': (a0, s0, n0) => { const a = prob(a0, true); const s = toNum(s0); const n = Math.trunc(toNum(n0)); if (s <= 0 || n < 1) return ERR.num; return (normInv(1 - a / 2) * s) / Math.sqrt(n); },
+  CONFIDENCE: (a, s, n) => fns['CONFIDENCE.NORM'](a, s, n),
+  'CONFIDENCE.T': (a0, s0, n0) => {
+    const a = prob(a0, true); const s = toNum(s0); const n = Math.trunc(toNum(n0));
+    if (s <= 0 || n < 1) return ERR.num;
+    if (n === 1) return ERR.div0;
+    return (tInv(1 - a / 2, n - 1) * s) / Math.sqrt(n);
+  },
+  // Matrices.
+  MDETERM: (a) => { const m = square(a); const { lu, sign } = luOf(m); if (!sign) return 0; return r15(lu.reduce((p, row, i) => p * row[i], sign)); },
+  MINVERSE: (a) => ({ rows: invert(square(a)).map((row) => row.map(r15)) }),
+  MUNIT: (n0) => { const n = Math.trunc(toNum(scalar(n0))); if (n < 1) return ERR.value; if (n * n > 1_000_000) return ERR.num; return { rows: Array.from({ length: n }, (_, i) => Array.from({ length: n }, (__, j) => (i === j ? 1 : 0))) }; },
+  LINEST: (ky, kx, cst, stats) => linest(ky, kx, cst, stats),
+});
+
 /** Functions that read a single-cell reference as a range (text and logicals in it are skipped, not converted). */
 const REF_AS_RANGE = new Set(['SUM', 'PRODUCT', 'AVERAGE', 'MIN', 'MAX', 'MEDIAN', 'COUNT', 'SUMSQ', 'STDEV', 'STDEV.S', 'STDEVP', 'STDEV.P',
   'VAR', 'VAR.S', 'VARP', 'VAR.P', 'MODE', 'MODE.SNGL', 'LARGE', 'SMALL', 'PERCENTILE', 'PERCENTILE.INC', 'QUARTILE', 'QUARTILE.INC',
@@ -3280,9 +3945,12 @@ const LIFT = {
   ...Object.fromEntries(['LEN', 'UPPER', 'LOWER', 'PROPER', 'TRIM', 'VALUE', 'N', 'ISNUMBER', 'ISTEXT', 'ISNONTEXT', 'ISBLANK', 'ISERROR', 'ISERR',
     'ISNA', 'ISLOGICAL', 'ISEVEN', 'ISODD', 'NOT', 'MONTH', 'YEAR', 'DAY', 'HOUR', 'MINUTE', 'SECOND', 'ABS', 'INT', 'SQRT', 'LN', 'LOG10', 'EXP',
     'SIGN', 'CHAR', 'CODE', 'CLEAN', 'DATEVALUE', 'TIMEVALUE', 'SIN', 'COS', 'TAN', 'ASIN', 'ACOS', 'ATAN', 'SINH', 'COSH', 'TANH',
-    'ERROR.TYPE'].map((k) => [k, [0]])),
+    'ERROR.TYPE', 'ACOSH', 'ASINH', 'ATANH', 'COT', 'COTH', 'CSC', 'CSCH', 'SEC', 'SECH', 'ACOT', 'ACOTH', 'UNICODE', 'UNICHAR', 'ARABIC',
+    'ERF.PRECISE', 'ERFC', 'ERFC.PRECISE', 'GAMMA', 'GAMMALN', 'GAMMALN.PRECISE', 'BIN2DEC', 'OCT2DEC', 'HEX2DEC'].map((k) => [k, [0]])),
   ...Object.fromEntries(['LEFT', 'RIGHT', 'TEXT', 'EXACT', 'REPT', 'WEEKDAY', 'EOMONTH', 'EDATE', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'TRUNC', 'MOD',
-    'LOG', 'POWER', 'CEILING', 'FLOOR', 'MROUND', 'QUOTIENT', 'ATAN2', 'PERMUT'].map((k) => [k, [0, 1]])),
+    'LOG', 'POWER', 'CEILING', 'FLOOR', 'MROUND', 'QUOTIENT', 'ATAN2', 'PERMUT', 'ROMAN', 'DECIMAL', 'ERF', 'DEC2BIN', 'DEC2OCT', 'DEC2HEX',
+    'BIN2OCT', 'BIN2HEX', 'OCT2BIN', 'OCT2HEX', 'HEX2BIN', 'HEX2OCT'].map((k) => [k, [0, 1]])),
+  ...Object.fromEntries(['BASE', 'CONVERT'].map((k) => [k, [0, 1, 2]])),
   STANDARDIZE: [0, 1, 2],
   ...Object.fromEntries(['MID', 'FIND', 'SEARCH', 'DATE', 'TIME'].map((k) => [k, [0, 1, 2]])),
   ...Object.fromEntries(['SUBSTITUTE', 'REPLACE'].map((k) => [k, [0, 1, 2, 3]])),
@@ -3297,13 +3965,17 @@ export const FUNCS = {
 
 /** Function names grouped like Excel's Formulas tab (also used for autocomplete hints). */
 export const FUNCTION_GROUPS = {
-  'Math & Trig': ['SUBTOTAL', 'SUM', 'SUMIF', 'SUMIFS', 'SUMPRODUCT', 'PRODUCT', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'INT', 'TRUNC', 'ABS', 'SQRT', 'POWER', 'MOD', 'CEILING', 'FLOOR', 'EXP', 'LN', 'LOG', 'LOG10', 'PI', 'RAND', 'RANDBETWEEN', 'SIGN', 'MROUND', 'QUOTIENT', 'FACT', 'SUMSQ', 'GCD', 'LCM', 'COMBIN', 'PERMUT', 'RADIANS', 'DEGREES', 'EVEN', 'ODD', 'MMULT', 'SIN', 'COS', 'TAN', 'ASIN', 'ACOS', 'ATAN', 'ATAN2', 'SINH', 'COSH', 'TANH', 'RANDARRAY'],
-  Statistical: ['AVERAGE', 'AVERAGEIF', 'AVERAGEIFS', 'MAXIFS', 'MINIFS', 'COUNT', 'COUNTA', 'COUNTBLANK', 'COUNTIF', 'COUNTIFS', 'MAX', 'MIN', 'MEDIAN', 'MODE', 'STDEV', 'STDEV.S', 'STDEV.P', 'STDEVP', 'VAR', 'VAR.S', 'VAR.P', 'VARP', 'PERCENTILE', 'PERCENTILE.INC', 'PERCENTILE.EXC', 'QUARTILE', 'QUARTILE.INC', 'QUARTILE.EXC', 'PERCENTRANK', 'PERCENTRANK.INC', 'PERCENTRANK.EXC', 'LARGE', 'SMALL', 'RANK', 'MAXA', 'MINA', 'CORREL', 'PEARSON', 'RSQ', 'SLOPE', 'INTERCEPT', 'FORECAST', 'FORECAST.LINEAR', 'TREND', 'FREQUENCY', 'NORM.DIST', 'NORM.INV', 'NORM.S.DIST', 'NORM.S.INV', 'GEOMEAN', 'HARMEAN', 'MODE.MULT', 'AVEDEV', 'DEVSQ', 'SKEW', 'KURT', 'STANDARDIZE', 'TRIMMEAN', 'COVARIANCE.P', 'COVARIANCE.S'],
+  'Math & Trig': ['SUBTOTAL', 'SUM', 'SUMIF', 'SUMIFS', 'SUMPRODUCT', 'PRODUCT', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'INT', 'TRUNC', 'ABS', 'SQRT', 'POWER', 'MOD', 'CEILING', 'FLOOR', 'EXP', 'LN', 'LOG', 'LOG10', 'PI', 'RAND', 'RANDBETWEEN', 'SIGN', 'MROUND', 'QUOTIENT', 'FACT', 'SUMSQ', 'GCD', 'LCM', 'COMBIN', 'PERMUT', 'RADIANS', 'DEGREES', 'EVEN', 'ODD', 'MMULT', 'SIN', 'COS', 'TAN', 'ASIN', 'ACOS', 'ATAN', 'ATAN2', 'SINH', 'COSH', 'TANH', 'RANDARRAY',
+    'ACOSH', 'ASINH', 'ATANH', 'COT', 'COTH', 'CSC', 'CSCH', 'SEC', 'SECH', 'ACOT', 'ACOTH', 'ROMAN', 'ARABIC', 'BASE', 'DECIMAL', 'GAMMA', 'GAMMALN',
+    'MDETERM', 'MINVERSE', 'MUNIT', 'ERF', 'ERFC', 'CONVERT', 'DEC2BIN', 'DEC2OCT', 'DEC2HEX', 'BIN2DEC', 'OCT2DEC', 'HEX2DEC'],
+  Statistical: ['AVERAGE', 'AVERAGEIF', 'AVERAGEIFS', 'MAXIFS', 'MINIFS', 'COUNT', 'COUNTA', 'COUNTBLANK', 'COUNTIF', 'COUNTIFS', 'MAX', 'MIN', 'MEDIAN', 'MODE', 'STDEV', 'STDEV.S', 'STDEV.P', 'STDEVP', 'VAR', 'VAR.S', 'VAR.P', 'VARP', 'PERCENTILE', 'PERCENTILE.INC', 'PERCENTILE.EXC', 'QUARTILE', 'QUARTILE.INC', 'QUARTILE.EXC', 'PERCENTRANK', 'PERCENTRANK.INC', 'PERCENTRANK.EXC', 'LARGE', 'SMALL', 'RANK', 'MAXA', 'MINA', 'CORREL', 'PEARSON', 'RSQ', 'SLOPE', 'INTERCEPT', 'FORECAST', 'FORECAST.LINEAR', 'TREND', 'FREQUENCY', 'NORM.DIST', 'NORM.INV', 'NORM.S.DIST', 'NORM.S.INV', 'GEOMEAN', 'HARMEAN', 'MODE.MULT', 'AVEDEV', 'DEVSQ', 'SKEW', 'KURT', 'STANDARDIZE', 'TRIMMEAN', 'COVARIANCE.P', 'COVARIANCE.S',
+    'BINOM.DIST', 'POISSON.DIST', 'EXPON.DIST', 'T.DIST', 'T.DIST.2T', 'T.DIST.RT', 'T.INV', 'T.INV.2T', 'T.TEST', 'CHISQ.DIST', 'CHISQ.DIST.RT', 'CHISQ.INV',
+    'CHISQ.INV.RT', 'CHISQ.TEST', 'CONFIDENCE.NORM', 'CONFIDENCE.T', 'LINEST'],
   Logical: ['IF', 'IFS', 'IFERROR', 'IFNA', 'SWITCH', 'AND', 'OR', 'XOR', 'NOT', 'TRUE', 'FALSE', 'LET', 'LAMBDA', 'MAP', 'REDUCE', 'SCAN', 'BYROW', 'BYCOL', 'MAKEARRAY'],
-  Text: ['CONCAT', 'CONCATENATE', 'TEXTJOIN', 'LEFT', 'RIGHT', 'MID', 'LEN', 'UPPER', 'LOWER', 'PROPER', 'TRIM', 'SUBSTITUTE', 'REPLACE', 'FIND', 'SEARCH', 'REPT', 'TEXT', 'VALUE', 'EXACT', 'CHAR', 'CODE', 'CLEAN'],
+  Text: ['CONCAT', 'CONCATENATE', 'TEXTJOIN', 'LEFT', 'RIGHT', 'MID', 'LEN', 'UPPER', 'LOWER', 'PROPER', 'TRIM', 'SUBSTITUTE', 'REPLACE', 'FIND', 'SEARCH', 'REPT', 'TEXT', 'VALUE', 'EXACT', 'CHAR', 'CODE', 'CLEAN', 'UNICODE', 'UNICHAR'],
   'Date & Time': ['TODAY', 'NOW', 'DATE', 'TIME', 'YEAR', 'MONTH', 'DAY', 'HOUR', 'MINUTE', 'SECOND', 'WEEKDAY', 'WEEKNUM', 'ISOWEEKNUM', 'EDATE', 'EOMONTH', 'DAYS', 'DATEDIF', 'DATEVALUE', 'TIMEVALUE', 'YEARFRAC', 'NETWORKDAYS', 'WORKDAY'],
-  'Lookup & Reference': ['VLOOKUP', 'HLOOKUP', 'XLOOKUP', 'LOOKUP', 'INDEX', 'MATCH', 'CHOOSE', 'INDIRECT', 'OFFSET', 'XMATCH', 'ROWS', 'COLUMNS', 'ADDRESS', 'HYPERLINK', 'TRANSPOSE', 'SORT', 'UNIQUE', 'FILTER', 'SEQUENCE', 'FORMULATEXT', 'EXPAND', 'WRAPROWS', 'WRAPCOLS'],
-  Information: ['ISBLANK', 'ISNUMBER', 'ISTEXT', 'ISNONTEXT', 'ISLOGICAL', 'ISERROR', 'ISERR', 'ISNA', 'ISEVEN', 'ISODD', 'ISREF', 'ISOMITTED', 'ERROR.TYPE', 'N', 'NA', 'SHEET', 'SHEETS'],
+  'Lookup & Reference': ['VLOOKUP', 'HLOOKUP', 'XLOOKUP', 'LOOKUP', 'INDEX', 'MATCH', 'CHOOSE', 'INDIRECT', 'OFFSET', 'XMATCH', 'ROWS', 'COLUMNS', 'ADDRESS', 'HYPERLINK', 'TRANSPOSE', 'SORT', 'UNIQUE', 'FILTER', 'SEQUENCE', 'FORMULATEXT', 'EXPAND', 'WRAPROWS', 'WRAPCOLS', 'AREAS'],
+  Information: ['ISBLANK', 'ISNUMBER', 'ISTEXT', 'ISNONTEXT', 'ISLOGICAL', 'ISERROR', 'ISERR', 'ISNA', 'ISEVEN', 'ISODD', 'ISREF', 'ISOMITTED', 'ERROR.TYPE', 'N', 'NA', 'SHEET', 'SHEETS', 'CELL'],
   Financial: ['FV', 'IPMT', 'IRR', 'NPER', 'NPV', 'PMT', 'PPMT', 'PV', 'RATE', 'SLN', 'CUMIPMT', 'CUMPRINC', 'XNPV'],
   Database: ['DSUM', 'DCOUNT', 'DCOUNTA', 'DAVERAGE', 'DMAX', 'DMIN', 'DGET', 'DPRODUCT', 'DSTDEV', 'DSTDEVP', 'DVAR', 'DVARP'],
 };
@@ -3510,6 +4182,8 @@ export function formatWith(v0, f0) {
     if (c && (c.op === '<' || c.op === '<=') && c.n <= 0) signed = false; // a section for negatives shows no minus
   } else if (secs.length > 1 && v < 0) { code = secs[1]; signed = false; } else if (secs.length > 2 && v === 0) code = secs[2];
   code = code.replace(/\[(?![hms]+\])[^\]]*\]/gi, ''); // colours and conditions: [Red], [>=100]
+  // A text code (@) given a number shows the number as General: TEXT(12, "@") is "12".
+  if (/@/.test(code.replace(/"[^"]*"|\\./g, '')) && !/[0#?]/.test(code.replace(/"[^"]*"|\\./g, ''))) return codeLits(code.replace(/@/g, '\u0000')).replace(/\u0000/g, numText(v));
   if (/^general$/i.test(code.trim()) || !code.trim()) return `${!signed && v < 0 ? '' : ''}${numText(signed ? v : Math.abs(v))}`;
   const bare = code.replace(/"[^"]*"|\\./g, '');
   if (/[ydhs]/i.test(bare) || /\[[hms]+\]/i.test(bare) || (/m/i.test(bare) && !/[0#?]/.test(bare))) {
@@ -3659,7 +4333,7 @@ export function deleteSheetInFormula(raw, name, sheets = null) {
 
 /** Functions newer than Excel 2007, which .xlsx files store with an _xlfn. prefix (FILTER / SORT also _xlws.). */
 const XLFN = new Set(['AGGREGATE', 'NORM.DIST', 'NORM.INV', 'NORM.S.DIST', 'NORM.S.INV', 'ARABIC', 'BASE', 'BITAND', 'BITLSHIFT', 'BITOR', 'BITRSHIFT', 'BITXOR', 'CEILING.MATH', 'CEILING.PRECISE', 'CONCAT', 'COT', 'COTH', 'CSC', 'CSCH', 'DAYS', 'DECIMAL', 'FLOOR.MATH', 'FLOOR.PRECISE', 'FORECAST.LINEAR', 'FORMULATEXT', 'IFNA', 'IFS', 'IMAGE', 'ISFORMULA', 'ISOWEEKNUM', 'LAMBDA', 'LET', 'MAXIFS', 'MINIFS', 'MODE.MULT', 'MODE.SNGL', 'NUMBERVALUE', 'PERCENTILE.EXC', 'PERCENTILE.INC', 'PERCENTRANK.EXC', 'PERCENTRANK.INC', 'QUARTILE.EXC', 'QUARTILE.INC', 'RANDARRAY', 'RANK.AVG', 'RANK.EQ', 'SEQUENCE', 'SHEET', 'SHEETS', 'SORTBY', 'STDEV.P', 'STDEV.S', 'SWITCH', 'TEXTAFTER', 'TEXTBEFORE', 'TEXTJOIN', 'TEXTSPLIT', 'UNICHAR', 'UNICODE', 'UNIQUE', 'VAR.P', 'VAR.S', 'VSTACK', 'HSTACK', 'XLOOKUP', 'XMATCH', 'XOR', 'TOCOL', 'TOROW', 'TAKE', 'DROP', 'CHOOSECOLS', 'CHOOSEROWS', 'EXPAND', 'WRAPROWS', 'WRAPCOLS',
-  'MAP', 'REDUCE', 'SCAN', 'BYROW', 'BYCOL', 'MAKEARRAY', 'ISOMITTED', 'COVARIANCE.P', 'COVARIANCE.S']);
+  'MAP', 'REDUCE', 'SCAN', 'BYROW', 'BYCOL', 'MAKEARRAY', 'ISOMITTED', 'COVARIANCE.P', 'COVARIANCE.S', 'SINGLE']);
 // Excel 2010+ "future functions" (also the ones calculated here only from the value Excel saved): written with
 // _xlfn. too, or Excel shows #NAME? for them.
 for (const k of ['ACOT', 'ACOTH', 'BETA.DIST', 'BETA.INV', 'BINOM.DIST', 'BINOM.DIST.RANGE', 'BINOM.INV', 'CHISQ.DIST', 'CHISQ.DIST.RT',
@@ -3699,14 +4373,45 @@ function letParams(toks) {
 export function toFileFormula(src) {
   const toks = tokenize(src);
   const params = /\b(LET|LAMBDA)\s*\(/i.test(src) ? letParams(toks) : new Set();
-  return toks.map((t) => {
+  const out = toks.map((t) => {
     const called = t.type === 'fn' && !FUNCS[stripXlfn(t.text).toUpperCase()]; // =LET(f, LAMBDA(…), f(2))
     if ((t.type === 'name' || called) && params.has(t.text.toUpperCase().replace(XLPM_RE, ''))) return `_xlpm.${t.text.replace(XLPM_RE, '')}`;
     if (t.type !== 'fn') return t.text;
     const name = stripXlfn(t.text).toUpperCase();
     if (XLWS.has(name)) return `_xlfn._xlws.${name}`;
     return XLFN.has(name) ? `_xlfn.${name}` : t.text;
-  }).join('');
+  });
+  // @x (implicit intersection) is stored as _xlfn.SINGLE(x).
+  toks.forEach((t, i) => {
+    if (t.type !== 'op' || t.text !== '@') return;
+    const end = operandEnd(toks, i + 1);
+    if (end < 0) return;
+    out[i] = '_xlfn.SINGLE(';
+    out[end] += ')';
+  });
+  return out.join('');
+}
+/** The index of the closing bracket matching the "(" at toks[i] (or a fn token's own "("), -1 if none. */
+function closeOf(toks, i) {
+  let depth = 0;
+  for (let k = i; k < toks.length; k++) {
+    if (toks[k].type === 'fn') continue;
+    if (toks[k].text === '(') depth++;
+    else if (toks[k].text === ')' && --depth === 0) return k;
+  }
+  return -1;
+}
+/** The last token index of the operand starting at toks[i] (spaces skipped): a reference, a name, a call or (…). */
+function operandEnd(toks, i0) {
+  let i = i0;
+  while (toks[i]?.type === 'ws') i++;
+  const t = toks[i];
+  if (!t) return -1;
+  let end = i;
+  if (t.type === 'fn') { let k = i + 1; while (toks[k]?.type === 'ws') k++; end = closeOf(toks, k); } else if (t.text === '(') end = closeOf(toks, i);
+  if (end < 0) return -1;
+  if (toks[end + 1]?.text === '#') end += 1; // @A1#
+  return end;
 }
 /**
  * A formula (without "=") read from an .xlsx file: the _xlfn. / _xlws. / _xlpm. prefixes dropped — except on a
@@ -3715,7 +4420,23 @@ export function toFileFormula(src) {
  */
 export function fromFileFormula(src) {
   if (!/_xl(fn|ws|pm)\./i.test(src)) return src;
-  return tokenize(src).map((t) => {
+  const toks = tokenize(src);
+  // _xlfn.SINGLE(x) is shown as Excel shows it: @x (@(x) when x isn't a single reference, name or call).
+  const keep = toks.map(() => true); const atAt = new Map();
+  toks.forEach((t, i) => {
+    if (t.type !== 'fn' || stripXlfn(t.text).toUpperCase() !== 'SINGLE' || !/^_xlfn\./i.test(t.text)) return;
+    let open = i + 1; while (toks[open]?.type === 'ws') open++;
+    const close = closeOf(toks, open);
+    if (close < 0) return;
+    let a = open + 1; while (toks[a]?.type === 'ws') a++;
+    let b = close - 1; while (b > a && toks[b]?.type === 'ws') b--;
+    const single = a <= b && operandEnd(toks, a) === b;
+    atAt.set(i, '@');
+    if (single) { keep[open] = false; keep[close] = false; }
+  });
+  return toks.map((t, i) => {
+    if (!keep[i]) return '';
+    if (atAt.has(i)) return atAt.get(i);
     if (t.type !== 'fn' && t.type !== 'name') return t.text;
     const name = stripXlfn(t.text).replace(XLPM_RE, '');
     const up = name.toUpperCase();

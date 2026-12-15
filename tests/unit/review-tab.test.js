@@ -1,13 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import { newSheet, normalizeBook } from '../../src/sheet/workbook';
 import {
-  protectionViolation, cellEditable, defaultAllow, dataSnapshot, cellChanges, recordChanges, describeChange,
+  protectionViolation, cellEditable, defaultAllow, cellChanges, recordChanges, describeChange,
   workbookStats, performanceIssues, cleanEmptyFormatted, accessibilityIssues, contrast, wordsIn, isKnown, suggest,
   nextMisspelling, replaceWord, annotatedCells, stepAnnotated, notesToComments,
 } from '../../src/sheet/review';
 import { loadDictionary, synonyms } from '../../src/sheet/words';
 
 const clone = (b) => JSON.parse(JSON.stringify(b));
+/** Copy of each sheet's typed contents, as cellChanges compares them (the editor keeps its own copy). */
+const dataSnapshot = (book) => book.sheets.map((s) => ({ name: s.name, data: s.data.map((r) => r.slice()) }));
 const bookWith = (rows, extra = {}) => normalizeBook({ sheets: [{ ...newSheet('Sales', rows), ...extra }] });
 
 describe('sheet protection', () => {
