@@ -673,6 +673,23 @@ function whenSaved(itemId, ready, ok, fail = () => {}) {
   if (!isServerMode()) { ok(); return; }
   afterSave.set(itemId, [...(afterSave.get(itemId) || []), { ready, ok, fail }]);
 }
+/**
+ * Resolves once the server has the item. Straight away when it already does (it is in `base`, the state the server
+ * last confirmed), or when this browser isn't creating it (not in `cur` either). For an item made here and not sent
+ * or confirmed yet: once the server accepts it (true) or refuses it (false), or after maxMs at most (false).
+ * The live room of a file lets nobody in before the server has the file ("You don't have access to this file"), so
+ * "Create & open" joins it only after this.
+ */
+export function whenOnServer(id, base, cur, { maxMs = 20000, watch = (i, ok, fail) => whenSaved(i, (sentItem) => !!sentItem, ok, fail) } = {}) {
+  if (!isServerMode() || !base || base.items?.[id] || !cur?.items?.[id]) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let done = false;
+    let timer = 0;
+    const end = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+    timer = setTimeout(() => end(false), maxMs);
+    watch(id, () => end(true), () => end(false));
+  });
+}
 /** Run the callbacks for the items in a request that was just answered. */
 function settleSaved(ops, rejected, sent) {
   const refused = new Set((rejected || []).filter((r) => r.c === 'items').map((r) => String(r.id)));
@@ -1608,6 +1625,11 @@ export function DriveStoreProvider({ children }) {
        */
       whenItemSaved(id) {
         return new Promise((resolve) => { whenSaved(id, (sentItem) => !!sentItem, () => resolve(true), () => resolve(false)); });
+      },
+
+      /** See whenOnServer: a file created here a moment ago is opened for live editing only once the server has it. */
+      whenItemOnServer(id, opts) {
+        return whenOnServer(id, baseRef.current, stateRef.current, opts);
       },
 
       /** opts.silent: not logged (the caller logs one entry for a whole batch, e.g. a folder upload). */

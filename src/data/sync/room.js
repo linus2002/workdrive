@@ -139,7 +139,8 @@ const savePending = (itemId, rec) => qtx('readwrite', (s) => (rec ? s.put(rec, i
  * kind: 'book' | 'deck' | 'doc'; model: { apply(content, ops) -> content (in place ok), transform(ops, past) -> ops }.
  * listeners: onContent(view, { remote, ops }) when what this person sees changes because of others or a reload
  * (ops: the others' operations, when known), onMembers(members), onStatus(status), onAccess({ canEdit, reason }),
- * onClosed(), onReload({ reason }?).
+ * onClosed(), onReload({ reason }?), beforeJoin(): a promise to wait for before the first join (a file this browser
+ * has just created: until the server has it, it lets nobody into its room).
  *
  * status: {
  *   saving       changes on their way (false while they are held back: tooLarge, paused)
@@ -271,6 +272,8 @@ export class RoomClient {
    * are put back on top and sent again.
    */
   async open() {
+    if (this.l.beforeJoin) await this.l.beforeJoin();
+    if (this.closing || this.closed) throw new Error('closed'); // shut while waiting
     const [d, kept] = await Promise.all([this.join(), loadPending(this.itemId)]);
     this.seq = d.seq; this.confirmed = d.content; this.epoch = d.epoch; this.rev = d.rev ?? null;
     let content = d.content;

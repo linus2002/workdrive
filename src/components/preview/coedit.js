@@ -13,7 +13,7 @@ const PALETTE = ['#E5484D', '#0EA5A4', '#7C3AED', '#EA7A1A', '#16A34A', '#D946EF
  * changed from outside the room (a version restored…), the room closes and this reopens it with a notice.
  */
 export function useCoEdit({ itemId, kind, loadModel, seed, enabled }) {
-  const { state } = useDrive();
+  const { state, api } = useDrive();
   const [room, setRoom] = useState({ ready: false, content: null, canEdit: false, error: null, closed: false, importNotes: null });
   const [members, setMembers] = useState([]);
   const [status, setStatus] = useState({ saving: false });
@@ -33,6 +33,8 @@ export function useCoEdit({ itemId, kind, loadModel, seed, enabled }) {
         const model = await loadModel();
         if (!alive) return;
         const client = new RoomClient(itemId, kind, model, {
+          // A file created a moment ago ("Create & open"): its room is joined once the server has the file.
+          beforeJoin: () => api.whenItemOnServer?.(itemId),
           onContent: (c, info) => { if (alive) listeners.current.forEach((fn) => fn(c, info || {})); },
           onMembers: (m) => { if (alive) setMembers([...m.entries()].map(([key, x]) => ({ ...x, conn: key }))); },
           onStatus: (s) => { if (alive) setStatus(s); },
