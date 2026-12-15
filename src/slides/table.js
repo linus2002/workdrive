@@ -40,7 +40,6 @@ export function tableStyleOf(id) {
 export const TABLE_FLAGS = { firstRow: 'tb-hdr', lastRow: 'tb-total', bandRow: 'tb-band', firstCol: 'tb-first', lastCol: 'tb-last', bandCol: 'tb-bandc' };
 export const TABLE_OPTIONS ={ 'tb-hdr': 'Header Row', 'tb-total': 'Total Row', 'tb-band': 'Banded Rows', 'tb-first': 'First Column', 'tb-last': 'Last Column', 'tb-bandc': 'Banded Columns' };
 export const NEW_TABLE_CLASS = 'pp-tbl ts-medium2 tb-hdr tb-band';
-export const tableClasses = () => ['pp-tbl', ...Object.keys(TABLE_STYLES).map((k) => `ts-${k}`), ...Object.keys(TABLE_OPTIONS)];
 
 const A = 'var(--pp-accent, #156082)';
 const A2 = 'var(--pp-accent2, #E97132)';

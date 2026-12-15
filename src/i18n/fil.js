@@ -7088,4 +7088,7 @@ export default {
   "Just for me": "Para sa akin lang",
   "The filter changes for everyone in this file": "Magbabago ang filter para sa lahat sa file na ito",
   "For everyone": "Para sa lahat",
+  "Blocked · too many wrong passwords": "Na-block · masyadong maraming maling password",
+  "This file is empty, so it wasn’t sent.": "Walang laman ang file na ito, kaya hindi ito naipadala.",
+  "Too many files for one .zip (at most 65,534). Download fewer at a time.": "Masyadong maraming file para sa isang .zip (hanggang 65,534 lang). Mag-download ng mas kaunti bawat beses.",
 };

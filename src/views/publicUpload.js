@@ -45,6 +45,7 @@ export function uploadErrorText(t, e, maxSize) {
   if (e.code === 'disk_full') return t('The server is out of storage space right now. Try again later.');
   if (e.code === 'request_closed') return t('This request is no longer accepting uploads.');
   if (e.code === 'request_locked') return t('Enter the password first.');
+  if (e.code === 'empty_file') return t('This file is empty, so it wasn’t sent.');
   if (e.status === 429) return t('Too many uploads from your connection. Try again later.');
   if (e.status === 413) return t('Too big: files can be at most {size}.', { size: formatSize(maxSize) });
   if (e.serverMessage && e.status >= 400 && e.status < 500) return translateServerError(e.serverMessage);

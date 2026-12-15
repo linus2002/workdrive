@@ -16,7 +16,14 @@
  *   BACKUP_DIR, BACKUP_COPY_DIR, BACKUP_HOUR, BACKUP_KEEP                 backups (lib/backup.js)
  *   METRICS_TOKEN=...    turns on GET /metrics (Prometheus) for requests that send this token
  */
-import { createApp } from './app.js';
+// The server needs Node 22.5 or later (node:sqlite): say so plainly rather than fail on a missing built-in module.
+// (Checked before the app is loaded: a static import would load node:sqlite first.)
+const [major, minor] = process.versions.node.split('.').map(Number);
+if (major < 22 || (major === 22 && minor < 5)) {
+  console.error(`WorkDrive needs Node.js 22.5 or later (24 recommended); this is Node.js ${process.versions.node}.`);
+  process.exit(1);
+}
+const { createApp } = await import('./app.js');
 
 const port = Number(process.env.PORT || 8787);
 const host = process.env.HOST || '0.0.0.0';

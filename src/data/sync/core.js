@@ -25,8 +25,6 @@
 export const MAP_COLLECTIONS = ['items'];
 export const LIST_COLLECTIONS = ['users', 'teams', 'notifications', 'audit', 'journal', 'tasks', 'approvals', 'signRequests', 'sessions', 'fileRequests'];
 export const SINGLETONS = ['org'];
-export const PREF_KEYS = ['settings', 'recentSearches'];
-export const COLLECTIONS = [...MAP_COLLECTIONS, ...LIST_COLLECTIONS, ...SINGLETONS, 'prefs'];
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 

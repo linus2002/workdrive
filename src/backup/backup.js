@@ -22,9 +22,6 @@ export class BackupError extends Error {}
  */
 export const BACKUP_MAX_BYTES = 1024 * 1024 * 1024;
 
-/** Does an exported backup contain the files' contents (not just the list of files)? Yes, in both modes. */
-export const backupIncludesFiles = () => true;
-
 /**
  * Can a backup be imported here? { ok, reason }. Server mode: no. The shared workspace on the server is restored
  * by its administrator from the server's data folder. Check this before asking anyone to confirm an import.
@@ -46,11 +43,6 @@ function serverKeys(state) {
     }
   }
   return out;
-}
-
-/** How many bytes of files a backup of `state` would hold (server mode; browser mode counts as it goes). */
-export function backupSizeEstimate(state) {
-  return isServerMode() ? serverKeys(state).reduce((n, k) => n + k.size, 0) : null;
 }
 
 /**

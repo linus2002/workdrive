@@ -54,7 +54,6 @@ export const ooxmlAngle = (css) => (((css - 90) % 360) + 360) % 360 * 60000;
 
 /* ---------------- Header & Footer ---------------- */
 
-export const DEFAULT_HF = { date: false, dateText: '', number: false, footer: '', skipTitle: true };
 export function validHf(hf) {
   const o = hf && typeof hf === 'object' ? hf : {};
   return { date: !!o.date, dateText: String(o.dateText || '').slice(0, 120), number: !!o.number, footer: String(o.footer || '').slice(0, 300), skipTitle: o.skipTitle !== false };
@@ -210,7 +209,6 @@ export function safeLink(l) {
   if (typeof l.action === 'string' && /^[\w-]{1,40}$/.test(l.action)) return { action: l.action };
   return null;
 }
-export const MAX_MEDIA = 8 * 1024 * 1024;
 /**
  * The address an online video keeps: a known player's embed address (shown in the slide), or else any plain
  * https web address (shown as a link that opens it in a new tab: other sites can't be embedded safely).

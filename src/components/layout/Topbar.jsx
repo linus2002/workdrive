@@ -61,7 +61,7 @@ export function CreateNewMenu({ label: labelProp, className = '' }) {
   );
 }
 
-const NOTIF_ICON = { share: Share2, comment: MessageSquare, team: Users, upload: UploadCloud, system: Info, task: CheckSquare, approval: BadgeCheck, signature: PenTool };
+const NOTIF_ICON = { share: Share2, access: Share2, comment: MessageSquare, team: Users, upload: UploadCloud, system: Info, task: CheckSquare, approval: BadgeCheck, signature: PenTool };
 
 const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
 

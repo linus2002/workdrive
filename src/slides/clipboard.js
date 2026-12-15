@@ -24,7 +24,3 @@ export function getClip(kind) {
   if (!c || c.kind !== kind || Date.now() - c.at > MAX_AGE) return null;
   return { data: c.data, at: c.at };
 }
-export function clearClip() {
-  mem = null;
-  try { localStorage.removeItem(CLIP_KEY); } catch { /* storage unavailable */ }
-}

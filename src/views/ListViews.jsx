@@ -5,7 +5,6 @@ import { useUI } from '../store/UIContext';
 import { aliveItems, ancestors, trashedForMe, canSee, blocksPermanentDelete, shareActive } from '../store/selectors';
 import FileBrowser from '../components/files/FileBrowser';
 import PageHeader from '../components/layout/PageHeader';
-import { useLocation } from 'react-router-dom';
 import { useT } from '../i18n';
 
 // Not in Trash (nor inside a trashed folder): worked out once per workspace change, shared by every list.
@@ -185,6 +184,3 @@ export function TrashView() {
   );
 }
 
-export function useQueryParams() {
-  return new URLSearchParams(useLocation().search);
-}

@@ -54,6 +54,8 @@ const REQUEST_ID_RE = /^(fr_)?[A-Za-z0-9_-]{20,77}$/;
 const RETIRED_TOKENS = 'retiredTokens';
 const NEWEST_FIRST = new Set(['notifications', 'audit', 'sessions', 'tasks', 'approvals', 'signRequests', 'fileRequests']);
 export const LIST_LIMITS = { audit: 20000, journal: 5000, notifications: 50000 };
+/** Activity the server records for things people without an account do: trimmed before other server entries. */
+const ANONYMOUS_AUDIT = new Set(['Sign-in failed', 'Files received via request']);
 /** Notifications kept per person (one person's flood can't push out anyone else's). */
 const NOTES_PER_USER = 500;
 /**
@@ -273,7 +275,10 @@ const itemText = (it) => {
  * A list entry as browsers get it: a file request's password digest never leaves the server (it stands in as
  * HIDDEN_SECRET, which a change sends back to keep the password; see checkRequestSecret), like share links'.
  */
-const listOut = (c, v) => {
+const listOut = (c, v, viewer = null) => {
+  // An activity entry's address (stamped by the server) is shown in full only to admins and the person who acted;
+  // anyone else who can see the entry (a guest with access to the file, a team's members) gets it masked (maskIp).
+  if (c === 'audit' && viewer && v?.ip && !viewer.admin && v.actorId !== viewer.userId) return { ...v, ip: maskIp(v.ip) };
   if (c !== 'fileRequests' || !v || !(v.secretHash || v.secret)) return v;
   const o = { ...v, secretHash: HIDDEN_SECRET };
   delete o.secret;
@@ -715,7 +720,11 @@ export class Workspace {
       case 'journal': return admin || e.actorId === userId || has(e.itemId);
       case 'tasks': return admin || e.assigneeId === userId || e.createdBy === userId || has(e.itemId);
       case 'approvals': return admin || e.requestedBy === userId || arr(e.approvers).some((a) => a.userId === userId) || has(e.itemId);
-      case 'signRequests': return admin || e.createdBy === userId || arr(e.signers).some((s) => s.userId === userId || s.email === this.userRows.get(userId)?.email) || has(e.itemId);
+      case 'signRequests': {
+        // Emails compare without regard to capitals, as signerOf does.
+        const mail = String(this.userRows.get(userId)?.email || '').toLowerCase();
+        return admin || e.createdBy === userId || arr(e.signers).some((s) => s.userId === userId || (!!mail && String(s.email || '').toLowerCase() === mail)) || has(e.itemId);
+      }
       case 'fileRequests': return admin || e.createdBy === userId || has(e.folderId);
       default: return false;
     }
@@ -749,7 +758,11 @@ export class Workspace {
       case 'approvals': add(e.requestedBy); for (const a of arr(e.approvers)) add(a.userId); addAud(e.itemId); break;
       case 'signRequests':
         add(e.createdBy); addAud(e.itemId);
-        for (const s of arr(e.signers)) { add(s.userId); if (s.email) for (const [id, u] of this.userRows) if (u.email === s.email) out.add(id); }
+        for (const s of arr(e.signers)) {
+          add(s.userId);
+          const mail = String(s.email || '').toLowerCase();
+          if (mail) for (const [id, u] of this.userRows) if (String(u.email || '').toLowerCase() === mail) out.add(id);
+        }
         break;
       case 'fileRequests': add(e.createdBy); addAud(e.folderId); break;
       default: return EMPTY;
@@ -807,7 +820,7 @@ export class Workspace {
       const rows = [];
       for (const e of l.map.values()) if (this.listVisible(c, e.v, userId, admin, sees, S)) rows.push(e);
       rows.sort((a, b) => a.ord - b.ord);
-      state[c] = rows.map((e) => listOut(c, e.v));
+      state[c] = rows.map((e) => listOut(c, e.v, { userId, admin }));
     }
     state.users = this.usersFor(userId, vis);
     state.sessions = this.sessionsList().filter((s) => admin || s.userId === userId).sort((a, b) => b.lastActive - a.lastActive);
@@ -914,7 +927,7 @@ export class Workspace {
       const pos = NEWEST_FIRST.has(c) ? 'front' : 'back';
       const out = listOut(c, cur);
       if (na === ALL) { toAll({ c, id, v: out, pos }); continue; }
-      for (const u of na) push(u, { c, id, v: out, pos });
+      for (const u of na) push(u, { c, id, v: c === 'audit' ? listOut(c, cur, { userId: u, admin: this.isAdmin(u) }) : out, pos });
       if (wa === ALL) { for (const u of connected) if (!na.has(u)) push(u, { c, id, v: null }); } else for (const u of wa) if (!na.has(u)) push(u, { c, id, v: null });
     }
 
@@ -1092,7 +1105,7 @@ export class Workspace {
     }
     const e = this.lists.get(c)?.map.get(id);
     if (!e || !this.listVisible(c, e.v, userId, this.isAdmin(userId), sees, S)) return gone;
-    return { c, id, v: listOut(c, e.v), pos: NEWEST_FIRST.has(c) ? 'front' : 'back' };
+    return { c, id, v: listOut(c, e.v, { userId, admin: this.isAdmin(userId) }), pos: NEWEST_FIRST.has(c) ? 'front' : 'back' };
   }
 
   applyOne(ctx, op) {
@@ -1285,7 +1298,7 @@ export class Workspace {
       const link = cur.type === 'folder' ? `${place(cur)}?share=${cur.id}` : `${place(parent)}?preview=${cur.id}&share=${cur.id}`;
       for (const u of new Set(to)) {
         if (!u || u === userId || !this.userRows.has(u)) continue;
-        ctx.notes.push({ id: `n_${randomToken(9)}`, at: Date.now(), read: false, actorId: userId, userId: u, type: 'share', text: `asked for access to "${cur.name}" (${me?.email || ''})${message ? `: “${message}”` : ''}`, link });
+        ctx.notes.push({ id: `n_${randomToken(9)}`, at: Date.now(), read: false, actorId: userId, userId: u, type: 'access', text: `asked for access to "${cur.name}" (${me?.email || ''})${message ? `: “${message}”` : ''}`, link });
       }
       return;
     }
@@ -2311,11 +2324,12 @@ export class Workspace {
       let drop = NEWEST_FIRST.has(c) ? sorted.slice(max) : sorted.slice(0, sorted.length - max);
       if (c === 'audit') {
         // What the server itself recorded (sign-ins, permission changes, deletions, backups) outlives what browsers
-        // wrote: the oldest browser-written entries go first, so nobody can push security events out of the log.
+        // wrote: the oldest browser-written entries go first, then what people without an account can cause (failed
+        // sign-ins, files sent to a request), so nobody can push security events out of the log.
         const excess = l.map.size - max;
         const oldestFirst = sorted.slice().reverse(); // audit is newest first
-        const fromApps = oldestFirst.filter(([, e]) => e.v?.client);
-        drop = fromApps.length >= excess ? fromApps.slice(0, excess) : [...fromApps, ...oldestFirst.filter(([, e]) => !e.v?.client).slice(0, excess - fromApps.length)];
+        const rank = ([, e]) => (e.v?.client ? 0 : ANONYMOUS_AUDIT.has(e.v?.action) ? 1 : 2);
+        drop = [0, 1, 2].flatMap((r) => oldestFirst.filter((x) => rank(x) === r)).slice(0, excess);
       }
       l.map = new Map(l.map);
       for (const [id, e] of drop) { this.noteList(c, id, e.v); l.map.delete(id); ctx.dirty.add(entityKey(c, id)); }

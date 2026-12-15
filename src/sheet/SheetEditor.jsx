@@ -5365,8 +5365,3 @@ function FilterPopover({ pop, sheet, engine, si, onClose, onApply, onSort, toget
   );
 }
 
-/** Read-only workbook view (previews, shared links). */
-export function SheetView({ book, name }) {
-  return <SheetEditor book={book} name={name} readOnly />;
-}
-

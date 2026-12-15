@@ -137,5 +137,3 @@ export function outerXml(el) {
   return root.src ? root.src.slice(el.start, el.end) : '';
 }
 
-/** Namespace declarations in scope for an element, as { prefix: uri } (prefix '' is the default namespace). */
-export const nsOf = (el) => ({ ...(el?.ns || {}) });
