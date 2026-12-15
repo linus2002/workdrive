@@ -77,7 +77,8 @@ const tx = async (mode, fn) => {
   });
 };
 
-async function hashOf(blob) {
+/** A media file's id from its bytes; the server checks uploads against it (mediaMatches in server/app.js). */
+export async function hashOf(blob) {
   const buf = await blob.arrayBuffer();
   if (globalThis.crypto?.subtle) {
     const h = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', buf));
@@ -247,13 +248,6 @@ export async function mediaBytes(src) {
   if (!blob) return null;
   return { data: new Uint8Array(await blob.arrayBuffer()), mime: blob.type || 'application/octet-stream' };
 }
-/** MIME type of a source without loading it (data: URLs and loaded references). */
-export function mediaType(src) {
-  const m = /^data:([\w.+-]+\/[\w.+-]+)/.exec(String(src || ''));
-  if (m) return m[1];
-  return isMediaRef(src) ? mem.get(idOf(src))?.blob?.type || '' : '';
-}
-
 /** Every media reference a deck uses (shapes, master, backgrounds, narration, the original package). */
 export function deckMediaRefs(deck) {
   const out = new Set();

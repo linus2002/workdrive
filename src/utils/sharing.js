@@ -80,4 +80,5 @@ export const LINK_EVENTS = {
   'blocked-expired': { label: 'Blocked · link expired', tone: 'gray' },
   'blocked-limit': { label: 'Blocked · download limit', tone: 'gray' },
   'blocked-dlp': { label: 'Blocked · sensitive data policy', tone: 'amber' },
+  'password-limit': { label: 'Blocked · too many wrong passwords', tone: 'amber' },
 };

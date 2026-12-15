@@ -30,7 +30,6 @@ export function isTrashedDeep(items, id) {
   return false;
 }
 
-export const isAlive = (items, id) => !!items[id] && !isTrashedDeep(items, id);
 
 /**
  * Items that aren't in Trash, neither themselves nor through a folder above them: the same as filtering with

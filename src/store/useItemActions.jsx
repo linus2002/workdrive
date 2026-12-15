@@ -251,7 +251,7 @@ export function useItemActions() {
       toast(t('Downloaded {name}', { name }), { type: 'success' });
     } catch (e) {
       // The server's own reasons (a file no longer shared, too large, out of space) say more than a generic failure.
-      toast(e?.message?.includes('aren’t available') ? t(e.message) : e?.status ? e.message : t('Download failed. Please try again.'), { type: 'error' });
+      toast(e?.code === 'zip_limit' ? t('Too many files for one .zip (at most 65,534). Download fewer at a time.') : e?.message?.includes('aren’t available') ? t(e.message) : e?.status ? e.message : t('Download failed. Please try again.'), { type: 'error' });
     }
   }, [api, toast, updateToast, ui, state, t]);
 

@@ -56,8 +56,6 @@ export function docGone(state, r) {
   if (isTrashedDeep(state.items, r.itemId)) return 'trashed';
   return null;
 }
-/** The signer can sign now: their turn, the request is active, and the document still exists. */
-export const canSignNow = (state, r, sg) => !!sg && (sg.status === 'sent' || sg.status === 'viewed') && isActive(r) && !docGone(state, r);
 /** The detail of the last 'cancelled' event (why the request was cancelled), or ''. */
 export const cancelReason = (r) => [...(r.events || [])].reverse().find((e) => e.kind === 'cancelled')?.detail || '';
 

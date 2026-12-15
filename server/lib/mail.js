@@ -224,8 +224,8 @@ CREATE TABLE IF NOT EXISTS mail_marks (key TEXT PRIMARY KEY, at INTEGER NOT NULL
   };
 
   /**
-   * New in-app notifications (from a batch of changes) that also go out by email: shares, mentions and approval
-   * requests. The in-app notification already respects the person's choices (shares/comments); email also needs
+   * New in-app notifications (from a batch of changes) that also go out by email: shares, access requests, mentions
+   * and approval requests. The in-app notification already respects the person's choices (shares/comments); email also needs
    * "Email notifications" on.
    */
   function notifyNotes(notes) {
@@ -241,6 +241,14 @@ CREATE TABLE IF NOT EXISTS mail_marks (key TEXT PRIMARY KEY, at INTEGER NOT NULL
             paragraphs: [`${actor} ${oneLine(n.text, 600)}`],
             button: link ? { label: 'Open in WorkDrive', url: link } : null, footer: footerFor(),
           }, 'share');
+        } else if (n.type === 'access' && wantsEmail(n.userId)) {
+          // Someone asks for access: something to act on (like an approval request), so only "Email notifications" counts.
+          const what = /^asked for access to "(.*)"/.exec(n.text)?.[1] || 'a file';
+          sendTo(n.userId, `${actor} asked for access to "${oneLine(what, 120)}"`, {
+            heading: `${actor} asked for access to "${oneLine(what, 200)}"`,
+            paragraphs: [`${actor} ${oneLine(n.text, 600)}`],
+            button: link ? { label: 'Review sharing', url: link } : null, footer: footerFor(),
+          }, 'access-request');
         } else if (n.type === 'comment' && /^mentioned you/.test(n.text) && wantsEmail(n.userId, 'comments')) {
           const what = /^mentioned you on "(.*?)":/.exec(n.text)?.[1] || 'a file';
           sendTo(n.userId, `${actor} mentioned you on "${oneLine(what, 120)}"`, {

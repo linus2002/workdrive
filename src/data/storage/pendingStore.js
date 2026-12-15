@@ -67,14 +67,6 @@ export async function keepPendingForLater(userId, ops) {
   } catch { return false; }
 }
 
-/** Forget every record of this person (signing out: their work must not stay on a shared computer). */
-export async function dropPendingOf(userId) {
-  try {
-    const all = (await run('readonly', (s) => s.getAll())) || [];
-    await run('readwrite', (s) => { for (const r of all) if (!userId || r.userId === userId) s.delete(r.tabId); });
-  } catch { /* nothing stored */ }
-}
-
 /**
  * Records left by closed tabs of userId: for each, send(ops) runs while this tab holds the record (no other tab
  * sends it at the same time); when it resolves true the record is removed, otherwise it stays for later.

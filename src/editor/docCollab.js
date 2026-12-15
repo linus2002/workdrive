@@ -20,8 +20,6 @@
  * threads reply by reply), so two people changing different settings keep both. Every copy applies the operations
  * in the server's order, so every copy merges the same way. Pure functions: the server imports this file too.
  */
-const clone = (v) => JSON.parse(JSON.stringify(v));
-
 /** The stored document HTML from head and blocks. */
 export const docHtml = (c) => `${c.head}${c.blocks.map((b) => b.html).join('')}</div>`;
 
@@ -267,4 +265,3 @@ function conflictId(id, html, blocks) {
 
 /** Nothing to move past (blocks have ids). */
 export const transformDocOps = (ops) => ops;
-export const cloneDoc = clone;

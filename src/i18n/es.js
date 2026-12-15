@@ -5320,4 +5320,7 @@ export default {
   "Template|• Announce": "• Anunciar",
   "Template|• Promote": "• Promocionar",
   "Template|• Sell": "• Vender",
+  "Blocked · too many wrong passwords": "Bloqueado · demasiadas contraseñas incorrectas",
+  "This file is empty, so it wasn’t sent.": "Este archivo está vacío, así que no se envió.",
+  "Too many files for one .zip (at most 65,534). Download fewer at a time.": "Demasiados archivos para un solo .zip (65.534 como máximo). Descarga menos a la vez.",
 };

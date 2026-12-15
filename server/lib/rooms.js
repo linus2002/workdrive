@@ -481,6 +481,10 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
       }
       const size = room.k.size ? room.k.size(prepared) : JSON.stringify(prepared).length;
       if (size > MAX_CONTENT_BYTES) throw new RoomError('This file is too large to save', 413, { code: 'too_large' });
+      // The data protection policy applies to the first live copy as to every change after it (see ops): while the
+      // file is public or shared outside, a copy with sensitive data in it is refused.
+      const dlp = ws.dlpLiveProblem?.(itemId, prepared);
+      if (dlp) throw new RoomError(dlp, 400, { code: 'dlp' });
       room.content = prepared;
       room.bytes = room.k.size ? null : size; room.growth = 0;
       if (room.kind === 'deck') mediaIn(JSON.stringify(prepared), room.media);

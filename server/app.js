@@ -147,6 +147,9 @@ export function createApp(config = {}) {
   const knownDevice = (req, user) => !!user && safeEqual(parseCookies(req.headers.cookie)[KNOWN_COOKIE] || '', knownValue(user.id));
   const linkLimit = createRateLimiter({ max: 10, windowMs: 15 * 60000 });
   const linkIpLimit = createRateLimiter({ max: 100, windowMs: 15 * 60000 }); // wrong link passwords per address, all links
+  // Wrong passwords for one link (or file request) from all addresses together: guessing from many addresses at once
+  // pauses that link's password for everyone for a while (the link's activity says so).
+  const linkTokenLimit = createRateLimiter({ max: config.linkPasswordMax ?? 200, windowMs: 60 * 60000 });
   const logLimit = createRateLimiter({ max: 60, windowMs: 60000 });
   const setupLimit = createRateLimiter({ max: 10, windowMs: 15 * 60000 });
   const conns = new Set(); // live update streams: { id, userId, sessionId, res }
@@ -278,20 +281,46 @@ export function createApp(config = {}) {
     ws.record('audit', { id: `a_${randomToken(9)}`, actorId, action, target, details, at: Date.now(), ip });
   };
   /**
-   * Failed sign-ins are logged once per account, address and reason every 15 minutes, with a count: a stream of
-   * guesses (from many addresses) can't fill the activity log and push the real events out of it.
+   * Failed sign-ins are logged once per address and reason every 15 minutes, with a count, whichever accounts were
+   * tried: a stream of guesses (over a list of accounts, or from many addresses) can't fill the activity log and
+   * push the real events out of it. The entry names the first account tried and how many were.
    */
-  const failedSignIns = new Map(); // `${userId}|${ip}|${why}` -> { id, first, count }
+  const failedSignIns = new Map(); // `${ip}|${why}` -> { id, first, count, user, emails }
   const auditFailedSignIn = (user, why, ip) => {
     const now = Date.now();
-    const k = `${user.id}|${ip}|${why}`;
+    const k = `${ip}|${why}`;
     let f = failedSignIns.get(k);
     if (f && now - f.first < FAILED_SIGN_IN_MS && ws.lists.get('audit')?.map.has(f.id)) f.count += 1;
     else {
       if (failedSignIns.size >= 5000) for (const [key, x] of failedSignIns) if (now - x.first >= FAILED_SIGN_IN_MS || failedSignIns.size >= 5000) failedSignIns.delete(key);
-      failedSignIns.set(k, (f = { id: `a_${randomToken(9)}`, first: now, count: 1 }));
+      failedSignIns.set(k, (f = { id: `a_${randomToken(9)}`, first: now, count: 1, user, emails: new Set() }));
     }
-    ws.record('audit', { id: f.id, actorId: user.id, action: 'Sign-in failed', target: user.email, details: f.count > 1 ? `${why} (${f.count} attempts)` : why, at: now, ip, ...(f.count > 1 ? { count: f.count } : {}) });
+    if (f.emails.size < 1000) f.emails.add(user.email);
+    const n = f.emails.size;
+    const tried = n > 1 ? ` on ${n} accounts: ${[...f.emails].slice(0, 5).join(', ')}${n > 5 ? '…' : ''}` : '';
+    ws.record('audit', {
+      id: f.id, actorId: f.user.id, action: 'Sign-in failed', target: f.user.email, at: now, ip,
+      details: f.count > 1 ? `${why} (${f.count} attempts${tried})` : why, ...(f.count > 1 ? { count: f.count } : {}),
+    });
+  };
+  /**
+   * Files sent to a file request are logged once per request and address every 15 minutes, with a count (the
+   * notification to the requester is grouped by upload batch already): nobody can flood the log through a request.
+   */
+  const requestUploads = new Map(); // `${requestId}|${ip}` -> { id, first, count }
+  const auditRequestUpload = (owner, r, fileName, who, ip) => {
+    const now = Date.now();
+    const k = `${r.id}|${ip}`;
+    let f = requestUploads.get(k);
+    if (f && now - f.first < FAILED_SIGN_IN_MS && ws.lists.get('audit')?.map.has(f.id)) f.count += 1;
+    else {
+      if (requestUploads.size >= 5000) for (const [key, x] of requestUploads) if (now - x.first >= FAILED_SIGN_IN_MS || requestUploads.size >= 5000) requestUploads.delete(key);
+      requestUploads.set(k, (f = { id: `a_${randomToken(9)}`, first: now, count: 1 }));
+    }
+    ws.record('audit', {
+      id: f.id, actorId: owner, action: 'Files received via request', target: String(r.title || ''), at: now, ip,
+      details: f.count > 1 ? `${f.count} files from ${who}, the last "${fileName}"` : `${fileName} from ${who}`, ...(f.count > 1 ? { count: f.count } : {}),
+    });
   };
 
   // ---- live updates ----
@@ -1702,7 +1731,7 @@ export function createApp(config = {}) {
 
   route('POST', '/api/links/:token/unlock', async (req, res, p) => {
     const ip = ipOf(req);
-    const wait = linkLimit.check(`l:${p.token}:${ip}`) || linkIpLimit.check(`ip:${ip}`);
+    const wait = linkLimit.check(`l:${p.token}:${ip}`) || linkIpLimit.check(`ip:${ip}`) || linkTokenLimit.check(`t:${p.token}`);
     if (wait) throw new HttpError(429, `Too many wrong passwords. Try again in ${Math.ceil(wait / 60)} minute(s).`);
     const la = linkAccess(req, p.token);
     if (!la || !la.st.ok) throw new HttpError(404, 'This link is no longer available');
@@ -1710,12 +1739,16 @@ export function createApp(config = {}) {
     // Counted before the (slow) check, so many guesses sent at once can't all get past the limit.
     const giveBack = linkLimit.reserve(`l:${p.token}:${ip}`);
     const giveBackIp = linkIpLimit.reserve(`ip:${ip}`);
+    const giveBackToken = linkTokenLimit.reserve(`t:${p.token}`);
     const ok = await verifyLinkSecret(body.password, la.it.link.secretHash || la.it.link.secret);
     if (!ok) {
       queueLinkLog(la.it.id, logEntry(req, la, 'password-failed'));
+      // The guess that reaches the link's own limit is logged once: the people who manage the link see why
+      // visitors can't get in for now.
+      if (linkTokenLimit.check(`t:${p.token}`) && firstLog(`plimit|${p.token}`)) queueLinkLog(la.it.id, logEntry(req, la, 'password-limit'));
       throw new HttpError(401, 'That password is not correct.');
     }
-    giveBack(); giveBackIp();
+    giveBack(); giveBackIp(); giveBackToken();
     send(res, 200, { ok: true }, { 'Set-Cookie': cookieHeader(unlockCookieName(p.token), unlockValue(p.token, la.it), { secure: secureCookies(req) }) });
   });
 
@@ -1779,7 +1812,7 @@ export function createApp(config = {}) {
 
   route('POST', '/api/requests/:id/unlock', async (req, res, p) => {
     const ip = ipOf(req);
-    const wait = linkLimit.check(`q:${p.id}:${ip}`) || linkIpLimit.check(`ip:${ip}`);
+    const wait = linkLimit.check(`q:${p.id}:${ip}`) || linkIpLimit.check(`ip:${ip}`) || linkTokenLimit.check(`q:${p.id}`);
     if (wait) throw new HttpError(429, `Too many wrong passwords. Try again in ${Math.ceil(wait / 60)} minute(s).`);
     const r = requestOf(p.id);
     if (requestState(r) !== 'active') throw new HttpError(404, 'This request is closed');
@@ -1787,9 +1820,10 @@ export function createApp(config = {}) {
     if (!(r.secretHash || r.secret)) { send(res, 200, { ok: true }); return; }
     const giveBack = linkLimit.reserve(`q:${p.id}:${ip}`);
     const giveBackIp = linkIpLimit.reserve(`ip:${ip}`);
+    const giveBackToken = linkTokenLimit.reserve(`q:${p.id}`);
     const ok = await verifyLinkSecret(body.password, r.secretHash || r.secret);
     if (!ok) throw new HttpError(401, 'That password is not correct.');
-    giveBack(); giveBackIp();
+    giveBack(); giveBackIp(); giveBackToken();
     send(res, 200, { ok: true }, { 'Set-Cookie': cookieHeader(reqCookieName(r.id), reqUnlockValue(r), { secure: secureCookies(req), path: '/api/' }) });
   });
 
@@ -1812,6 +1846,7 @@ export function createApp(config = {}) {
     if (req.headers['content-length'] == null) refuse(new HttpError(411, 'The file’s size is missing'));
     const len = Number(req.headers['content-length']);
     if (!Number.isFinite(len) || len < 0) refuse(new HttpError(400, 'Invalid size'));
+    if (len === 0) refuse(new HttpError(400, 'This file is empty', { code: 'empty_file' }));
     if (len > maxUpload) refuse(new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`));
     const owner = r.createdBy;
     try { refuseIfDiskFull(len); checkQuota(owner, len); } catch (e) { refuse(e); }
@@ -1851,7 +1886,7 @@ export function createApp(config = {}) {
     try {
       ws.recordRequestUpload(r.id, { batch, name: uploader, email, fileId: id, fileName: item.name },
         { text: `${who} uploaded files to your request "${String(r.title || '').slice(0, 200)}"`, link: `${place}?highlight=${id}` });
-      audit(owner, 'Files received via request', String(r.title || ''), `${item.name} from ${who}${email && uploader ? ` <${email}>` : ''}`, ip);
+      auditRequestUpload(owner, r, item.name, `${who}${email && uploader ? ` <${email}>` : ''}`, ip);
     } catch (e) { console.error('Couldn’t record a file request upload', e); }
     send(res, 200, { ok: true, name: item.name, size: stored.size });
     broadcast();
@@ -1874,6 +1909,14 @@ export function createApp(config = {}) {
     const body = await readJson(req, 16 * 1024);
     const event = String(body.event || '');
     if (!LINK_EVENTS.has(event)) throw new HttpError(400, 'Unknown event');
+    // Only a link that works takes entries (an expired one only "blocked-expired"), and a "blocked" event only when
+    // the visitor really is blocked that way: someone who once had the address can't fill a turned-off link's
+    // activity with made-up entries and push the real ones out.
+    if (event === 'blocked-expired' ? la.st.reason !== 'expired' : !la.st.ok) throw new HttpError(404, 'This link is no longer available');
+    if (event === 'blocked-limit' && (!la.allowed || !la.st.limitReached)) throw new HttpError(403, 'Not allowed');
+    if (event === 'blocked-dlp' && (!la.allowed || !linkDlpBlocked(la))) throw new HttpError(403, 'Not allowed');
+    // Each address's "blocked" visits are logged once per event (and per PASS_MS) on each link.
+    if (event.startsWith('blocked-') && !firstLog(`${p.token}|${event}|${ipOf(req)}`)) { send(res, 200, { ok: true }); return; }
     const file = body.fileId && ws.items[body.fileId] && linkItems(la.it).includes(body.fileId) ? ws.items[body.fileId] : null;
     if (event === 'downloaded') {
       if (!la.allowed) throw new HttpError(403, 'You can’t download from this link');

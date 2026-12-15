@@ -389,8 +389,8 @@ export function PublicLinkView() {
       saveBlob(makeZip(entries), `${folder.name}.zip`);
       if (!previewOnly) api.logLinkAccess(id, { ...visitor, via, event: 'downloaded', file: `${folder.name}.zip (${files.length} files)` });
       ui.toast(t('Downloading "{name}"', { name: `${folder.name}.zip` }), { type: 'success' });
-    } catch {
-      ui.toast(t('Download failed. Please try again.'), { type: 'error' });
+    } catch (e) {
+      ui.toast(e?.code === 'zip_limit' ? t('Too many files for one .zip (at most 65,534). Download fewer at a time.') : t('Download failed. Please try again.'), { type: 'error' });
     } finally { setZipping(null); }
   };
 

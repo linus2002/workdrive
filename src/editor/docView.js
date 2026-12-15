@@ -15,7 +15,6 @@ export const PAGE_COLORS = {
 export const LINE_FOCUS = { 0: 'None', 1: 'One Line', 3: 'Three Lines', 5: 'Five Lines' };
 export const READ_WIDTHS = { narrow: ['Narrow', 480], default: ['Default', 640], wide: ['Wide', 860] };
 
-export const DEFAULT_VIEW = { mode: 'print', ruler: false, grid: false, nav: false, split: false };
 /** The View settings kept between sessions (Word remembers the ruler and Navigation pane). */
 export function validView(v) {
   const o = v && typeof v === 'object' ? v : {};
