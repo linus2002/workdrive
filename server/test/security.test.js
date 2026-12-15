@@ -172,12 +172,13 @@ describe('workspace permissions', () => {
     assert.equal((await C.get(`/api/files/${it.id}`)).status, 404, 'the outdated bytes are gone for everyone');
     assert.equal((await C.get(`/api/files/${it.id}@v1`)).data.toString(), 'original docx');
     assert.deepEqual(Object.keys((await view(C, it.id))._bytes), [`${it.id}@v1`]);
-    // A new upload sent before the change (old bytes copied to the version first) is the new version: kept.
-    assert.equal((await B.req('POST', `/api/files/${it.id}@v2/copy`, { from: `${it.id}@v1` })).status, 200);
-    await new Promise((res) => setTimeout(res, 5));
-    assert.equal((await B.put(`/api/files/${it.id}`, bytes('uploaded v3'))).status, 200);
+    // Nobody plants other bytes as the current version's (audit 5 S6): only the file's own bytes are copied there.
+    assert.equal((await B.req('POST', `/api/files/${it.id}@v2/copy`, { from: `${it.id}@v1` })).status, 409);
+    // A new upload (as Replace sends it: staged, then copied into place once the new version is accepted).
+    assert.equal((await B.put(`/api/files/${it.id}@v900777`, bytes('uploaded v3'))).status, 200);
     const v2 = await view(B, it.id);
-    assert.deepEqual((await B.ops([patch(it.id, v2, { version: 3, versions: [{ id: 'v2', no: 2, hasBlob: true }, ...v2.versions] })])).data.rejected, []);
+    assert.deepEqual((await B.ops([patch(it.id, v2, { version: 3, versions: [{ id: 'v2', no: 2 }, ...v2.versions] })])).data.rejected, []);
+    assert.equal((await B.req('POST', `/api/files/${it.id}/copy`, { from: `${it.id}@v900777` })).status, 200);
     assert.equal((await C.get(`/api/files/${it.id}`)).data.toString(), 'uploaded v3');
     // Editors can't wipe history; the owner can delete a version, and its bytes go with it.
     const v3 = await view(B, it.id);

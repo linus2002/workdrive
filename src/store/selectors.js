@@ -279,6 +279,13 @@ export function audienceOf(state, item, now = Date.now()) {
 export const canEdit = (access) => ['owner', 'admin', 'organizer', 'editor'].includes(access);
 export const canManage = (access) => ['owner', 'admin', 'organizer'].includes(access);
 export const canCommentAccess = (access) => canEdit(access) || access === 'commenter';
+/**
+ * Made this item and still looks after it (sharing, links, deleting for good), like a manager. In a team folder
+ * the current team role decides: only while the maker may still edit there (a member made a viewer or commenter,
+ * or taken off the team, no longer manages what they made). The server applies the same rule (lib/workspace.js).
+ */
+export const ownsToManage = (state, item, userId = state.meId) => !!item && item.ownerId != null && item.ownerId === userId
+  && (!(typeof item.space === 'string' && item.space.startsWith('t')) || canEdit(teamRoleOf(state, item.space, userId) || 'none'));
 
 // ---- Collaboration: locks, comments, versions ----
 

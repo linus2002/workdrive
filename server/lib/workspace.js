@@ -7,7 +7,7 @@
  * settings, and so on. Changes arrive as field-level operations (see src/data/sync/core.js); each one is
  * checked against the user's permissions and against concurrent edits before it is applied.
  */
-import { accessOf, audienceOf, adoptChildIndex, shareActive, canEdit, canManage, canCommentAccess, isTrashedDeep, ancestors, teamRoleOf, blocksPermanentDelete, canForceUnlock, descendantIds, activeHolds } from '../../src/store/selectors.js';
+import { accessOf, audienceOf, adoptChildIndex, shareActive, canEdit, canManage, canCommentAccess, isTrashedDeep, ancestors, teamRoleOf, blocksPermanentDelete, canForceUnlock, descendantIds, activeHolds, ownsToManage } from '../../src/store/selectors.js';
 import { hashValue, entityKey, LIST_COLLECTIONS, delMeta, VERSION_HEAVY } from '../../src/data/sync/core.js';
 import { ORG, LABELS, DATA_TEMPLATES, BRANDING } from '../../src/data/defaults.js';
 import { randomToken } from './auth.js';
@@ -619,7 +619,7 @@ export class Workspace {
   }
   /** May userId see share-link visitors' full addresses on this item (see maskIp)? */
   seesVisitorIps(it, S, userId) {
-    return it.ownerId === userId || this.isAdmin(userId) || canManage(accessOf(S, it));
+    return ownsToManage(S, it, userId) || this.isAdmin(userId) || canManage(accessOf(S, it));
   }
 
   /** viewItem() as JSON text, built from the cached shared part plus this person's own fields. */
@@ -1251,7 +1251,7 @@ export class Workspace {
    */
   canDismissDlp(userId, it, access) {
     if (this.isAdmin(userId)) return true;
-    return this.org?.policies?.dlp?.action !== 'block' && (canManage(access) || it?.ownerId === userId);
+    return this.org?.policies?.dlp?.action !== 'block' && (canManage(access) || ownsToManage({ teams: this.array('teams') }, it, userId));
   }
   /**
    * Adding people to a team folder shares everything in it with them: the organization's sharing policy applies to
@@ -1364,7 +1364,7 @@ export class Workspace {
         if (!it) continue;
         const a = id === op.id ? access : accessOf(S, it);
         const r = isTeamSpace(it.space) ? teamRoleOf(S, it.space, userId) : null;
-        if (!(canManage(a) || it.ownerId === userId || ['admin', 'organizer'].includes(r))) {
+        if (!(canManage(a) || ownsToManage(S, it, userId) || ['admin', 'organizer'].includes(r))) {
           throw new Reject(id === op.id ? 'Only the owner can delete this permanently' : 'This folder holds items only their owner can delete', 403);
         }
         if (it.lock && it.lock.by !== userId) throw new Reject(id === op.id ? 'Someone else has checked this file out' : 'Someone else has checked out a file in this folder', 409, { code: 'locked' });
@@ -1397,7 +1397,7 @@ export class Workspace {
     for (const f of CONTENT_FIELDS) if (cur[f] !== undefined) view[f] = cur[f];
     this.checkBase({ ...op, set, unset }, view, STAMP_FIELDS, cur);
     const locked = cur.lock && cur.lock.by !== userId;
-    const manager = canManage(access) || cur.ownerId === userId;
+    const manager = canManage(access) || ownsToManage(S, cur, userId); // in a team folder, the team role decides
     const held = blocksPermanentDelete(S, cur.id);
     for (const f of [...Object.keys(set), ...unset]) {
       if (f === 'id' || SERVER_FIELDS.has(f)) throw new Reject(`Field ${f} can’t be changed`, 400);
@@ -1434,6 +1434,9 @@ export class Workspace {
         const keepsVersions = f === 'versions' && 'versions' in set && arr(cur.versions).every((v) => arr(set.versions).some((x) => x.id === v.id && hashValue(x) === hashValue(v)));
         if (!keepsVersions) throw new Reject('This item is under a legal hold', 403);
       }
+      // A new version number turns the held bytes into an old version's and lets new ones in (app.js settleBytes,
+      // checkWrite): the version stays what it is while held.
+      if (held && f === 'version' && (Number(set.version) || 1) !== (Number(cur.version) || 1)) throw new Reject('This item is under a legal hold', 403);
       if (f === 'lock') {
         if (!canEdit(access)) throw new Reject('You can’t edit this item', 403);
         if (locked && !canForceUnlock(S, cur)) throw new Reject('Someone else has checked this file out', 409);

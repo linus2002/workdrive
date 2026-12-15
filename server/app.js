@@ -26,7 +26,7 @@ import { addOpsRoutes } from './lib/opsRoutes.js';
 import { adminStats, offboardSummary } from './lib/adminStats.js';
 import { writeZip, safeZipPath } from './lib/zipStream.js';
 import { safeMime } from './lib/validate.js';
-import { accessOf, isTrashedDeep, descendantIds, canEdit, canManage, canDownload, blocksPermanentDelete, teamRoleOf } from '../src/store/selectors.js';
+import { accessOf, isTrashedDeep, descendantIds, canEdit, canManage, canDownload, blocksPermanentDelete, teamRoleOf, ownsToManage } from '../src/store/selectors.js';
 import { linkStatus } from '../src/utils/sharing.js';
 import { hashValue } from '../src/data/sync/core.js';
 import { totpCode } from '../src/utils/totp.js';
@@ -283,7 +283,9 @@ export function createApp(config = {}) {
   /**
    * Failed sign-ins are logged once per address and reason every 15 minutes, with a count, whichever accounts were
    * tried: a stream of guesses (over a list of accounts, or from many addresses) can't fill the activity log and
-   * push the real events out of it. The entry names the first account tried and how many were.
+   * push the real events out of it. The entry names the first account tried and how many were. While it is about
+   * one account, its owner sees it in their activity; once other accounts were tried from there too, only admins
+   * do (it lists those accounts: an account's owner mustn't learn which other addresses have accounts here).
    */
   const failedSignIns = new Map(); // `${ip}|${why}` -> { id, first, count, user, emails }
   const auditFailedSignIn = (user, why, ip) => {
@@ -299,7 +301,7 @@ export function createApp(config = {}) {
     const n = f.emails.size;
     const tried = n > 1 ? ` on ${n} accounts: ${[...f.emails].slice(0, 5).join(', ')}${n > 5 ? '…' : ''}` : '';
     ws.record('audit', {
-      id: f.id, actorId: f.user.id, action: 'Sign-in failed', target: f.user.email, at: now, ip,
+      id: f.id, actorId: n > 1 ? null : f.user.id, action: 'Sign-in failed', target: f.user.email, at: now, ip,
       details: f.count > 1 ? `${why} (${f.count} attempts${tried})` : why, ...(f.count > 1 ? { count: f.count } : {}),
     });
   };
@@ -1293,9 +1295,9 @@ export function createApp(config = {}) {
    * May this user store (or replace) the bytes under key? Throws the reason when not: no edit access, checked out
    * by someone else, under a legal hold (held contents are never replaced), or too much waiting for items that
    * haven't arrived. Returns 'ok', or 'pending' for bytes that arrive just before their item (an upload racing the
-   * change that creates it).
+   * change that creates it). from: the key the bytes are copied from (POST /api/files/:key/copy), null for an upload.
    */
-  function checkWrite(userId, key, adding = 0) {
+  function checkWrite(userId, key, adding = 0, from = null) {
     const itemId = itemIdOf(key);
     const it = ws.items[itemId];
     const blob = db.blob(key);
@@ -1314,14 +1316,18 @@ export function createApp(config = {}) {
     // Nothing is added to a held file that has contents: not bytes (also for a document made in the app, which has
     // none yet: the app would show them instead of its own), not its versions. A new upload into a held folder has
     // none yet, and its bytes may still arrive.
-    const made = ['html', 'book', 'deck', 'sheet', 'slides'].some((f) => it[f] != null) || (it.versions || []).length > 0;
+    // Whether it has contents doesn't depend on bytes under its own key alone: once it has had bytes (now kept as a
+    // version's) or a later version, it has.
+    const made = ['html', 'book', 'deck', 'sheet', 'slides'].some((f) => it[f] != null) || (it.versions || []).length > 0
+      || (Number(it.version) || 1) > 1 || db.blobsOfItem(itemId).length > 0;
     if ((blob || made || key !== itemId) && blocksPermanentDelete(S, itemId)) throw new HttpError(403, 'This file is under a legal hold', { code: 'legal_hold' });
     if (key !== itemId) {
       // A version's bytes: a staged upload (@v900000 and up, copied into place once its new version is accepted),
-      // the version the file's current bytes are about to become, or (for whoever manages the file) an earlier
+      // the version the file's current bytes are about to become (only those bytes: copied from the file itself,
+      // never uploaded, so nobody can put other bytes in the history), or (for whoever manages the file) an earlier
       // version of its history that has none yet. Never a version that doesn't exist.
       const n = Number(key.slice(itemId.length + 2));
-      const ok = n >= 900000 || n === (Number(it.version) || 1)
+      const ok = n >= 900000 || (n === (Number(it.version) || 1) && from === itemId)
         || (n < (Number(it.version) || 1) && canManage(a) && (it.versions || []).some((v) => v.no === n));
       if (!ok) throw new HttpError(409, 'Earlier versions can’t be changed', { code: 'version_exists' });
     }
@@ -1497,7 +1503,7 @@ export function createApp(config = {}) {
     // Keeping the current bytes as an earlier version that the server already kept (a retry): nothing to do.
     const have = db.blob(p.key);
     if (p.key !== itemIdOf(p.key) && have && have.etag === src.etag && canReadBytes(user.id, p.key)) { send(res, 200, { ok: true }); return; }
-    checkWrite(user.id, p.key, src.size);
+    checkWrite(user.id, p.key, src.size, from);
     settledFirst(p.key);
     refuseIfDiskFull(src.size);
     checkQuota(user.id, src.size, null, p.key);
@@ -1507,7 +1513,7 @@ export function createApp(config = {}) {
     try {
       await files.copy(from, p.key, {
         ...kp,
-        check: () => { checkWrite(user.id, p.key); settledFirst(p.key); },
+        check: () => { checkWrite(user.id, p.key, 0, from); settledFirst(p.key); },
         onStored: () => { db.tx(() => { kp.recordPrior?.(); db.putBlob({ key: p.key, itemId: itemIdOf(p.key), size: src.size, mime: src.mime, etag: src.etag, uploader: user.id }); }); notePending(user.id, p.key, src.size); },
       });
     } finally { release(user.id, hold); }
@@ -1534,7 +1540,7 @@ export function createApp(config = {}) {
       const S = ws.stateFor(user.id);
       const a = accessOf(S, it);
       const teamRole = it.space?.startsWith('t') ? teamRoleOf(S, it.space, user.id) : null;
-      if (!(canManage(a) || it.ownerId === user.id || ['admin', 'organizer'].includes(teamRole))) throw new HttpError(403, 'Only the owner can delete this file’s contents', { code: 'not_owner' });
+      if (!(canManage(a) || ownsToManage(S, it, user.id) || ['admin', 'organizer'].includes(teamRole))) throw new HttpError(403, 'Only the owner can delete this file’s contents', { code: 'not_owner' });
       if (blocksPermanentDelete(S, itemId)) throw new HttpError(403, 'This file is under a legal hold', { code: 'legal_hold' });
       if (it.lock && it.lock.by !== user.id) throw new HttpError(409, 'Someone else has checked this file out', { code: 'locked' });
     }

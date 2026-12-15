@@ -665,7 +665,7 @@ function AuditTab() {
               return (
                 <tr key={a.id}>
                   <td className="muted audit-time">{formatDateTime(a.at)}</td>
-                  <td className="audit-user"><span className="cell-owner"><Avatar user={u} size={28} /><span className="min0"><span className="truncate block">{u?.name || t('Removed user')}</span>{a.ip && <span className="hide-sm block small muted mono truncate">{a.ip}</span>}</span></span></td>
+                  <td className="audit-user"><span className="cell-owner"><Avatar user={u} size={28} /><span className="min0"><span className="truncate block">{u?.name || (a.actorId ? t('Removed user') : t('Someone'))}</span>{a.ip && <span className="hide-sm block small muted mono truncate">{a.ip}</span>}</span></span></td>
                   <td><span className="pill pill-gray audit-action">{t(a.action)}</span></td>
                   <td className="audit-text" title={auditTarget(t, a.target)}><div className="audit-clamp">{softBreaks(auditTarget(t, a.target))}</div></td>
                   <td className="hide-sm muted audit-text" title={auditDetails(t, a.details) || undefined}><div className="audit-clamp">{softBreaks(auditDetails(t, a.details))}</div></td>

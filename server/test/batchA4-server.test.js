@@ -85,12 +85,12 @@ describe('audit 4 (server)', () => {
     const d = { ...newItem({ id: 'f_s3', name: 'Contract.docx' }), ext: 'docx', html: '<p>Signed terms</p>', versions: [{ id: 'v_1', no: 1, at: 1, size: 10, html: '<p>Draft</p>' }], version: 2 };
     await ann.ops([{ c: 'items', id: d.id, op: 'put', v: d }]);
     await ann.ops([patchOf(s, 'f_s3', { sharedWith: [{ userId: bobId, role: 'editor' }] })]);
-    // Not held: an editor may stage an upload and keep the current contents as the version they're about to become,
-    // never write an earlier version or one that doesn't exist.
+    // Not held: an editor may stage an upload, never write an earlier version or one that doesn't exist, nor upload
+    // bytes as the version the current contents are about to become (only those contents, copied, go there: audit 5 S6).
     assert.equal((await bob.put('/api/files/f_s3@v1', Buffer.from('FORGED V1'))).status, 409);
     assert.equal((await bob.put('/api/files/f_s3@v7', Buffer.from('LATER'))).status, 409);
     assert.equal((await bob.put('/api/files/f_s3@v900123', Buffer.from('staged'))).status, 200);
-    assert.equal((await bob.put('/api/files/f_s3@v2', Buffer.from('current'))).status, 200);
+    assert.equal((await bob.put('/api/files/f_s3@v2', Buffer.from('current'))).status, 409);
     // Whoever manages the file may give an earlier version the bytes it lacks.
     assert.equal((await ann.put('/api/files/f_s3@v1', Buffer.from('draft bytes'))).status, 200);
     // Held: nothing more, not even to the document's own key.

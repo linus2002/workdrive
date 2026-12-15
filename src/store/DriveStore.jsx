@@ -8,7 +8,7 @@ import { clearIndex } from '../search/searchIndex';
 import { clearEditorData } from '../editor/userData';
 import { nextBatch, exitBodies, MAX_BATCH_OPS } from './opBatches';
 import { withAudit, withNotification, withJournal } from './listLimits';
-import { descendantIds, childIds, lockedInside, isTrashedDeep, uniqueName, ancestors, lockedByOther, canForceUnlock, canManage, holdOn, blocksPermanentDelete, accessOf, canEdit, teamRoleOf, quotaError, activeHolds, canDownload } from './selectors';
+import { descendantIds, childIds, lockedInside, isTrashedDeep, uniqueName, ancestors, lockedByOther, canForceUnlock, canManage, holdOn, blocksPermanentDelete, accessOf, canEdit, teamRoleOf, quotaError, activeHolds, canDownload, ownsToManage } from './selectors';
 import { deviceLabel, browserVisitorId, newLinkToken } from '../utils/sharing';
 import { DEFAULT_OFFBOARD } from '../offboard/offboard';
 import { canShareItem } from '../sharing/canShare';
@@ -782,7 +782,7 @@ function adoptEchoes(item, sentItem, theirs) {
 
 /** May the signed-in person permanently delete this item? Owners and managers (owner, team admin/organizer). */
 export function canDeleteForever(s, it) {
-  return !!it && (canManage(accessOf(s, it)) || it.ownerId === s.meId);
+  return !!it && (canManage(accessOf(s, it)) || ownsToManage(s, it));
 }
 /** canDeleteForever for an item and everything inside it (each is deleted, and checked, on its own). */
 export function canDeleteTree(s, id) {
