@@ -80,6 +80,8 @@ function render(n) {
     case 'name': return n.label || n.v;
     case 'un': return `${n.op}${render(n.a)}`;
     case 'pct': return `${render(n.a)}%`;
+    case 'at': return `@${render(n.a)}`;
+    case 'union': return `(${n.args.map(render).join(',')})`;
     case 'bin': {
       const wrap = (x, right) => (x.t === 'bin' && !x.shown && (PREC[x.op] < PREC[n.op] || (right && PREC[x.op] === PREC[n.op])) ? `(${render(x)})` : render(x));
       return `${wrap(n.a, false)}${n.op}${wrap(n.b, true)}`;
@@ -125,7 +127,8 @@ export function evaluationSteps(engine, si, r, c, raw, max = 80) {
   const reduceOne = (n, parent, key, idx) => {
     if (!n || atomic(n)) return false;
     // LET / LAMBDA and what calls a LAMBDA are worked out as a whole (their names mean nothing outside them).
-    const whole = n.t === 'call' || (n.t === 'fn' && (/^(LET|LAMBDA)$/.test(n.name) || n.args.some((x) => x?.t === 'fn' && x.name === 'LAMBDA')));
+    // (So are the reference operators: a range's cells, an intersection, a union, @.)
+    const whole = n.t === 'call' || n.t === 'union' || n.t === 'at' || (n.t === 'bin' && n.op === ' ') || (n.t === 'fn' && (/^(LET|LAMBDA)$/.test(n.name) || n.args.some((x) => x?.t === 'fn' && x.name === 'LAMBDA')));
     if (whole) {
       const v = evalNode(n);
       const next = literalNode(v) || { ...n, shown: showValue(v) };

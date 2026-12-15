@@ -2100,7 +2100,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     if (edit) return undefined;
     const t = setTimeout(() => {
       const one = sel.r1 === sel.r2 && sel.c1 === sel.c2;
-      const cell = `${cellName(act.r, act.c)}${getRaw(s, act.r, act.c) !== '' ? `, ${textOf(engine, s, si, act.r, act.c)}` : ', blank'}`;
+      // (What the cell shows, so a cell a spill fills is read with its value, not as blank.)
+      const shown = textOf(engine, s, si, act.r, act.c);
+      const cell = `${cellName(act.r, act.c)}${shown !== '' ? `, ${shown}` : ', blank'}`;
       const sum = !one && stats ? `${rangeName(sel)} selected. Count ${stats.count}${stats.nums ? `, Sum ${fmtStat(stats.sum)}, Average ${fmtStat(stats.avg)}` : ''}` : '';
       setAnnounce(one ? cell : `${sum}. ${cell}`);
     }, 350);
@@ -5071,7 +5073,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
               })()}
             </div>
             <textarea ref={sink} className="sx-sink" readOnly={readOnly} inputMode={phone ? 'none' : undefined} aria-roledescription="cell" aria-describedby={announceId}
-              aria-label={selObj ? `${objects.find((o) => o.id === selObj)?.type || 'Object'} selected. Delete removes it, arrow keys move it.` : `Cell ${cellName(act.r, act.c)}${getRaw(s, act.r, act.c) ? `: ${textOf(engine, s, si, act.r, act.c)}` : ''}${s.links?.[key(act.r, act.c)] ? ', link' : ''}${s.notes?.[key(act.r, act.c)] ? `, note: ${s.notes[key(act.r, act.c)]}` : ''}${comments[actKey] ? `, comment thread with ${comments[actKey].thread.length} post${comments[actKey].thread.length === 1 ? '' : 's'}` : ''}`}
+              aria-label={selObj ? `${objects.find((o) => o.id === selObj)?.type || 'Object'} selected. Delete removes it, arrow keys move it.` : `Cell ${cellName(act.r, act.c)}${textOf(engine, s, si, act.r, act.c) ? `: ${textOf(engine, s, si, act.r, act.c)}` : ''}${s.links?.[key(act.r, act.c)] ? ', link' : ''}${s.notes?.[key(act.r, act.c)] ? `, note: ${s.notes[key(act.r, act.c)]}` : ''}${comments[actKey] ? `, comment thread with ${comments[actKey].thread.length} post${comments[actKey].thread.length === 1 ? '' : 's'}` : ''}`}
               value="" onChange={() => {}} onKeyDown={onGridKey} onCopy={(e) => onCopy(e)} onCut={(e) => { if (!readOnly) onCopy(e, true); }} onPaste={onPaste} />
           </div>
           <div className="sx-spacer" style={{ width: (hw + totalW) * zoom, height: (hh + totalH) * zoom, marginTop: -view.h }} />

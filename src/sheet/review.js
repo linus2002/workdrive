@@ -103,9 +103,6 @@ export function protectionViolation(before, after, canEdit = (s, r, c) => cellEd
 
 /* ---------------- Show Changes ---------------- */
 
-/** Copy of each sheet's typed contents, taken before a change (rows are copied, not deep-cloned). */
-export const dataSnapshot = (book) => book.sheets.map((s) => ({ name: s.name, data: s.data.map((r) => r.slice()) }));
-
 /** Cells whose contents changed between a snapshot and the workbook now, grouped by sheet. */
 export function cellChanges(snap, book) {
   const out = [];
