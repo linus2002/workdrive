@@ -5,6 +5,7 @@ import { uid } from '../utils/format';
 import { simulateEvent, wantsNotification } from '../notifications/simulate';
 import { clearThumbs } from '../data/storage/thumbStore';
 import { clearIndex } from '../search/searchIndex';
+import { clearEditorData } from '../editor/userData';
 import { nextBatch, exitBodies, MAX_BATCH_OPS } from './opBatches';
 import { withAudit, withNotification, withJournal } from './listLimits';
 import { descendantIds, childIds, lockedInside, isTrashedDeep, uniqueName, ancestors, lockedByOther, canForceUnlock, canManage, holdOn, blocksPermanentDelete, accessOf, canEdit, teamRoleOf, quotaError, activeHolds, canDownload } from './selectors';
@@ -1090,6 +1091,7 @@ export function DriveStoreProvider({ children }) {
     setConflicts([]);
     // Text read out of files for search, preview images and copied slides must not stay on a shared computer.
     try { localStorage.removeItem('workdrive-slide-clipboard'); } catch { /* storage unavailable */ }
+    clearEditorData(); // Quick Parts, the custom dictionary, the default design
     clearIndex();
     clearThumbs();
     linkTokens.current.clear();

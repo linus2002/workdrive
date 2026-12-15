@@ -709,7 +709,7 @@ function FilePreviewInner() {
   const pdfCanvas = cat === 'pdf' && (m.active || (annotCount > 0 && showMarkup));
   const pdfInline = cat === 'pdf' && realUrl(item) && !pdfCanvas && !pdfNeedsCanvas();
   const canMarkup = supportsMarkup(item) && canCommentAccess(accessOf(state, item)) && !item.trashed && !editing;
-  const zoomable = ['image', 'pdf', 'document'].includes(cat) && !editing && !pdfInline;
+  const zoomable = ['image', 'pdf', 'document'].includes(cat) && !inEditor && !pdfInline;
   const showStrip = cat === 'image' && imageSiblings.length > 1 && !m.active;
   const mySign = cat === 'pdf' ? signWaitingForMe(state).find((r) => r.itemId === item.id) : null;
   const canRequestSign = cat === 'pdf' && featureAvailable('signatures') && !item.trashed && canEdit(accessOf(state, item));

@@ -69,6 +69,16 @@ export function breakNextTo(range, root, backward) {
   return isBreak(sib) ? sib : null;
 }
 
+/** An inline piece kept whole (contenteditable="false": footnote marks, citations, merge fields), not a block or a break. */
+const FIXED_BLOCKS = /^(DIV|TABLE|P|H[1-6]|UL|OL|LI|SECTION|FIGURE|HR)$/;
+const isFixed = (n, root) => n?.nodeType === 1 && n !== root && n.getAttribute('contenteditable') === 'false' && !isBreak(n) && !FIXED_BLOCKS.test(n.tagName);
+/** The outermost fixed inline piece `n` is in (or is), inside `root`; null if none. */
+function fixedOf(n, root) {
+  let out = null;
+  for (let x = n; x && x !== root; x = x.parentNode) if (isFixed(x, root)) out = x;
+  return out;
+}
+
 /** A tracked-change element for `author` at time `at`. */
 export function revEl(doc, kind, author, at = Date.now()) {
   const el = doc.createElement(kind === 'ins' ? 'ins' : 'del');
@@ -87,6 +97,11 @@ export function trackDelete(range, author, root) {
   const doc = root.ownerDocument;
   // Split partly selected text so whole text nodes can be wrapped.
   let start = range.startContainer; let startOff = range.startOffset; let end = range.endContainer; let endOff = range.endOffset;
+  // An end inside a fixed piece (a footnote mark, citation, merge field…) takes in the whole piece: it is one item.
+  const fixedAt = (n) => { const f = fixedOf(n, root); return f && f.parentNode ? f : null; };
+  const fs = fixedAt(start); const fe = fixedAt(end);
+  if (fs) { start = fs.parentNode; startOff = [...start.childNodes].indexOf(fs); }
+  if (fe) { end = fe.parentNode; endOff = [...end.childNodes].indexOf(fe) + 1; }
   // Split the start first; when both ends are in the same text node, the end moves into the new node.
   if (start.nodeType === 3 && startOff > 0 && startOff < start.nodeValue.length) {
     const tail = start.splitText(startOff);
@@ -107,6 +122,11 @@ export function trackDelete(range, author, root) {
       if (r.compareBoundaryPoints(Range.START_TO_START, nr) > 0 || r.compareBoundaryPoints(Range.END_TO_END, nr) < 0) continue;
       items.push(n);
     } else if (n.tagName === 'IMG' || isBreak(n)) items.push(n);
+    else if (isFixed(n, root) && !fixedOf(n.parentNode, root)) {
+      // A footnote or endnote mark, citation, merge field, index entry… (contenteditable="false", inline): whole.
+      const nr = doc.createRange(); nr.selectNode(n);
+      if (r.compareBoundaryPoints(Range.START_TO_START, nr) <= 0 && r.compareBoundaryPoints(Range.END_TO_END, nr) >= 0) items.push(n);
+    }
   }
   let last = null; let first = null;
   for (const n of items) {
@@ -130,7 +150,7 @@ export function trackDelete(range, author, root) {
     if (own && own.getAttribute('data-author') === author) {
       const mark = doc.createTextNode(''); n.before(mark);
       n.remove();
-      if (!own.textContent && !own.querySelector('img')) { own.before(mark); own.remove(); }
+      if (!own.textContent && !own.querySelector('img, [contenteditable="false"]')) { own.before(mark); own.remove(); }
       last = mark; first = first || mark;
       continue;
     }

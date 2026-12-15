@@ -12,6 +12,20 @@ const THEME = ['FFFFFF', '000000', 'E8E8E8', '0E2841', '156082', 'E97132', '196B
 export const THEME_ROWS = [THEME, ...[[0.8, 'w'], [0.6, 'w'], [0.4, 'w'], [0.25, 'b'], [0.5, 'b']].map(([amt, to], r) => THEME.map((c, i) => (
   i === 0 ? mix(c, 'b', [0.05, 0.15, 0.25, 0.35, 0.5][r]) : i === 1 ? mix(c, 'w', [0.5, 0.35, 0.25, 0.15, 0.05][r]) : mix(c, to, amt))))];
 export const STANDARD = ['C00000', 'FF0000', 'FFC000', 'FFFF00', '92D050', '00B050', '00B0F0', '0070C0', '002060', '7030A0'];
+// Names read aloud for the swatches (as Office's: "Blue, Accent 1, Lighter 40%"), not their hex codes.
+const STANDARD_NAMES = ['Dark red', 'Red', 'Orange', 'Yellow', 'Light green', 'Green', 'Light blue', 'Blue', 'Dark blue', 'Purple'];
+const THEME_NAMES = ['White, Background 1', 'Black, Text 1', 'Light Gray, Background 2', 'Dark Blue, Text 2', 'Blue, Accent 1', 'Orange, Accent 2',
+  'Green, Accent 3', 'Light Blue, Accent 4', 'Purple, Accent 5', 'Green, Accent 6'];
+/** The name of the theme swatch in row `r` (0: the colour itself; then its lighter and darker shades), column `i`. */
+export function themeColorName(r, i) {
+  const name = t(THEME_NAMES[i]);
+  if (!r) return name;
+  const shade = i === 0 ? t('Darker {n}%', { n: [5, 15, 25, 35, 50][r - 1] })
+    : i === 1 ? t('Lighter {n}%', { n: [50, 35, 25, 15, 5][r - 1] })
+      : r <= 3 ? t('Lighter {n}%', { n: [80, 60, 40][r - 1] }) : t('Darker {n}%', { n: [25, 50][r - 4] });
+  return t('{color}, {shade}', { color: name, shade });
+}
+export const standardColorName = (i) => t(STANDARD_NAMES[i]);
 
 /* ---------------- Ribbon pieces ---------------- */
 
@@ -127,11 +141,11 @@ export function Palette({ onPick, none, noneLabel = t('No Color'), automatic, cu
       {automatic && <button type="button" className="wd-menu-item" onMouseDown={keep} onClick={() => onPick(automatic)}><span className="wd-chip" style={{ background: '#000' }} /> {t('Automatic')}</button>}
       <div className="wd-pal-title">{t('Theme Colors')}</div>
       <div className="wd-pal-grid">
-        {THEME_ROWS.map((row, r) => row.map((c) => <button key={`${r}${c}`} type="button" className="wd-color" style={{ background: `#${c}` }} onMouseDown={keep} onClick={() => onPick(`#${c}`)} aria-label={`#${c}`} data-tip={`#${c}`} />))}
+        {THEME_ROWS.map((row, r) => row.map((c, i) => <button key={`${r}${c}`} type="button" className="wd-color" style={{ background: `#${c}` }} onMouseDown={keep} onClick={() => onPick(`#${c}`)} aria-label={themeColorName(r, i)} data-tip={themeColorName(r, i)} />))}
       </div>
       <div className="wd-pal-title">{t('Standard Colors')}</div>
       <div className="wd-pal-grid">
-        {STANDARD.map((c) => <button key={c} type="button" className="wd-color" style={{ background: `#${c}` }} onMouseDown={keep} onClick={() => onPick(`#${c}`)} aria-label={`#${c}`} data-tip={`#${c}`} />)}
+        {STANDARD.map((c, i) => <button key={c} type="button" className="wd-color" style={{ background: `#${c}` }} onMouseDown={keep} onClick={() => onPick(`#${c}`)} aria-label={standardColorName(i)} data-tip={standardColorName(i)} />)}
       </div>
       {none && <button type="button" className="wd-menu-item" onMouseDown={keep} onClick={() => onPick(null)}><span className="wd-chip none" /> {noneLabel}</button>}
       {custom && <CustomColor onPick={onPick} />}

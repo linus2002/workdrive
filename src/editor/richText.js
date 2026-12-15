@@ -246,6 +246,8 @@ const CLASSES = new Set(['no-spacing', 'doc-conflict', 'doc-title', 'doc-subtitl
 // Generated blocks and fields are kept whole; only the References commands change them.
 const LOCKED = /(^| )(doc-toc|doc-biblio|doc-tof|doc-index|doc-toa|doc-cite|doc-xe|doc-ta|fn-ref|en-ref|doc-mf)( |$)/;
 const SAFE_ID = /^[A-Za-z][\w-]{0,63}$/;
+/** Word's own bookmarks (_Toc…, _Ref…, _GoBack) start with "_", which an id here can't: they get a "w" in front. */
+const wordName = (nm) => (/^_[\w-]/.test(nm) ? `w${nm}` : nm);
 const STYLE_PROPS = new Set(['font-family', 'font-size', 'font-weight', 'font-style', 'text-decoration', 'text-decoration-line', 'color', 'background-color',
   'text-align', 'line-height', 'margin-top', 'margin-bottom', 'margin-left', 'margin-right', 'text-indent', 'padding-left', 'vertical-align', 'list-style-type',
   'border-top', 'border-bottom', 'border-left', 'border-right', 'width', 'height', 'padding-top', 'padding-right', 'padding-bottom', 'letter-spacing', 'text-transform', 'white-space']);
@@ -640,6 +642,7 @@ export async function docxToHtml(blob) {
   const themeDoc = xml(get('word/theme/theme1.xml'));
   const themeFont = (minor) => { const f = themeDoc && [...themeDoc.getElementsByTagNameNS(A_NS, minor ? 'minorFont' : 'majorFont')][0]; return kid(f, 'latin')?.getAttribute('typeface') || ''; };
   let bodyFont = '';
+  let docLang = ''; // Word's default language for the document's text (Review → Language)
   if (stylesDoc) {
     for (const s of stylesDoc.getElementsByTagNameNS(W, 'style')) {
       const id = wAttr(s, 'styleId');
@@ -657,6 +660,7 @@ export async function docxToHtml(blob) {
     const dPr = kid(stylesDoc.getElementsByTagNameNS(W, 'pPrDefault')[0], 'pPr');
     const dR = kid(stylesDoc.getElementsByTagNameNS(W, 'rPrDefault')[0], 'rPr');
     const sz = Number(wAttr(kid(kid(normal, 'rPr'), 'sz'), 'val') || wAttr(kid(dR, 'sz'), 'val'));
+    docLang = wAttr(kid(kid(normal, 'rPr'), 'lang'), 'val') || wAttr(kid(dR, 'lang'), 'val') || '';
     if (sz && sz / 2 !== DEFAULT_SIZE_PT) bodyText.size = sz / 2;
     for (const spEl of [kid(dPr, 'spacing'), kid(kid(normal, 'pPr'), 'spacing')]) {
       if (!spEl) continue;
@@ -941,7 +945,7 @@ export async function docxToHtml(blob) {
       else if (ln === 'hyperlink') {
         const rid = c.getAttributeNS(R, 'id') || c.getAttribute('r:id');
         const anchor = wAttr(c, 'anchor');
-        const href = rid && rels[rid]?.mode === 'External' ? rels[rid].target : anchor ? `#${anchor}` : null;
+        const href = rid && rels[rid]?.mode === 'External' ? rels[rid].target : anchor ? `#${wordName(anchor)}` : null;
         html += inlineHtml(c, pending, href && (SAFE_HREF.test(href) && !href.startsWith('#') || /^#[A-Za-z][\w-]{0,63}$/.test(href)) ? href : null);
       } else if (ln === 'ins' || ln === 'moveTo' || ln === 'del' || ln === 'moveFrom') {
         const tag = ln === 'ins' || ln === 'moveTo' ? 'ins' : 'del';
@@ -956,7 +960,7 @@ export async function docxToHtml(blob) {
       else if (ln === 'sdt') html += inlineHtml(kid(c, 'sdtContent') || c, pending, link);
       else if (ln === 'commentRangeStart') { const id = wAttr(c, 'id'); if (comments[id] && !comments[id].parent) { openComments.add(id); comments[id].ranged = true; } }
       else if (ln === 'commentRangeEnd') openComments.delete(wAttr(c, 'id'));
-      else if (ln === 'bookmarkStart') { const nm = wAttr(c, 'name') || ''; if (/^[A-Za-z][\w-]{0,63}$/.test(nm)) html += `<span class="doc-bookmark" id="${esc(nm)}"></span>`; }
+      else if (ln === 'bookmarkStart') { const raw = wAttr(c, 'name') || ''; const nm = raw === '_GoBack' ? '' : wordName(raw); if (/^[A-Za-z][\w-]{0,63}$/.test(nm)) html += `<span class="doc-bookmark" id="${esc(nm)}"></span>`; }
       else if (ln === 'oMath' || ln === 'oMathPara') {
         const t = [...c.getElementsByTagName('*')].filter((x) => x.localName === 't').map((x) => x.textContent).join('');
         if (t) html += wrapComments(`<span style="font-family: 'Cambria Math'; font-style: italic">${esc(t)}</span>`);
@@ -1314,6 +1318,7 @@ export async function docxToHtml(blob) {
   const settings = partXml('settings', 'word/settings.xml');
   const sEl = (n) => (settings ? settings.getElementsByTagNameNS(W, n)[0] : null);
   if (sEl('trackRevisions') && toggleOn(sEl('trackRevisions'))) setup.review = { ...DEFAULT_SETUP.review, track: true };
+  if (docLang && docLang !== 'en-US') setup.review = validReview({ ...(setup.review || DEFAULT_SETUP.review), lang: docLang });
   if (sEl('autoHyphenation') && toggleOn(sEl('autoHyphenation'))) setup.hyphenate = true;
   if (sEl('documentProtection') && wAttr(sEl('documentProtection'), 'enforcement') && !/^(0|false)$/.test(wAttr(sEl('documentProtection'), 'enforcement'))) lost.add('Editing restrictions (the file is opened without them)');
 
@@ -1487,7 +1492,7 @@ export function numberingCss(root) {
   return [...rules].join('\n');
 }
 
-function stylesXml(design = DEFAULT_DESIGN, text = {}) {
+function stylesXml(design = DEFAULT_DESIGN, text = {}, lang = 'en-US') {
   const d = validDesign(design);
   const tx = validText(text);
   const f = FONT_SETS[d.fonts]; const c = COLOR_SETS[d.colors]; const sp = SPACING[d.spacing];
@@ -1509,7 +1514,7 @@ function stylesXml(design = DEFAULT_DESIGN, text = {}) {
     + (tx.lineExact ? `w:line="${Math.round(tx.lineExact * 20)}" w:lineRule="exact"/>` : `w:line="${Math.round((tx.line || sp.line) * 240)}" w:lineRule="auto"/>`);
   const st =(id, name, ppr, rpr, extra = '') => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>${extra}<w:pPr>${ppr}</w:pPr><w:rPr>${rpr}</w:rPr></w:style>`;
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="${W}">`
-    + `<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="${DEFAULT_FONT}" w:hAnsi="${DEFAULT_FONT}" w:eastAsia="${DEFAULT_FONT}" w:cs="${DEFAULT_FONT}"/><w:sz w:val="${bodySz}"/><w:szCs w:val="${bodySz}"/><w:lang w:val="en-US"/></w:rPr></w:rPrDefault>`
+    + `<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="${DEFAULT_FONT}" w:hAnsi="${DEFAULT_FONT}" w:eastAsia="${DEFAULT_FONT}" w:cs="${DEFAULT_FONT}"/><w:sz w:val="${bodySz}"/><w:szCs w:val="${bodySz}"/><w:lang w:val="${xmlEsc(lang)}"/></w:rPr></w:rPrDefault>`
     + `<w:pPrDefault><w:pPr>${bodySpacing}</w:pPr></w:pPrDefault></w:docDefaults>`
     + '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>'
     + st('Heading1', 'heading 1', `<w:keepNext/>${hPara}<w:spacing w:before="360" w:after="80"/>${hJc}<w:outlineLvl w:val="0"/>`, `${hf}${bold}${caps}<w:color w:val="${hColor}"/><w:sz w:val="${caps ? 26 : 40}"/>`)
@@ -2064,7 +2069,7 @@ export function docxParts(html, { title = '' } = {}) {
     { path: 'docProps/core.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">${title ? `<dc:title>${xmlEsc(title)}</dc:title>` : ''}<dcterms:created xsi:type="dcterms:W3CDTF">${now}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${now}</dcterms:modified></cp:coreProperties>` },
     { path: 'docProps/app.xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>WorkDrive</Application></Properties>' },
     { path: 'word/document.xml', data: documentXml },
-    { path: 'word/styles.xml', data: stylesXml(setup.design, setup.text) },
+    { path: 'word/styles.xml', data: stylesXml(setup.design, setup.text, setup.review.lang) },
     { path: 'word/settings.xml', data: settingsXml },
     ...noteParts.map((n) => ({ path: `word/${n.name}`, data: n.xml })),
     ...noteParts.filter(() => media.length || links.length).map((n) => ({ path: `word/_rels/${n.name}.rels`, data: noteRels })),
@@ -2286,7 +2291,7 @@ export function printDoc(html, title = 'Document', opts = {}) {
   document.body.appendChild(frame);
   const d = frame.contentDocument;
   d.open();
-  d.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>@page{size:${w}in ${h}in;margin:${mt}in ${mr}in ${mb}in ${ml}in;${margins}}html,body{margin:0;background:#fff;}${PAGE_CSS}${numberingCss(Object.assign(document.createElement('template'), { innerHTML: sanitizeHtml(body) }).content)}.wd-body .page-break{border:0;}.wd-body .doc-comment{background:none;border:0;}*{-webkit-print-color-adjust:exact;print-color-adjust:exact;}${pageBg}</style></head><body>${wm}${border}${hfFixed}<div class="wd-body ${designClass(dz)}${mk}${setup.hyphenate ? ' hyph' : ''}" lang="en" style="${(cssVarText(designVars(dz, setup.text)) + (setup.columns.n > 1 ? `;column-count:${setup.columns.n};column-gap:${setup.columns.gap}in${setup.columns.line ? ';column-rule:1px solid #000' : ''}` : '')).replace(/"/g, '&quot;')}">${sanitizeHtml(body)}</div></body></html>`);
+  d.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>@page{size:${w}in ${h}in;margin:${mt}in ${mr}in ${mb}in ${ml}in;${margins}}html,body{margin:0;background:#fff;}${PAGE_CSS}${numberingCss(Object.assign(document.createElement('template'), { innerHTML: sanitizeHtml(body) }).content)}.wd-body .page-break{border:0;}.wd-body .doc-comment{background:none;border:0;}*{-webkit-print-color-adjust:exact;print-color-adjust:exact;}${pageBg}</style></head><body>${wm}${border}${hfFixed}<div class="wd-body ${designClass(dz)}${mk}${setup.hyphenate ? ' hyph' : ''}" lang="${esc(setup.review.lang)}" style="${(cssVarText(designVars(dz, setup.text)) + (setup.columns.n > 1 ? `;column-count:${setup.columns.n};column-gap:${setup.columns.gap}in${setup.columns.line ? ';column-rule:1px solid #000' : ''}` : '')).replace(/"/g, '&quot;')}">${sanitizeHtml(body)}</div></body></html>`);
   d.close();
   const done = () => setTimeout(() => frame.remove(), 1000);
   frame.contentWindow.addEventListener('afterprint', done);
