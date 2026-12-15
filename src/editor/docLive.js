@@ -17,7 +17,23 @@ export function docSize(html) {
   return Math.round(pics * 0.75 + (s.length - pics) * 0.3 + 6000);
 }
 
-const newBid = () => `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+/** The page setup without the import notes (shown once when a Word file is opened; dropping them is no edit). */
+const headSansNotes = (h) => String(h ?? '').replace(/\sdata-import-notes="[^"]*"/, '');
+/** A block's HTML in a form where only real differences remain (attribute order, an empty style=""…). */
+const plainHtml = (h) => sanitizeHtml(String(h ?? '')).replace(/\sstyle=""/g, '');
+/**
+ * Whether a change is only how the page writes what it was given, not an edit: the import notes dropped from the
+ * page setup, or a paragraph written differently with the same content. Opening a file never writes to it (the
+ * room saves over the file with the first change it gets), so changes like these alone are never sent.
+ * Exported for tests.
+ */
+export function noEdit(op) {
+  if (op.t === 'head') return op.base != null && headSansNotes(op.v) === headSansNotes(op.base);
+  if (op.t === 'put') return op.base != null && (op.html === op.base || plainHtml(op.html) === plainHtml(op.base));
+  return false;
+}
+
+const newBid = () =>`b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 const clone = (v) => JSON.parse(JSON.stringify(v));
 
 /** The top-level block (paragraph, heading, list, table…) a node is in. */
@@ -173,7 +189,9 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
     const now = read();
     if (!now) return;
     const ops = diffDoc(last.current, now);
-    if (!ops.length) return;
+    // Nothing but the import notes going, or the page rewriting what it was given: not an edit, so nothing is sent
+    // (it would make the room save its copy over the Word file). It goes along with the first real edit.
+    if (!ops.length || ops.every(noEdit)) return;
     if (undoable) {
       const o = own.current;
       o.stack = o.stack.slice(0, o.i);
@@ -309,7 +327,7 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
     for (const op of left) if (op.t === 'put') want.set(op.id, op.html); else if (op.t === 'del') want.set(op.id, null);
     const now = new Map((read()?.blocks || []).map((b) => [b.id, b.html]));
     let skipped = 0;
-    const safe = ops.filter((op) => {
+    let safe = ops.filter((op) => {
       if ((op.t !== 'put' && op.t !== 'del') || !want.has(op.id)) return true;
       const has = now.has(op.id) ? now.get(op.id) : null;
       const exp = want.get(op.id);
@@ -319,6 +337,10 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
       if (!ok) skipped += 1;
       return ok;
     });
+    // A change that split, joined, added or removed paragraphs is undone whole or not at all: its parts depend on
+    // each other (undoing an Enter removes the new paragraph and puts its text back in the old one), and doing only
+    // some of them deletes or doubles text, others' included. Skipped, it stays in the history (Redo still works).
+    if (skipped && ops.some((op) => op.t === 'del' || op.t === 'order' || (op.t === 'put' && op.base == null))) safe = [];
     if (safe.length) {
       // Each paragraph was checked unchanged (above), so this replaces it outright: here, based on what the page has;
       // for the room, on its own last copy of the paragraph. Leaving the recorded base (which may differ only in how
@@ -347,7 +369,7 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
   const pending = useCallback(() => {
     if (!collab || readOnly || !last.current) return false;
     const now = read();
-    return !!now && diffDoc(last.current, now).length > 0;
+    return !!now && !diffDoc(last.current, now).every(noEdit);
   }, [collab, readOnly, read]);
 
   return { sync, undo: () => step(-1), redo: () => step(1), hist, caret, tick, pending };

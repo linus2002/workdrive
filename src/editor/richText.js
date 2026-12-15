@@ -1323,12 +1323,28 @@ export async function docxToHtml(blob) {
   if (sEl('documentProtection') && wAttr(sEl('documentProtection'), 'enforcement') && !/^(0|false)$/.test(wAttr(sEl('documentProtection'), 'enforcement'))) lost.add('Editing restrictions (the file is opened without them)');
 
   /** Header / footer text with Word's page fields as {PAGE} / {NUMPAGES} / {DATE} / {TITLE}. */
+  // Every section, in order (section breaks in paragraphs, then the body's own, the last). A section whose header
+  // or footer is "Same as Previous" has no reference of that type: it shows the nearest earlier section's.
+  const sects = descendants(body, 'sectPr').filter((s) => s.parentNode?.localName === 'pPr' || s.parentNode === body);
+  if (sect && !sects.includes(sect)) sects.push(sect);
+  const refId = (r) => r.getAttributeNS(R, 'id') || r.getAttribute('r:id') || '';
+  /** The reference of `type` that section `i` shows (its own, or inherited), or null. */
+  const refAt = (kind, type, i) => {
+    for (let j = i; j >= 0; j--) {
+      const r = kids(sects[j], `${kind}Reference`).find((x) => (wAttr(x, 'type') || 'default') === type);
+      if (r) return r;
+    }
+    return null;
+  };
   const hfOf = (kind) => {
-    const refs = kids(sect, `${kind}Reference`);
-    if (refs.some((r) => wAttr(r, 'type') === 'first') && kid(sect, 'titlePg')) lost.add('A different first-page header or footer');
-    if (refs.some((r) => wAttr(r, 'type') === 'even') && sEl('evenAndOddHeaders')) lost.add('Different odd and even page headers or footers');
-    const ref = refs.find((r) => (wAttr(r, 'type') || 'default') === 'default');
-    const part = ref && xml(partOf(ref.getAttributeNS(R, 'id') || ref.getAttribute('r:id')));
+    const lastAt = sects.length - 1;
+    if (refAt(kind, 'first', lastAt) && kid(sect, 'titlePg')) lost.add('A different first-page header or footer');
+    if (refAt(kind, 'even', lastAt) && sEl('evenAndOddHeaders')) lost.add('Different odd and even page headers or footers');
+    const ref = refAt(kind, 'default', lastAt);
+    // One header (footer) for the whole document: earlier sections showing another one lose theirs.
+    const shown = new Set(sects.map((_, i) => refAt(kind, 'default', i)).filter(Boolean).map(refId));
+    if (shown.size > 1) lost.add(kind === 'header' ? 'Different headers in different sections (the last section’s is used)' : 'Different footers in different sections (the last section’s is used)');
+    const part = ref && xml(partOf(refId(ref)));
     const root = part?.documentElement;
     if (!root) return null;
     const tp = descendants(root, 'textpath').find((t) => t.getAttribute('string'));
