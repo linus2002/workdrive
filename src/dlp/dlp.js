@@ -1,7 +1,7 @@
 // Data loss prevention: find sensitive data in a file's indexed text and decide whether a share may go ahead.
 // Detection is pattern-based with validation (Luhn, IBAN checksum, format rules) to keep false positives down.
 import { getEntry, indexedCurrent } from '../search/searchIndex';
-import { descendantIds, effectiveShares, ancestors } from '../store/selectors';
+import { descendantIds, effectiveShares, ancestors, ownsToManage } from '../store/selectors';
 import { t } from '../i18n';
 
 import { SEVERITY, DETECTORS, scanText } from './detect.js';
@@ -39,7 +39,7 @@ export const dismissedFor = (item) => ((item?.dlpIgnoreOf ?? 1) === (item?.versi
 
 /** Who may mark a finding "not sensitive": admins always; owners and managers unless the policy blocks sharing. */
 export const canDismissFindings = (state, item, me, access) => me?.role === 'Admin'
-  || (state.org.policies.dlp?.action !== 'block' && (['owner', 'admin', 'organizer'].includes(access) || item.ownerId === state.meId));
+  || (state.org.policies.dlp?.action !== 'block' && (['owner', 'admin', 'organizer'].includes(access) || ownsToManage(state, item)));
 
 /** Sensitive-data findings for a file (from its indexed text), minus ones marked "not sensitive". */
 export function findingsFor(state, item) {
