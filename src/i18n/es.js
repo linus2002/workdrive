@@ -6286,7 +6286,7 @@ export default {
   "Ink to Shape": "Entrada de lápiz a forma",
   "While on, drawn circles, rectangles, triangles and lines become shapes": "Mientras esté activado, los círculos, rectángulos, triángulos y líneas dibujados se convierten en formas",
   "Replay": "Reproducir",
-  "Ink Replay": "Reproducción de la entrada de lápiz",
+  "Ink Replay": "Reproducción de entradas de lápiz",
   "Replay the drawing stroke by stroke": "Reproducir el dibujo trazo a trazo",
   "Draw something first": "Dibuje algo primero",
   "{n, plural, one {# page} other {# pages}}": "{n, plural, one {# página} other {# páginas}}",
