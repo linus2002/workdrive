@@ -4258,6 +4258,8 @@ export default {
   "Editing restrictions (the file is opened without them)": "Restricciones de edición (el archivo se abre sin ellas)",
   "A different first-page header or footer": "Un encabezado o pie de página distinto en la primera página",
   "Different odd and even page headers or footers": "Encabezados o pies de página distintos en páginas pares e impares",
+  "Different headers in different sections (the last section’s is used)": "Encabezados distintos en distintas secciones (se usa el de la última sección)",
+  "Different footers in different sections (the last section’s is used)": "Pies de página distintos en distintas secciones (se usa el de la última sección)",
   "Pictures and tables in the header (its text is kept)": "Imágenes y tablas en el encabezado (se conserva su texto)",
   "Pictures and tables in the footer (its text is kept)": "Imágenes y tablas en el pie de página (se conserva su texto)",
   "Long header text (shortened)": "Texto de encabezado largo (acortado)",

@@ -4258,6 +4258,8 @@ export default {
   "Editing restrictions (the file is opened without them)": "Mga limitasyon sa pag-edit (binubuksan ang file nang wala ang mga ito)",
   "A different first-page header or footer": "Ibang header o footer sa unang pahina",
   "Different odd and even page headers or footers": "Magkaibang header o footer sa odd at even na pahina",
+  "Different headers in different sections (the last section’s is used)": "Magkakaibang header sa magkakaibang section (ginagamit ang sa huling section)",
+  "Different footers in different sections (the last section’s is used)": "Magkakaibang footer sa magkakaibang section (ginagamit ang sa huling section)",
   "Pictures and tables in the header (its text is kept)": "Mga larawan at talahanayan sa header (pinanatili ang text nito)",
   "Pictures and tables in the footer (its text is kept)": "Mga larawan at talahanayan sa footer (pinanatili ang text nito)",
   "Long header text (shortened)": "Mahabang text ng header (pinaikli)",
