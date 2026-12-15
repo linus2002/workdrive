@@ -510,6 +510,44 @@ export function Tabs({ tabs, value, onChange, label, idPrefix, className = 'tabs
   );
 }
 
+/** The option a key moves to in a radio group of n (from option i), wrapping around; null for other keys. */
+export function radioStep(i, n, key) {
+  if (!n) return null;
+  if (key === 'ArrowRight' || key === 'ArrowDown') return (i + 1) % n;
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return (i - 1 + n) % n;
+  if (key === 'Home') return 0;
+  if (key === 'End') return n - 1;
+  return null;
+}
+
+/**
+ * A role="radiogroup" around role="radio" buttons (each with aria-checked and its own onClick): one Tab stop (the
+ * checked option, or the first), and Arrow keys / Home / End move to and choose an option, as in a native radio
+ * group. The buttons stay as they are; their tab order is set here after every render.
+ */
+export function RadioGroup({ label, className, children, ...rest }) {
+  const ref = useRef(null);
+  const radios = () => [...(ref.current?.querySelectorAll('[role="radio"]') || [])].filter((b) => !b.disabled);
+  useLayoutEffect(() => {
+    const all = radios();
+    const on = all.find((b) => b.getAttribute('aria-checked') === 'true') || all[0];
+    all.forEach((b) => { b.tabIndex = b === on ? 0 : -1; });
+  });
+  const onKeyDown = (e) => {
+    const all = radios();
+    const i = all.indexOf(document.activeElement);
+    if (i < 0 || e.altKey || e.ctrlKey || e.metaKey) return;
+    const to = radioStep(i, all.length, e.key);
+    if (to == null) return;
+    e.preventDefault();
+    e.stopPropagation(); // not also a file-list move (the file list listens for arrows on the window)
+    const next = all[to];
+    next.focus();
+    if (next.getAttribute('aria-checked') !== 'true') next.click();
+  };
+  return <div {...rest} className={className} role="radiogroup" aria-label={label} ref={ref} onKeyDown={onKeyDown}>{children}</div>;
+}
+
 export function Switch({ checked, onChange, label, id, disabled }) {
   return (
     <button type="button" role="switch" aria-checked={checked} aria-label={label} id={id} disabled={disabled}

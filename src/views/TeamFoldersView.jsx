@@ -6,7 +6,7 @@ import { useUI } from '../store/UIContext';
 import { teamUsage, canManage, teamRoleOf } from '../store/selectors';
 import { formatSize, formatDate } from '../utils/format';
 import PageHeader from '../components/layout/PageHeader';
-import { AvatarStack, Avatar, FolderGlyph, ProgressBar, EmptyState } from '../components/common';
+import { AvatarStack, Avatar, FolderGlyph, ProgressBar, EmptyState, RadioGroup } from '../components/common';
 import { useT } from '../i18n';
 import { useListView } from '../utils/listView';
 
@@ -56,16 +56,16 @@ export default function TeamFoldersView() {
         actions={canCreate && <button className="btn btn-primary" onClick={() => ui.openDialog('teamCreate')} aria-label={t('Create team folder')} data-tip={t('Create team folder')}><Plus size={16} /> <span className="btn-text">{t('Create team folder')}</span></button>}>
         <div className="file-toolbar plain">
           {!guest && (
-            <div className="seg" role="radiogroup" aria-label={t('Scope')}>
+            <RadioGroup className="seg" label={t('Scope')}>
               <button role="radio" aria-checked={scope === 'mine'} className={scope === 'mine' ? 'active' : ''} onClick={() => setScope('mine')}>{t('My team folders')}</button>
               <button role="radio" aria-checked={scope === 'all'} className={scope === 'all' ? 'active' : ''} onClick={() => setScope('all')}>{t('All in organization')}</button>
-            </div>
+            </RadioGroup>
           )}
           <div className="toolbar-right">
-            <div className="view-switch" role="radiogroup" aria-label={t('Layout')}>
+            <RadioGroup className="view-switch" label={t('Layout')}>
               <button role="radio" aria-checked={view === 'list'} className={view === 'list' ? 'active' : ''} onClick={() => setView('list')} aria-label={t('List view')} data-tip={t('List view')}><List size={16} /></button>
               <button role="radio" aria-checked={view === 'grid'} className={view === 'grid' ? 'active' : ''} onClick={() => setView('grid')} aria-label={t('Grid view')} data-tip={t('Grid view')}><LayoutGrid size={16} /></button>
-            </div>
+            </RadioGroup>
           </div>
         </div>
       </PageHeader>

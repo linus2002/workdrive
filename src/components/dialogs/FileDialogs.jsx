@@ -6,7 +6,7 @@ import { useDrive } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { writableFolders, descendantIds, folderRoute, spaceRoute, uniqueName, lockedByOther } from '../../store/selectors';
 import { splitName } from '../../utils/format';
-import { Modal, FolderGlyph } from '../common';
+import { Modal, FolderGlyph, RadioGroup } from '../common';
 import { TEMPLATES } from '../../data/defaults';
 import { localizeTemplate } from '../../data/builtinText';
 import { destinationGone } from '../../store/UploadContext';
@@ -375,11 +375,11 @@ export function MoveCopyDialog({ ids, mode = 'move', onClose }) {
         <button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button>
         <button className="btn btn-primary" onClick={submit} disabled={sameAsCurrent || intoItself || !destName}>{m === 'move' ? t('Move here') : m === 'shortcut' ? t('Add shortcut here') : t('Copy here')}</button>
       </>}>
-      <div className="seg full" role="radiogroup">
+      <RadioGroup className="seg full" label={t('Move or copy')}>
         <button role="radio" aria-checked={m === 'move'} className={m === 'move' ? 'active' : ''} onClick={() => setM('move')}>{t('Move')}</button>
         <button role="radio" aria-checked={m === 'copy'} className={m === 'copy' ? 'active' : ''} onClick={() => setM('copy')}>{t('Copy')}</button>
         {!allShortcuts && <button role="radio" aria-checked={m === 'shortcut'} className={m === 'shortcut' ? 'active' : ''} onClick={() => setM('shortcut')}>{t('Shortcut')}</button>}
-      </div>
+      </RadioGroup>
       {m === 'shortcut' && <div className="field-hint">{t('A shortcut points to the original: nothing is copied, and it always opens the latest version.')}</div>}
       <div className="input-icon">
         <Search size={15} />

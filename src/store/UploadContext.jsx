@@ -117,6 +117,14 @@ export function findUploadConflicts(state, files, parentId, space) {
   return out;
 }
 
+/**
+ * Bytes an upload adds to its space's usage, for the quota check. A replacement only adds the difference in size,
+ * as the server and uploadVersion count it: replacing a 300 MB file with 310 MB needs 10 MB free, not 310.
+ */
+export function uploadGrowth(state, file, replaceId) {
+  return replaceId ? Math.max(0, file.size - (state.items[replaceId]?.size || 0)) : file.size;
+}
+
 export function UploadProvider({ children }) {
   const { api, state } = useDrive();
   const { toast, openDialog } = useUI();
@@ -342,11 +350,12 @@ export function UploadProvider({ children }) {
       const decision = opts.decisions?.[index];
       const pid = leafOf.get(index) ?? (parentId || null);
       const replaceId = decision === 'replace' ? opts.replaceIds?.[index] : null;
+      const grows = uploadGrowth(stateRef.current, file, replaceId);
       let error = null;
       if (file.size > maxFileSize()) error = tr('Exceeds {size} file limit', { size: formatSize(maxFileSize()) });
-      else if (quotaError(stateRef.current, space, claimed + file.size)) error = tr('Not enough storage space');
+      else if (quotaError(stateRef.current, space, claimed + grows)) error = tr('Not enough storage space');
       else if (file.size === 0 && !file.type && !splitName(file.name)[1]) error = tr('Empty or unsupported item');
-      if (!error) claimed += file.size;
+      if (!error) claimed += grows;
       entries.push({ id: uid('up'), file, name: file.name, size: file.size, parentId: pid, space, replaceId, status: error ? 'error' : 'queued', progress: 0, error, retryable: !error });
     }
     if (created.length) folderSets.current.push({ folders: created, entries: entries.map((e) => e.id) });

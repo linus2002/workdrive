@@ -21,3 +21,5 @@ export const csvCell = (v) => {
 };
 /** Rows of values → CSV text (Windows line endings, which Excel expects). */
 export const toCsv = (rows) => rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
+/** CSV text → a Blob Excel opens as UTF-8 (the BOM keeps "José Peña" from turning into "JosÃ© PeÃ±a"). */
+export const csvBlob = (text) => new Blob([`\uFEFF${text}`], { type: 'text/csv;charset=utf-8' });

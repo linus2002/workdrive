@@ -315,13 +315,20 @@ export function SearchTab() {
 /* ------------------------------------------------------------------ */
 /* Sessions & devices (organization-wide)                              */
 /* ------------------------------------------------------------------ */
+/**
+ * The person the Sessions list is filtered to. Only people with live sessions are listed in the filter, so once the
+ * picked person's sessions end ("Sign out everywhere") it's everyone again, not "Everyone" above their empty list.
+ */
+export const sessionsFilter = (picked, live) => (picked !== 'all' && live.some((s) => s.userId === picked) ? picked : 'all');
+
 export function SessionsTab() {
   const { state, api } = useDrive();
   const t = useT();
   const ui = useUI();
-  const [who, setWho] = useState('all');
+  const [picked, setWho] = useState('all');
   const sid = currentSessionId();
   const live = (state.sessions || []).filter((s) => !s.endedAt);
+  const who = sessionsFilter(picked, live);
   const rows = live.filter((s) => who === 'all' || s.userId === who).sort((a, b) => b.lastActive - a.lastActive);
   const usersOnline = new Set(live.map((s) => s.userId)).size;
   const recentHour = live.filter((s) => Date.now() - s.lastActive < 3600000).length;

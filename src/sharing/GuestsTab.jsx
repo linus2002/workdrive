@@ -14,6 +14,7 @@ import { guestRows, guestsCsv, ACCESS_STATE, DAY, canChangeGrant, changeableGran
 import { isServerMode } from '../data/storage/mode';
 import { serverApi } from '../data/storage';
 import { useT } from '../i18n';
+import { csvBlob } from '../utils/csv';
 
 const ITEM_ROLES = ['viewer', 'commenter', 'editor'];
 const TEAM_ROLES = ['viewer', 'editor', 'organizer'];
@@ -204,7 +205,7 @@ export default function GuestsTab() {
 
   const toggle = (id) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const exportCsv = () => {
-    const url = URL.createObjectURL(new Blob([guestsCsv(state, list)], { type: 'text/csv' }));
+    const url = URL.createObjectURL(csvBlob(guestsCsv(state, list)));
     const a = document.createElement('a'); a.href = url; a.download = 'external-collaborators.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
   // Only guests' grants are purged (the same ones counted here), never members' access.

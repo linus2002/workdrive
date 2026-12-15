@@ -69,6 +69,8 @@ export function UIProvider({ children }) {
         const i = next.findIndex((x) => !x.action && x.id !== id);
         const gone = next.splice(i >= 0 ? i : 0, 1)[0];
         clearTimeout(timers.current[gone.id]);
+        delete timers.current[gone.id]; // as dismissToast does: nothing kept for a toast that's gone
+        delete remaining.current[gone.id];
         live.current.delete(gone.id);
       }
       return next;

@@ -9,6 +9,7 @@ import { itemCategory, CATEGORY_FILTERS } from '../utils/fileTypes';
 import { searchItems } from '../components/layout/SearchBar';
 import FileBrowser from '../components/files/FileBrowser';
 import PageHeader from '../components/layout/PageHeader';
+import { RadioGroup } from '../components/common';
 import { FilterDropdown } from '../components/files/FileToolbar';
 import { useT } from '../i18n';
 import { labelName, localizeDataTemplate } from '../data/builtinText';
@@ -51,6 +52,16 @@ const MATCH = [
   { id: 'content', label: 'Inside files' },
   { id: 'ocr', label: 'Text in images & scans' },
 ];
+
+/**
+ * The Owner filter's people: everyone else who owns an item you can see. One pass over the items, skipping owners
+ * already found (not a walk of every item for every user).
+ */
+export function ownerOptions(state) {
+  const found = new Set();
+  for (const i of Object.values(state.items)) if (i.ownerId !== state.meId && !found.has(i.ownerId) && canSee(state, i)) found.add(i.ownerId);
+  return state.users.filter((u) => found.has(u.id));
+}
 
 export default function SearchView() {
   const t = useT();
@@ -115,7 +126,8 @@ export default function SearchView() {
   const tpl = templates.find((x) => x.id === f.tpl);
   const typeLabel = CATEGORY_FILTERS.find((c) => c.id === f.type)?.label;
   const title = q ? t('Results for “{q}”', { q }) : label && active.length === 1 ? t('Label: {name}', { name: labelName(label, t) }) : tpl && active.length === 1 ? localizeDataTemplate(tpl, t).name : f.type !== 'all' && active.length === 1 ? t(typeLabel) : active.length ? t('Filtered results') : t('Search');
-  const owners = useMemo(() => state.users.filter((u) => u.id !== state.meId && Object.values(state.items).some((i) => i.ownerId === u.id && canSee(state, i))), [state]);
+  // Only when items, people or teams change: not on every presence or notification update.
+  const owners = useMemo(() => ownerOptions(state), [state.items, state.users, state.teams, state.meId]); // eslint-disable-line react-hooks/exhaustive-deps -- reads only these
 
   return (
     <div className="page page-browser">
@@ -123,11 +135,11 @@ export default function SearchView() {
         title={title}
         subtitle={q.trim() || active.length ? t('{n, plural, one {# result} other {# results}}', { n: results.length }) : undefined}
         actions={(
-          <div className="seg search-scope" role="radiogroup" aria-label={t('Location')}>
+          <RadioGroup className="seg search-scope" label={t('Location')}>
             {LOCATIONS.map((l) => (
               <button key={l.id} role="radio" aria-checked={f.in === l.id} className={f.in === l.id ? 'active' : ''} onClick={() => setParam('in', l.id)}>{t(l.label)}</button>
             ))}
-          </div>
+          </RadioGroup>
         )}
       />
 

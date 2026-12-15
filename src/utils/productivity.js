@@ -166,8 +166,10 @@ export function activityPhrase(action, you = false) {
 // ---- Audit entries as shown ----
 // Targets and details are recorded in English (the audit log and its CSV export keep them so); these turn the
 // recorded forms into the reader's language when shown. Anything else (names, titles, addresses) is shown as is.
-const AUDIT_WORDS = new Set(['Team folder', 'Organization', 'Anyone with the link', 'Edited', 'From trash', 'Kept signed in', 'This session only',
-  'First admin account created', 'Run manually', 'Automatic']);
+export const AUDIT_WORDS = new Set(['Team folder', 'Organization', 'Anyone with the link', 'Edited', 'From trash', 'Kept signed in', 'This session only',
+  'First admin account created', 'Run manually', 'Automatic', 'Moved to trash', 'Checked in', 'Checked out for editing', 'All markup removed',
+  'Wrong current password', 'Wrong two-factor code', 'Email on', 'Email off', 'A link to choose a password was emailed', 'A reset link was emailed',
+  'With an emailed link', 'signed out everywhere', 'signed out on other devices', 'Limited to organization from Data protection']);
 function auditPart(t, p, whole) {
   let m;
   if ((m = p.match(/^(\d+) (files?|file\(s\))$/))) return t('{n, plural, one {# file} other {# files}}', { n: Number(m[1]) });

@@ -259,15 +259,28 @@ export function TeamRenameDialog({ teamId, onClose }) {
   );
 }
 
+/**
+ * A team folder's activity: entries for the team, or for items in it, by id (a file elsewhere with the same name as
+ * one here has its own history). Names are only used for old entries recorded without ids.
+ */
+export function teamActivityEntries(state, team, max = 60) {
+  if (!team) return [];
+  const inTeam = Object.values(state.items).filter((i) => i.space === team.id);
+  const ids = new Set(inTeam.map((i) => i.id));
+  const names = new Set(inTeam.map((i) => i.name));
+  return state.audit.filter((a) => {
+    if (a.teamId === team.id) return true;
+    if (a.itemId || a.itemIds) return ids.has(a.itemId) || !!a.itemIds?.some((id) => ids.has(id));
+    if (a.teamId) return false;
+    return a.target === team.name || a.details === team.name || names.has(a.target);
+  }).slice(0, max);
+}
+
 export function TeamActivityDialog({ teamId, onClose }) {
   const { state } = useDrive();
   const t = useT();
   const team = state.teams.find((x) => x.id === teamId);
-  const entries = useMemo(() => {
-    if (!team) return [];
-    const names = new Set(Object.values(state.items).filter((i) => i.space === teamId).map((i) => i.name));
-    return state.audit.filter((a) => a.teamId === teamId || a.target === team.name || a.details === team.name || names.has(a.target)).slice(0, 60);
-  }, [state, team, teamId]);
+  const entries = useMemo(() => teamActivityEntries(state, team), [state.items, state.audit, team]); // eslint-disable-line react-hooks/exhaustive-deps -- reads only these
   if (!team) return null;
   return (
     <Modal title={t('{team} · Activity', { team: team.name })} onClose={onClose} width={560} icon={<Activity size={20} />}>

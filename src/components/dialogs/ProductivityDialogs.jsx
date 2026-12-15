@@ -4,7 +4,7 @@ import { useDrive } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { peopleWithAccess } from '../../store/selectors';
 import { toDateInput, fromDateInput, pastDateError } from '../../utils/format';
-import { Modal, Avatar, FileIcon } from '../common';
+import { Modal, Avatar, FileIcon, RadioGroup } from '../common';
 import { useT } from '../../i18n';
 import { canShareItem } from '../../sharing/canShare';
 import { isGuest, defaultGuestExpiry, sharingPolicyBlock } from '../../sharing/guests';
@@ -121,9 +121,9 @@ export function TaskDialog({ itemId, taskId, onClose }) {
         )}
         {shareProblem && <div className="field-error" role="alert">{shareProblem}</div>}
         <div className="field"><span className="field-label">{t('Priority')}</span>
-          <div className="seg" role="radiogroup" aria-label={t('Priority')}>
+          <RadioGroup className="seg" label={t('Priority')}>
             {[['low', 'Low'], ['normal', 'Normal'], ['high', 'High']].map(([v, l]) => <button type="button" key={v} role="radio" aria-checked={priority === v} className={priority === v ? 'active' : ''} onClick={() => setPriority(v)}>{t(l)}</button>)}
-          </div>
+          </RadioGroup>
         </div>
         <label className="field"><span className="field-label">{t('Notes')} <span className="muted">{t('(optional)')}</span></span>
           <textarea className="input textarea" rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
@@ -206,10 +206,10 @@ export function ApprovalDialog({ itemId, onClose }) {
         </div>
         {picked.length > 1 && (
           <div className="field"><span className="field-label">{t('Approval rule')}</span>
-            <div className="seg full" role="radiogroup">
+            <RadioGroup className="seg full" label={t('Approval rule')}>
               <button type="button" role="radio" aria-checked={mode === 'all'} className={mode === 'all' ? 'active' : ''} onClick={() => setMode('all')}>{t('Everyone must approve')}</button>
               <button type="button" role="radio" aria-checked={mode === 'any'} className={mode === 'any' ? 'active' : ''} onClick={() => setMode('any')}>{t('Any one approver')}</button>
-            </div>
+            </RadioGroup>
           </div>
         )}
         <div className="form-grid">

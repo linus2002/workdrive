@@ -316,6 +316,10 @@ function FileTable({ files, state, actions, extra }) {
   );
 }
 
+/** Room in everyone's My Folders together: the per-person quota times the accounts that can still add files
+ * (deactivated and offboarded ones can't). */
+export const personalQuota = (state) => state.org.userQuota * state.users.filter((u) => u.status !== 'disabled').length;
+
 export default function StorageAnalytics({ stats: given = null }) {
   const { state } = useDrive();
   const t = useT();
@@ -346,7 +350,7 @@ export default function StorageAnalytics({ stats: given = null }) {
         <div className="chart-card">
           <div className="chart-title">{t('Team folders')}</div>
           <div className="muted small chart-desc">{t('Usage against each team\'s quota, fullest first')}</div>
-          <MeterList rows={[...s.teams, { id: 'personal', name: t('Personal spaces'), used: s.personalUsed, quota: state.org.userQuota * state.users.length }]} />
+          <MeterList rows={[...s.teams, { id: 'personal', name: t('Personal spaces'), used: s.personalUsed, quota: personalQuota(state) }]} />
         </div>
         <div className="chart-card">
           <div className="chart-title">{t('By file type')}</div>

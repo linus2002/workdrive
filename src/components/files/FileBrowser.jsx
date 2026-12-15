@@ -197,6 +197,17 @@ function matchesModified(ts, f) {
   return true;
 }
 
+/**
+ * Shift-selection: the ids from the anchor to `to` in the order on screen, and the anchor used. An anchor that isn't
+ * on screen (hidden by a filter) is replaced by `fallback`: by default the row itself, so the click or key acts like
+ * a plain one instead of selecting nothing or the wrong rows.
+ */
+export function rangeFrom(ids, anchor, to, fallback = to) {
+  const from = anchor && ids.includes(anchor) ? anchor : fallback;
+  const [a, b] = [ids.indexOf(from), ids.indexOf(to)].sort((x, y) => x - y);
+  return { anchor: from, ids: a < 0 ? [to] : ids.slice(a, b + 1) };
+}
+
 export default function FileBrowser({
   items, context = 'browse', columns = ['owner', 'modified', 'size', 'shared'], emptyState, query = '',
   dropTarget, loadingKey, defaultSort = { key: 'name', dir: 'asc' }, foldersFirst = true, showFilters = true, relevanceSort = false,
@@ -270,13 +281,14 @@ export default function FileBrowser({
     return byRelevance ? list : sortItems(list, sort, state, foldersFirst);
   }, [items, filters, sort, sortState, state.meId, foldersFirst, context]); // eslint-disable-line react-hooks/exhaustive-deps -- state is read only through sortState
 
-  // prune selection when items disappear
+  // prune selection when items disappear; a hidden anchor goes too, so the next Shift+click starts afresh
   useEffect(() => {
+    const ids = new Set(processed.map((i) => i.id));
     setSelected((sel) => {
-      const ids = new Set(processed.map((i) => i.id));
       const next = new Set([...sel].filter((id) => ids.has(id)));
       return next.size === sel.size ? sel : next;
     });
+    setAnchor((a) => (a && !ids.has(a) ? null : a));
   }, [processed]);
 
   // ?highlight=<id> (from "Show in folder" / notifications): select and scroll to that item once loaded. If a
@@ -381,9 +393,9 @@ export default function FileBrowser({
 
   const onRowClick = useCallback((e, item) => {
     if (e.shiftKey && anchor) {
-      const ids = (view === 'grid' ? gridOrder : processed).map((i) => i.id);
-      const [a, b] = [ids.indexOf(anchor), ids.indexOf(item.id)].sort((x, y) => x - y);
-      setSelected(new Set(ids.slice(a, b + 1)));
+      const r = rangeFrom((view === 'grid' ? gridOrder : processed).map((i) => i.id), anchor, item.id);
+      setSelected(new Set(r.ids));
+      setAnchor(r.anchor);
     } else if (e.metaKey || e.ctrlKey) {
       toggleSelect(item);
       return;
@@ -491,7 +503,13 @@ export default function FileBrowser({
         }
         if (!next) return;
         setFocusId(next.id);
-        if (e.shiftKey) setSelected((s) => new Set([...s, next.id])); else { setSelected(new Set([next.id])); setAnchor(next.id); }
+        if (e.shiftKey) {
+          // The range from the anchor to the new row, like Shift+click and Shift+Home/End: stepping back shrinks it.
+          // With no anchor on screen, the row the move started from becomes the anchor.
+          const r = rangeFrom(order.map((i) => i.id), anchor, next.id, oi >= 0 ? order[oi].id : next.id);
+          setSelected(new Set(r.ids));
+          setAnchor(r.anchor);
+        } else { setSelected(new Set([next.id])); setAnchor(next.id); }
         reveal(next.id);
         // Arrowing from a column header (or from nowhere): hand focus to the list, which tracks the current row.
         const ae = document.activeElement;
@@ -508,9 +526,9 @@ export default function FileBrowser({
         if (!next) return;
         setFocusId(next.id);
         if (e.shiftKey && anchor) {
-          const ids = order.map((i) => i.id);
-          const [a, b] = [ids.indexOf(anchor), ids.indexOf(next.id)].sort((x, y) => x - y);
-          setSelected(new Set(ids.slice(a, b + 1)));
+          const r = rangeFrom(order.map((i) => i.id), anchor, next.id);
+          setSelected(new Set(r.ids));
+          setAnchor(r.anchor);
         } else { setSelected(new Set([next.id])); setAnchor(next.id); }
         reveal(next.id);
       } else if (e.key === 'Enter' && (selectedItems.length === 1 || (!selectedItems.length && idx >= 0))) {

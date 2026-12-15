@@ -272,16 +272,23 @@ export function useItemActions() {
       const folderName = uniqueName(api.get(), item.name.replace(/\.zip$/i, '') || 'Extracted', item.parentId, item.space);
       const folderId = api.createFolder(folderName, item.parentId, item.space);
       const folder = { id: folderId, space: item.space, name: folderName };
-      for (const d of dirs) api.ensureFolderPath(safeZipPath(d.path), folderId, item.space, { silent: true }); // one activity entry for the whole archive
-      for (const e of files) {
-        const parts = safeZipPath(e.path);
-        const name = parts.pop();
-        const parentId = parts.length ? api.ensureFolderPath(parts, folderId, item.space, { silent: true }) : folderId;
+      // Every folder in one change and every file in one more (like an upload), not one change of the whole
+      // workspace per entry: a big archive would freeze the tab. One activity entry for the whole archive.
+      const fileDirs = files.map((e) => safeZipPath(e.path).slice(0, -1));
+      const paths = [...dirs.map((d) => safeZipPath(d.path)), ...fileDirs.filter((p) => p.length)];
+      const leaves = paths.length ? api.ensureFolderPaths(paths, folderId, item.space, { silent: true }) : [];
+      let leaf = dirs.length;
+      const parentIds = fileDirs.map((p) => (p.length ? leaves[leaf++] : folderId));
+      const blobs = [];
+      const list = [];
+      for (const [i, e] of files.entries()) {
+        const name = safeZipPath(e.path).pop();
         const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
         const file = new File([e.data], name, { type: MIME[ext] || 'application/octet-stream', lastModified: e.date || Date.now() });
-        const created = api.createFile({ name, size: file.size, parentId, space: item.space, mime: file.type, silent: true, ...(await readUploadExtras(file)) }); // eslint-disable-line no-await-in-loop
-        registerBlob(created.id, file);
+        blobs.push(file);
+        list.push({ name, size: file.size, parentId: parentIds[i], space: item.space, mime: file.type, silent: true, ...(await readUploadExtras(file)) }); // eslint-disable-line no-await-in-loop
       }
+      api.createFiles(list).forEach((created, i) => registerBlob(created.id, blobs[i]));
       api.logEvent('Archive extracted', item.name, `${files.length} file(s) into "${folder.name}"`, { itemId: item.id });
       ui.dismissToast(tid);
       toast(t('{n, plural, one {Extracted # file into "{name}"} other {Extracted # files into "{name}"}}', { n: files.length, name: folder.name }), { type: 'success', action: { label: t('Open'), onClick: () => navigate(folderRoute(folder)) } });

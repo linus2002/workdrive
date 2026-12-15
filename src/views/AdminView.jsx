@@ -15,10 +15,10 @@ import { KeyRound, FileSpreadsheet, FileUp, ChevronDown } from 'lucide-react';
 import { makeXlsx, saveBlob } from '../utils/exporters';
 import { exportRows } from '../users/userImport';
 import { twoFactorOn } from '../store/account';
-import { toCsv } from '../utils/csv';
+import { toCsv, csvBlob } from '../utils/csv';
 import { useUI } from '../store/UIContext';
 import { teamUsage, itemList } from '../store/selectors';
-import { formatSize, formatDate, formatDateTime } from '../utils/format';
+import { formatSize, formatDate, formatDateTime, fromDateInput } from '../utils/format';
 import { softBreaks } from '../utils/softBreaks';
 import { auditTarget, auditDetails } from '../utils/productivity';
 import PageHeader from '../components/layout/PageHeader';
@@ -37,7 +37,7 @@ const MonitoringTab = lazy(() => import('./MonitoringTab'));
 function exportUsers(users, format, orgName) {
   const rows = exportRows(users);
   const base = `${String(orgName || 'workdrive').replace(/[^\w-]+/g, '-').toLowerCase()}-users`;
-  if (format === 'csv') saveBlob(new Blob([`\uFEFF${toCsv(rows)}`], { type: 'text/csv;charset=utf-8' }), `${base}.csv`);
+  if (format === 'csv') saveBlob(csvBlob(toCsv(rows)), `${base}.csv`);
   else saveBlob(new Blob([makeXlsx(rows, { text: true })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `${base}.xlsx`);
 }
 
@@ -615,25 +615,34 @@ function PoliciesTab() {
   );
 }
 
+/**
+ * The Audit log's From / To days (yyyy-mm-dd) as [first, last] times, in the Settings time zone that the log's
+ * times are shown in (not the browser's): an event shown on Dec 14 is kept by From = Dec 14.
+ */
+export function auditDayRange(from, to) {
+  const start = fromDateInput(from, { endOfDay: false });
+  const end = fromDateInput(to); // 23:59:59 that day
+  return [start ?? -Infinity, end == null ? Infinity : end + 999];
+}
+
 function AuditTab() {
   const { state } = useDrive();
   const t = useT();
   const [q, setQ] = useState('');
   const [actor, setActor] = useState('all');
   const [action, setAction] = useState('all');
-  const [from, setFrom] = useState(''); // yyyy-mm-dd, local days
+  const [from, setFrom] = useState(''); // yyyy-mm-dd, days in the Settings time zone (the one times are shown in)
   const [to, setTo] = useState('');
   const [shown, setShown] = useState(200);
   const actions = useMemo(() => [...new Set(state.audit.map((a) => a.action))].sort(), [state.audit]);
-  const fromAt = from ? new Date(`${from}T00:00:00`).getTime() : -Infinity;
-  const toAt = to ? new Date(`${to}T23:59:59.999`).getTime() : Infinity;
+  const [fromAt, toAt] = auditDayRange(from, to);
   const list = state.audit.filter((a) => (actor === 'all' || a.actorId === actor) && (action === 'all' || a.action === action)
     && a.at >= fromAt && a.at <= toAt
     && (!q || `${a.target} ${a.details}`.toLowerCase().includes(q.toLowerCase())));
   const exportCsv = () => {
     const rows = [['Time', 'User', 'Action', 'Target', 'Details', 'IP'], ...list.map((a) => [new Date(a.at).toISOString(), state.users.find((u) => u.id === a.actorId)?.name || '', a.action, a.target, a.details || '', a.ip])];
     const csv = toCsv(rows); // escapes formula-like cells, e.g. a file name starting with "="
-    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    const url = URL.createObjectURL(csvBlob(csv));
     const el = document.createElement('a'); el.href = url; el.download = 'audit-log.csv'; el.click(); setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
   return (

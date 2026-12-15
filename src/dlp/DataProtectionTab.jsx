@@ -10,7 +10,7 @@ import { limitExposure, parentLinkSources } from './limitLinks';
 import { formatDateTime } from '../utils/format';
 import { useSearchIndex, indexStatus } from '../search/searchIndex';
 import { DETECTORS, SEVERITY, findingsFor, topSeverity, exposureOf, summarize } from './dlp';
-import { Switch, EmptyState, FileIcon } from '../components/common';
+import { Switch, EmptyState, FileIcon, RadioGroup } from '../components/common';
 import { Section, SettingRow } from '../views/SettingsView';
 import { useT } from '../i18n';
 import { detectorName, severityLabel } from './dlp';
@@ -99,13 +99,13 @@ export default function DataProtectionTab() {
         </SettingRow>
         {p.enabled && (
           <>
-            <div className="dlp-actions" role="radiogroup" aria-label={t('When sensitive files are shared')}>
+            <RadioGroup className="dlp-actions" label={t('When sensitive files are shared')}>
               {ACTIONS.map(([v, label, desc]) => (
                 <button key={v} role="radio" aria-checked={p.action === v} className={`dlp-action ${p.action === v ? 'on' : ''}`} onClick={() => set({ action: v }, t('Policy set to “{name}”', { name: t(label) }))}>
                   <strong>{t(label)}</strong><span className="muted small">{t(desc)}</span>
                 </button>
               ))}
-            </div>
+            </RadioGroup>
             <SettingRow title={t('Applies to files with')} desc={t("Lower-severity findings (like a list of email addresses) are still reported but don't trigger the policy.")}>
               <select className="select" value={p.minSeverity || 'medium'} onChange={(e) => set({ minSeverity: e.target.value }, t('Severity threshold saved'))} aria-label={t('Minimum severity')}>
                 <option value="high">{t('High severity only')}</option><option value="medium">{t('Medium or high')}</option><option value="low">{t('Any finding')}</option>
