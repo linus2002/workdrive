@@ -9,6 +9,7 @@
 //   mediaBytes(src)       → Promise<{ data: Uint8Array, mime }> for export (data: URLs and refs)
 import { useEffect, useState } from 'react';
 import { isServerMode } from '../data/storage/mode.js';
+import { t } from '../i18n/core';
 
 // Server mode: the bytes also go to the WorkDrive server (PUT /api/media/<id>) so everyone who can open the deck
 // sees them; this browser's IndexedDB is then only a cache. Visitors on a share link read through the link.
@@ -21,8 +22,8 @@ async function upload(id, blob) {
   let r;
   try {
     r = await fetch(`/api/media/${encodeURIComponent(id)}`, { method: 'PUT', credentials: 'same-origin', headers: { 'x-workdrive': '1', 'content-type': blob.type || 'application/octet-stream' }, body: blob });
-  } catch { throw new Error('Can’t reach the WorkDrive server to store this media file.'); }
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `The media file could not be stored (${r.status}).`);
+  } catch { throw new Error(t('Can’t reach the WorkDrive server to store this media file.')); }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || t('The media file could not be stored ({status}).', { status: r.status }));
 }
 /** Waits (ms) between tries of a download: a file another person just added may still be uploading. */
 export const retryDelays = [500, 1000, 2000, 4000, 8000];

@@ -1,4 +1,4 @@
-import { Fragment, createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ClipboardPaste, Scissors, Copy, Paintbrush, Undo2, Redo2, Bold, Italic, Underline, Strikethrough, Baseline, Highlighter, RemoveFormatting,
@@ -15,7 +15,7 @@ import {
   MoreHorizontal,
 } from 'lucide-react';
 import { keep, menuKeys, Btn, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useF6Regions, useDrags, onDrag, offDrag } from '../editor/ribbon';
-import { Group, useRibbonFold, ConfirmDialog, useScrollHints, useEditorCss, usePhone, isPhone, useKeyboardInset } from './editorUi';
+import { Group, useRibbonFold, ConfirmDialog, useScrollHints, useEditorCss, usePhone, isPhone, useKeyboardInset, tc } from './editorUi';
 import { useMediaSrc, mediaUrl, mediaBlob, isMediaRef, putMedia, persistDeckMedia, releaseMedia, loadAll } from './media';
 import { setClip, getClip } from './clipboard';
 import { createHistory } from './history';
@@ -25,7 +25,7 @@ import { checkPackage } from './pptxCheck';
 import { shiftListLevels } from './pptx';
 import { imageToDataUrl } from '../editor/images';
 import { sanitizeHtml, htmlToText } from '../editor/richText';
-import { t } from '../i18n/core';
+import { t, subscribeLanguage, activeLanguage } from '../i18n/core';
 import { saveBlob } from '../utils/exporters';
 import {
   SIZES, THEMES, LAYOUTS, PROMPT, GEOMS, TRANSITIONS, themeOf, themeDecor, textDefaults, geomPath, newSlide, applyLayout, layoutShapes, uid, freshShapes, copySlide, fileLayouts, FILE_LAYOUT,
@@ -161,8 +161,8 @@ const DeckCtx = createContext(null);
 
 /** What a screen reader hears for an object on the slide: its kind and its text or alt text. */
 export function shapeAria(s) {
-  const kind = s.kind === 'image' ? 'Picture' : s.kind === 'media' ? (s.media === 'audio' ? 'Audio' : 'Video') : s.kind === 'chart' ? 'Chart' : s.kind === 'smartart' ? 'SmartArt'
-    : s.kind === 'line' ? 'Line' : s.kind === 'ink' ? 'Ink drawing' : s.kind === 'zoom' ? 'Slide Zoom' : s.kind === 'ext' ? (s.label || 'Object') : s.ph === 'title' ? 'Title' : s.ph ? 'Placeholder' : s.kind === 'text' ? 'Text box' : (GEOMS[s.geom] || 'Shape');
+  const kind = s.kind === 'image' ? t('Picture') : s.kind === 'media' ? (s.media === 'audio' ? t('Audio') : t('Video')) : s.kind === 'chart' ? t('Chart') : s.kind === 'smartart' ? 'SmartArt'
+    : s.kind === 'line' ? t('Line') : s.kind === 'ink' ? t('Ink drawing') : s.kind === 'zoom' ? t('Slide Zoom') : s.kind === 'ext' ? (s.label || t('Object')) : s.ph === 'title' ? t('Title') : s.ph ? t('Placeholder') : s.kind === 'text' ? t('Text box') : t(GEOMS[s.geom] || 'Shape');
   const words = (s.kind === 'text' || s.kind === 'shape' ? shapeText(s).replace(/\s+/g, ' ').trim() : '') || s.alt || s.title || (s.kind === 'chart' ? s.chart?.title : '') || '';
   return words ? `${kind}: ${words.slice(0, 160)}` : kind;
 }
@@ -202,18 +202,18 @@ function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live, fl
     return (
       <div className="pp-shape" style={style} data-id={s.id} {...aria}>
         {s.chart && s.data ? <ChartView s={s} theme={theme} />
-          : <div className="pp-ext">{mediaSrc && <img src={mediaSrc} alt="" draggable={false} />}{!mediaSrc && <><span>{s.label || 'Object'}</span><small>Kept from the original file</small></>}</div>}
+          : <div className="pp-ext">{mediaSrc && <img src={mediaSrc} alt="" draggable={false} />}{!mediaSrc && <><span>{s.label || t('Object')}</span><small>{t('Kept from the original file')}</small></>}</div>}
       </div>
     );
   }
   if (s.kind === 'zoom') {
-    const t = deckOf?.deck.slides.find((x) => x.id === s.slideId);
+    const zt = deckOf?.deck.slides.find((x) => x.id === s.slideId);
     const { w: W0, h: H0 } = SIZES[deckOf?.deck.size] || SIZES['16:9'];
     const l = s.line && s.line !== 'none' ? s.line : null;
     return (
       <div className="pp-shape pp-zoom" style={{ ...style, overflow: 'hidden', outline: l ? `${l.w}px solid ${l.color}` : undefined }} data-id={s.id} {...aria}>
-        {t && deckOf.depth < 1 ? <div style={{ transform: `scale(${s.w / W0})`, transformOrigin: '0 0', width: W0, height: H0, pointerEvents: 'none' }}><DeckCtx.Provider value={{ ...deckOf, depth: deckOf.depth + 1 }}><SlideView deck={deckOf.deck} slide={t} /></DeckCtx.Provider></div>
-          : <div className="pp-media"><span>{t ? 'Slide Zoom' : 'Missing slide'}</span></div>}
+        {zt && deckOf.depth < 1 ? <div style={{ transform: `scale(${s.w / W0})`, transformOrigin: '0 0', width: W0, height: H0, pointerEvents: 'none' }}><DeckCtx.Provider value={{ ...deckOf, depth: deckOf.depth + 1 }}><SlideView deck={deckOf.deck} slide={zt} /></DeckCtx.Provider></div>
+          : <div className="pp-media"><span>{zt ? t('Slide Zoom') : t('Missing slide')}</span></div>}
       </div>
     );
   }
@@ -231,15 +231,15 @@ function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live, fl
     );
   }
   if (s.kind === 'media') {
-    const label = s.media === 'audio' ? 'Audio' : 'Video';
+    const label = s.media === 'audio' ? t('Audio') : t('Video');
     return (
       <div className="pp-shape" style={style} data-id={s.id} {...(live ? {} : aria)}>
         <div className={`pp-media ${s.media === 'audio' ? 'audio' : ''}`}>
-          {live && s.media === 'online' && embedUrl(s.src) ? <iframe src={embedUrl(s.src)} title={s.alt || s.title || 'Online video'} allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen sandbox="allow-scripts allow-same-origin allow-presentation allow-popups" referrerPolicy="strict-origin-when-cross-origin" />
+          {live && s.media === 'online' && embedUrl(s.src) ? <iframe src={embedUrl(s.src)} title={s.alt || s.title || t('Online video')} allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen sandbox="allow-scripts allow-same-origin allow-presentation allow-popups" referrerPolicy="strict-origin-when-cross-origin" />
             : live && s.media === 'video' ? <video src={mediaSrc || undefined} controls autoPlay={!!s.autoplay} aria-label={s.alt || s.title} />
               : live && s.media === 'audio' ? <audio src={mediaSrc || undefined} controls autoPlay={!!s.autoplay} aria-label={s.alt || s.title} />
-                : live && s.media === 'online' && s.src ? <a className="pp-video-link" href={s.src} target="_blank" rel="noopener noreferrer"><PlayIcon size={Math.min(56, s.h / 3)} aria-hidden="true" /><span>Open video</span><small>{(() => { try { return new URL(s.src).hostname; } catch { return ''; } })()}</small></a>
-                : <><PlayIcon size={Math.min(56, s.h / 3)} aria-hidden="true" />{s.media !== 'audio' && <span>{s.media === 'online' ? 'Online video' : label}</span>}{s.media !== 'audio' && <small>{s.title}</small>}</>}
+                : live && s.media === 'online' && s.src ? <a className="pp-video-link" href={s.src} target="_blank" rel="noopener noreferrer"><PlayIcon size={Math.min(56, s.h / 3)} aria-hidden="true" /><span>{t('Open video')}</span><small>{(() => { try { return new URL(s.src).hostname; } catch { return ''; } })()}</small></a>
+                : <><PlayIcon size={Math.min(56, s.h / 3)} aria-hidden="true" />{s.media !== 'audio' && <span>{s.media === 'online' ? t('Online video') : label}</span>}{s.media !== 'audio' && <small>{s.title}</small>}</>}
         </div>
       </div>
     );
@@ -300,9 +300,9 @@ function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live, fl
         <div className="pp-geom" style={{ background: grad ? `linear-gradient(${grad.angle}deg, ${grad.c1}, ${grad.c2})` : fill, boxShadow: innerShadow(s), border: line ? `${line.w}px ${line.dash === 'dot' ? 'dotted' : line.dash === 'dash' ? 'dashed' : 'solid'} ${line.color}` : undefined, borderRadius: s.geom === 'ellipse' ? '50%' : s.geom === 'roundRect' ? Math.min(s.w, s.h) * 0.17 : undefined }} />
       )}
       {(isText || s.html || editing) && (editing ? (
-        <div key="edit" ref={textRef} className={`pp-text pp-editing ${s.text?.wa || ''}`} style={textStyle} contentEditable suppressContentEditableWarning spellCheck role="textbox" aria-multiline="true" aria-label="Shape text" />
+        <div key="edit" ref={textRef} className={`pp-text pp-editing ${s.text?.wa || ''}`} style={textStyle} contentEditable suppressContentEditableWarning spellCheck role="textbox" aria-multiline="true" aria-label={t('Shape text')} />
       ) : prompt ? (
-        <div key="prompt" className="pp-text pp-prompt" style={{ ...textStyle, color: undefined }}>{s.ph === 'body' ? <ul><li>{PROMPT.body}</li></ul> : <p>{PROMPT[s.ph] || PROMPT.body}</p>}</div>
+        <div key="prompt" className="pp-text pp-prompt" style={{ ...textStyle, color: undefined }}>{s.ph === 'body' ? <ul><li>{t(PROMPT.body)}</li></ul> : <p>{t(PROMPT[s.ph] || PROMPT.body)}</p>}</div>
       ) : (
         <div key="view" ref={fitRef} className={`pp-text ${s.text?.wa || ''}`} style={textStyle} dangerouslySetInnerHTML={{ __html: viewHtml }} />
       ))}
@@ -456,6 +456,7 @@ export function showEscapeStep({ menu, grid, tool }) {
 }
 
 function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimings, onNarration, onInk, subs = false }) {
+  useSyncExternalStore(subscribeLanguage, activeLanguage, activeLanguage); // the show's controls in a newly chosen language
   const drags = useDrags();
   useSlideCss();
   const settings = { ...validShow(deck.show), subs: validShow(deck.show).subs && subs };
@@ -510,7 +511,7 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     if (!win || !win.document) return undefined;
     audience.win = win;
     const d = win.document;
-    d.title = 'Slide Show';
+    d.title = t('Slide Show');
     d.head.replaceChildren(...[...document.querySelectorAll('style, link[rel="stylesheet"]')].map((n) => n.cloneNode(true)));
     d.documentElement.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || 'light');
     d.body.style.cssText = 'margin:0;background:#000;overflow:hidden;';
@@ -816,7 +817,7 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
   );
   const strokes = [...(ink[si] || []), ...(live ? [live] : [])];
   /** The slide as the audience sees it, at scale kk (the presenter's own stage gets the pointer tools). */
-  const renderStage = (kk, main) => (ended ? <div className="pp-show-end">End of slide show, click to exit.</div> : (
+  const renderStage = (kk, main) => (ended ? <div className="pp-show-end">{t('End of slide show, click to exit.')}</div> : (
     <div className={`pp-show-stage tool-${tool}`} ref={main ? stageEl : undefined} style={{ width: w * kk, height: h * kk }} onPointerDown={main ? onDown : undefined}
       onPointerMove={main ? (e) => { if (tool === 'laser') { const [x, y] = toStage(e); setLaser({ x, y }); } } : undefined} onPointerLeave={main ? () => setLaser(null) : undefined}>
       {prev && prev.i != null && tr.type !== 'none' && layer(prev.i, `out t-${tr.type}`, `p${prev.key}`, animOf(prev.i, seqs[prev.i]?.length || 0, true, 0, 'pp-anim-prev'), 'pp-anim-prev', morph ? { ...deck.slides[prev.i], shapes: morph.removed } : null, kk)}
@@ -827,41 +828,41 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
         </svg>
       )}
       {tool === 'laser' && laser && <span className="pp-laser" style={{ left: laser.x * kk, top: laser.y * kk }} aria-hidden="true" />}
-      {screen && <div className={`pp-show-screen ${screen}`} aria-label={screen === 'black' ? 'Black screen' : 'White screen'} />}
+      {screen && <div className={`pp-show-screen ${screen}`} aria-label={screen === 'black' ? t('Black screen') : t('White screen')} />}
     </div>
   ));
   const stage = renderStage(k, true);
   onKeyRef.current = onKey;
-  const toolBtn = (t, label, I) => <button type="button" className={tool === t ? 'on' : ''} onClick={() => { setTool(t); setToolMenu(false); }} aria-pressed={tool === t}><I size={15} /> {label}</button>;
+  const toolBtn = (tl, label, I) => <button type="button" className={tool === tl ? 'on' : ''} onClick={() => { setTool(tl); setToolMenu(false); }} aria-pressed={tool === tl}><I size={15} /> {label}</button>;
   const bar = (
-    <div className="pp-show-bar" role="toolbar" aria-label="Slide show controls" onClick={(e) => e.stopPropagation()}>
-      <button type="button" onClick={back} aria-label="Previous slide"><ChevronLeft size={18} /></button>
+    <div className="pp-show-bar" role="toolbar" aria-label={t('Slide show controls')} onClick={(e) => e.stopPropagation()}>
+      <button type="button" onClick={back} aria-label={t('Previous slide')}><ChevronLeft size={18} /></button>
       <span>{Math.min(pos + 1, order.length)} / {order.length}</span>
-      <button type="button" onClick={next} aria-label="Next slide"><ChevronRight size={18} /></button>
+      <button type="button" onClick={next} aria-label={t('Next slide')}><ChevronRight size={18} /></button>
       <span className="pp-show-tools">
-        <button type="button" onClick={() => setToolMenu(!toolMenu)} aria-label="Pen and laser pointer tools" aria-expanded={toolMenu} className={tool !== 'arrow' ? 'on' : ''}><PenLine size={17} /></button>
+        <button type="button" onClick={() => setToolMenu(!toolMenu)} aria-label={t('Pen and laser pointer tools')} aria-expanded={toolMenu} className={tool !== 'arrow' ? 'on' : ''}><PenLine size={17} /></button>
         {toolMenu && (
           <div className="pp-show-menu" role="menu">
-            {toolBtn('arrow', 'Arrow', MousePointer2)}
-            {toolBtn('laser', 'Laser Pointer', Crosshair)}
-            {toolBtn('pen', 'Pen', PenLine)}
-            {toolBtn('highlighter', 'Highlighter', Highlighter)}
-            {toolBtn('eraser', 'Eraser', Eraser)}
-            <button type="button" onClick={() => { setInk((m) => ({ ...m, [si]: [] })); setToolMenu(false); }}><Trash2 size={15} /> Erase All Ink on Slide</button>
+            {toolBtn('arrow', t('Arrow'), MousePointer2)}
+            {toolBtn('laser', t('Laser Pointer'), Crosshair)}
+            {toolBtn('pen', t('Pen'), PenLine)}
+            {toolBtn('highlighter', t('Highlighter'), Highlighter)}
+            {toolBtn('eraser', t('Eraser'), Eraser)}
+            <button type="button" onClick={() => { setInk((m) => ({ ...m, [si]: [] })); setToolMenu(false); }}><Trash2 size={15} /> {t('Erase All Ink on Slide')}</button>
           </div>
         )}
       </span>
-      <button type="button" onClick={() => setGrid(true)} aria-label="See all slides"><LayoutGrid size={17} /></button>
-      <button type="button" onClick={() => setScreen(screen ? null : 'black')} aria-label="Black or unblack screen"><Square size={16} fill="currentColor" /></button>
-      <button type="button" onClick={finish} aria-label="End show"><X size={18} /></button>
+      <button type="button" onClick={() => setGrid(true)} aria-label={t('See all slides')}><LayoutGrid size={17} /></button>
+      <button type="button" onClick={() => setScreen(screen ? null : 'black')} aria-label={t('Black or unblack screen')}><Square size={16} fill="currentColor" /></button>
+      <button type="button" onClick={finish} aria-label={t('End show')}><X size={18} /></button>
     </div>
   );
   const gridView = grid && (
-    <div className="pp-show-grid" role="dialog" aria-label="All slides" onClick={(e) => e.stopPropagation()}>
-      <div className="pp-show-grid-head"><strong>All slides</strong><button type="button" onClick={() => setGrid(false)} aria-label="Close"><X size={18} /></button></div>
+    <div className="pp-show-grid" role="dialog" aria-label={t('All slides')} onClick={(e) => e.stopPropagation()}>
+      <div className="pp-show-grid-head"><strong>{t('All slides')}</strong><button type="button" onClick={() => setGrid(false)} aria-label={t('Close')}><X size={18} /></button></div>
       <div className="pp-show-grid-list">
         {order.map((s2, p) => (
-          <button key={deck.slides[s2].id} type="button" className={p === pos ? 'on' : ''} autoFocus={p === Math.min(pos, order.length - 1)} onClick={() => { setGrid(false); toSlide(p, p < pos); }} aria-label={`Slide ${s2 + 1}`}>
+          <button key={deck.slides[s2].id} type="button" className={p === pos ? 'on' : ''} autoFocus={p === Math.min(pos, order.length - 1)} onClick={() => { setGrid(false); toSlide(p, p < pos); }} aria-label={t('Slide {n}', { n: s2 + 1 })}>
             <Thumb deck={deck} slide={deck.slides[s2]} width={220} /><span>{s2 + 1}</span>
           </button>
         ))}
@@ -872,27 +873,27 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     const nxt = deck.slides[order[pos + 1]];
     const ak = aud?.w ? Math.max(0.05, Math.min(aud.w / w, aud.h / h)) : 1;
     return createPortal(
-      <div className={`pp-show pp-presenter tool-${tool}`} ref={root} tabIndex={-1} onKeyDown={onKey} role="dialog" aria-label="Presenter view" onClick={onClickShow}>
+      <div className={`pp-show pp-presenter tool-${tool}`} ref={root} tabIndex={-1} onKeyDown={onKey} role="dialog" aria-label={t('Presenter view')} onClick={onClickShow}>
         {aud?.root && createPortal(
           <div className={`pp-show tool-${tool}`} style={{ position: 'fixed', inset: 0, background: '#000', display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={onClickShow} role="presentation">
             {renderStage(ak, false)}
-            {!aud.win.document.fullscreenElement && <button type="button" className="pp-aud-fs" style={{ position: 'fixed', right: 12, bottom: 12, opacity: 0.7, background: '#222', color: '#fff', border: '1px solid #555', borderRadius: 4, padding: '6px 10px' }} onClick={(e) => { e.stopPropagation(); aud.win.document.documentElement.requestFullscreen?.().catch(() => {}); }}>Full screen</button>}
+            {!aud.win.document.fullscreenElement && <button type="button" className="pp-aud-fs" style={{ position: 'fixed', right: 12, bottom: 12, opacity: 0.7, background: '#222', color: '#fff', border: '1px solid #555', borderRadius: 4, padding: '6px 10px' }} onClick={(e) => { e.stopPropagation(); aud.win.document.documentElement.requestFullscreen?.().catch(() => {}); }}>{t('Full screen')}</button>}
           </div>, aud.root)}
         <div className="pp-pv-top" onClick={(e) => e.stopPropagation()}>
-          <span className="pp-pv-timer" aria-label="Time presenting">{clock(rh.total)}</span>
-          <button type="button" onClick={() => setRh((r) => ({ ...r, paused: !r.paused }))}>{rh.paused ? 'Resume' : 'Pause'}</button>
-          <button type="button" onClick={() => setRh({ slide: 0, total: 0, paused: false })}>Reset</button>
+          <span className="pp-pv-timer" aria-label={t('Time presenting')}>{clock(rh.total)}</span>
+          <button type="button" onClick={() => setRh((r) => ({ ...r, paused: !r.paused }))}>{rh.paused ? tc('Resume (continue)') : t('Pause')}</button>
+          <button type="button" onClick={() => setRh({ slide: 0, total: 0, paused: false })}>{t('Reset')}</button>
           <span className="grow" />
-          <span className="pp-pv-where" role="status">{aud?.root ? 'The audience sees the slides in the other window (move it to the projector).' : 'Pop-ups are blocked: the audience view is not open, so this window shows the slides.'}</span>
+          <span className="pp-pv-where" role="status">{aud?.root ? t('The audience sees the slides in the other window (move it to the projector).') : t('Pop-ups are blocked: the audience view is not open, so this window shows the slides.')}</span>
           <span>{new Date(clockNow).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</span>
-          <button type="button" onClick={finish}>End Slide Show</button>
+          <button type="button" onClick={finish}>{t('End Slide Show')}</button>
         </div>
         <div className="pp-pv-main">
           <div className="pp-pv-cur">{stage}{bar}</div>
           <div className="pp-pv-side" onClick={(e) => e.stopPropagation()}>
-            <div className="pp-pv-label">{nxt ? 'Next slide' : 'End of slide show'}</div>
-            {nxt ? <Thumb deck={deck} slide={nxt} width={Math.min(360, view.w * 0.3)} /> : <div className="pp-pv-endbox">End of slide show</div>}
-            <div className="pp-pv-label">Notes</div>
+            <div className="pp-pv-label">{nxt ? t('Next slide') : t('End of slide show')}</div>
+            {nxt ? <Thumb deck={deck} slide={nxt} width={Math.min(360, view.w * 0.3)} /> : <div className="pp-pv-endbox">{t('End of slide show')}</div>}
+            <div className="pp-pv-label">{t('Notes')}</div>
             {/* the notes' formatting from the opened file, while they are unchanged here */}
             {cur?.notesHtml && notesFormatted(cur) ? <div className="pp-pv-notes" dangerouslySetInnerHTML={{ __html: sanitizeHtml(cur.notesHtml) }} />
               : <div className="pp-pv-notes">{cur?.notes || <span className="muted">{t('No notes for this slide.')}</span>}</div>}
@@ -904,16 +905,16 @@ function SlideShow({ deck, start, onClose, mode = 'show', custom = null, onTimin
     );
   }
   return createPortal(
-    <div className={`pp-show ${idle || mode === 'export' ? 'idle' : ''} ${windowed ? 'windowed' : ''} ${mode === 'export' ? 'exporting' : ''} tool-${tool}`} ref={root} tabIndex={-1} onKeyDown={onKey} role="dialog" aria-label={windowed ? 'Reading view' : 'Slide show'}
+    <div className={`pp-show ${idle || mode === 'export' ? 'idle' : ''} ${windowed ? 'windowed' : ''} ${mode === 'export' ? 'exporting' : ''} tool-${tool}`} ref={root} tabIndex={-1} onKeyDown={onKey} role="dialog" aria-label={windowed ? t('Reading view') : t('Slide show')}
       onMouseMove={() => setIdle(false)} onClick={onClickShow} onContextMenu={(e) => { e.preventDefault(); back(); }}
       onPointerDown={phone ? onSwipeDown : undefined} onPointerUp={phone ? onSwipeUp : undefined}>
-      {windowed && <div className="pp-reading-top" onClick={(e) => e.stopPropagation()}><strong>{deckToSlides(deck)[si]?.title || 'Presentation'}</strong><button type="button" onClick={finish}>Exit Reading View</button></div>}
+      {windowed && <div className="pp-reading-top" onClick={(e) => e.stopPropagation()}><strong>{deckToSlides(deck)[si]?.title || t('Presentation')}</strong><button type="button" onClick={finish}>{t('Exit Reading View')}</button></div>}
       {stage}
       {bar}
       {caption && <div className="pp-subs" aria-live="polite">{caption}</div>}
-      {mode === 'record' && <div className="pp-rec-flag" aria-live="polite">● Recording narration{rec.current.stream ? '' : ' (no microphone — timings only)'}</div>}
+      {mode === 'record' && <div className="pp-rec-flag" aria-live="polite">{t('● Recording narration')}{rec.current.stream ? '' : ` ${t('(no microphone — timings only)')}`}</div>}
       {(mode === 'rehearse' || mode === 'record') && <RehearseBar slideSec={rh.slide} totalSec={rh.total} paused={rh.paused} onNext={next} onPause={() => setRh((r) => ({ ...r, paused: !r.paused }))} onRepeat={() => setRh((r) => ({ ...r, total: r.total - r.slide, slide: 0 }))} onEnd={finish} />}
-      {typed && <div className="pp-show-typed" aria-live="polite">Go to slide {typed}</div>}
+      {typed && <div className="pp-show-typed" aria-live="polite">{t('Go to slide {n}', { n: typed })}</div>}
       {gridView}
     </div>,
     document.body,
@@ -984,6 +985,7 @@ const consent = { web: false, speech: false };
 
 export default function SlideEditor({ deck: initial, onChange, name = 'Presentation', onSave, toast = () => {}, readOnly = false, author = 'You', flushRef, collab = null, peers = [], onPending, importNotes = null }) {
   const drags = useDrags();
+  useSyncExternalStore(subscribeLanguage, activeLanguage, activeLanguage); // show the ribbon in a newly chosen language
   useSlideCss();
   useEditorCss();
   const deckRef = useRef(null);
@@ -1315,7 +1317,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     // since typing started, so the slide's position can't be trusted.
     const holder = (d) => (d.master?.shapes?.some((x) => x.id === id) ? d.master : d.slides.find((sl) => sl.shapes.some((x) => x.id === id)));
     const sh = holder(deckRef.current)?.shapes.find((s) => s.id === id);
-    if (!sh) { if (collabRef.current && html && el.textContent.trim()) toast('Someone else deleted the slide or shape you were typing in.', { type: 'warning' }); return; }
+    if (!sh) { if (collabRef.current && html && el.textContent.trim()) toast(t('Someone else deleted the slide or shape you were typing in.'), { type: 'warning' }); return; }
     const clean = html === '<p><br></p>' || html === '<ul><li><br></li></ul>' || !el.textContent.trim() && !/<img|<table/.test(html) ? '' : html;
     if (clean !== (sh.html || '')) mutate((d) => { const sl = holder(d); if (sl) sl.shapes = sl.shapes.map((s) => (s.id === id ? { ...s, html: clean } : s)); });
   };
@@ -1356,7 +1358,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     let alive = true;
     (async () => {
       const failed = await persistDeckMedia(deckRef.current);
-      if (failed && alive) toast(`${failed} media file${failed === 1 ? '' : 's'} of this presentation couldn’t be stored (storage may be full, or the server can’t be reached). Saving keeps the slides, but those files may be missing later.`, { type: 'error', duration: 9000 });
+      if (failed && alive) toast(t('{n, plural, one {# media file of this presentation couldn’t be stored (storage may be full, or the server can’t be reached). Saving keeps the slides, but that file may be missing later.} other {# media files of this presentation couldn’t be stored (storage may be full, or the server can’t be reached). Saving keeps the slides, but those files may be missing later.}}', { n: failed }), { type: 'error', duration: 9000 });
       // older decks: media embedded as data: URLs move to the media store (keeps saves small)
       const big = [];
       const visit = (s) => { if ((s.kind === 'media' || s.kind === 'image') && /^data:/.test(s.src || '') && s.src.length > BIG_DATA_URL) big.push(s); };
@@ -1375,7 +1377,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   /** Keep a file's bytes in the media store; resolves to its reference (or rejects with a message to show). */
   const storeMedia = async (blob) => {
-    try { return await putMedia(blob); } catch (err) { throw new Error(`This file couldn’t be stored (${err?.message || 'storage is full or blocked'}). It was not added.`); }
+    try { return await putMedia(blob); } catch (err) { throw new Error(t('This file couldn’t be stored ({reason}). It was not added.', { reason: err?.message || t('storage is full or blocked') })); }
   };
   /** A data: URL (pictures made here) moved to the media store; kept as is when it can't be stored. */
   const storeDataUrl = async (src) => {
@@ -1388,7 +1390,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     // Someone else is typing in this box right now: two people typing in one box would overwrite each other's
     // words (its text is saved as a whole), so wait for them, as PowerPoint Online does.
     const typing = peers.find((p) => p.cursor?.editing === id);
-    if (typing) { setSel([id]); toast(`${typing.name || 'Someone'} is typing in this box. You can edit it once they click out of it.`, { type: 'info' }); return; }
+    if (typing) { setSel([id]); toast(t('{name} is typing in this box. You can edit it once they click out of it.', { name: typing.name || t('Someone') }), { type: 'info' }); return; }
     commitText();
     setSel([id]);
     setEditing(id);
@@ -1690,7 +1692,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     });
   };
   const distribute = (axis) => {
-    if (selShapes.length < 3) { toast('Select three or more shapes to distribute them', { type: 'info' }); return; }
+    if (selShapes.length < 3) { toast(t('Select three or more shapes to distribute them'), { type: 'info' }); return; }
     const [pos, size] = axis === 'h' ? ['x', 'w'] : ['y', 'h'];
     const sorted = [...selShapes].sort((a, b) => a[pos] - b[pos]);
     const first = sorted[0]; const last = sorted[sorted.length - 1];
@@ -1721,14 +1723,14 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     return true;
   };
   const insertPicture = async (file, at) => {
-    if (!file || !/^image\//.test(file.type)) { toast('Choose a picture file (PNG, JPG or GIF)', { type: 'warning' }); return; }
+    if (!file || !/^image\//.test(file.type)) { toast(t('Choose a picture file (PNG, JPG or GIF)'), { type: 'warning' }); return; }
     try {
       const { src: data, natW, natH } = await imageToDataUrl(file, 1600);
       const src = await storeDataUrl(data);
       const k = Math.min(1, (SW * 0.6) / natW, (SH * 0.6) / natH);
       const w = Math.round(natW * k); const h = Math.round(natH * k);
       addShapes([{ id: uid('sh'), kind: 'image', x: Math.round(at ? at.x - w / 2 : (SW - w) / 2), y: Math.round(at ? at.y - h / 2 : (SH - h) / 2), w, h, rot: 0, src, alt: file.name.replace(/\.[^.]+$/, '') }]);
-    } catch (err) { toast(err?.message || 'Could not insert the picture', { type: 'error' }); }
+    } catch (err) { toast(err?.message || t('Could not insert the picture'), { type: 'error' }); }
   };
   const onPaste = (e) => {
     if (readOnly) return;
@@ -2042,13 +2044,13 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     if (inMaster()) return;
     commitText();
     setClip('slide', cloneDeck(deckRef.current.slides[cur]));
-    toast(cut ? 'Slide cut' : 'Slide copied', { type: 'info', duration: 1500 });
+    toast(cut ? t('Slide cut') : t('Slide copied'), { type: 'info', duration: 1500 });
     if (cut) deleteSlide(cur);
   };
   const pasteSlides = () => {
     if (inMaster()) return;
     const c = getClip('slide')?.data;
-    if (!c) { toast('Copy or cut a slide first', { type: 'info' }); return; }
+    if (!c) { toast(t('Copy or cut a slide first'), { type: 'info' }); return; }
     const copy = copySlide(c, animId);
     // From another presentation: its layout and original-file links don't apply here.
     if (!deckRef.current.slides.some((x) => x.id === c.id) && c.srcPkg !== deckRef.current.pkg?.ref) { delete copy.srcLayout; delete copy.srcPkg; }
@@ -2124,7 +2126,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       sl.shapes.forEach((s) => { if (s.html && countInHtml(s.html, find.text, find.matchCase)) s.html = editHtml(s.html, (r) => { n += replaceInRoot(r, find.text, find.matchCase, find.repl, -1); }); });
       if (sl.notes) { const before = sl.notes; let c = 0; sl.notes = before.replace(findRe(find.text, find.matchCase), () => { c += 1; return find.repl; }); n += c; }
     }));
-    toast(n ? `Replaced ${n} occurrence${n === 1 ? '' : 's'}` : 'Nothing to replace', { type: n ? 'success' : 'info' });
+    toast(n ? t('{n, plural, one {Replaced # occurrence} other {Replaced # occurrences}}', { n }) : t('Nothing to replace'), { type: n ? 'success' : 'info' });
   };
   const openFind = (replace) => { setFind((f) => ({ ...f, open: true, replace: replace && !readOnly, idx: 0 })); setTimeout(() => { findInput.current?.focus(); findInput.current?.select(); }, 0); };
 
@@ -2143,7 +2145,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const blob = await deckToPptx(deckRef.current, pptxOpts());
       if (import.meta.env?.DEV) { const { readZip } = await import('../utils/zip'); const problems = checkPackage(await readZip(blob)); if (problems.length) console.warn('pptx structure problems', problems); } // eslint-disable-line no-console
       saveBlob(blob, `${name.replace(/\.[^.]+$/, '') || 'Presentation'}.pptx`);
-    } catch (err) { toast(err?.message || 'Could not create the PowerPoint file', { type: 'error' }); }
+    } catch (err) { toast(err?.message || t('Could not create the PowerPoint file'), { type: 'error' }); }
   };
 
   /* ----- Ribbon ----- */
@@ -2178,7 +2180,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         {Object.entries(LAYOUTS).map(([k, l]) => (
           <button key={k} type="button" className={`pp-layout ${current === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); onPick(k); }}>
             <span className="pp-layout-mini">{l.phs.map((p, i) => <i key={i} className={p.ph} style={{ left: `${(p.x / 1280) * 100}%`, top: `${(p.y / 720) * 100}%`, width: `${(p.w / 1280) * 100}%`, height: `${(p.h / 720) * 100}%` }} />)}</span>
-            <span>{l.name}</span>
+            <span>{t(l.name)}</span>
           </button>
         ))}
       </div>
@@ -2190,10 +2192,10 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     </Drop>
   );
   const shapesGallery = (id, big) => (
-    <Drop id={id} {...P} big={big} icon={Shapes} label="Shapes">
+    <Drop id={id} {...P} big={big} icon={Shapes} label={t('Shapes')}>
       <div className="pp-shape-grid">
         {SHAPE_GALLERY.map(([k, l]) => (
-          <button key={k} type="button" className="pp-shape-pick" onMouseDown={keep} onClick={() => pickShape(k)} aria-label={l} data-tip={l}>
+          <button key={k} type="button" className="pp-shape-pick" onMouseDown={keep} onClick={() => pickShape(k)} aria-label={t(l)} data-tip={t(l)}>
             <svg viewBox="-4 -4 108 108" width="26" height="26">
               {k === 'line' ? <line x1="0" y1="100" x2="100" y2="0" stroke="currentColor" strokeWidth="8" /> : k === 'arrow' ? <><line x1="0" y1="100" x2="88" y2="12" stroke="currentColor" strokeWidth="8" /><path d="M100 0 L60 10 L90 40 Z" fill="currentColor" /></>
                 : k === 'textbox' ? <><rect x="2" y="2" width="96" height="96" fill="none" stroke="currentColor" strokeWidth="6" /><text x="50" y="72" fontSize="60" textAnchor="middle" fill="currentColor">A</text></>
@@ -2207,11 +2209,11 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   );
   const outlineMenu = (
     <>
-      <Palette none noneLabel="No Outline" onPick={(c) => { setMenu(null); if (c) setLineColor(c); fmtShape({ line: c ? { ...(one?.line && one.line !== 'none' ? one.line : { w: 1 }), color: c } : 'none' }); }} />
-      <div className="sx-menu-head">Weight</div>
-      {[0.75, 1, 1.5, 2.25, 3, 4.5, 6].map((w) => <MenuItem key={w} label={`${w} pt`} onClick={() => { setMenu(null); updShapes(sel, (s) => ({ ...s, line: { color: (s.line && s.line !== 'none' ? s.line.color : null) || lineColor, w, dash: s.line?.dash } })); }} />)}
-      <div className="sx-menu-head">Dashes</div>
-      {[['solid', 'Solid'], ['dash', 'Dash'], ['dot', 'Round Dot']].map(([k, l]) => <MenuItem key={k} label={l} onClick={() => { setMenu(null); updShapes(sel, (s) => ({ ...s, line: { color: lineColor, w: 1.5, ...(s.line && s.line !== 'none' ? s.line : {}), dash: k } })); }} />)}
+      <Palette none noneLabel={t('No Outline')} onPick={(c) => { setMenu(null); if (c) setLineColor(c); fmtShape({ line: c ? { ...(one?.line && one.line !== 'none' ? one.line : { w: 1 }), color: c } : 'none' }); }} />
+      <div className="sx-menu-head">{t('Weight')}</div>
+      {[0.75, 1, 1.5, 2.25, 3, 4.5, 6].map((w) => <MenuItem key={w} label={t('{w} pt', { w })} onClick={() => { setMenu(null); updShapes(sel, (s) => ({ ...s, line: { color: (s.line && s.line !== 'none' ? s.line.color : null) || lineColor, w, dash: s.line?.dash } })); }} />)}
+      <div className="sx-menu-head">{t('Dashes')}</div>
+      {[['solid', 'Solid'], ['dash', 'Dash'], ['dot', 'Round Dot']].map(([k, l]) => <MenuItem key={k} label={t(l)} onClick={() => { setMenu(null); updShapes(sel, (s) => ({ ...s, line: { color: lineColor, w: 1.5, ...(s.line && s.line !== 'none' ? s.line : {}), dash: k } })); }} />)}
     </>
   );
 
@@ -2224,7 +2226,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const k = Math.min(1, (SW * 0.7) / w, (SH * 0.7) / h);
       const ww = Math.round(w * k); const hh = Math.round(h * k);
       addShapes([{ id: uid('sh'), kind: 'image', x: Math.round((SW - ww) / 2), y: Math.round((SH - hh) / 2), w: ww, h: hh, rot: 0, src, alt: String(alt || '').slice(0, 200) }]);
-    } catch (err) { toast(err?.message || 'Could not insert it', { type: 'error' }); }
+    } catch (err) { toast(err?.message || t('Could not insert it'), { type: 'error' }); }
   };
   const insertWordArt = (wa) => {
     setMenu(null);
@@ -2232,7 +2234,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   };
   const insertMedia = async (file, media) => {
     if (!file) return;
-    if (file.size > MAX_MEDIA_FILE) { toast(`That file is too big (the limit is ${MAX_MEDIA_FILE / 1024 / 1024} MB). Use Online Video for longer clips.`, { type: 'warning' }); return; }
+    if (file.size > MAX_MEDIA_FILE) { toast(t('That file is too big (the limit is {mb} MB). Use Online Video for longer clips.', { mb: MAX_MEDIA_FILE / 1024 / 1024 }), { type: 'warning' }); return; }
     if (blockedByFinal()) return;
     // The file is kept as a separate media file (not inside the presentation's data), so saving stays small and fast.
     const src = await storeMedia(file);
@@ -2241,8 +2243,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   };
   const insertOnlineVideo = ({ url, title }) => {
     const src = onlineVideoSrc(url);
-    if (!src) { toast('Paste the https:// address of the video', { type: 'warning' }); return; }
-    if (!embedUrl(url)) toast('This site can’t be played inside the slide: in the slide show the video opens in a new tab. YouTube, Vimeo, Dailymotion, Loom and Stream videos play in the slide.', { type: 'info', duration: 7000 });
+    if (!src) { toast(t('Paste the https:// address of the video'), { type: 'warning' }); return; }
+    if (!embedUrl(url)) toast(t('This site can’t be played inside the slide: in the slide show the video opens in a new tab. YouTube, Vimeo, Dailymotion, Loom and Stream videos play in the slide.'), { type: 'info', duration: 7000 });
     setDlg(null);
     addShapes([{ id: uid('sh'), kind: 'media', media: 'online', src, title: title || url, alt: title || 'Online video', x: Math.round((SW - 640) / 2), y: Math.round((SH - 360) / 2), w: 640, h: 360, rot: 0 }]);
   };
@@ -2250,7 +2252,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const openLink = () => {
     setMenu(null);
     if (editing) { restoreRange(); linkRange.current = rangeRef.current?.cloneRange() || null; setDlg({ kind: 'link', text: true }); return; }
-    if (!sel.length) { toast('Select an object or some text to link', { type: 'info' }); return; }
+    if (!sel.length) { toast(t('Select an object or some text to link'), { type: 'info' }); return; }
     setDlg({ kind: 'link', link: one?.link || null });
   };
   const linkRange = useRef(null);
@@ -2347,7 +2349,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const bgInput = useRef(null);
   const onBgFile = async (file) => {
     if (!file || !/^image\//.test(file.type)) return;
-    try { const { src } = await imageToDataUrl(file, 1920); setBg({ type: 'image', src: await storeDataUrl(src) }); } catch (err) { toast(err?.message || 'Could not use that picture', { type: 'error' }); }
+    try { const { src } = await imageToDataUrl(file, 1920); setBg({ type: 'image', src: await storeDataUrl(src) }); } catch (err) { toast(err?.message || t('Could not use that picture'), { type: 'error' }); }
   };
 
   /* ----- Review: spelling, thesaurus, accessibility, comments ----- */
@@ -2434,7 +2436,9 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       textOf: shapeText, colorOf: (s) => textDefaults(s, theme).color,
       bgOf: (sl) => { const b = validBg(sl.bg); return typeof b === 'string' ? b : b?.type === 'gradient' ? b.c1 : theme.bg; },
     });
-    setA11y(issues.map((x) => ({ ...x, group: x.kind, title: x.text, why: A11Y_WHY[x.kind] || '', fix: x.fix === 'alt' ? 'alt' : undefined })));
+    // (the issue names and texts stay English in extras.js; shown here in the chosen language)
+    const where = (text) => text.replace(/^Slide (\d+)(?:: (Video or audio|Picture)$)?/, (m, n, what) => (what ? t('Slide {n}: {what}', { n, what: t(what) }) : t('Slide {n}', { n })));
+    setA11y(issues.map((x) => ({ ...x, group: x.kind, title: where(x.text), why: A11Y_WHY[x.kind] ? t(A11Y_WHY[x.kind]) : '', fix: x.fix === 'alt' ? 'alt' : undefined })));
     setPane('a11y');
   };
   const myName = author || 'You';
@@ -2450,7 +2454,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const i = (cur + dir * n + d.slides.length * n) % d.slides.length;
       if (d.slides[i].comments?.length) { goSlide(i); setPane('comments'); return; }
     }
-    if (comments.length) setPane('comments'); else toast('There are no comments in this presentation', { type: 'info' });
+    if (comments.length) setPane('comments'); else toast(t('There are no comments in this presentation'), { type: 'info' });
   };
 
   /* ----- View: outline ----- */
@@ -2468,8 +2472,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   });
   const keepTimings = (times, total) => {
     if (!Object.keys(times).length) return;
-    setDlg({ kind: 'confirm', title: 'Rehearse Timings', message: `The total time for the slide show was ${clock(total)}. Do you want to keep the new slide timings?`, okLabel: 'Keep Timings', cancelLabel: 'Don’t Keep',
-      onOk: () => { mutate((d) => d.slides.forEach((s) => { if (times[s.id] != null) s.transition = { ...(s.transition || { type: 'none', dur: 0.6 }), after: times[s.id] }; })); toast('Slide timings saved', { type: 'success' }); } });
+    setDlg({ kind: 'confirm', title: t('Rehearse Timings'), message: t('The total time for the slide show was {time}. Do you want to keep the new slide timings?', { time: clock(total) }), okLabel: t('Keep Timings'), cancelLabel: t('Don’t Keep'),
+      onOk: () => { mutate((d) => d.slides.forEach((s) => { if (times[s.id] != null) s.transition = { ...(s.transition || { type: 'none', dur: 0.6 }), after: times[s.id] }; })); toast(t('Slide timings saved'), { type: 'success' }); } });
   };
 
   /* ----- Shape Format / Picture Format ----- */
@@ -2479,7 +2483,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const patchSel = (patch) => updShapes(sel, (s) => (typeof patch === 'function' ? patch(s) : { ...s, ...patch }));
   const patchFx = (fx) => patchSel((s) => { const n = { ...s, fx: { ...(s.fx || {}), ...fx } }; if ('shadow' in fx) delete n.shadow; Object.keys(n.fx).forEach((k) => { if (n.fx[k] == null || n.fx[k] === false) delete n.fx[k]; }); return n; });
   const doGroup = () => {
-    if (sel.length < 2) { toast('Select two or more objects to group', { type: 'info' }); return; }
+    if (sel.length < 2) { toast(t('Select two or more objects to group'), { type: 'info' }); return; }
     const gid = uid('grp');
     mutate((_, sl) => { sl.shapes = groupShapes(sl.shapes.map((s) => (sel.includes(s.id) ? (({ group, ...r }) => r)(s) : s)), sel, gid); });
   };
@@ -2497,7 +2501,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const mergeShapes = async (op) => {
     setMenu(null);
     const list = selShapes.filter((s) => s.kind === 'shape' || s.kind === 'text');
-    if (list.length < 2) { toast('Select two or more shapes to merge', { type: 'info' }); return; }
+    if (list.length < 2) { toast(t('Select two or more shapes to merge'), { type: 'info' }); return; }
     const bb = bounds(list);
     const k = 2;
     const cv = document.createElement('canvas');
@@ -2537,7 +2541,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const startCrop = () => {
     setMenu(null);
     const pic = selShapes.find((s) => s.kind === 'image');
-    if (!pic) { toast('Select a picture to crop it', { type: 'info' }); return; }
+    if (!pic) { toast(t('Select a picture to crop it'), { type: 'info' }); return; }
     commitText(); setSel([pic.id]); setCropId(cropId === pic.id ? null : pic.id); focusCanvas();
   };
   const cropRatio = (rw, rh) => { setMenu(null); updShapes(selShapes.filter((s) => s.kind === 'image').map((s) => s.id), (s) => { const p = cropToRatio(s, rw, rh); const n = { ...s, ...p }; if (!p.crop) delete n.crop; return n; }); };
@@ -2547,7 +2551,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const { src: data, natW, natH } = await imageToDataUrl(file, 1600);
       const src = await storeDataUrl(data);
       updShapes([one.id], (s) => { const n = { ...s, src, h: Math.round((s.w * natH) / natW), alt: file.name.replace(/\.[^.]+$/, '') }; delete n.crop; return n; });
-    } catch (err) { toast(err?.message || 'Could not use that picture', { type: 'error' }); }
+    } catch (err) { toast(err?.message || t('Could not use that picture'), { type: 'error' }); }
   };
   const resetPicture = () => { setMenu(null); patchSel((s) => { const n = { ...s }; ['adj', 'alpha', 'fx', 'mask', 'shadow'].forEach((k) => delete n[k]); n.line = 'none'; return n; }); };
   const selMove = (id, d) => mutate((_, sl) => {
@@ -2618,7 +2622,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   };
   const screenshot = async () => {
     setMenu(null);
-    if (!navigator.mediaDevices?.getDisplayMedia) { toast('This browser can’t take screenshots', { type: 'warning' }); return; }
+    if (!navigator.mediaDevices?.getDisplayMedia) { toast(t('This browser can’t take screenshots'), { type: 'warning' }); return; }
     let stream = null;
     try {
       stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
@@ -2631,12 +2635,12 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const k = Math.min(1, (SW * 0.8) / cv.width, (SH * 0.8) / cv.height);
       const w = Math.round(cv.width * k); const h = Math.round(cv.height * k);
       addShapes([{ id: uid('sh'), kind: 'image', x: Math.round((SW - w) / 2), y: Math.round((SH - h) / 2), w, h, rot: 0, src, alt: 'Screenshot' }]);
-    } catch (err) { if (err?.name !== 'NotAllowedError') toast(err?.message || 'Could not take the screenshot', { type: 'error' }); }
+    } catch (err) { if (err?.name !== 'NotAllowedError') toast(err?.message || t('Could not take the screenshot'), { type: 'error' }); }
     finally { stream?.getTracks().forEach((t) => t.stop()); }
   };
   const screenRecording = async () => {
     if (recording) { recording.stop(); return; }
-    if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaRecorder === 'undefined') { toast('This browser can’t record the screen', { type: 'warning' }); return; }
+    if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaRecorder === 'undefined') { toast(t('This browser can’t record the screen'), { type: 'warning' }); return; }
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
       const rec = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm', videoBitsPerSecond: 1_200_000 });
@@ -2651,8 +2655,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       stream.getVideoTracks()[0].addEventListener('ended', () => { if (rec.state === 'recording') rec.stop(); });
       rec.start(1000);
       setRecording({ stop: () => { if (rec.state === 'recording') rec.stop(); } });
-      toast('Recording the screen. Choose Stop Recording (or stop sharing) when you’re done.', { type: 'info' });
-    } catch (err) { if (err?.name !== 'NotAllowedError') toast(err?.message || 'Could not record the screen', { type: 'error' }); }
+      toast(t('Recording the screen. Choose Stop Recording (or stop sharing) when you’re done.'), { type: 'info' });
+    } catch (err) { if (err?.name !== 'NotAllowedError') toast(err?.message || t('Could not record the screen'), { type: 'error' }); }
   };
   const insertAction = (action) => {
     setMenu(null);
@@ -2668,7 +2672,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     if (inMaster()) return;
     commitText();
     const targets = deckRef.current.slides.filter((s) => !s.hidden).slice(0, 12);
-    if (!targets.length) { toast('Add more slides first', { type: 'info' }); return; }
+    if (!targets.length) { toast(t('Add more slides first'), { type: 'info' }); return; }
     const cols = Math.min(4, targets.length); const rows = Math.ceil(targets.length / cols);
     const gap = 24; const w = Math.floor((SW - 160 - gap * (cols - 1)) / cols); const th = Math.round((w * SH) / SW);
     const top = Math.max(170, Math.round((SH - rows * th - (rows - 1) * gap) / 2) + 40);
@@ -2689,7 +2693,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     try {
       const other = await pptxToDeck(file);
       setDlg({ kind: 'reuse', other, pick: other.slides.map((s) => s.id) });
-    } catch (err) { toast(err?.message || 'Could not read that presentation', { type: 'error' }); }
+    } catch (err) { toast(err?.message || t('Could not read that presentation'), { type: 'error' }); }
   };
   const reuseSlides = (other, ids) => {
     setDlg(null);
@@ -2699,8 +2703,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const copies = picked.map((s) => { const c = cloneDeck(s); const map = {}; c.id = uid('sl'); c.shapes.forEach((x) => { map[x.id] = uid('sh'); x.id = map[x.id]; }); c.anims = (c.anims || []).filter((a) => map[a.shapeId]).map((a) => ({ ...a, id: animId(), shapeId: map[a.shapeId] })); return c; });
       d.slides.splice(cur + 1, 0, ...copies);
     });
-    toast(`${picked.length} slide${picked.length === 1 ? '' : 's'} added`, { type: 'success' });
-    persistDeckMedia(deckRef.current).then((n) => { if (n) toast('Some pictures or objects of the inserted slides couldn’t be stored in this browser', { type: 'warning' }); });
+    toast(t('{n, plural, one {# slide added} other {# slides added}}', { n: picked.length }), { type: 'success' });
+    persistDeckMedia(deckRef.current).then((n) => { if (n) toast(t('Some pictures or objects of the inserted slides couldn’t be stored in this browser'), { type: 'warning' }); });
   };
   const applyIdea = (idea) => mutate((_, sl) => {
     sl.shapes = idea.shapes.map((x) => (String(x.id).startsWith('dz-') ? { ...x, id: uid('sh') } : x)).map((x) => { const n = { ...x }; if (n.crop === undefined) delete n.crop; return n; });
@@ -2734,23 +2738,23 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     try {
       const other = await pptxToDeck(file, { keepPackage: false });
       setDlg({ kind: 'compare', name: file.name, diffs: compareDecks(deckToSlides(deckRef.current), deckToSlides(other)), other });
-    } catch (err) { toast(err?.message || 'Could not read that presentation', { type: 'error' }); }
+    } catch (err) { toast(err?.message || t('Could not read that presentation'), { type: 'error' }); }
   };
   const lookupText = () => {
     const s2 = window.getSelection()?.toString().trim();
     return s2 || (one ? shapeText(one).trim().slice(0, 200) : '');
   };
   const openWeb = (url) => { setMenu(null); window.open(url, '_blank', 'noopener'); };
-  const notAvailable = (k) => { setMenu(null); toast(`${NOT_AVAILABLE[k]} is not available in this version of the presentation editor.`, { type: 'info', duration: 5000 }); };
+  const notAvailable = (k) => { setMenu(null); toast(t('{command} is not available in this version of the presentation editor.', { command: t(NOT_AVAILABLE[k]) }), { type: 'info', duration: 5000 }); };
   /** Smart Lookup and Translate send the selected text to Microsoft Bing: ask once per session first. */
   const webLookup = (what) => {
     const q = lookupText();
-    if (!q) { toast('Select some text first', { type: 'info' }); return; }
+    if (!q) { toast(t('Select some text first'), { type: 'info' }); return; }
     const url = what === 'translate' ? `https://www.bing.com/translator?text=${encodeURIComponent(q)}` : `https://www.bing.com/search?q=${encodeURIComponent(q)}`;
     if (consent.web) { openWeb(url); return; }
     setMenu(null);
-    setDlg({ kind: 'confirm', title: what === 'translate' ? 'Translate' : 'Smart Lookup', okLabel: 'Send and Open', cancelLabel: 'Cancel',
-      message: `${what === 'translate' ? 'Translate' : 'Smart Lookup'} sends the selected text to Microsoft Bing, an outside service, and opens the result in a new tab:\n\n“${q.slice(0, 160)}${q.length > 160 ? '…' : ''}”\n\nDon’t use it for confidential text. You won’t be asked again in this session.`,
+    setDlg({ kind: 'confirm', title: what === 'translate' ? t('Translate') : t('Smart Lookup'), okLabel: t('Send and Open'), cancelLabel: t('Cancel'),
+      message: t('{command} sends the selected text to Microsoft Bing, an outside service, and opens the result in a new tab:\n\n“{text}”\n\nDon’t use it for confidential text. You won’t be asked again in this session.', { command: what === 'translate' ? t('Translate') : t('Smart Lookup'), text: `${q.slice(0, 160)}${q.length > 160 ? '…' : ''}` }),
       onOk: () => { consent.web = true; openWeb(url); } });
   };
 
@@ -2764,9 +2768,9 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       if (times[sl.id] != null) sl.transition = { ...(sl.transition || { type: 'none', dur: 0.6 }), after: times[sl.id] };
     }));
     const n = Object.keys(urls).length;
-    toast(n ? `Narration recorded on ${n} slide${n === 1 ? '' : 's'}${big ? ` (${big} couldn’t be stored)` : ''}` : 'Slide timings recorded', { type: big ? 'warning' : 'success' });
+    toast(n ? t('{n, plural, one {Narration recorded on # slide} other {Narration recorded on # slides}}', { n }) + (big ? ` ${t('({n} couldn’t be stored)', { n: big })}` : '') : t('Slide timings recorded'), { type: big ? 'warning' : 'success' });
   };
-  const keepInk = (map) => setDlg({ kind: 'confirm', title: 'Ink Annotations', message: 'Do you want to keep your ink annotations? Kept ink is added to the slides as drawings.', okLabel: 'Keep', cancelLabel: 'Discard',
+  const keepInk = (map) => setDlg({ kind: 'confirm', title: t('Ink Annotations'), message: t('Do you want to keep your ink annotations? Kept ink is added to the slides as drawings.'), okLabel: t('Keep'), cancelLabel: t('Discard'),
     onOk: () => mutate((d) => d.slides.forEach((sl) => {
       (map[sl.id] || []).forEach((st) => { if (st.pts.length) sl.shapes.push(inkShape(uid('sh'), st.pts, { kind: st.hl ? 'highlighter' : 'pen', color: st.color, w: st.w })); });
     })) });
@@ -2785,138 +2789,138 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     if (videoJob) return;
     const r = await import('./render.jsx');
     const fmt = r.videoFormat();
-    if (!fmt) { toast('This browser can’t record video', { type: 'warning' }); return; }
+    if (!fmt) { toast(t('This browser can’t record video'), { type: 'warning' }); return; }
     const abort = new AbortController();
     setVideoJob({ done: 0, total: 0, ext: fmt.ext, abort });
     try {
       const out = await r.recordVideo(deckRef.current, { signal: abort.signal, onProgress: (done, total) => setVideoJob((j) => (j ? { ...j, done, total } : j)) });
       saveBlob(out.blob, `${name.replace(/\.[^.]+$/, '') || 'Presentation'}.${out.ext}`);
-      toast(out.ext === 'mp4' ? 'Video saved (MP4)' : 'Video saved as WebM — this browser can’t record MP4. WebM plays in Chrome, Edge, Firefox and VLC; convert it to MP4 for PowerPoint or older players.', { type: 'success', duration: out.ext === 'mp4' ? 4000 : 9000 });
-    } catch (err) { if (err?.name !== 'AbortError') toast(err?.message || 'Could not export the video', { type: 'error' }); }
+      toast(out.ext === 'mp4' ? t('Video saved (MP4)') : t('Video saved as WebM — this browser can’t record MP4. WebM plays in Chrome, Edge, Firefox and VLC; convert it to MP4 for PowerPoint or older players.'), { type: 'success', duration: out.ext === 'mp4' ? 4000 : 9000 });
+    } catch (err) { if (err?.name !== 'AbortError') toast(err?.message || t('Could not export the video'), { type: 'error' }); }
     finally { setVideoJob(null); }
   };
-  const setFinal = (on) => { setMenu(null); deckRef.current.final = on || undefined; if (!on) delete deckRef.current.final; changed(); if (on) toast('Marked as final: this asks people not to edit (anyone can still choose Edit Anyway — it isn’t a security control)', { type: 'info' }); };
+  const setFinal = (on) => { setMenu(null); deckRef.current.final = on || undefined; if (!on) delete deckRef.current.final; changed(); if (on) toast(t('Marked as final: this asks people not to edit (anyone can still choose Edit Anyway — it isn’t a security control)'), { type: 'info' }); };
 
   const sectionsGroup = (
-    <Drop id="sections" {...P} icon={FolderPlus} label="Section" showLabel>
-      <MenuItem icon={FolderPlus} label="Add Section" onClick={addSection} />
-      <MenuItem label="Rename Section" onClick={() => renameSection()} />
-      <MenuItem label="Remove Section" onClick={() => removeSection()} />
-      <MenuItem label="Remove All Sections" onClick={() => { setMenu(null); mutate((d) => { d.sections = []; }); }} />
+    <Drop id="sections" {...P} icon={FolderPlus} label={t('Section')} showLabel>
+      <MenuItem icon={FolderPlus} label={t('Add Section')} onClick={addSection} />
+      <MenuItem label={t('Rename Section')} onClick={() => renameSection()} />
+      <MenuItem label={t('Remove Section')} onClick={() => removeSection()} />
+      <MenuItem label={t('Remove All Sections')} onClick={() => { setMenu(null); mutate((d) => { d.sections = []; }); }} />
       <div className="wd-sep" />
-      <MenuItem label="Collapse All" onClick={() => { setMenu(null); foldSections(true); }} />
-      <MenuItem label="Expand All" onClick={() => { setMenu(null); foldSections(false); }} />
+      <MenuItem label={t('Collapse All')} onClick={() => { setMenu(null); foldSections(true); }} />
+      <MenuItem label={t('Expand All')} onClick={() => { setMenu(null); foldSections(false); }} />
     </Drop>
   );
 
   const home = (
     <>
-      <Group label="Clipboard">
+      <Group label={t('Clipboard')}>
         <div className="wd-drop split big-split" data-menu="paste">
-          <button type="button" className="wd-btn big" onMouseDown={keep} onClick={async () => { if (!pasteShapes()) { try { const t = await navigator.clipboard.readText(); if (t) addShapes([{ id: uid('sh'), kind: 'text', x: 120, y: 200, w: SW - 240, h: 80, rot: 0, html: sanitizeHtml(t.split('\n').map((l) => `<p>${l.replace(/&/g, '&amp;').replace(/</g, '&lt;') || '<br>'}</p>`).join('')), text: { size: 18 } }]); } catch { toast('Press Ctrl+V to paste', { type: 'info' }); } } }} aria-label="Paste" data-tip="Paste (Ctrl+V)"><ClipboardPaste size={24} strokeWidth={1.6} /><span className="wd-btn-label">Paste</span></button>
-          <button type="button" className="wd-btn wd-drop-btn arrow-only under" onMouseDown={keep} onClick={() => setMenu(menu === 'paste' ? null : 'paste')} aria-label="Paste options" aria-expanded={menu === 'paste'}><ChevronDown size={12} /></button>
-          {menu === 'paste' && <div className="wd-pop" role="menu" onKeyDown={menuKeys}><MenuItem icon={ClipboardPaste} label="Paste" detail="Ctrl+V" onClick={() => { setMenu(null); if (!pasteShapes()) toast('Press Ctrl+V to paste from other apps', { type: 'info' }); }} /><MenuItem icon={ImageIcon} label="Picture…" onClick={() => { setMenu(null); fileInput.current?.click(); }} /></div>}
+          <button type="button" className="wd-btn big" onMouseDown={keep} onClick={async () => { if (!pasteShapes()) { try { const t = await navigator.clipboard.readText(); if (t) addShapes([{ id: uid('sh'), kind: 'text', x: 120, y: 200, w: SW - 240, h: 80, rot: 0, html: sanitizeHtml(t.split('\n').map((l) => `<p>${l.replace(/&/g, '&amp;').replace(/</g, '&lt;') || '<br>'}</p>`).join('')), text: { size: 18 } }]); } catch { toast(t('Press Ctrl+V to paste'), { type: 'info' }); } } }} aria-label={t('Paste')} data-tip={t('Paste (Ctrl+V)')}><ClipboardPaste size={24} strokeWidth={1.6} /><span className="wd-btn-label">{t('Paste')}</span></button>
+          <button type="button" className="wd-btn wd-drop-btn arrow-only under" onMouseDown={keep} onClick={() => setMenu(menu === 'paste' ? null : 'paste')} aria-label={t('Paste options')} aria-expanded={menu === 'paste'}><ChevronDown size={12} /></button>
+          {menu === 'paste' && <div className="wd-pop" role="menu" onKeyDown={menuKeys}><MenuItem icon={ClipboardPaste} label={t('Paste')} detail="Ctrl+V" onClick={() => { setMenu(null); if (!pasteShapes()) toast(t('Press Ctrl+V to paste from other apps'), { type: 'info' }); }} /><MenuItem icon={ImageIcon} label={t('Picture…')} onClick={() => { setMenu(null); fileInput.current?.click(); }} /></div>}
         </div>
         <div className="wd-col">
-          <Btn icon={Scissors} label="Cut" tip="Cut (Ctrl+X)" disabled={!sel.length && !editing} onClick={() => { if (editing) { restoreRange(); document.execCommand('cut'); } else { copyShapes(null, true); } }} />
-          <Btn icon={Copy} label="Copy" tip="Copy (Ctrl+C)" disabled={!sel.length && !editing} onClick={() => { if (editing) { restoreRange(); document.execCommand('copy'); } else copyShapes(null); }} />
-          <Btn icon={Paintbrush} label="Format Painter" tip="Format Painter: copy a shape's look, then click another shape" disabled={!one} onClick={() => { painter.current = { fill: one.fill, line: one.line, shadow: one.shadow, text: { ...one.text } }; toast('Click the shape to apply the formatting to', { type: 'info' }); }} />
+          <Btn icon={Scissors} label={t('Cut')} tip={t('Cut (Ctrl+X)')} disabled={!sel.length && !editing} onClick={() => { if (editing) { restoreRange(); document.execCommand('cut'); } else { copyShapes(null, true); } }} />
+          <Btn icon={Copy} label={t('Copy')} tip={t('Copy (Ctrl+C)')} disabled={!sel.length && !editing} onClick={() => { if (editing) { restoreRange(); document.execCommand('copy'); } else copyShapes(null); }} />
+          <Btn icon={Paintbrush} label={t('Format Painter')} tip={t('Format Painter: copy a shape\'s look, then click another shape')} disabled={!one} onClick={() => { painter.current = { fill: one.fill, line: one.line, shadow: one.shadow, text: { ...one.text } }; toast(t('Click the shape to apply the formatting to'), { type: 'info' }); }} />
         </div>
       </Group>
-      {!masterView && <Group label="Slides">
+      {!masterView && <Group label={t('Slides')}>
         <div className="wd-drop split big-split" data-menu="newslide">
-          <button type="button" className="wd-btn big" onMouseDown={keep} onClick={() => addSlide()} aria-label="New Slide" data-tip="New Slide (Ctrl+M)"><Plus size={24} strokeWidth={1.6} /><span className="wd-btn-label">New Slide</span></button>
-          <button type="button" className="wd-btn wd-drop-btn arrow-only under" onMouseDown={keep} onClick={() => setMenu(menu === 'newslide' ? null : 'newslide')} aria-label="New Slide layouts" aria-expanded={menu === 'newslide'}><ChevronDown size={12} /></button>
+          <button type="button" className="wd-btn big" onMouseDown={keep} onClick={() => addSlide()} aria-label={t('New Slide')} data-tip={t('New Slide (Ctrl+M)')}><Plus size={24} strokeWidth={1.6} /><span className="wd-btn-label">{t('New Slide')}</span></button>
+          <button type="button" className="wd-btn wd-drop-btn arrow-only under" onMouseDown={keep} onClick={() => setMenu(menu === 'newslide' ? null : 'newslide')} aria-label={t('New Slide layouts')} aria-expanded={menu === 'newslide'}><ChevronDown size={12} /></button>
           {menu === 'newslide' && (
             <div className="wd-pop" role="menu" onKeyDown={menuKeys}>
               {layoutButtons((k) => addSlide(k), null)}
               <div className="wd-sep" />
-              <MenuItem icon={CopyPlus} label="Duplicate Selected Slides" detail="Ctrl+D" onClick={() => { setMenu(null); duplicateSlide(); }} />
-              <MenuItem icon={FileDown} label="Reuse Slides…" detail="From another .pptx" onClick={() => { setMenu(null); reuseInput.current?.click(); }} />
+              <MenuItem icon={CopyPlus} label={t('Duplicate Selected Slides')} detail="Ctrl+D" onClick={() => { setMenu(null); duplicateSlide(); }} />
+              <MenuItem icon={FileDown} label={t('Reuse Slides…')} detail={t('From another .pptx')} onClick={() => { setMenu(null); reuseInput.current?.click(); }} />
             </div>
           )}
         </div>
         <div className="wd-col wide">
-          {layoutPicker(setLayout, 'layout', 'Layout', false, slide.layout)}
-          <Btn icon={RotateCcw} label="Reset" showLabel tip="Reset the placeholders to the layout's positions" onClick={resetSlide} />
-          <Btn icon={Trash2} label="Delete" showLabel tip="Delete slide" onClick={() => deleteSlide()} />
+          {layoutPicker(setLayout, 'layout', t('Layout'), false, slide.layout)}
+          <Btn icon={RotateCcw} label={t('Reset')} showLabel tip={t('Reset the placeholders to the layout\'s positions')} onClick={resetSlide} />
+          <Btn icon={Trash2} label={t('Delete')} showLabel tip={t('Delete slide')} onClick={() => deleteSlide()} />
         </div>
         <div className="wd-col wide">
           {sectionsGroup}
         </div>
       </Group>}
-      <Group label="Font">
+      <Group label={t('Font')}>
         <div className="wd-rows">
           <div className="wd-row">
-            <Combo id="font" {...P} label="Font" value={curFont} options={FONTS} width={140} onPick={(v) => fmtText('font', v)} render={(f) => <span style={{ fontFamily: `'${f}'` }}>{f}</span>} />
-            <Combo id="size" {...P} label="Font size" value={curSize} options={SIZES_PT} width={58} onPick={(v) => { const n = Number(v); if (n >= 1 && n <= 400) fmtText('size', n); }} />
-            <Btn icon={AArrowUp} label="Increase Font Size" tip="Increase Font Size (Ctrl+])" onClick={() => fmtText('grow', 1)} />
-            <Btn icon={AArrowDown} label="Decrease Font Size" tip="Decrease Font Size (Ctrl+[)" onClick={() => fmtText('grow', -1)} />
-            <Btn icon={RemoveFormatting} label="Clear All Formatting" onClick={() => fmtText('clear')} />
+            <Combo id="font" {...P} label={t('Font')} value={curFont} options={FONTS} width={140} onPick={(v) => fmtText('font', v)} render={(f) => <span style={{ fontFamily: `'${f}'` }}>{f}</span>} />
+            <Combo id="size" {...P} label={t('Font size')} value={curSize} options={SIZES_PT} width={58} onPick={(v) => { const n = Number(v); if (n >= 1 && n <= 400) fmtText('size', n); }} />
+            <Btn icon={AArrowUp} label={t('Increase Font Size')} tip={t('Increase Font Size (Ctrl+])')} onClick={() => fmtText('grow', 1)} />
+            <Btn icon={AArrowDown} label={t('Decrease Font Size')} tip={t('Decrease Font Size (Ctrl+[)')} onClick={() => fmtText('grow', -1)} />
+            <Btn icon={RemoveFormatting} label={t('Clear All Formatting')} onClick={() => fmtText('clear')} />
           </div>
           <div className="wd-row">
-            <Btn icon={Bold} label="Bold" tip="Bold (Ctrl+B)" active={on('b')} onClick={() => fmtText('b')} />
-            <Btn icon={Italic} label="Italic" tip="Italic (Ctrl+I)" active={on('i')} onClick={() => fmtText('i')} />
-            <Btn icon={Underline} label="Underline" tip="Underline (Ctrl+U)" active={on('u')} onClick={() => fmtText('u')} />
-            <Btn icon={Strikethrough} label="Strikethrough" active={editing ? !!caretFmt?.s : false} onClick={() => fmtText('s')} />
-            <Btn icon={Sparkles} label="Text Shadow" tip="Shape shadow" active={!!one?.shadow} onClick={() => fmtShape({ shadow: !one?.shadow })} disabled={!sel.length} />
-            <Drop id="case" {...P} icon={CaseSensitive} label="Change Case">
-              {[['sentence', 'Sentence case.'], ['lower', 'lowercase'], ['upper', 'UPPERCASE'], ['title', 'Capitalize Each Word'], ['toggle', 'tOGGLE cASE']].map(([k, l]) => <MenuItem key={k} label={l} onClick={() => { setMenu(null); fmtText('case', k); }} />)}
+            <Btn icon={Bold} label={t('Bold')} tip={t('Bold (Ctrl+B)')} active={on('b')} onClick={() => fmtText('b')} />
+            <Btn icon={Italic} label={t('Italic')} tip={t('Italic (Ctrl+I)')} active={on('i')} onClick={() => fmtText('i')} />
+            <Btn icon={Underline} label={t('Underline')} tip={t('Underline (Ctrl+U)')} active={on('u')} onClick={() => fmtText('u')} />
+            <Btn icon={Strikethrough} label={t('Strikethrough')} active={editing ? !!caretFmt?.s : false} onClick={() => fmtText('s')} />
+            <Btn icon={Sparkles} label={t('Text Shadow')} tip={t('Shape shadow')} active={!!one?.shadow} onClick={() => fmtShape({ shadow: !one?.shadow })} disabled={!sel.length} />
+            <Drop id="case" {...P} icon={CaseSensitive} label={t('Change Case')}>
+              {[['sentence', 'Sentence case.'], ['lower', 'lowercase'], ['upper', 'UPPERCASE'], ['title', 'Capitalize Each Word'], ['toggle', 'tOGGLE cASE']].map(([k, l]) => <MenuItem key={k} label={t(l)} onClick={() => { setMenu(null); fmtText('case', k); }} />)}
             </Drop>
-            <Drop id="hl" {...P} icon={Highlighter} label="Text Highlight Color" swatch={hiColor} main={() => fmtText('hl', hiColor)}>
+            <Drop id="hl" {...P} icon={Highlighter} label={t('Text Highlight Color')} swatch={hiColor} main={() => fmtText('hl', hiColor)}>
               <div className="wd-pal-grid hl">{HIGHLIGHTS.map((c) => <button key={c} type="button" className="wd-color big" style={{ background: c }} onMouseDown={keep} onClick={() => { setMenu(null); setHiColor(c); fmtText('hl', c); }} aria-label={c} />)}</div>
-              <button type="button" className="wd-menu-item" onMouseDown={keep} onClick={() => { setMenu(null); fmtText('hl', null); }}><span className="wd-chip none" /> No Color</button>
+              <button type="button" className="wd-menu-item" onMouseDown={keep} onClick={() => { setMenu(null); fmtText('hl', null); }}><span className="wd-chip none" /> {t('No Color')}</button>
             </Drop>
-            <Drop id="fcolor" {...P} icon={Baseline} label="Font Color" swatch={fontColor} main={() => fmtText('color', fontColor)}>
+            <Drop id="fcolor" {...P} icon={Baseline} label={t('Font Color')} swatch={fontColor} main={() => fmtText('color', fontColor)}>
               <Palette automatic={theme.text} onPick={(c) => { setMenu(null); setFontColor(c); fmtText('color', c); }} />
             </Drop>
           </div>
         </div>
       </Group>
-      <Group label="Paragraph">
+      <Group label={t('Paragraph')}>
         <div className="wd-rows">
           <div className="wd-row">
-            <Btn icon={List} label="Bullets" active={editing ? !!caretFmt?.ul : false} onClick={() => fmtText('list', 'ul')} />
-            <Btn icon={ListOrdered} label="Numbering" active={editing ? !!caretFmt?.ol : false} onClick={() => fmtText('list', 'ol')} />
-            <Btn icon={IndentDecrease} label="Decrease List Level" tip="Decrease List Level (Shift+Tab)" onClick={() => fmtText('indent', -1)} />
-            <Btn icon={IndentIncrease} label="Increase List Level" tip="Increase List Level (Tab)" onClick={() => fmtText('indent', 1)} />
-            <Drop id="lh" {...P} icon={ChevronsUpDown} label="Line Spacing">
+            <Btn icon={List} label={t('Bullets')} active={editing ? !!caretFmt?.ul : false} onClick={() => fmtText('list', 'ul')} />
+            <Btn icon={ListOrdered} label={t('Numbering')} active={editing ? !!caretFmt?.ol : false} onClick={() => fmtText('list', 'ol')} />
+            <Btn icon={IndentDecrease} label={t('Decrease List Level')} tip={t('Decrease List Level (Shift+Tab)')} onClick={() => fmtText('indent', -1)} />
+            <Btn icon={IndentIncrease} label={t('Increase List Level')} tip={t('Increase List Level (Tab)')} onClick={() => fmtText('indent', 1)} />
+            <Drop id="lh" {...P} icon={ChevronsUpDown} label={t('Line Spacing')}>
               {['1.0', '1.15', '1.5', '2.0', '2.5', '3.0'].map((v) => <MenuItem key={v} label={v} onClick={() => { setMenu(null); fmtText('lh', String(Number(v))); }} />)}
             </Drop>
           </div>
           <div className="wd-row">
-            <Btn icon={AlignLeft} label="Align Left" tip="Align Left (Ctrl+L)" active={on('align', 'left')} onClick={() => fmtText('align', 'left')} />
-            <Btn icon={AlignCenter} label="Center" tip="Center (Ctrl+E)" active={on('align', 'center')} onClick={() => fmtText('align', 'center')} />
-            <Btn icon={AlignRight} label="Align Right" tip="Align Right (Ctrl+R)" active={on('align', 'right')} onClick={() => fmtText('align', 'right')} />
-            <Btn icon={AlignJustify} label="Justify" tip="Justify (Ctrl+J)" active={on('align', 'justify')} onClick={() => fmtText('align', 'justify')} />
-            <Drop id="valign" {...P} icon={AlignVerticalJustifyCenter} label="Align Text">
-              <MenuItem icon={AlignVerticalJustifyStart} label="Top" active={td?.valign === 'top'} onClick={() => { setMenu(null); fmtText('valign', 'top'); }} />
-              <MenuItem icon={AlignVerticalJustifyCenter} label="Middle" active={td?.valign === 'middle'} onClick={() => { setMenu(null); fmtText('valign', 'middle'); }} />
-              <MenuItem icon={AlignVerticalJustifyEnd} label="Bottom" active={td?.valign === 'bottom'} onClick={() => { setMenu(null); fmtText('valign', 'bottom'); }} />
+            <Btn icon={AlignLeft} label={t('Align Left')} tip={t('Align Left (Ctrl+L)')} active={on('align', 'left')} onClick={() => fmtText('align', 'left')} />
+            <Btn icon={AlignCenter} label={t('Center')} tip={t('Center (Ctrl+E)')} active={on('align', 'center')} onClick={() => fmtText('align', 'center')} />
+            <Btn icon={AlignRight} label={t('Align Right')} tip={t('Align Right (Ctrl+R)')} active={on('align', 'right')} onClick={() => fmtText('align', 'right')} />
+            <Btn icon={AlignJustify} label={t('Justify')} tip={t('Justify (Ctrl+J)')} active={on('align', 'justify')} onClick={() => fmtText('align', 'justify')} />
+            <Drop id="valign" {...P} icon={AlignVerticalJustifyCenter} label={t('Align Text')}>
+              <MenuItem icon={AlignVerticalJustifyStart} label={t('Top')} active={td?.valign === 'top'} onClick={() => { setMenu(null); fmtText('valign', 'top'); }} />
+              <MenuItem icon={AlignVerticalJustifyCenter} label={t('Middle')} active={td?.valign === 'middle'} onClick={() => { setMenu(null); fmtText('valign', 'middle'); }} />
+              <MenuItem icon={AlignVerticalJustifyEnd} label={t('Bottom')} active={td?.valign === 'bottom'} onClick={() => { setMenu(null); fmtText('valign', 'bottom'); }} />
             </Drop>
           </div>
         </div>
       </Group>
-      <Group label="Text">
+      <Group label={t('Text')}>
         <div className="wd-col wide">
-          <Drop id="tdir" {...P} icon={ArrowDownUp} label="Text Direction" showLabel>
-            {Object.entries(TEXT_DIRS).map(([k, l]) => <MenuItem key={k} label={l} active={(one?.text?.dir || 'horz') === k} onClick={() => setTextProp('dir', k === 'horz' ? undefined : k)} />)}
+          <Drop id="tdir" {...P} icon={ArrowDownUp} label={t('Text Direction')} showLabel>
+            {Object.entries(TEXT_DIRS).map(([k, l]) => <MenuItem key={k} label={t(l)} active={(one?.text?.dir || 'horz') === k} onClick={() => setTextProp('dir', k === 'horz' ? undefined : k)} />)}
           </Drop>
-          <Drop id="tcols" {...P} icon={Columns2} label="Columns" showLabel>
-            {[1, 2, 3].map((n) => <MenuItem key={n} label={['One Column', 'Two Columns', 'Three Columns'][n - 1]} active={(one?.text?.cols || 1) === n} onClick={() => setTextProp('cols', n > 1 ? n : undefined)} />)}
+          <Drop id="tcols" {...P} icon={Columns2} label={t('Columns')} showLabel>
+            {[1, 2, 3].map((n) => <MenuItem key={n} label={t(['One Column', 'Two Columns', 'Three Columns'][n - 1])} active={(one?.text?.cols || 1) === n} onClick={() => setTextProp('cols', n > 1 ? n : undefined)} />)}
           </Drop>
         </div>
       </Group>
-      <Group label="Designer">
-        <Btn big icon={Sparkles} label="Designer" tip="Design Ideas for this slide" active={pane === 'designer'} onClick={() => setPane(pane === 'designer' ? null : 'designer')} />
+      <Group label={t('Designer')}>
+        <Btn big icon={Sparkles} label={t('Designer')} tip={t('Design Ideas for this slide')} active={pane === 'designer'} onClick={() => setPane(pane === 'designer' ? null : 'designer')} />
       </Group>
-      <Group label="Convert">
-        <Drop id="tosmart" {...P} big icon={Network} label="Convert to SmartArt">
+      <Group label={t('Convert')}>
+        <Drop id="tosmart" {...P} big icon={Network} label={t('Convert to SmartArt')}>
           {Object.entries(SMARTART).map(([k, v]) => (
-            <MenuItem key={k} label={v.label} onClick={() => {
+            <MenuItem key={k} label={t(v.label)} onClick={() => {
               setMenu(null);
               const src = one && (one.kind === 'text' || one.kind === 'shape') && shapeText(one).trim() ? one : null;
-              if (!src) { toast('Select a text box or placeholder with some lines of text', { type: 'info' }); return; }
+              if (!src) { toast(t('Select a text box or placeholder with some lines of text'), { type: 'info' }); return; }
               commitText();
               const items = shapeText(src).split('\n').map((l) => l.replace(/^[•\-*]\s*/, '').trim()).filter(Boolean).slice(0, 12);
               mutate((_, sl) => { const i = sl.shapes.findIndex((x) => x.id === src.id); if (i >= 0) sl.shapes[i] = { id: src.id, kind: 'smartart', layout: k, items, x: src.x, y: src.y, w: src.w, h: src.h, rot: 0, alt: `SmartArt: ${items.join(', ')}` }; });
@@ -2924,60 +2928,60 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           ))}
         </Drop>
       </Group>
-      <Group label="Drawing">
+      <Group label={t('Drawing')}>
         {shapesGallery('shapes', true)}
-        <Drop id="arrange" {...P} big icon={Layers} label="Arrange">
-          <div className="sx-menu-head">Order Objects</div>
-          <MenuItem icon={BringToFront} label="Bring to Front" onClick={() => { setMenu(null); arrange('front'); }} />
-          <MenuItem icon={SendToBack} label="Send to Back" onClick={() => { setMenu(null); arrange('back'); }} />
-          <MenuItem icon={ArrowUpToLine} label="Bring Forward" onClick={() => { setMenu(null); arrange('forward'); }} />
-          <MenuItem icon={ArrowDownToLine} label="Send Backward" onClick={() => { setMenu(null); arrange('backward'); }} />
-          <div className="sx-menu-head">Position Objects{selShapes.length > 1 ? ' (to selection)' : ' (to slide)'}</div>
-          <MenuItem icon={AlignStartVertical} label="Align Left" onClick={() => { setMenu(null); align('left'); }} />
-          <MenuItem icon={AlignCenterVertical} label="Align Center" onClick={() => { setMenu(null); align('center'); }} />
-          <MenuItem icon={AlignEndVertical} label="Align Right" onClick={() => { setMenu(null); align('right'); }} />
-          <MenuItem icon={AlignStartHorizontal} label="Align Top" onClick={() => { setMenu(null); align('top'); }} />
-          <MenuItem icon={AlignCenterHorizontal} label="Align Middle" onClick={() => { setMenu(null); align('middle'); }} />
-          <MenuItem icon={AlignEndHorizontal} label="Align Bottom" onClick={() => { setMenu(null); align('bottom'); }} />
-          <MenuItem label="Distribute Horizontally" onClick={() => { setMenu(null); distribute('h'); }} />
-          <MenuItem label="Distribute Vertically" onClick={() => { setMenu(null); distribute('v'); }} />
-          <div className="sx-menu-head">Rotate</div>
-          <MenuItem icon={RotateCw} label="Rotate Right 90°" onClick={() => { setMenu(null); updShapes(sel, (s) => ({ ...s, rot: ((s.rot || 0) + 90) % 360 })); }} />
-          <MenuItem icon={RotateCcw} label="Rotate Left 90°" onClick={() => { setMenu(null); updShapes(sel, (s) => ({ ...s, rot: ((s.rot || 0) + 270) % 360 })); }} />
-          <MenuItem icon={FlipVertical2} label="Flip Vertical" onClick={() => { setMenu(null); updShapes(sel, (s) => ({ ...s, flipV: !s.flipV })); }} />
-          <MenuItem icon={FlipHorizontal2} label="Flip Horizontal" onClick={() => { setMenu(null); updShapes(sel, (s) => ({ ...s, flipH: !s.flipH })); }} />
+        <Drop id="arrange" {...P} big icon={Layers} label={t('Arrange')}>
+          <div className="sx-menu-head">{t('Order Objects')}</div>
+          <MenuItem icon={BringToFront} label={t('Bring to Front')} onClick={() => { setMenu(null); arrange('front'); }} />
+          <MenuItem icon={SendToBack} label={t('Send to Back')} onClick={() => { setMenu(null); arrange('back'); }} />
+          <MenuItem icon={ArrowUpToLine} label={t('Bring Forward')} onClick={() => { setMenu(null); arrange('forward'); }} />
+          <MenuItem icon={ArrowDownToLine} label={t('Send Backward')} onClick={() => { setMenu(null); arrange('backward'); }} />
+          <div className="sx-menu-head">{selShapes.length > 1 ? t('Position Objects (to selection)') : t('Position Objects (to slide)')}</div>
+          <MenuItem icon={AlignStartVertical} label={t('Align Left')} onClick={() => { setMenu(null); align('left'); }} />
+          <MenuItem icon={AlignCenterVertical} label={t('Align Center')} onClick={() => { setMenu(null); align('center'); }} />
+          <MenuItem icon={AlignEndVertical} label={t('Align Right')} onClick={() => { setMenu(null); align('right'); }} />
+          <MenuItem icon={AlignStartHorizontal} label={t('Align Top')} onClick={() => { setMenu(null); align('top'); }} />
+          <MenuItem icon={AlignCenterHorizontal} label={t('Align Middle')} onClick={() => { setMenu(null); align('middle'); }} />
+          <MenuItem icon={AlignEndHorizontal} label={t('Align Bottom')} onClick={() => { setMenu(null); align('bottom'); }} />
+          <MenuItem label={t('Distribute Horizontally')} onClick={() => { setMenu(null); distribute('h'); }} />
+          <MenuItem label={t('Distribute Vertically')} onClick={() => { setMenu(null); distribute('v'); }} />
+          <div className="sx-menu-head">{t('Rotate')}</div>
+          <MenuItem icon={RotateCw} label={t('Rotate Right 90°')} onClick={() => { setMenu(null); updShapes(sel, (s) => ({ ...s, rot: ((s.rot || 0) + 90) % 360 })); }} />
+          <MenuItem icon={RotateCcw} label={t('Rotate Left 90°')} onClick={() => { setMenu(null); updShapes(sel, (s) => ({ ...s, rot: ((s.rot || 0) + 270) % 360 })); }} />
+          <MenuItem icon={FlipVertical2} label={t('Flip Vertical')} onClick={() => { setMenu(null); updShapes(sel, (s) => ({ ...s, flipV: !s.flipV })); }} />
+          <MenuItem icon={FlipHorizontal2} label={t('Flip Horizontal')} onClick={() => { setMenu(null); updShapes(sel, (s) => ({ ...s, flipH: !s.flipH })); }} />
         </Drop>
-        <Drop id="quick" {...P} big icon={Wand2} label="Quick Styles">
+        <Drop id="quick" {...P} big icon={Wand2} label={t('Quick Styles')}>
           <div className="pp-quick">
             {QUICK_STYLES.map((q) => (
-              <button key={q.name} type="button" className="pp-quick-style" onMouseDown={keep} data-tip={q.name} aria-label={q.name}
+              <button key={q.name} type="button" className="pp-quick-style" onMouseDown={keep} data-tip={t(q.name)} aria-label={t(q.name)}
                 style={{ background: q.fill === 'none' ? '#fff' : q.fill, color: q.color, border: q.line === 'none' ? '1px solid transparent' : `${Math.max(1, q.line.w)}px solid ${q.line.color}`, boxShadow: q.shadow ? '2px 3px 5px rgba(0,0,0,.35)' : undefined }}
                 onClick={() => { setMenu(null); updShapes(sel, (s) => ({ ...s, fill: q.fill, line: q.line, shadow: !!q.shadow, text: { ...s.text, color: q.color } })); }}>Abc</button>
             ))}
           </div>
         </Drop>
         <div className="wd-col">
-          <Drop id="sfill" {...P} icon={PaintBucket} label="Shape Fill" swatch={fillColor} main={() => fmtShape({ fill: fillColor })}>
-            <Palette none noneLabel="No Fill" onPick={(c) => { setMenu(null); if (c) setFillColor(c); fmtShape({ fill: c || 'none' }); }} />
+          <Drop id="sfill" {...P} icon={PaintBucket} label={t('Shape Fill')} swatch={fillColor} main={() => fmtShape({ fill: fillColor })}>
+            <Palette none noneLabel={t('No Fill')} onPick={(c) => { setMenu(null); if (c) setFillColor(c); fmtShape({ fill: c || 'none' }); }} />
           </Drop>
-          <Drop id="sline" {...P} icon={PenLine} label="Shape Outline" swatch={lineColor} main={() => updShapes(sel, (s) => ({ ...s, line: { w: 1, ...(s.line && s.line !== 'none' ? s.line : {}), color: lineColor } }))}>
+          <Drop id="sline" {...P} icon={PenLine} label={t('Shape Outline')} swatch={lineColor} main={() => updShapes(sel, (s) => ({ ...s, line: { w: 1, ...(s.line && s.line !== 'none' ? s.line : {}), color: lineColor } }))}>
             {outlineMenu}
           </Drop>
-          <Drop id="seff" {...P} icon={Sparkles} label="Shape Effects">
-            <MenuItem label="Shadow" active={!!one?.shadow} onClick={() => { setMenu(null); fmtShape({ shadow: true }); }} />
-            <MenuItem label="No Shadow" onClick={() => { setMenu(null); fmtShape({ shadow: false }); }} />
+          <Drop id="seff" {...P} icon={Sparkles} label={t('Shape Effects')}>
+            <MenuItem label={t('Shadow')} active={!!one?.shadow} onClick={() => { setMenu(null); fmtShape({ shadow: true }); }} />
+            <MenuItem label={t('No Shadow')} onClick={() => { setMenu(null); fmtShape({ shadow: false }); }} />
           </Drop>
         </div>
       </Group>
-      <Group label="Editing">
+      <Group label={t('Editing')}>
         <div className="wd-col wide">
-          <Btn icon={Search} label="Find" showLabel tip="Find (Ctrl+F)" onClick={() => openFind(false)} />
-          <Drop id="replacemenu" {...P} icon={Replace} label="Replace" showLabel>
-            <MenuItem icon={Replace} label="Replace…" detail="Ctrl+H" onClick={() => { setMenu(null); openFind(true); }} />
-            <MenuItem icon={Type} label="Replace Fonts…" onClick={() => { setMenu(null); const fonts = fontsUsed(deck, theme); setDlg({ kind: 'replacefonts', from: fonts[0], to: 'Aptos', fonts }); }} />
+          <Btn icon={Search} label={t('Find')} showLabel tip={t('Find (Ctrl+F)')} onClick={() => openFind(false)} />
+          <Drop id="replacemenu" {...P} icon={Replace} label={t('Replace')} showLabel>
+            <MenuItem icon={Replace} label={t('Replace…')} detail="Ctrl+H" onClick={() => { setMenu(null); openFind(true); }} />
+            <MenuItem icon={Type} label={t('Replace Fonts…')} onClick={() => { setMenu(null); const fonts = fontsUsed(deck, theme); setDlg({ kind: 'replacefonts', from: fonts[0], to: 'Aptos', fonts }); }} />
           </Drop>
-          <Drop id="select" {...P} icon={MousePointer2} label="Select" showLabel>
-            <MenuItem label="Select All" detail="Ctrl+A" onClick={() => { setMenu(null); commitText(); setSel(slide.shapes.map((s) => s.id)); focusCanvas(); }} />
+          <Drop id="select" {...P} icon={MousePointer2} label={t('Select')} showLabel>
+            <MenuItem label={t('Select All')} detail="Ctrl+A" onClick={() => { setMenu(null); commitText(); setSel(slide.shapes.map((s) => s.id)); focusCanvas(); }} />
           </Drop>
         </div>
       </Group>
@@ -2987,80 +2991,80 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const fx1 = one?.fx || {};
   const effectsMenu = (
     <>
-      <div className="sx-menu-head">Shadow</div>
-      <MenuItem label="No Shadow" active={!fx1.shadow && !one?.shadow} onClick={() => { setMenu(null); patchFx({ shadow: null }); }} />
-      {Object.entries(SHADOWS).map(([k, l]) => <MenuItem key={k} label={l} active={fx1.shadow === k || (k === 'outer' && one?.shadow && !fx1.shadow)} onClick={() => { setMenu(null); patchFx({ shadow: k }); }} />)}
-      <div className="sx-menu-head">Glow</div>
-      <MenuItem label="No Glow" active={!fx1.glow} onClick={() => { setMenu(null); patchFx({ glow: null }); }} />
+      <div className="sx-menu-head">{t('Shadow')}</div>
+      <MenuItem label={t('No Shadow')} active={!fx1.shadow && !one?.shadow} onClick={() => { setMenu(null); patchFx({ shadow: null }); }} />
+      {Object.entries(SHADOWS).map(([k, l]) => <MenuItem key={k} label={t(l)} active={fx1.shadow === k || (k === 'outer' && one?.shadow && !fx1.shadow)} onClick={() => { setMenu(null); patchFx({ shadow: k }); }} />)}
+      <div className="sx-menu-head">{t('Glow')}</div>
+      <MenuItem label={t('No Glow')} active={!fx1.glow} onClick={() => { setMenu(null); patchFx({ glow: null }); }} />
       <div className="pp-glow-grid">
         {['#156082', '#E97132', '#196B24', '#FFC000', '#A02B93', '#0F9ED5'].map((c) => GLOW_SIZES.slice(0, 3).map((g) => (
-          <button key={c + g} type="button" className="pp-glow" onMouseDown={keep} onClick={() => { setMenu(null); patchFx({ glow: { color: c, size: g } }); }} aria-label={`Glow ${g} point, ${c}`} data-tip={`${g} pt glow`}
+          <button key={c + g} type="button" className="pp-glow" onMouseDown={keep} onClick={() => { setMenu(null); patchFx({ glow: { color: c, size: g } }); }} aria-label={t('Glow {n} point, {color}', { n: g, color: c })} data-tip={t('{n} pt glow', { n: g })}
             style={{ boxShadow: `0 0 ${g}px ${c}` }} />
         )))}
       </div>
-      <div className="sx-menu-head">Soft Edges</div>
-      <div className="pp-chip-row">{SOFT_SIZES.map((v) => <button key={v} type="button" className={`pp-chip ${(fx1.soft || 0) === v ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); patchFx({ soft: v || null }); }}>{v ? `${v} pt` : 'None'}</button>)}</div>
-      <div className="sx-menu-head">Reflection</div>
-      <MenuItem label={fx1.reflect ? 'No Reflection' : 'Tight Reflection'} onClick={() => { setMenu(null); patchFx({ reflect: fx1.reflect ? null : true }); }} />
+      <div className="sx-menu-head">{t('Soft Edges')}</div>
+      <div className="pp-chip-row">{SOFT_SIZES.map((v) => <button key={v} type="button" className={`pp-chip ${(fx1.soft || 0) === v ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); patchFx({ soft: v || null }); }}>{v ? t('{w} pt', { w: v }) : t('None')}</button>)}</div>
+      <div className="sx-menu-head">{t('Reflection')}</div>
+      <MenuItem label={fx1.reflect ? t('No Reflection') : t('Tight Reflection')} onClick={() => { setMenu(null); patchFx({ reflect: fx1.reflect ? null : true }); }} />
       <div className="wd-sep" />
-      <MenuItem label="More Effects Options…" onClick={() => { setMenu(null); setPane('format'); }} />
+      <MenuItem label={t('More Effects Options…')} onClick={() => { setMenu(null); setPane('format'); }} />
     </>
   );
   const arrangeGroup = (
-    <Group label="Arrange">
+    <Group label={t('Arrange')}>
       <div className="wd-col wide">
-        <Btn icon={BringToFront} label="Bring Forward" showLabel onClick={() => arrange('forward')} />
-        <Btn icon={SendToBack} label="Send Backward" showLabel onClick={() => arrange('backward')} />
-        <Btn icon={Layers} label="Selection Pane" showLabel active={pane === 'selection'} onClick={() => setPane(pane === 'selection' ? null : 'selection')} />
+        <Btn icon={BringToFront} label={t('Bring Forward')} showLabel onClick={() => arrange('forward')} />
+        <Btn icon={SendToBack} label={t('Send Backward')} showLabel onClick={() => arrange('backward')} />
+        <Btn icon={Layers} label={t('Selection Pane')} showLabel active={pane === 'selection'} onClick={() => setPane(pane === 'selection' ? null : 'selection')} />
       </div>
       <div className="wd-col wide">
-        <Drop id="falign" {...P} icon={AlignStartVertical} label="Align" showLabel>
-          {[['left', 'Align Left', AlignStartVertical], ['center', 'Align Center', AlignCenterVertical], ['right', 'Align Right', AlignEndVertical], ['top', 'Align Top', AlignStartHorizontal], ['middle', 'Align Middle', AlignCenterHorizontal], ['bottom', 'Align Bottom', AlignEndHorizontal]].map(([k, l, I]) => <MenuItem key={k} icon={I} label={l} onClick={() => { setMenu(null); align(k); }} />)}
+        <Drop id="falign" {...P} icon={AlignStartVertical} label={t('Align')} showLabel>
+          {[['left', 'Align Left', AlignStartVertical], ['center', 'Align Center', AlignCenterVertical], ['right', 'Align Right', AlignEndVertical], ['top', 'Align Top', AlignStartHorizontal], ['middle', 'Align Middle', AlignCenterHorizontal], ['bottom', 'Align Bottom', AlignEndHorizontal]].map(([k, l, I]) => <MenuItem key={k} icon={I} label={t(l)} onClick={() => { setMenu(null); align(k); }} />)}
           <div className="wd-sep" />
-          <MenuItem label="Distribute Horizontally" onClick={() => { setMenu(null); distribute('h'); }} />
-          <MenuItem label="Distribute Vertically" onClick={() => { setMenu(null); distribute('v'); }} />
+          <MenuItem label={t('Distribute Horizontally')} onClick={() => { setMenu(null); distribute('h'); }} />
+          <MenuItem label={t('Distribute Vertically')} onClick={() => { setMenu(null); distribute('v'); }} />
         </Drop>
-        <Drop id="fgroup" {...P} icon={GroupIcon} label="Group" showLabel>
-          <MenuItem icon={GroupIcon} label="Group" detail="Ctrl+G" onClick={() => { setMenu(null); doGroup(); }} />
-          <MenuItem icon={Ungroup} label="Ungroup" detail="Ctrl+Shift+G" onClick={() => { setMenu(null); doUngroup(); }} />
+        <Drop id="fgroup" {...P} icon={GroupIcon} label={t('Group')} showLabel>
+          <MenuItem icon={GroupIcon} label={t('Group')} detail="Ctrl+G" onClick={() => { setMenu(null); doGroup(); }} />
+          <MenuItem icon={Ungroup} label={t('Ungroup')} detail="Ctrl+Shift+G" onClick={() => { setMenu(null); doUngroup(); }} />
         </Drop>
-        <Drop id="frotate" {...P} icon={RotateCw} label="Rotate" showLabel>
-          <MenuItem icon={RotateCw} label="Rotate Right 90°" onClick={() => { setMenu(null); patchSel((s) => ({ ...s, rot: ((s.rot || 0) + 90) % 360 })); }} />
-          <MenuItem icon={RotateCcw} label="Rotate Left 90°" onClick={() => { setMenu(null); patchSel((s) => ({ ...s, rot: ((s.rot || 0) + 270) % 360 })); }} />
-          <MenuItem icon={FlipVertical2} label="Flip Vertical" onClick={() => { setMenu(null); patchSel((s) => ({ ...s, flipV: !s.flipV })); }} />
-          <MenuItem icon={FlipHorizontal2} label="Flip Horizontal" onClick={() => { setMenu(null); patchSel((s) => ({ ...s, flipH: !s.flipH })); }} />
+        <Drop id="frotate" {...P} icon={RotateCw} label={t('Rotate')} showLabel>
+          <MenuItem icon={RotateCw} label={t('Rotate Right 90°')} onClick={() => { setMenu(null); patchSel((s) => ({ ...s, rot: ((s.rot || 0) + 90) % 360 })); }} />
+          <MenuItem icon={RotateCcw} label={t('Rotate Left 90°')} onClick={() => { setMenu(null); patchSel((s) => ({ ...s, rot: ((s.rot || 0) + 270) % 360 })); }} />
+          <MenuItem icon={FlipVertical2} label={t('Flip Vertical')} onClick={() => { setMenu(null); patchSel((s) => ({ ...s, flipV: !s.flipV })); }} />
+          <MenuItem icon={FlipHorizontal2} label={t('Flip Horizontal')} onClick={() => { setMenu(null); patchSel((s) => ({ ...s, flipH: !s.flipH })); }} />
         </Drop>
       </div>
     </Group>
   );
   const sizeGroup = one && (
-    <Group label="Size" launcher={() => setPane('format')} launcherTip="Size & Position">
+    <Group label={t('Size')} launcher={() => setPane('format')} launcherTip={t('Size & Position')}>
       <div className="wd-rows pp-size">
-        <SizeBox label="Height" value={inches(one.h)} onCommit={(v) => patchSel((s) => (s.lockRatio || s.kind === 'image' ? { ...s, h: fromInches(v), w: Math.round((fromInches(v) * s.w) / Math.max(1, s.h)) } : { ...s, h: fromInches(v) }))} />
-        <SizeBox label="Width" value={inches(one.w)} onCommit={(v) => patchSel((s) => (s.lockRatio || s.kind === 'image' ? { ...s, w: fromInches(v), h: Math.round((fromInches(v) * s.h) / Math.max(1, s.w)) } : { ...s, w: fromInches(v) }))} />
+        <SizeBox label={t('Height')} value={inches(one.h)} onCommit={(v) => patchSel((s) => (s.lockRatio || s.kind === 'image' ? { ...s, h: fromInches(v), w: Math.round((fromInches(v) * s.w) / Math.max(1, s.h)) } : { ...s, h: fromInches(v) }))} />
+        <SizeBox label={t('Width')} value={inches(one.w)} onCommit={(v) => patchSel((s) => (s.lockRatio || s.kind === 'image' ? { ...s, w: fromInches(v), h: Math.round((fromInches(v) * s.h) / Math.max(1, s.w)) } : { ...s, w: fromInches(v) }))} />
       </div>
     </Group>
   );
   const textShape = one && (one.kind === 'text' || one.kind === 'shape');
   const shapeFormatTab = (
     <>
-      <Group label="Insert Shapes">
+      <Group label={t('Insert Shapes')}>
         {shapesGallery('fshapes', true)}
-        <Drop id="chgshape" {...P} big icon={Shapes} label="Edit Shape" wide>
-          <div className="sx-menu-head">Change Shape</div>
+        <Drop id="chgshape" {...P} big icon={Shapes} label={t('Edit Shape')} wide>
+          <div className="sx-menu-head">{t('Change Shape')}</div>
           <div className="pp-geom-grid">
             {Object.entries(GEOMS).map(([k, l]) => (
-              <button key={k} type="button" className="wd-shape" onMouseDown={keep} data-tip={l} aria-label={l} onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'shape' ? { ...s, geom: k } : s)); }}>
+              <button key={k} type="button" className="wd-shape" onMouseDown={keep} data-tip={t(l)} aria-label={t(l)} onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'shape' ? { ...s, geom: k } : s)); }}>
                 <svg width="20" height="20" viewBox="-4 -4 108 108" aria-hidden="true">{geomPath(k) ? <path d={geomPath(k)} fill="none" stroke="currentColor" strokeWidth="7" /> : k === 'ellipse' ? <ellipse cx="50" cy="50" rx="50" ry="50" fill="none" stroke="currentColor" strokeWidth="7" /> : <rect x="0" y="0" width="100" height="100" rx={k === 'roundRect' ? 18 : 0} fill="none" stroke="currentColor" strokeWidth="7" />}</svg>
               </button>
             ))}
           </div>
         </Drop>
       </Group>
-      <Group label="Shape Styles" launcher={() => setPane('format')} launcherTip="Format Shape">
+      <Group label={t('Shape Styles')} launcher={() => setPane('format')} launcherTip={t('Format Shape')}>
         <div className="pp-anim-quick">
           {QUICK_STYLES.slice(0, 5).map((q) => (
-            <button key={q.name} type="button" className="pp-quick-style pp-quick-inline" onMouseDown={keep} data-tip={q.name} aria-label={q.name}
+            <button key={q.name} type="button" className="pp-quick-style pp-quick-inline" onMouseDown={keep} data-tip={t(q.name)} aria-label={t(q.name)}
               style={{ background: q.fill === 'none' ? '#fff' : q.fill, color: q.color, border: q.line === 'none' ? '1px solid transparent' : `${Math.max(1, q.line.w)}px solid ${q.line.color}` }}
               onClick={() => patchSel((s) => ({ ...s, fill: q.fill, line: q.line, shadow: !!q.shadow, text: { ...s.text, color: q.color } }))}>
               <svg width="32" height="16" aria-hidden="true"><text x="16" y="12.5" textAnchor="middle" fill={q.color} fontSize="12" fontWeight="600" fontFamily="Aptos, Calibri, sans-serif">Abc</text></svg>
@@ -3068,55 +3072,55 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           ))}
         </div>
         <div className="wd-col">
-          <Drop id="ffill" {...P} icon={PaintBucket} label="Shape Fill" showLabel swatch={fillColor} main={() => patchSel({ fill: fillColor })}>
-            <Palette none noneLabel="No Fill" onPick={(c) => { setMenu(null); if (c) setFillColor(c); patchSel({ fill: c || 'none' }); }} />
-            <div className="sx-menu-head">Gradient</div>
+          <Drop id="ffill" {...P} icon={PaintBucket} label={t('Shape Fill')} showLabel swatch={fillColor} main={() => patchSel({ fill: fillColor })}>
+            <Palette none noneLabel={t('No Fill')} onPick={(c) => { setMenu(null); if (c) setFillColor(c); patchSel({ fill: c || 'none' }); }} />
+            <div className="sx-menu-head">{t('Gradient')}</div>
             <div className="pp-chip-row">
               {[[180, 'Linear Down'], [90, 'Linear Right'], [135, 'Linear Diagonal'], [0, 'Linear Up']].map(([a, l]) => (
-                <button key={a} type="button" className="pp-grad" onMouseDown={keep} data-tip={l} aria-label={l} style={{ background: `linear-gradient(${a}deg, ${fillColor}, #FFFFFF)` }}
+                <button key={a} type="button" className="pp-grad" onMouseDown={keep} data-tip={t(l)} aria-label={t(l)} style={{ background: `linear-gradient(${a}deg, ${fillColor}, #FFFFFF)` }}
                   onClick={() => { setMenu(null); patchSel({ fill: { type: 'gradient', c1: fillColor, c2: '#FFFFFF', angle: a } }); }} />
               ))}
             </div>
           </Drop>
-          <Drop id="fline" {...P} icon={PenLine} label="Shape Outline" showLabel swatch={lineColor} main={() => patchSel((s) => ({ ...s, line: { w: 1, ...(s.line && s.line !== 'none' ? s.line : {}), color: lineColor } }))}>
+          <Drop id="fline" {...P} icon={PenLine} label={t('Shape Outline')} showLabel swatch={lineColor} main={() => patchSel((s) => ({ ...s, line: { w: 1, ...(s.line && s.line !== 'none' ? s.line : {}), color: lineColor } }))}>
             {outlineMenu}
             {selShapes.some((s) => s.kind === 'line') && (
               <>
-                <div className="sx-menu-head">Arrows</div>
-                {[['none', 'No Arrows'], ['end', 'End Arrow'], ['start', 'Start Arrow'], ['both', 'Both Ends']].map(([k, l]) => <MenuItem key={k} label={l} onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'line' ? { ...s, geom: 'line', arrow: k === 'none' ? undefined : k } : s)); }} />)}
+                <div className="sx-menu-head">{t('Arrows')}</div>
+                {[['none', 'No Arrows'], ['end', 'End Arrow'], ['start', 'Start Arrow'], ['both', 'Both Ends']].map(([k, l]) => <MenuItem key={k} label={t(l)} onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'line' ? { ...s, geom: 'line', arrow: k === 'none' ? undefined : k } : s)); }} />)}
               </>
             )}
           </Drop>
-          <Drop id="ffx" {...P} icon={Sparkles} label="Shape Effects" showLabel>{effectsMenu}</Drop>
+          <Drop id="ffx" {...P} icon={Sparkles} label={t('Shape Effects')} showLabel>{effectsMenu}</Drop>
         </div>
       </Group>
       {textShape && (
-        <Group label="WordArt Styles">
+        <Group label={t('WordArt Styles')}>
           <div className="pp-anim-quick">
-            {WORDART_STYLES.slice(0, 4).map((w) => <button key={w.cls} type="button" className="pp-wa pp-wa-inline" onMouseDown={keep} onClick={() => patchSel((s) => ({ ...s, text: { ...(s.text || {}), wa: s.text?.wa === w.cls ? undefined : w.cls } }))} aria-label={w.label} data-tip={w.label}><span className={`pp-text-wa ${w.cls}`}>A</span></button>)}
+            {WORDART_STYLES.slice(0, 4).map((w) => <button key={w.cls} type="button" className="pp-wa pp-wa-inline" onMouseDown={keep} onClick={() => patchSel((s) => ({ ...s, text: { ...(s.text || {}), wa: s.text?.wa === w.cls ? undefined : w.cls } }))} aria-label={t(w.label)} data-tip={t(w.label)}><span className={`pp-text-wa ${w.cls}`}>A</span></button>)}
           </div>
           <div className="wd-col">
-            <Drop id="tfill" {...P} icon={Baseline} label="Text Fill" showLabel swatch={fontColor} main={() => fmtText('color', fontColor)}>
+            <Drop id="tfill" {...P} icon={Baseline} label={t('Text Fill')} showLabel swatch={fontColor} main={() => fmtText('color', fontColor)}>
               <Palette automatic={theme.text} onPick={(c) => { setMenu(null); setFontColor(c); fmtText('color', c); }} />
             </Drop>
-            <Drop id="tline" {...P} icon={Type} label="Text Outline" showLabel>
-              <Palette none noneLabel="No Outline" onPick={(c) => { setMenu(null); patchSel((s) => ({ ...s, text: { ...(s.text || {}), stroke: c ? { color: c, w: s.text?.stroke?.w || 1 } : undefined } })); }} />
+            <Drop id="tline" {...P} icon={Type} label={t('Text Outline')} showLabel>
+              <Palette none noneLabel={t('No Outline')} onPick={(c) => { setMenu(null); patchSel((s) => ({ ...s, text: { ...(s.text || {}), stroke: c ? { color: c, w: s.text?.stroke?.w || 1 } : undefined } })); }} />
             </Drop>
-            <Drop id="tfx" {...P} icon={Sparkles} label="Text Effects" showLabel>
-              <MenuItem label="No Effect" onClick={() => { setMenu(null); patchSel((s) => ({ ...s, text: { ...(s.text || {}), tfx: undefined } })); }} />
-              <MenuItem label="Shadow" active={one?.text?.tfx === 'shadow'} onClick={() => { setMenu(null); patchSel((s) => ({ ...s, text: { ...(s.text || {}), tfx: 'shadow' } })); }} />
-              <MenuItem label="Glow" active={one?.text?.tfx === 'glow'} onClick={() => { setMenu(null); patchSel((s) => ({ ...s, text: { ...(s.text || {}), tfx: 'glow' } })); }} />
+            <Drop id="tfx" {...P} icon={Sparkles} label={t('Text Effects')} showLabel>
+              <MenuItem label={t('No Effect')} onClick={() => { setMenu(null); patchSel((s) => ({ ...s, text: { ...(s.text || {}), tfx: undefined } })); }} />
+              <MenuItem label={t('Shadow')} active={one?.text?.tfx === 'shadow'} onClick={() => { setMenu(null); patchSel((s) => ({ ...s, text: { ...(s.text || {}), tfx: 'shadow' } })); }} />
+              <MenuItem label={t('Glow')} active={one?.text?.tfx === 'glow'} onClick={() => { setMenu(null); patchSel((s) => ({ ...s, text: { ...(s.text || {}), tfx: 'glow' } })); }} />
             </Drop>
           </div>
         </Group>
       )}
-      <Group label="Accessibility">
-        <Btn big icon={Captions} label="Alt Text" onClick={() => setDlg({ kind: 'alt' })} disabled={!one} />
+      <Group label={t('Accessibility')}>
+        <Btn big icon={Captions} label={t('Alt Text')} onClick={() => setDlg({ kind: 'alt' })} disabled={!one} />
       </Group>
       {arrangeGroup}
-      <Group label="Merge">
-        <Drop id="merge" {...P} big icon={Combine} label="Merge Shapes">
-          {Object.entries(MERGE_OPS).map(([k, [l]]) => <MenuItem key={k} label={l} onClick={() => mergeShapes(k)} />)}
+      <Group label={t('Merge')}>
+        <Drop id="merge" {...P} big icon={Combine} label={t('Merge Shapes')}>
+          {Object.entries(MERGE_OPS).map(([k, [l]]) => <MenuItem key={k} label={t(l)} onClick={() => mergeShapes(k)} />)}
         </Drop>
       </Group>
       {sizeGroup}
@@ -3127,60 +3131,60 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const picThumb = (style) => pic && <span className="pp-pic-thumb" style={style}><img src={pic.src} alt="" style={{ filter: style.filter }} /></span>;
   const pictureFormatTab = (
     <>
-      <Group label="Adjust">
-        <Drop id="pcorr" {...P} big icon={SunMedium} label="Corrections" wide>
-          <div className="sx-menu-head">Brightness/Contrast</div>
+      <Group label={t('Adjust')}>
+        <Drop id="pcorr" {...P} big icon={SunMedium} label={t('Corrections')} wide>
+          <div className="sx-menu-head">{t('Brightness/Contrast')}</div>
           <div className="pp-pic-grid">
             {[-40, -20, 0, 20, 40].map((c) => [-40, -20, 0, 20, 40].map((b) => (
-              <button key={`${b}${c}`} type="button" className={`pp-pic-opt ${(pic?.adj?.bright || 0) === b && (pic?.adj?.contrast || 0) === c ? 'on' : ''}`} onMouseDown={keep} aria-label={`Brightness ${b}%, contrast ${c}%`} data-tip={`Brightness: ${b}% Contrast: ${c}%`}
+              <button key={`${b}${c}`} type="button" className={`pp-pic-opt ${(pic?.adj?.bright || 0) === b && (pic?.adj?.contrast || 0) === c ? 'on' : ''}`} onMouseDown={keep} aria-label={t('Brightness {b}%, contrast {c}%', { b, c })} data-tip={t('Brightness: {b}% Contrast: {c}%', { b, c })}
                 onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'image' ? { ...s, adj: { ...(s.adj || {}), bright: b || undefined, contrast: c || undefined } } : s)); }}>
                 {picThumb({ filter: pictureFilter({ bright: b, contrast: c }) })}
               </button>
             )))}
           </div>
-          <MenuItem label="Picture Corrections Options…" onClick={() => { setMenu(null); setPane('format'); }} />
+          <MenuItem label={t('Picture Corrections Options…')} onClick={() => { setMenu(null); setPane('format'); }} />
         </Drop>
-        <Drop id="pcolor" {...P} big icon={PaletteIcon} label="Color" wide>
-          <div className="sx-menu-head">Color Saturation</div>
+        <Drop id="pcolor" {...P} big icon={PaletteIcon} label={t('Color')} wide>
+          <div className="sx-menu-head">{t('Color Saturation')}</div>
           <div className="pp-pic-grid row">
             {[0, 0.33, 0.66, 1, 1.33, 2].map((v) => (
-              <button key={v} type="button" className={`pp-pic-opt ${(pic?.adj?.sat ?? 1) === v ? 'on' : ''}`} onMouseDown={keep} aria-label={`Saturation ${Math.round(v * 100)}%`} data-tip={`Saturation: ${Math.round(v * 100)}%`}
+              <button key={v} type="button" className={`pp-pic-opt ${(pic?.adj?.sat ?? 1) === v ? 'on' : ''}`} onMouseDown={keep} aria-label={t('Saturation {n}%', { n: Math.round(v * 100) })} data-tip={t('Saturation: {n}%', { n: Math.round(v * 100) })}
                 onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'image' ? { ...s, adj: { ...(s.adj || {}), sat: v === 1 ? undefined : v } } : s)); }}>{picThumb({ filter: pictureFilter({ sat: v }) })}</button>
             ))}
           </div>
-          <div className="sx-menu-head">Recolor</div>
+          <div className="sx-menu-head">{t('Recolor')}</div>
           <div className="pp-pic-grid row">
             {[['', 'No Recolor'], ...Object.entries(RECOLORS)].map(([k, l]) => (
-              <button key={k || 'none'} type="button" className={`pp-pic-opt ${(pic?.adj?.recolor || '') === k ? 'on' : ''}`} onMouseDown={keep} aria-label={l} data-tip={l}
+              <button key={k || 'none'} type="button" className={`pp-pic-opt ${(pic?.adj?.recolor || '') === k ? 'on' : ''}`} onMouseDown={keep} aria-label={t(l)} data-tip={t(l)}
                 onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'image' ? { ...s, adj: { ...(s.adj || {}), recolor: k || undefined } } : s)); }}>{picThumb({ filter: pictureFilter({ recolor: k }) })}</button>
             ))}
           </div>
         </Drop>
-        <Drop id="ptrans" {...P} big icon={Droplet} label="Transparency">
+        <Drop id="ptrans" {...P} big icon={Droplet} label={t('Transparency')}>
           <div className="pp-pic-grid row">
-            {[0, 15, 30, 50, 65, 80, 95].map((t) => (
-              <button key={t} type="button" className={`pp-pic-opt ${Math.round((1 - (pic?.alpha ?? 1)) * 100) === t ? 'on' : ''}`} onMouseDown={keep} aria-label={`Transparency ${t}%`} data-tip={`Transparency: ${t}%`}
-                onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'image' ? { ...s, alpha: t ? 1 - t / 100 : undefined } : s)); }}>{picThumb({ opacity: 1 - t / 100 })}</button>
+            {[0, 15, 30, 50, 65, 80, 95].map((tp) => (
+              <button key={tp} type="button" className={`pp-pic-opt ${Math.round((1 - (pic?.alpha ?? 1)) * 100) === tp ? 'on' : ''}`} onMouseDown={keep} aria-label={t('Transparency {n}%', { n: tp })} data-tip={t('Transparency: {n}%', { n: tp })}
+                onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'image' ? { ...s, alpha: tp ? 1 - tp / 100 : undefined } : s)); }}>{picThumb({ opacity: 1 - tp / 100 })}</button>
             ))}
           </div>
         </Drop>
         <div className="wd-col wide">
-          <Btn icon={ImageIcon} label="Change Picture" showLabel onClick={() => changePicInput.current?.click()} />
-          <Btn icon={RotateCcw} label="Reset Picture" showLabel onClick={resetPicture} />
+          <Btn icon={ImageIcon} label={t('Change Picture')} showLabel onClick={() => changePicInput.current?.click()} />
+          <Btn icon={RotateCcw} label={t('Reset Picture')} showLabel onClick={resetPicture} />
         </div>
       </Group>
-      <Group label="Picture Styles" launcher={() => setPane('format')} launcherTip="Format Picture">
+      <Group label={t('Picture Styles')} launcher={() => setPane('format')} launcherTip={t('Format Picture')}>
         <div className="pp-anim-quick pp-picstyles">
           {PICTURE_STYLES.slice(0, 6).map((st) => (
-            <button key={st.id} type="button" className="pp-picstyle" onMouseDown={keep} data-tip={st.name} aria-label={st.name}
+            <button key={st.id} type="button" className="pp-picstyle" onMouseDown={keep} data-tip={t(st.name)} aria-label={t(st.name)}
               onClick={() => patchSel((s) => (s.kind === 'image' ? (() => { const n = { ...s, line: st.line, fx: { ...st.fx } }; delete n.shadow; if (st.mask) n.mask = st.mask; else delete n.mask; return n; })() : s))}>
               <span className={`pp-picstyle-${st.id}`} />
             </button>
           ))}
-          <Drop id="pstyles" {...P} icon={null} label="More picture styles" className="pp-anim-more" wide>
+          <Drop id="pstyles" {...P} icon={null} label={t('More picture styles')} className="pp-anim-more" wide>
             <div className="pp-picstyle-grid">
               {PICTURE_STYLES.map((st) => (
-                <button key={st.id} type="button" className="pp-picstyle" onMouseDown={keep} data-tip={st.name} aria-label={st.name}
+                <button key={st.id} type="button" className="pp-picstyle" onMouseDown={keep} data-tip={t(st.name)} aria-label={t(st.name)}
                   onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'image' ? (() => { const n = { ...s, line: st.line, fx: { ...st.fx } }; delete n.shadow; if (st.mask) n.mask = st.mask; else delete n.mask; return n; })() : s)); }}>
                   <span className={`pp-picstyle-${st.id}`} />
                 </button>
@@ -3189,33 +3193,33 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           </Drop>
         </div>
         <div className="wd-col">
-          <Drop id="pborder" {...P} icon={PenLine} label="Picture Border" showLabel>{outlineMenu}</Drop>
-          <Drop id="pfx" {...P} icon={Sparkles} label="Picture Effects" showLabel>{effectsMenu}</Drop>
+          <Drop id="pborder" {...P} icon={PenLine} label={t('Picture Border')} showLabel>{outlineMenu}</Drop>
+          <Drop id="pfx" {...P} icon={Sparkles} label={t('Picture Effects')} showLabel>{effectsMenu}</Drop>
         </div>
       </Group>
-      <Group label="Accessibility">
-        <Btn big icon={Captions} label="Alt Text" onClick={() => setDlg({ kind: 'alt' })} disabled={!one} />
+      <Group label={t('Accessibility')}>
+        <Btn big icon={Captions} label={t('Alt Text')} onClick={() => setDlg({ kind: 'alt' })} disabled={!one} />
       </Group>
       {arrangeGroup}
-      <Group label="Size" launcher={() => setPane('format')} launcherTip="Size & Position">
-        <Drop id="pcrop" {...P} big icon={Crop} label="Crop" active={!!cropId}>
-          <MenuItem icon={Crop} label="Crop" onClick={startCrop} />
-          <div className="sx-menu-head">Crop to Shape</div>
+      <Group label={t('Size')} launcher={() => setPane('format')} launcherTip={t('Size & Position')}>
+        <Drop id="pcrop" {...P} big icon={Crop} label={t('Crop')} active={!!cropId}>
+          <MenuItem icon={Crop} label={t('Crop')} onClick={startCrop} />
+          <div className="sx-menu-head">{t('Crop to Shape')}</div>
           <div className="pp-geom-grid">
             {['rect', 'roundRect', 'ellipse', 'triangle', 'diamond', 'pentagon', 'hexagon', 'star5', 'heart', 'rightArrow', 'chevron', 'parallelogram'].map((k) => (
-              <button key={k} type="button" className="wd-shape" onMouseDown={keep} data-tip={GEOMS[k]} aria-label={`Crop to ${GEOMS[k]}`} onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'image' ? (() => { const n = { ...s, mask: k }; if (k === 'rect') delete n.mask; return n; })() : s)); }}>
+              <button key={k} type="button" className="wd-shape" onMouseDown={keep} data-tip={t(GEOMS[k])} aria-label={t('Crop to {shape}', { shape: t(GEOMS[k]) })} onClick={() => { setMenu(null); patchSel((s) => (s.kind === 'image' ? (() => { const n = { ...s, mask: k }; if (k === 'rect') delete n.mask; return n; })() : s)); }}>
                 <svg width="20" height="20" viewBox="-4 -4 108 108" aria-hidden="true">{geomPath(k) ? <path d={geomPath(k)} fill="none" stroke="currentColor" strokeWidth="7" /> : k === 'ellipse' ? <ellipse cx="50" cy="50" rx="50" ry="50" fill="none" stroke="currentColor" strokeWidth="7" /> : <rect x="0" y="0" width="100" height="100" rx={k === 'roundRect' ? 18 : 0} fill="none" stroke="currentColor" strokeWidth="7" />}</svg>
               </button>
             ))}
           </div>
-          <div className="sx-menu-head">Aspect Ratio</div>
+          <div className="sx-menu-head">{t('Aspect Ratio')}</div>
           <div className="pp-chip-row">{[[1, 1], [4, 3], [3, 4], [16, 9], [3, 2], [2, 3]].map(([a, b2]) => <button key={`${a}:${b2}`} type="button" className="pp-chip" onMouseDown={keep} onClick={() => cropRatio(a, b2)}>{a}:{b2}</button>)}</div>
-          <MenuItem label="Reset Crop" onClick={() => { setMenu(null); patchSel((s) => { if (s.kind !== 'image' || !s.crop) return s; const F = fullBox(s); const n = { ...s, x: Math.round(F.x), y: Math.round(F.y), w: Math.round(F.w), h: Math.round(F.h) }; delete n.crop; return n; }); }} />
+          <MenuItem label={t('Reset Crop')} onClick={() => { setMenu(null); patchSel((s) => { if (s.kind !== 'image' || !s.crop) return s; const F = fullBox(s); const n = { ...s, x: Math.round(F.x), y: Math.round(F.y), w: Math.round(F.w), h: Math.round(F.h) }; delete n.crop; return n; }); }} />
         </Drop>
         {one && (
           <div className="wd-rows pp-size">
-            <SizeBox label="Height" value={inches(one.h)} onCommit={(v) => patchSel((s) => ({ ...s, h: fromInches(v), w: Math.round((fromInches(v) * s.w) / Math.max(1, s.h)) }))} />
-            <SizeBox label="Width" value={inches(one.w)} onCommit={(v) => patchSel((s) => ({ ...s, w: fromInches(v), h: Math.round((fromInches(v) * s.h) / Math.max(1, s.w)) }))} />
+            <SizeBox label={t('Height')} value={inches(one.h)} onCommit={(v) => patchSel((s) => ({ ...s, h: fromInches(v), w: Math.round((fromInches(v) * s.w) / Math.max(1, s.h)) }))} />
+            <SizeBox label={t('Width')} value={inches(one.w)} onCommit={(v) => patchSel((s) => ({ ...s, w: fromInches(v), h: Math.round((fromInches(v) * s.h) / Math.max(1, s.w)) }))} />
           </div>
         )}
       </Group>
@@ -3224,17 +3228,17 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
 
   const tableDesignTab = (
     <>
-      <Group label="Table Style Options">
+      <Group label={t('Table Style Options')}>
         <div className="pp-tbl-opts">
           {Object.entries(TABLE_OPTIONS).map(([k, l]) => (
-            <label key={k} className="wd-check" onMouseDown={keep}><input type="checkbox" checked={tableCls.split(/\s+/).includes(k)} onChange={(e) => setTableClass((c) => { if (e.target.checked) c.add(k); else c.delete(k); })} /> {l}</label>
+            <label key={k} className="wd-check" onMouseDown={keep}><input type="checkbox" checked={tableCls.split(/\s+/).includes(k)} onChange={(e) => setTableClass((c) => { if (e.target.checked) c.add(k); else c.delete(k); })} /> {t(l)}</label>
           ))}
         </div>
       </Group>
-      <Group label="Table Styles">
+      <Group label={t('Table Styles')}>
         <div className="pp-tbl-styles">
           {Object.entries(TABLE_STYLES).map(([k, l]) => (
-            <button key={k} type="button" className={`pp-tbl-style ${tableCls.includes(`ts-${k}`) ? 'on' : ''}`} onMouseDown={keep} aria-label={l} data-tip={l} aria-pressed={tableCls.includes(`ts-${k}`)}
+            <button key={k} type="button" className={`pp-tbl-style ${tableCls.includes(`ts-${k}`) ? 'on' : ''}`} onMouseDown={keep} aria-label={t(l)} data-tip={t(l)} aria-pressed={tableCls.includes(`ts-${k}`)}
               onClick={() => setTableClass((c) => { Object.keys(TABLE_STYLES).forEach((x) => c.delete(`ts-${x}`)); c.add(`ts-${k}`); })}>
               <span className="pp-text" style={{ position: 'static', padding: 0, '--pp-accent': theme.accent, '--pp-accent2': theme.accent2 }}>
                 <table className={`pp-tbl ts-${k} tb-hdr tb-band`}><tbody>{[0, 1, 2, 3].map((r) => <tr key={r}>{[0, 1, 2].map((c) => <td key={c} />)}</tr>)}</tbody></table>
@@ -3243,22 +3247,22 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           ))}
         </div>
         <div className="wd-col">
-          <Drop id="tshade" {...P} icon={PaintBucket} label="Shading" showLabel>
-            <Palette none noneLabel="No Fill" onPick={(c) => styleCells({ 'background-color': c || null })} />
+          <Drop id="tshade" {...P} icon={PaintBucket} label={t('Shading')} showLabel>
+            <Palette none noneLabel={t('No Fill')} onPick={(c) => styleCells({ 'background-color': c || null })} />
           </Drop>
-          <Drop id="tborders" {...P} icon={Grid2x2} label="Borders" showLabel>
+          <Drop id="tborders" {...P} icon={Grid2x2} label={t('Borders')} showLabel>
             {[['all', 'All Borders'], ['outside', 'Outside Borders'], ['inside', 'Inside Borders'], ['none', 'No Border'], ['top', 'Top Border'], ['bottom', 'Bottom Border'], ['left', 'Left Border'], ['right', 'Right Border']].map(([k, l]) => (
-              <MenuItem key={k} label={l} onClick={() => tableOp((t, cells) => { setBorders(t, cells, k, `${tblPen.w}px solid ${tblPen.color}`); return cells[0]; })} />
+              <MenuItem key={k} label={t(l)} onClick={() => tableOp((tb, cells) => { setBorders(tb, cells, k, `${tblPen.w}px solid ${tblPen.color}`); return cells[0]; })} />
             ))}
           </Drop>
         </div>
       </Group>
-      <Group label="Draw Borders">
+      <Group label={t('Draw Borders')}>
         <div className="wd-col wide">
-          <Drop id="tpenw" {...P} icon={Minus} label={`Pen Weight: ${tblPen.w} pt`} showLabel>
-            {[0.5, 1, 1.5, 2.25, 3, 4.5, 6].map((w) => <MenuItem key={w} label={`${w} pt`} active={tblPen.w === w} onClick={() => { setMenu(null); setTblPen({ ...tblPen, w }); }} />)}
+          <Drop id="tpenw" {...P} icon={Minus} label={t('Pen Weight: {w} pt', { w: tblPen.w })} showLabel>
+            {[0.5, 1, 1.5, 2.25, 3, 4.5, 6].map((w) => <MenuItem key={w} label={t('{w} pt', { w })} active={tblPen.w === w} onClick={() => { setMenu(null); setTblPen({ ...tblPen, w }); }} />)}
           </Drop>
-          <Drop id="tpenc" {...P} icon={PenLine} label="Pen Color" showLabel swatch={tblPen.color}>
+          <Drop id="tpenc" {...P} icon={PenLine} label={t('Pen Color')} showLabel swatch={tblPen.color}>
             <Palette onPick={(c) => { setMenu(null); setTblPen({ ...tblPen, color: c }); }} />
           </Drop>
         </div>
@@ -3268,10 +3272,10 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
 
   const tableLayoutTab = (
     <>
-      <Group label="Table">
-        <Drop id="tselect" {...P} big icon={MousePointer2} label="Select">
+      <Group label={t('Table')}>
+        <Drop id="tselect" {...P} big icon={MousePointer2} label={t('Select')}>
           {[['cols', 'Select Column'], ['rows', 'Select Row'], ['table', 'Select Table']].map(([k, l]) => (
-            <MenuItem key={k} label={l} onClick={() => tableOp((t, cells) => {
+            <MenuItem key={k} label={t(l)} onClick={() => tableOp((t, cells) => {
               const { grid } = gridOf(t);
               const p = posOf(grid, cells[0]) || { r: 0, c: 0 };
               const list = k === 'table' ? [...t.querySelectorAll('td,th')] : k === 'rows' ? [...new Set(grid[p.r])] : [...new Set(grid.map((row) => row[p.c]).filter(Boolean))];
@@ -3281,42 +3285,42 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           ))}
         </Drop>
       </Group>
-      <Group label="Rows & Columns">
-        <Drop id="tdelete" {...P} big icon={Trash2} label="Delete">
-          <MenuItem label="Delete Columns" onClick={() => tableOp((t, cells) => { deleteCols(t, cells); return null; })} />
-          <MenuItem label="Delete Rows" onClick={() => tableOp((t, cells) => { deleteRows(t, cells); return null; })} />
-          <MenuItem label="Delete Table" onClick={() => { setMenu(null); const id = (editing && slide.shapes.find((x) => x.id === editing)?.id) || tableShape?.id; if (editing) commitText(); if (id) mutate((_, sl) => { sl.shapes = sl.shapes.filter((x) => x.id !== id); }); setSel([]); }} />
+      <Group label={t('Rows & Columns')}>
+        <Drop id="tdelete" {...P} big icon={Trash2} label={t('Delete')}>
+          <MenuItem label={t('Delete Columns')} onClick={() => tableOp((t, cells) => { deleteCols(t, cells); return null; })} />
+          <MenuItem label={t('Delete Rows')} onClick={() => tableOp((t, cells) => { deleteRows(t, cells); return null; })} />
+          <MenuItem label={t('Delete Table')} onClick={() => { setMenu(null); const id = (editing && slide.shapes.find((x) => x.id === editing)?.id) || tableShape?.id; if (editing) commitText(); if (id) mutate((_, sl) => { sl.shapes = sl.shapes.filter((x) => x.id !== id); }); setSel([]); }} />
         </Drop>
-        <Btn big icon={ArrowUpToLine} label="Insert Above" onClick={() => tableOp((t, cells) => insertRow(t, cells[0], false).cells[0])} />
-        <Btn big icon={ArrowDownToLine} label="Insert Below" onClick={() => tableOp((t, cells) => insertRow(t, cells[cells.length - 1], true).cells[0])} />
+        <Btn big icon={ArrowUpToLine} label={t('Insert Above')} onClick={() => tableOp((t, cells) => insertRow(t, cells[0], false).cells[0])} />
+        <Btn big icon={ArrowDownToLine} label={t('Insert Below')} onClick={() => tableOp((t, cells) => insertRow(t, cells[cells.length - 1], true).cells[0])} />
         <div className="wd-col wide">
-          <Btn icon={ArrowLeftToLine} label="Insert Left" showLabel onClick={() => tableOp((t, cells) => { insertCol(t, cells[0], false); return cells[0]; })} />
-          <Btn icon={ArrowRightToLine} label="Insert Right" showLabel onClick={() => tableOp((t, cells) => { insertCol(t, cells[cells.length - 1], true); return cells[0]; })} />
+          <Btn icon={ArrowLeftToLine} label={t('Insert Left')} showLabel onClick={() => tableOp((t, cells) => { insertCol(t, cells[0], false); return cells[0]; })} />
+          <Btn icon={ArrowRightToLine} label={t('Insert Right')} showLabel onClick={() => tableOp((t, cells) => { insertCol(t, cells[cells.length - 1], true); return cells[0]; })} />
         </div>
       </Group>
-      <Group label="Merge">
+      <Group label={t('Merge')}>
         <div className="wd-col wide">
-          <Btn icon={TableCellsMerge} label="Merge Cells" showLabel onClick={() => tableOp((t, cells) => { if (cells.length < 2) { toast('Select two or more cells to merge', { type: 'info' }); return cells[0]; } return mergeCells(t, cells); })} />
-          <Btn icon={TableCellsSplit} label="Split Cells" showLabel onClick={() => { if (!editing) { toast('Click in the cell you want to split', { type: 'info' }); return; } splitTarget.current = caretCell(); setDlg({ kind: 'split' }); }} />
+          <Btn icon={TableCellsMerge} label={t('Merge Cells')} showLabel onClick={() => tableOp((tb, cells) => { if (cells.length < 2) { toast(t('Select two or more cells to merge'), { type: 'info' }); return cells[0]; } return mergeCells(tb, cells); })} />
+          <Btn icon={TableCellsSplit} label={t('Split Cells')} showLabel onClick={() => { if (!editing) { toast(t('Click in the cell you want to split'), { type: 'info' }); return; } splitTarget.current = caretCell(); setDlg({ kind: 'split' }); }} />
         </div>
       </Group>
-      <Group label="Cell Size">
+      <Group label={t('Cell Size')}>
         <div className="wd-col wide">
-          <Btn icon={ChevronsUpDown} label="Distribute Rows" showLabel onClick={() => tableOp((t, cells) => { distributeTable(t, 'rows', (editing ? slide.shapes.find((x) => x.id === editing) : tableShape)?.h || 200); return cells[0]; })} />
-          <Btn icon={Columns3} label="Distribute Columns" showLabel onClick={() => tableOp((t, cells) => { distributeTable(t, 'cols'); return cells[0]; })} />
+          <Btn icon={ChevronsUpDown} label={t('Distribute Rows')} showLabel onClick={() => tableOp((t, cells) => { distributeTable(t, 'rows', (editing ? slide.shapes.find((x) => x.id === editing) : tableShape)?.h || 200); return cells[0]; })} />
+          <Btn icon={Columns3} label={t('Distribute Columns')} showLabel onClick={() => tableOp((t, cells) => { distributeTable(t, 'cols'); return cells[0]; })} />
         </div>
       </Group>
-      <Group label="Alignment">
+      <Group label={t('Alignment')}>
         <div className="wd-rows">
           <div className="wd-row">
-            <Btn icon={AlignLeft} label="Align Left" onClick={() => styleCells({ 'text-align': null })} />
-            <Btn icon={AlignCenter} label="Center" onClick={() => styleCells({ 'text-align': 'center' })} />
-            <Btn icon={AlignRight} label="Align Right" onClick={() => styleCells({ 'text-align': 'right' })} />
+            <Btn icon={AlignLeft} label={t('Align Left')} onClick={() => styleCells({ 'text-align': null })} />
+            <Btn icon={AlignCenter} label={t('Center')} onClick={() => styleCells({ 'text-align': 'center' })} />
+            <Btn icon={AlignRight} label={t('Align Right')} onClick={() => styleCells({ 'text-align': 'right' })} />
           </div>
           <div className="wd-row">
-            <Btn icon={AlignVerticalJustifyStart} label="Align Top" onClick={() => styleCells({ 'vertical-align': null })} />
-            <Btn icon={AlignVerticalJustifyCenter} label="Center Vertically" onClick={() => styleCells({ 'vertical-align': 'middle' })} />
-            <Btn icon={AlignVerticalJustifyEnd} label="Align Bottom" onClick={() => styleCells({ 'vertical-align': 'bottom' })} />
+            <Btn icon={AlignVerticalJustifyStart} label={t('Align Top')} onClick={() => styleCells({ 'vertical-align': null })} />
+            <Btn icon={AlignVerticalJustifyCenter} label={t('Center Vertically')} onClick={() => styleCells({ 'vertical-align': 'middle' })} />
+            <Btn icon={AlignVerticalJustifyEnd} label={t('Align Bottom')} onClick={() => styleCells({ 'vertical-align': 'bottom' })} />
           </div>
         </div>
       </Group>
@@ -3327,51 +3331,51 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   /* Chart Design / SmartArt Design */
   const chartDesignTab = one?.kind === 'chart' && (
     <>
-      <Group label="Chart Layouts">
-        <Drop id="chelem" {...P} big icon={ListPlus} label="Add Chart Element">
-          <MenuItem label="Chart Title" active={!!one.chart?.title} onClick={() => { setMenu(null); updShapes([one.id], (x) => ({ ...x, chart: { ...x.chart, title: x.chart?.title ? '' : 'Chart Title' } })); }} />
-          <MenuItem label="Legend" active={one.chart?.legend !== false} onClick={() => { setMenu(null); updShapes([one.id], (x) => ({ ...x, chart: { ...x.chart, legend: x.chart?.legend === false ? undefined : false } })); }} />
+      <Group label={t('Chart Layouts')}>
+        <Drop id="chelem" {...P} big icon={ListPlus} label={t('Add Chart Element')}>
+          <MenuItem label={t('Chart Title')} active={!!one.chart?.title} onClick={() => { setMenu(null); updShapes([one.id], (x) => ({ ...x, chart: { ...x.chart, title: x.chart?.title ? '' : 'Chart Title' } })); }} />
+          <MenuItem label={t('Legend')} active={one.chart?.legend !== false} onClick={() => { setMenu(null); updShapes([one.id], (x) => ({ ...x, chart: { ...x.chart, legend: x.chart?.legend === false ? undefined : false } })); }} />
         </Drop>
       </Group>
-      <Group label="Chart Styles">
-        <Drop id="chcolors" {...P} big icon={PaletteIcon} label="Change Colors">
+      <Group label={t('Chart Styles')}>
+        <Drop id="chcolors" {...P} big icon={PaletteIcon} label={t('Change Colors')}>
           {Object.entries(CHART_PALETTES).map(([k, l]) => (
             <button key={k} type="button" role="menuitem" className={`wd-menu-item pp-pal-row ${(one.palette || 'colorful') === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); updShapes([one.id], (x) => ({ ...x, palette: k })); }}>
-              <span className="pp-pal-chips">{paletteColors(k, theme).slice(0, 6).map((c) => <i key={c} style={{ background: c }} />)}</span>{l}
+              <span className="pp-pal-chips">{paletteColors(k, theme).slice(0, 6).map((c) => <i key={c} style={{ background: c }} />)}</span>{t(l)}
             </button>
           ))}
         </Drop>
       </Group>
-      <Group label="Data">
-        <Btn big icon={ArrowRightLeft} label="Switch Row/Column" onClick={() => updShapes([one.id], (x) => ({ ...x, data: transposeCsv(x.data) }))} />
-        <Btn big icon={Table} label="Edit Data" onClick={() => setDlg({ kind: 'chartdata' })} />
+      <Group label={t('Data')}>
+        <Btn big icon={ArrowRightLeft} label={t('Switch Row/Column')} onClick={() => updShapes([one.id], (x) => ({ ...x, data: transposeCsv(x.data) }))} />
+        <Btn big icon={Table} label={t('Edit Data')} onClick={() => setDlg({ kind: 'chartdata' })} />
       </Group>
-      <Group label="Type">
-        <Drop id="chtype" {...P} big icon={ChartColumn} label="Change Chart Type">
-          {Object.entries(CHART_KINDS).map(([k, l]) => <MenuItem key={k} label={l} active={(one.chart?.kind || 'column') === k} onClick={() => { setMenu(null); updShapes([one.id], (x) => ({ ...x, chart: { ...x.chart, kind: k } })); }} />)}
+      <Group label={t('Type')}>
+        <Drop id="chtype" {...P} big icon={ChartColumn} label={t('Change Chart Type')}>
+          {Object.entries(CHART_KINDS).map(([k, l]) => <MenuItem key={k} label={t(l)} active={(one.chart?.kind || 'column') === k} onClick={() => { setMenu(null); updShapes([one.id], (x) => ({ ...x, chart: { ...x.chart, kind: k } })); }} />)}
         </Drop>
       </Group>
     </>
   );
   const smartArtDesignTab = one?.kind === 'smartart' && (
     <>
-      <Group label="Create Graphic">
-        <Btn big icon={Plus} label="Add Shape" onClick={() => updShapes([one.id], (x) => ({ ...x, items: [...(x.items || []), 'Text'].slice(0, 12) }))} />
-        <Btn big icon={Type} label="Text Pane" onClick={() => setDlg({ kind: 'smarttext' })} />
+      <Group label={t('Create Graphic')}>
+        <Btn big icon={Plus} label={t('Add Shape')} onClick={() => updShapes([one.id], (x) => ({ ...x, items: [...(x.items || []), 'Text'].slice(0, 12) }))} />
+        <Btn big icon={Type} label={t('Text Pane')} onClick={() => setDlg({ kind: 'smarttext' })} />
       </Group>
-      <Group label="Layouts">
+      <Group label={t('Layouts')}>
         <div className="pp-anim-quick">
           {Object.entries(SMARTART).map(([k, v]) => (
-            <button key={k} type="button" className={`pp-anim-tile ${one.layout === k ? 'on' : ''}`} onMouseDown={keep} aria-pressed={one.layout === k} data-tip={v.label} onClick={() => updShapes([one.id], (x) => ({ ...x, layout: k }))}>
+            <button key={k} type="button" className={`pp-anim-tile ${one.layout === k ? 'on' : ''}`} onMouseDown={keep} aria-pressed={one.layout === k} data-tip={t(v.label)} onClick={() => updShapes([one.id], (x) => ({ ...x, layout: k }))}>
               <Network size={20} aria-hidden="true" /><span>{v.label}</span>
             </button>
           ))}
         </div>
       </Group>
-      <Group label="Convert">
+      <Group label={t('Convert')}>
         <div className="wd-col wide">
-          <Btn icon={Type} label="Convert to Text" showLabel onClick={() => mutate((_, sl) => { const i = sl.shapes.findIndex((x) => x.id === one.id); if (i >= 0) sl.shapes[i] = { id: one.id, kind: 'text', x: one.x, y: one.y, w: one.w, h: one.h, rot: 0, html: linesToHtml((one.items || []).join('\n'), true), text: { size: 24 } }; })} />
-          <Btn icon={Shapes} label="Convert to Shapes" showLabel tip="Convert to Shapes: a group of shapes you can edit one by one" onClick={() => { const made = smartArtShapes(one, uid, theme.accent); mutate((_, sl) => { const i = sl.shapes.findIndex((x) => x.id === one.id); if (i >= 0) { sl.shapes.splice(i, 1, ...made); sl.anims = (sl.anims || []).filter((a) => a.shapeId !== one.id); } }); setSel(made.map((x) => x.id)); }} />
+          <Btn icon={Type} label={t('Convert to Text')} showLabel onClick={() => mutate((_, sl) => { const i = sl.shapes.findIndex((x) => x.id === one.id); if (i >= 0) sl.shapes[i] = { id: one.id, kind: 'text', x: one.x, y: one.y, w: one.w, h: one.h, rot: 0, html: linesToHtml((one.items || []).join('\n'), true), text: { size: 24 } }; })} />
+          <Btn icon={Shapes} label={t('Convert to Shapes')} showLabel tip={t('Convert to Shapes: a group of shapes you can edit one by one')} onClick={() => { const made = smartArtShapes(one, uid, theme.accent); mutate((_, sl) => { const i = sl.shapes.findIndex((x) => x.id === one.id); if (i >= 0) { sl.shapes.splice(i, 1, ...made); sl.anims = (sl.anims || []).filter((a) => a.shapeId !== one.id); } }); setSel(made.map((x) => x.id)); }} />
         </div>
       </Group>
     </>
@@ -3399,11 +3403,11 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
 
   const colorsFontsMenus = (
     <div className="wd-col wide">
-      <Drop id="thcolors" {...P} icon={PaletteIcon} label="Colors" showLabel>
-        <MenuItem label="Customize Colors…" onClick={() => { setMenu(null); setDlg({ kind: 'colors' }); }} />
-        <MenuItem label="Reset Theme Colors" onClick={() => { setMenu(null); mutate((d) => { if (d.custom) { ['bg', 'title', 'text', 'accent', 'accent2'].forEach((k) => delete d.custom[k]); if (!Object.keys(d.custom).length) delete d.custom; } }); }} />
+      <Drop id="thcolors" {...P} icon={PaletteIcon} label={t('Colors')} showLabel>
+        <MenuItem label={t('Customize Colors…')} onClick={() => { setMenu(null); setDlg({ kind: 'colors' }); }} />
+        <MenuItem label={t('Reset Theme Colors')} onClick={() => { setMenu(null); mutate((d) => { if (d.custom) { ['bg', 'title', 'text', 'accent', 'accent2'].forEach((k) => delete d.custom[k]); if (!Object.keys(d.custom).length) delete d.custom; } }); }} />
       </Drop>
-      <Drop id="thfonts" {...P} icon={Type} label="Fonts" showLabel>
+      <Drop id="thfonts" {...P} icon={Type} label={t('Fonts')} showLabel>
         {FONT_PAIRS.map(([n, h, b]) => (
           <button key={n} type="button" role="menuitem" className={`wd-menu-item pp-font-pair ${theme.heading === h && theme.body === b ? 'on' : ''}`} onMouseDown={keep}
             onClick={() => { setMenu(null); mutate((d) => { d.custom = { ...(d.custom || {}), heading: h, body: b }; }); }}>
@@ -3411,7 +3415,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           </button>
         ))}
         <div className="wd-sep" />
-        <MenuItem label="Customize Fonts…" onClick={() => { setMenu(null); setDlg({ kind: 'fonts' }); }} />
+        <MenuItem label={t('Customize Fonts…')} onClick={() => { setMenu(null); setDlg({ kind: 'fonts' }); }} />
       </Drop>
     </div>
   );
@@ -3419,57 +3423,57 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const closeMaster = () => { commitText(); setSel([]); setMasterView(false); setTab('home'); };
   const masterTab = (
     <>
-      <Group label="Edit Master">
-        <Btn big icon={LayoutTemplate} label="Slide Master" active tip="Objects you add here appear on every slide" />
+      <Group label={t('Edit Master')}>
+        <Btn big icon={LayoutTemplate} label={t('Slide Master')} active tip={t('Objects you add here appear on every slide')} />
       </Group>
-      <Group label="Edit Theme">
-        <Drop id="mthemes" {...P} big icon={PaletteIcon} label="Themes" wide>
+      <Group label={t('Edit Theme')}>
+        <Drop id="mthemes" {...P} big icon={PaletteIcon} label={t('Themes')} wide>
           <div className="pp-themes">
-            {Object.entries(THEMES).map(([k, t]) => (
-              <button key={k} type="button" className={`pp-theme ${deck.theme === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); setTheme(k); }} data-tip={t.name} aria-label={t.name} style={{ background: t.bg, color: t.title, fontFamily: `'${t.heading}'` }}>
-                <span>Aa</span><i style={{ background: t.accent }} /><i style={{ background: t.accent2 }} />
+            {Object.entries(THEMES).map(([k, th]) => (
+              <button key={k} type="button" className={`pp-theme ${deck.theme === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setMenu(null); setTheme(k); }} data-tip={t(th.name)} aria-label={t(th.name)} style={{ background: th.bg, color: th.title, fontFamily: `'${th.heading}'` }}>
+                <span>Aa</span><i style={{ background: th.accent }} /><i style={{ background: th.accent2 }} />
               </button>
             ))}
           </div>
         </Drop>
         {colorsFontsMenus}
       </Group>
-      <Group label="Background">
-        <Btn big icon={PaletteIcon} label="Background Styles" tip="Background for every slide" active={pane === 'bg'} onClick={() => setPane(pane === 'bg' ? null : 'bg')} />
+      <Group label={t('Background')}>
+        <Btn big icon={PaletteIcon} label={t('Background Styles')} tip={t('Background for every slide')} active={pane === 'bg'} onClick={() => setPane(pane === 'bg' ? null : 'bg')} />
       </Group>
-      <Group label="Size">
-        <Drop id="mssize" {...P} big icon={Ratio} label="Slide Size">
-          {Object.entries(SIZES).map(([k, sz]) => <MenuItem key={k} label={sz.label} active={deck.size === k} onClick={() => { setMenu(null); setSize(k); }} />)}
+      <Group label={t('Size')}>
+        <Drop id="mssize" {...P} big icon={Ratio} label={t('Slide Size')}>
+          {Object.entries(SIZES).map(([k, sz]) => <MenuItem key={k} label={t(sz.label)} active={deck.size === k} onClick={() => { setMenu(null); setSize(k); }} />)}
         </Drop>
       </Group>
-      <Group label="Close">
-        <Btn big icon={X} label="Close Master View" onClick={closeMaster} />
+      <Group label={t('Close')}>
+        <Btn big icon={X} label={t('Close Master View')} onClick={closeMaster} />
       </Group>
     </>
   );
 
   const recordTab = (
     <>
-      <Group label="Record">
-        <Drop id="recfrom" {...P} big icon={Mic} label="Record">
-          <MenuItem label="From Current Slide" onClick={() => startShow({ mode: 'record' })} />
-          <MenuItem label="From Beginning" onClick={() => startShow({ start: 0, mode: 'record' })} />
+      <Group label={t('Record')}>
+        <Drop id="recfrom" {...P} big icon={Mic} label={t('Record')}>
+          <MenuItem label={t('From Current Slide')} onClick={() => startShow({ mode: 'record' })} />
+          <MenuItem label={t('From Beginning')} onClick={() => startShow({ start: 0, mode: 'record' })} />
         </Drop>
-        <Drop id="recclear" {...P} big icon={Trash2} label="Clear">
-          <MenuItem label="Clear Timing on Current Slide" onClick={() => clearRecording('timing', false)} />
-          <MenuItem label="Clear Timings on All Slides" onClick={() => clearRecording('timing', true)} />
-          <MenuItem label="Clear Narration on Current Slide" onClick={() => clearRecording('narration', false)} />
-          <MenuItem label="Clear Narrations on All Slides" onClick={() => clearRecording('narration', true)} />
+        <Drop id="recclear" {...P} big icon={Trash2} label={t('Clear')}>
+          <MenuItem label={t('Clear Timing on Current Slide')} onClick={() => clearRecording('timing', false)} />
+          <MenuItem label={t('Clear Timings on All Slides')} onClick={() => clearRecording('timing', true)} />
+          <MenuItem label={t('Clear Narration on Current Slide')} onClick={() => clearRecording('narration', false)} />
+          <MenuItem label={t('Clear Narrations on All Slides')} onClick={() => clearRecording('narration', true)} />
         </Drop>
       </Group>
-      <Group label="Export">
-        <Btn big icon={Film} label="Export to Video" tip="Saves the slide show as a video (MP4 when this browser can record it, else WebM)" onClick={exportVideo} disabled={!!videoJob} />
+      <Group label={t('Export')}>
+        <Btn big icon={Film} label={t('Export to Video')} tip={t('Saves the slide show as a video (MP4 when this browser can record it, else WebM)')} onClick={exportVideo} disabled={!!videoJob} />
       </Group>
-      <Group label="Content">
-        <Btn big icon={Monitor} label="Screenshot" onClick={screenshot} />
-        <Btn big icon={Disc} label={recording ? 'Stop Recording' : 'Screen Recording'} active={!!recording} onClick={screenRecording} />
-        <Btn big icon={Music} label="Audio" onClick={() => { mediaInput.current.dataset.kind = 'audio'; mediaInput.current.accept = 'audio/mpeg,audio/mp4,audio/wav,audio/ogg,audio/webm'; mediaInput.current.click(); }} />
-        <Btn big icon={Video} label="Cameo" tip="Cameo: record yourself with the camera" onClick={() => notAvailable('camera')} />
+      <Group label={t('Content')}>
+        <Btn big icon={Monitor} label={t('Screenshot')} onClick={screenshot} />
+        <Btn big icon={Disc} label={recording ? t('Stop Recording') : t('Screen Recording')} active={!!recording} onClick={screenRecording} />
+        <Btn big icon={Music} label={t('Audio')} onClick={() => { mediaInput.current.dataset.kind = 'audio'; mediaInput.current.accept = 'audio/mpeg,audio/mp4,audio/wav,audio/ogg,audio/webm'; mediaInput.current.click(); }} />
+        <Btn big icon={Video} label={t('Cameo')} tip={t('Cameo: record yourself with the camera')} onClick={() => notAvailable('camera')} />
       </Group>
     </>
   );
@@ -3477,81 +3481,81 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   // Slide Master view edits the one master: slide commands (New Slide, Zoom to other slides) aren't offered there.
   const insertTab = (
     <>
-      {!masterView && <Group label="Slides">
-        <Btn big icon={Plus} label="New Slide" tip="New Slide (Ctrl+M)" onClick={() => addSlide()} />
+      {!masterView && <Group label={t('Slides')}>
+        <Btn big icon={Plus} label={t('New Slide')} tip={t('New Slide (Ctrl+M)')} onClick={() => addSlide()} />
       </Group>}
-      <Group label="Tables">
-        <Drop id="table" {...P} big icon={Table} label="Table">
-          <div className="wd-table-pick"><div className="wd-pal-title">Insert Table</div>
+      <Group label={t('Tables')}>
+        <Drop id="table" {...P} big icon={Table} label={t('Table')}>
+          <div className="wd-table-pick"><div className="wd-pal-title">{t('Insert Table')}</div>
             <div className="wd-tgrid">{Array.from({ length: 6 }, (_, r) => Array.from({ length: 8 }, (__, c) => (
-              <button key={`${r}-${c}`} type="button" className="wd-tcell" onMouseDown={keep} aria-label={`${c + 1} by ${r + 1} table`}
+              <button key={`${r}-${c}`} type="button" className="wd-tcell" onMouseDown={keep} aria-label={t('{c} by {r} table', { c: c + 1, r: r + 1 })}
                 onClick={() => { setMenu(null); const rows = Array.from({ length: r + 1 }, (___, ri) => `<tr>${Array.from({ length: c + 1 }, () => (ri === 0 ? '<th><br></th>' : '<td><br></td>')).join('')}</tr>`).join(''); addShapes([{ id: uid('sh'), kind: 'text', x: 120, y: 180, w: SW - 240, h: 60 * (r + 1), rot: 0, html: `<table class="${NEW_TABLE_CLASS}"><tbody>${rows}</tbody></table>`, text: { size: 18 } }]); }} />
             )))}</div></div>
         </Drop>
       </Group>
-      <Group label="Images">
-        <Btn big icon={ImageIcon} label="Pictures" tip="Insert a picture from this device" onClick={() => fileInput.current?.click()} />
-        <Btn big icon={ImageIcon} label="Stock Images" onClick={() => notAvailable('stock')} />
+      <Group label={t('Images')}>
+        <Btn big icon={ImageIcon} label={t('Pictures')} tip={t('Insert a picture from this device')} onClick={() => fileInput.current?.click()} />
+        <Btn big icon={ImageIcon} label={t('Stock Images')} onClick={() => notAvailable('stock')} />
       </Group>
-      <Group label="Illustrations">
+      <Group label={t('Illustrations')}>
         {shapesGallery('shapes2', true)}
-        <Drop id="icons" {...P} big icon={Smile} label="Icons" wide>
-          <input className="input wd-icon-search" placeholder="Search icons" value={iconQuery} onChange={(e) => setIconQuery(e.target.value)} aria-label="Search icons" />
+        <Drop id="icons" {...P} big icon={Smile} label={t('Icons')} wide>
+          <input className="input wd-icon-search" placeholder={t('Search icons')} value={iconQuery} onChange={(e) => setIconQuery(e.target.value)} aria-label={t('Search icons')} />
           <div className="wd-icon-grid">
             {ICON_NAMES.filter((n) => n.toLowerCase().includes(iconQuery.toLowerCase())).slice(0, 81).map((n) => (
               <button key={n} type="button" className="wd-shape" onMouseDown={keep} data-tip={n} aria-label={n} onClick={() => insertDrawn(<IconSvg name={n} size={256} color={theme.accent} />, 256, 256, n)}><IconSvg name={n} size={20} color="currentColor" /></button>
             ))}
           </div>
         </Drop>
-        <Drop id="models" {...P} big icon={BoxIcon} label="3D Models">
-          <div className="wd-model-grid">{MODELS.map((m) => <button key={m.id} type="button" className="wd-model" onMouseDown={keep} onClick={() => insertModel(m)} aria-label={m.label}>{m.svg()}<span>{m.label}</span></button>)}</div>
+        <Drop id="models" {...P} big icon={BoxIcon} label={t('3D Models')}>
+          <div className="wd-model-grid">{MODELS.map((m) => <button key={m.id} type="button" className="wd-model" onMouseDown={keep} onClick={() => insertModel(m)} aria-label={t(m.label)}>{m.svg()}<span>{t(m.label)}</span></button>)}</div>
         </Drop>
-        <Btn big icon={Network} label="SmartArt" onClick={() => { setMenu(null); setDlg({ kind: 'smartart' }); }} />
-        <Btn big icon={ChartColumn} label="Chart" onClick={() => { setMenu(null); setDlg({ kind: 'chart' }); }} />
+        <Btn big icon={Network} label={t('SmartArt')} onClick={() => { setMenu(null); setDlg({ kind: 'smartart' }); }} />
+        <Btn big icon={ChartColumn} label={t('Chart')} onClick={() => { setMenu(null); setDlg({ kind: 'chart' }); }} />
       </Group>
-      <Group label="Links">
-        {!masterView && <Drop id="zoom" {...P} big icon={ZoomIcon} label="Zoom">
-          <MenuItem label="Summary Zoom" detail="A new slide that jumps to each slide" onClick={insertSummaryZoom} />
-          <div className="sx-menu-head">Slide Zoom</div>
-          {deck.slides.map((x, i) => <MenuItem key={x.id} label={`${i + 1}. ${deckToSlides(deck)[i]?.title || '(no title)'}`} onClick={() => insertSlideZoom(x.id)} />)}
+      <Group label={t('Links')}>
+        {!masterView && <Drop id="zoom" {...P} big icon={ZoomIcon} label={t('Zoom')}>
+          <MenuItem label={t('Summary Zoom')} detail={t('A new slide that jumps to each slide')} onClick={insertSummaryZoom} />
+          <div className="sx-menu-head">{t('Slide Zoom')}</div>
+          {deck.slides.map((x, i) => <MenuItem key={x.id} label={`${i + 1}. ${deckToSlides(deck)[i]?.title || t('(no title)')}`} onClick={() => insertSlideZoom(x.id)} />)}
         </Drop>}
-        <Btn big icon={Link2} label="Link" tip="Link (Ctrl+K)" onClick={openLink} />
-        <Drop id="action" {...P} big icon={MousePointerClick} label="Action">
-          <div className="sx-menu-head">Action Buttons</div>
-          {Object.entries(ACTIONS).map(([k, [l, sym]]) => <MenuItem key={k} label={`${sym}  ${l}`} onClick={() => insertAction(k)} />)}
-          {one && <><div className="wd-sep" /><MenuItem label="Run on click: go to next slide" onClick={() => { setMenu(null); patchSel((x) => ({ ...x, link: { action: 'next' } })); }} /></>}
+        <Btn big icon={Link2} label={t('Link')} tip={t('Link (Ctrl+K)')} onClick={openLink} />
+        <Drop id="action" {...P} big icon={MousePointerClick} label={t('Action')}>
+          <div className="sx-menu-head">{t('Action Buttons')}</div>
+          {Object.entries(ACTIONS).map(([k, [l, sym]]) => <MenuItem key={k} label={`${sym}  ${t(l)}`} onClick={() => insertAction(k)} />)}
+          {one && <><div className="wd-sep" /><MenuItem label={t('Run on click: go to next slide')} onClick={() => { setMenu(null); patchSel((x) => ({ ...x, link: { action: 'next' } })); }} /></>}
         </Drop>
       </Group>
-      <Group label="Comments">
-        <Btn big icon={MessageSquarePlus} label="Comment" onClick={() => { commitText(); setPane('comments'); }} />
+      <Group label={t('Comments')}>
+        <Btn big icon={MessageSquarePlus} label={t('Comment')} onClick={() => { commitText(); setPane('comments'); }} />
       </Group>
-      <Group label="Text">
-        <Btn big icon={Type} label="Text Box" onClick={() => pickShape('textbox')} />
-        <Btn big icon={PanelBottom} label="Header & Footer" onClick={() => { commitText(); setDlg({ kind: 'hf' }); }} />
-        <Drop id="wordart" {...P} big icon={ALargeSmall} label="WordArt">
+      <Group label={t('Text')}>
+        <Btn big icon={Type} label={t('Text Box')} onClick={() => pickShape('textbox')} />
+        <Btn big icon={PanelBottom} label={t('Header & Footer')} onClick={() => { commitText(); setDlg({ kind: 'hf' }); }} />
+        <Drop id="wordart" {...P} big icon={ALargeSmall} label={t('WordArt')}>
           <div className="pp-wa-grid">
-            {WORDART_STYLES.map((w) => <button key={w.cls} type="button" className="pp-wa" onMouseDown={keep} onClick={() => insertWordArt(w.cls)} aria-label={w.label} data-tip={w.label}><span className={`pp-text-wa ${w.cls}`}>A</span></button>)}
+            {WORDART_STYLES.map((w) => <button key={w.cls} type="button" className="pp-wa" onMouseDown={keep} onClick={() => insertWordArt(w.cls)} aria-label={t(w.label)} data-tip={t(w.label)}><span className={`pp-text-wa ${w.cls}`}>A</span></button>)}
           </div>
         </Drop>
         <div className="wd-col wide">
-          <Btn icon={CalendarDays} label="Date & Time" showLabel onClick={() => { commitText(); setDlg({ kind: 'hf' }); }} />
-          <Btn icon={Hash} label="Slide Number" showLabel active={deck.hf?.number} onClick={() => mutate((d) => { d.hf = { ...validHf(d.hf), number: !validHf(d.hf).number }; })} />
+          <Btn icon={CalendarDays} label={t('Date & Time')} showLabel onClick={() => { commitText(); setDlg({ kind: 'hf' }); }} />
+          <Btn icon={Hash} label={t('Slide Number')} showLabel active={deck.hf?.number} onClick={() => mutate((d) => { d.hf = { ...validHf(d.hf), number: !validHf(d.hf).number }; })} />
         </div>
       </Group>
-      <Group label="Symbols">
-        <Btn big icon={Sigma} label="Equation" tip="Equation (Alt+=)" onClick={() => { setMenu(null); setDlg({ kind: 'equation' }); }} />
-        <Drop id="sym" {...P} big icon={Omega} label="Symbol">
-          <div className="wd-sym-grid">{SYMBOLS.map((c) => <button key={c} type="button" className="wd-sym" onMouseDown={keep} onClick={() => { setMenu(null); if (editing) { restoreRange(); document.execCommand('insertText', false, c); } else addShapes([{ id: uid('sh'), kind: 'text', x: SW / 2 - 40, y: SH / 2 - 40, w: 80, h: 80, rot: 0, html: `<p>${c}</p>`, text: { size: 40, align: 'center', valign: 'middle' } }]); }} aria-label={`Insert ${c}`}>{c}</button>)}</div>
+      <Group label={t('Symbols')}>
+        <Btn big icon={Sigma} label={t('Equation')} tip={t('Equation (Alt+=)')} onClick={() => { setMenu(null); setDlg({ kind: 'equation' }); }} />
+        <Drop id="sym" {...P} big icon={Omega} label={t('Symbol')}>
+          <div className="wd-sym-grid">{SYMBOLS.map((c) => <button key={c} type="button" className="wd-sym" onMouseDown={keep} onClick={() => { setMenu(null); if (editing) { restoreRange(); document.execCommand('insertText', false, c); } else addShapes([{ id: uid('sh'), kind: 'text', x: SW / 2 - 40, y: SH / 2 - 40, w: 80, h: 80, rot: 0, html: `<p>${c}</p>`, text: { size: 40, align: 'center', valign: 'middle' } }]); }} aria-label={t('Insert {symbol}', { symbol: c })}>{c}</button>)}</div>
         </Drop>
       </Group>
-      <Group label="Media">
-        <Drop id="video" {...P} big icon={Video} label="Video">
-          <MenuItem label="This Device…" onClick={() => { setMenu(null); mediaInput.current.dataset.kind = 'video'; mediaInput.current.accept = 'video/mp4,video/webm,video/ogg'; mediaInput.current.click(); }} />
-          <MenuItem label="Online Video…" onClick={() => { setMenu(null); setDlg({ kind: 'video' }); }} />
+      <Group label={t('Media')}>
+        <Drop id="video" {...P} big icon={Video} label={t('Video')}>
+          <MenuItem label={t('This Device…')} onClick={() => { setMenu(null); mediaInput.current.dataset.kind = 'video'; mediaInput.current.accept = 'video/mp4,video/webm,video/ogg'; mediaInput.current.click(); }} />
+          <MenuItem label={t('Online Video…')} onClick={() => { setMenu(null); setDlg({ kind: 'video' }); }} />
         </Drop>
-        <Btn big icon={Disc} label={recording ? 'Stop Recording' : 'Screen Recording'} active={!!recording} onClick={screenRecording} />
-        <Btn big icon={Monitor} label="Screenshot" tip="Screenshot: pick a window or screen to capture" onClick={screenshot} />
-        <Btn big icon={Music} label="Audio" tip="Audio on My PC" onClick={() => { mediaInput.current.dataset.kind = 'audio'; mediaInput.current.accept = 'audio/mpeg,audio/mp4,audio/wav,audio/ogg,audio/webm'; mediaInput.current.click(); }} />
+        <Btn big icon={Disc} label={recording ? t('Stop Recording') : t('Screen Recording')} active={!!recording} onClick={screenRecording} />
+        <Btn big icon={Monitor} label={t('Screenshot')} tip={t('Screenshot: pick a window or screen to capture')} onClick={screenshot} />
+        <Btn big icon={Music} label={t('Audio')} tip={t('Audio on My PC')} onClick={() => { mediaInput.current.dataset.kind = 'audio'; mediaInput.current.accept = 'audio/mpeg,audio/mp4,audio/wav,audio/ogg,audio/webm'; mediaInput.current.click(); }} />
         {one?.kind === 'media' && one.media !== 'online' && !one.narration && (
           <Btn big icon={PlayIcon} label={t('Start Automatically')} tip={t('Start Automatically: the video or audio plays as soon as its slide is shown')} active={!!one.autoplay}
             onClick={() => updShapes([one.id], (x) => { if (x.autoplay) delete x.autoplay; else x.autoplay = true; return x; })} />
@@ -3562,74 +3566,74 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
 
   const drawTab = (
     <>
-      <Group label="Drawing Tools">
-        <Btn big icon={MousePointer2} label="Select" active={drawTool == null} onClick={() => setDrawTool(null)} />
+      <Group label={t('Drawing Tools')}>
+        <Btn big icon={MousePointer2} label={t('Select')} active={drawTool == null} onClick={() => setDrawTool(null)} />
         {pens.map((p, i) => (
-          <Drop key={i} id={`pen${i}`} {...P} big icon={p.kind === 'highlighter' ? Highlighter : p.kind === 'pencil' ? Pencil : PenLine} label={`${p.kind === 'highlighter' ? 'Highlighter' : p.kind === 'pencil' ? 'Pencil' : 'Pen'}: ${COLOR_NAMES[p.color] || p.color}${pens.filter((x) => x.kind === p.kind && x.color === p.color).length > 1 ? ` ${i + 1}` : ''}`}
+          <Drop key={i} id={`pen${i}`} {...P} big icon={p.kind === 'highlighter' ? Highlighter : p.kind === 'pencil' ? Pencil : PenLine} label={`${p.kind === 'highlighter' ? t('Highlighter') : p.kind === 'pencil' ? t('Pencil') : t('Pen')}: ${COLOR_NAMES[p.color] ? t(COLOR_NAMES[p.color]) : p.color}${pens.filter((x) => x.kind === p.kind && x.color === p.color).length > 1 ? ` ${i + 1}` : ''}`}
             active={drawTool === i} main={() => setDrawTool(drawTool === i ? null : i)} swatch={p.color}>
-            <div className="wd-pal-title">Thickness</div>
-            <div className="pp-pen-sizes">{(p.kind === 'highlighter' ? [8, 12, 16, 22, 30] : [1, 1.5, 2.5, 4, 6]).map((w) => <button key={w} type="button" className={`pp-pen-size ${p.w === w ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setPens(pens.map((x, j) => (j === i ? { ...x, w } : x))); setDrawTool(i); setMenu(null); }} aria-label={`${w} point`}><i style={{ height: Math.min(14, Math.max(1, w / (p.kind === 'highlighter' ? 2 : 1))), background: p.color }} /></button>)}</div>
-            <div className="wd-pal-title">Colors</div>
-            <div className="wd-pal-grid">{(p.kind === 'highlighter' ? ['#FFF100', '#00FF00', '#00FFFF', '#FF00FF', '#FF8C00', '#7FBA00'] : ['#000000', '#7F7F7F', '#FFFFFF', '#E00000', '#FF8C00', '#FFF100', '#0F8A3C', '#00B0F0', '#1F4E99', '#7030A0']).map((c) => <button key={c} type="button" className="wd-color" style={{ background: c }} onMouseDown={keep} onClick={() => { setPens(pens.map((x, j) => (j === i ? { ...x, color: c } : x))); setDrawTool(i); setMenu(null); }} aria-label={c} />)}</div>
+            <div className="wd-pal-title">{t('Thickness')}</div>
+            <div className="pp-pen-sizes">{(p.kind === 'highlighter' ? [8, 12, 16, 22, 30] : [1, 1.5, 2.5, 4, 6]).map((w) => <button key={w} type="button" className={`pp-pen-size ${p.w === w ? 'on' : ''}`} onMouseDown={keep} onClick={() => { setPens(pens.map((x, j) => (j === i ? { ...x, w } : x))); setDrawTool(i); setMenu(null); }} aria-label={t('{n} point', { n: w })}><i style={{ height: Math.min(14, Math.max(1, w / (p.kind === 'highlighter' ? 2 : 1))), background: p.color }} /></button>)}</div>
+            <div className="wd-pal-title">{t('Colors')}</div>
+            <div className="wd-pal-grid">{(p.kind === 'highlighter' ? ['#FFF100', '#00FF00', '#00FFFF', '#FF00FF', '#FF8C00', '#7FBA00'] : ['#000000', '#7F7F7F', '#FFFFFF', '#E00000', '#FF8C00', '#FFF100', '#0F8A3C', '#00B0F0', '#1F4E99', '#7030A0']).map((c) => <button key={c} type="button" className="wd-color" style={{ background: c }} onMouseDown={keep} onClick={() => { setPens(pens.map((x, j) => (j === i ? { ...x, color: c } : x))); setDrawTool(i); setMenu(null); }} aria-label={COLOR_NAMES[c] ? t(COLOR_NAMES[c]) : c} />)}</div>
           </Drop>
         ))}
-        <Btn big icon={Eraser} label="Eraser" tip="Eraser: click or drag over ink to remove it" active={drawTool === 'eraser'} onClick={() => setDrawTool(drawTool === 'eraser' ? null : 'eraser')} />
-        <Btn big icon={Lasso} label="Lasso Select" tip="Lasso Select: draw around objects to select them" active={drawTool === 'lasso'} onClick={() => setDrawTool(drawTool === 'lasso' ? null : 'lasso')} />
+        <Btn big icon={Eraser} label={t('Eraser')} tip={t('Eraser: click or drag over ink to remove it')} active={drawTool === 'eraser'} onClick={() => setDrawTool(drawTool === 'eraser' ? null : 'eraser')} />
+        <Btn big icon={Lasso} label={t('Lasso Select')} tip={t('Lasso Select: draw around objects to select them')} active={drawTool === 'lasso'} onClick={() => setDrawTool(drawTool === 'lasso' ? null : 'lasso')} />
       </Group>
-      <Group label="Replay">
-        <Btn big icon={History} label="Ink Replay" tip="Ink Replay: watch the ink on this slide being drawn" onClick={() => { if (!slide.shapes.some((x) => x.kind === 'ink')) { toast('There is no ink on this slide', { type: 'info' }); return; } setInkReplay(Date.now()); setTimeout(() => setInkReplay(0), (slide.shapes.filter((x) => x.kind === 'ink').length * 0.5 + 1.2) * 1000); }} />
+      <Group label={t('Replay')}>
+        <Btn big icon={History} label={t('Ink Replay')} tip={t('Ink Replay: watch the ink on this slide being drawn')} onClick={() => { if (!slide.shapes.some((x) => x.kind === 'ink')) { toast(t('There is no ink on this slide'), { type: 'info' }); return; } setInkReplay(Date.now()); setTimeout(() => setInkReplay(0), (slide.shapes.filter((x) => x.kind === 'ink').length * 0.5 + 1.2) * 1000); }} />
       </Group>
-      <Group label="Convert">
-        <Btn big icon={Shapes} label="Ink to Shape" tip="Ink to Shape: drawings become neat shapes" active={inkToShape} onClick={() => setInkToShape(!inkToShape)} />
-        <Btn big icon={Type} label="Ink to Text" onClick={() => notAvailable('inkText')} />
-        <Btn big icon={Sigma} label="Ink to Math" onClick={() => notAvailable('inkMath')} />
+      <Group label={t('Convert')}>
+        <Btn big icon={Shapes} label={t('Ink to Shape')} tip={t('Ink to Shape: drawings become neat shapes')} active={inkToShape} onClick={() => setInkToShape(!inkToShape)} />
+        <Btn big icon={Type} label={t('Ink to Text')} onClick={() => notAvailable('inkText')} />
+        <Btn big icon={Sigma} label={t('Ink to Math')} onClick={() => notAvailable('inkMath')} />
       </Group>
     </>
   );
 
   const designTab = (
     <>
-      <Group label="Themes">
+      <Group label={t('Themes')}>
         <div className="pp-themes">
-          {Object.entries(THEMES).map(([k, t]) => (
-            <button key={k} type="button" className={`pp-theme ${deck.theme === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => { mutate((d) => { d.variant = 0; }); setTheme(k); }} data-tip={t.name} aria-label={t.name} aria-pressed={deck.theme === k}
-              style={{ background: t.bg, color: t.title, fontFamily: `'${t.heading}'` }}>
-              <span>Aa</span><i style={{ background: t.accent }} /><i style={{ background: t.accent2 }} />
+          {Object.entries(THEMES).map(([k, th]) => (
+            <button key={k} type="button" className={`pp-theme ${deck.theme === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => { mutate((d) => { d.variant = 0; }); setTheme(k); }} data-tip={t(th.name)} aria-label={t(th.name)} aria-pressed={deck.theme === k}
+              style={{ background: th.bg, color: th.title, fontFamily: `'${th.heading}'` }}>
+              <span>Aa</span><i style={{ background: th.accent }} /><i style={{ background: th.accent2 }} />
             </button>
           ))}
         </div>
       </Group>
-      <Group label="Variants">
+      <Group label={t('Variants')}>
         <div className="pp-themes">
           {variantsOf(deck.theme, THEMES[deck.theme] || THEMES.office).map((v, i) => {
-            const t = { ...(THEMES[deck.theme] || THEMES.office), ...v };
+            const th = { ...(THEMES[deck.theme] || THEMES.office), ...v };
             return (
-              <button key={i} type="button" className={`pp-theme pp-variant ${(deck.variant || 0) === i ? 'on' : ''}`} onMouseDown={keep} onClick={() => setVariant(i)} aria-label={`Variant ${i + 1}`} aria-pressed={(deck.variant || 0) === i} data-tip={`Variant ${i + 1}`}
-                style={{ background: t.bg, color: t.title }}>
-                <span>Aa</span><i style={{ background: t.accent }} /><i style={{ background: t.accent2 }} />
+              <button key={i} type="button" className={`pp-theme pp-variant ${(deck.variant || 0) === i ? 'on' : ''}`} onMouseDown={keep} onClick={() => setVariant(i)} aria-label={t('Variant {n}', { n: i + 1 })} aria-pressed={(deck.variant || 0) === i} data-tip={t('Variant {n}', { n: i + 1 })}
+                style={{ background: th.bg, color: th.title }}>
+                <span>Aa</span><i style={{ background: th.accent }} /><i style={{ background: th.accent2 }} />
               </button>
             );
           })}
         </div>
       </Group>
-      <Group label="Theme Colors & Fonts">
+      <Group label={t('Theme Colors & Fonts')}>
         {colorsFontsMenus}
       </Group>
-      <Group label="Customize">
-        <Drop id="ssize" {...P} big icon={Ratio} label="Slide Size">
-          {Object.entries(SIZES).map(([k, s]) => <MenuItem key={k} label={s.label} active={deck.size === k} onClick={() => { setMenu(null); setSize(k); }} />)}
+      <Group label={t('Customize')}>
+        <Drop id="ssize" {...P} big icon={Ratio} label={t('Slide Size')}>
+          {Object.entries(SIZES).map(([k, s]) => <MenuItem key={k} label={t(s.label)} active={deck.size === k} onClick={() => { setMenu(null); setSize(k); }} />)}
         </Drop>
-        <Btn big icon={PaletteIcon} label="Format Background" active={pane === 'bg'} onClick={() => { setMenu(null); setPane(pane === 'bg' ? null : 'bg'); }} />
+        <Btn big icon={PaletteIcon} label={t('Format Background')} active={pane === 'bg'} onClick={() => { setMenu(null); setPane(pane === 'bg' ? null : 'bg'); }} />
       </Group>
     </>
   );
 
   const transitionsExtra = (
-    <Group label="Advance Slide">
+    <Group label={t('Advance Slide')}>
       <div className="wd-rows pp-timing">
-        <label className="wd-dlg-check"><input type="checkbox" checked={slide.transition?.click !== false} onChange={(e) => mutate((_, sl) => { sl.transition = { ...(sl.transition || { type: 'none', dur: 0.6 }), click: e.target.checked ? undefined : false }; })} /> On Mouse Click</label>
+        <label className="wd-dlg-check"><input type="checkbox" checked={slide.transition?.click !== false} onChange={(e) => mutate((_, sl) => { sl.transition = { ...(sl.transition || { type: 'none', dur: 0.6 }), click: e.target.checked ? undefined : false }; })} /> {t('On Mouse Click')}</label>
         <div className="pp-after">
-          <label className="wd-dlg-check"><input type="checkbox" checked={slide.transition?.after != null} onChange={(e) => mutate((_, sl) => { const t = { ...(sl.transition || { type: 'none', dur: 0.6 }) }; if (e.target.checked) t.after = 5; else delete t.after; sl.transition = t; })} /> After:</label>
+          <label className="wd-dlg-check"><input type="checkbox" checked={slide.transition?.after != null} onChange={(e) => mutate((_, sl) => { const tr = { ...(sl.transition || { type: 'none', dur: 0.6 }) }; if (e.target.checked) tr.after = 5; else delete tr.after; sl.transition = tr; })} /> {t('After:')}</label>
           <SecondsBox label="" value={slide.transition?.after ?? null} disabled={slide.transition?.after == null} max={3600} onCommit={(v) => mutate((_, sl) => { sl.transition = { ...(sl.transition || { type: 'none', dur: 0.6 }), after: v }; })} />
         </div>
       </div>
@@ -3643,8 +3647,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     if (o.mode === 'presenter' && isPhone()) delete o.mode; // a phone has no second screen: the ordinary show
     setMoreOpen(false);
     if (validShow(deckRef.current.show).subs && !consent.speech && o.mode !== 'export') {
-      setDlg({ kind: 'confirm', title: 'Live Subtitles', okLabel: 'Use Subtitles', cancelLabel: 'Show Without Subtitles',
-        message: 'Live subtitles use your browser’s speech recognition. In most browsers (Chrome, Edge) this sends what the microphone hears to the browser maker’s online speech service while the show runs.\n\nUse subtitles for this session?',
+      setDlg({ kind: 'confirm', title: t('Live Subtitles'), okLabel: t('Use Subtitles'), cancelLabel: t('Show Without Subtitles'),
+        message: t('Live subtitles use your browser’s speech recognition. In most browsers (Chrome, Edge) this sends what the microphone hears to the browser maker’s online speech service while the show runs.\n\nUse subtitles for this session?'),
         onOk: () => { consent.speech = true; setShow({ ...o, subs: true }); }, onCancel: () => setShow({ ...o, subs: false }) });
       return;
     }
@@ -3667,104 +3671,104 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   }, []);
   const showTab = (
     <>
-      <Group label="Start Slide Show">
-        <Btn big icon={Play} label="From Beginning" tip="From Beginning (F5)" onClick={() => startShow({ start: 0 })} />
-        <Btn big icon={MonitorPlay} label="From Current Slide" tip="From Current Slide (Shift+F5)" onClick={() => startShow({})} />
-        <Drop id="custom" {...P} big icon={ListChecks} label="Custom Slide Show">
+      <Group label={t('Start Slide Show')}>
+        <Btn big icon={Play} label={t('From Beginning')} tip={t('From Beginning (F5)')} onClick={() => startShow({ start: 0 })} />
+        <Btn big icon={MonitorPlay} label={t('From Current Slide')} tip={t('From Current Slide (Shift+F5)')} onClick={() => startShow({})} />
+        <Drop id="custom" {...P} big icon={ListChecks} label={t('Custom Slide Show')}>
           {(deck.customShows || []).map((c) => <MenuItem key={c.id} label={c.name} onClick={() => startShow({ start: 0, custom: c.id })} />)}
           {(deck.customShows || []).length > 0 && <div className="wd-sep" />}
-          <MenuItem label="Custom Shows…" onClick={() => { setMenu(null); setDlg({ kind: 'custom' }); }} />
+          <MenuItem label={t('Custom Shows…')} onClick={() => { setMenu(null); setDlg({ kind: 'custom' }); }} />
         </Drop>
       </Group>
-      <Group label="Set Up">
-        <Btn big icon={Presentation} label="Set Up Slide Show" onClick={() => { setMenu(null); setDlg({ kind: 'setup' }); }} />
-        <Btn big icon={slide.hidden ? Eye : EyeOff} label={slide.hidden ? 'Unhide Slide' : 'Hide Slide'} active={slide.hidden} onClick={() => mutate((_, sl) => { sl.hidden = !sl.hidden; })} />
-        <Btn big icon={Timer} label="Rehearse Timings" onClick={() => startShow({ start: 0, mode: 'rehearse' })} />
+      <Group label={t('Set Up')}>
+        <Btn big icon={Presentation} label={t('Set Up Slide Show')} onClick={() => { setMenu(null); setDlg({ kind: 'setup' }); }} />
+        <Btn big icon={slide.hidden ? Eye : EyeOff} label={slide.hidden ? t('Unhide Slide') : t('Hide Slide')} active={slide.hidden} onClick={() => mutate((_, sl) => { sl.hidden = !sl.hidden; })} />
+        <Btn big icon={Timer} label={t('Rehearse Timings')} onClick={() => startShow({ start: 0, mode: 'rehearse' })} />
         <div className="wd-col wide">
-          <label className="wd-check"><input type="checkbox" checked={validShow(deck.show).timings} onChange={(e) => mutate((d) => { d.show = { ...validShow(d.show), timings: e.target.checked }; })} /> Use Timings</label>
-          <label className="wd-check"><input type="checkbox" checked={!validShow(deck.show).anims} onChange={(e) => mutate((d) => { d.show = { ...validShow(d.show), anims: !e.target.checked }; })} /> Without Animation</label>
+          <label className="wd-check"><input type="checkbox" checked={validShow(deck.show).timings} onChange={(e) => mutate((d) => { d.show = { ...validShow(d.show), timings: e.target.checked }; })} /> {t('Use Timings')}</label>
+          <label className="wd-check"><input type="checkbox" checked={!validShow(deck.show).anims} onChange={(e) => mutate((d) => { d.show = { ...validShow(d.show), anims: !e.target.checked }; })} /> {t('Without Animation')}</label>
         </div>
       </Group>
-      <Group label="Captions & Subtitles">
-        <label className="wd-check" data-tip="Live subtitles use the browser’s speech recognition, which sends microphone audio to the browser maker’s service — you are asked before the show starts"><input type="checkbox" checked={validShow(deck.show).subs} onChange={(e) => mutate((d) => { d.show = { ...validShow(d.show), subs: e.target.checked }; })} /> <CaptionsIcon size={15} /> Always Use Subtitles</label>
+      <Group label={t('Captions & Subtitles')}>
+        <label className="wd-check" data-tip={t('Live subtitles use the browser’s speech recognition, which sends microphone audio to the browser maker’s service — you are asked before the show starts')}><input type="checkbox" checked={validShow(deck.show).subs} onChange={(e) => mutate((d) => { d.show = { ...validShow(d.show), subs: e.target.checked }; })} /> <CaptionsIcon size={15} /> {t('Always Use Subtitles')}</label>
       </Group>
-      <Group label="Monitors">
-        <Btn big icon={Users} label="Presenter View" tip="Presenter View: the audience sees the slides in a separate window; your notes, the next slide and a timer stay here (Alt+F5)" onClick={() => startShow({ mode: 'presenter' })} />
-        <Btn big icon={Globe} label="Present Online" onClick={() => notAvailable('online')} />
+      <Group label={t('Monitors')}>
+        <Btn big icon={Users} label={t('Presenter View')} tip={t('Presenter View: the audience sees the slides in a separate window; your notes, the next slide and a timer stay here (Alt+F5)')} onClick={() => startShow({ mode: 'presenter' })} />
+        <Btn big icon={Globe} label={t('Present Online')} onClick={() => notAvailable('online')} />
       </Group>
     </>
   );
 
   const reviewTab = (
     <>
-      <Group label="Proofing">
-        <Btn big icon={SpellCheck} label="Spelling" tip="Spelling (F7)" onClick={startSpelling} />
-        <Btn big icon={BookA} label="Thesaurus" tip="Thesaurus (Shift+F7)" onClick={openThesaurus} />
+      <Group label={t('Proofing')}>
+        <Btn big icon={SpellCheck} label={t('Spelling')} tip={t('Spelling (F7)')} onClick={startSpelling} />
+        <Btn big icon={BookA} label={t('Thesaurus')} tip={t('Thesaurus (Shift+F7)')} onClick={openThesaurus} />
       </Group>
-      <Group label="Accessibility">
-        <Btn big icon={Accessibility} label="Check Accessibility" onClick={runA11y} />
-        <Btn big icon={Captions} label="Alt Text" tip="Alt Text: describe the selected picture or video" disabled={!one || !['image', 'media', 'shape'].includes(one.kind)} onClick={() => setDlg({ kind: 'alt' })} />
+      <Group label={t('Accessibility')}>
+        <Btn big icon={Accessibility} label={t('Check Accessibility')} onClick={runA11y} />
+        <Btn big icon={Captions} label={t('Alt Text')} tip={t('Alt Text: describe the selected picture or video')} disabled={!one || !['image', 'media', 'shape'].includes(one.kind)} onClick={() => setDlg({ kind: 'alt' })} />
       </Group>
-      <Group label="Insights">
-        <Btn big icon={Search} label="Smart Lookup" tip="Smart Lookup: search the web (Bing) for the selected text — asks before sending it" onClick={() => webLookup('search')} />
+      <Group label={t('Insights')}>
+        <Btn big icon={Search} label={t('Smart Lookup')} tip={t('Smart Lookup: search the web (Bing) for the selected text — asks before sending it')} onClick={() => webLookup('search')} />
       </Group>
-      <Group label="Language">
-        <Btn big icon={Globe} label="Translate" tip="Translate the selected text with Microsoft Translator (Bing) — asks before sending it" onClick={() => webLookup('translate')} />
-        <Btn big icon={Languages} label="Language" onClick={() => setDlg({ kind: 'language' })} />
+      <Group label={t('Language')}>
+        <Btn big icon={Globe} label={t('Translate')} tip={t('Translate the selected text with Microsoft Translator (Bing) — asks before sending it')} onClick={() => webLookup('translate')} />
+        <Btn big icon={Languages} label={t('Language')} onClick={() => setDlg({ kind: 'language' })} />
       </Group>
-      <Group label="Comments">
-        <Btn big icon={MessageSquarePlus} label="New Comment" onClick={() => { commitText(); setPane('comments'); }} />
-        <Drop id="delcomm" {...P} big icon={Trash2} label="Delete">
-          <MenuItem label="Delete All Comments on This Slide" onClick={() => { setMenu(null); mutate((_, sl) => { sl.comments = []; }); }} />
-          <MenuItem label="Delete All Comments in This Presentation" onClick={() => { setMenu(null); setDlg({ kind: 'confirm', title: 'Delete All Comments', message: 'Delete all comments in this presentation? You can undo this.', okLabel: 'Delete All', danger: true, onOk: () => mutate((d) => d.slides.forEach((s) => { s.comments = []; })) }); }} />
+      <Group label={t('Comments')}>
+        <Btn big icon={MessageSquarePlus} label={t('New Comment')} onClick={() => { commitText(); setPane('comments'); }} />
+        <Drop id="delcomm" {...P} big icon={Trash2} label={t('Delete')}>
+          <MenuItem label={t('Delete All Comments on This Slide')} onClick={() => { setMenu(null); mutate((_, sl) => { sl.comments = []; }); }} />
+          <MenuItem label={t('Delete All Comments in This Presentation')} onClick={() => { setMenu(null); setDlg({ kind: 'confirm', title: t('Delete All Comments'), message: t('Delete all comments in this presentation? You can undo this.'), okLabel: t('Delete All'), danger: true, onOk: () => mutate((d) => d.slides.forEach((s) => { s.comments = []; })) }); }} />
         </Drop>
         <div className="wd-col wide">
-          <Btn icon={ChevronLeft} label="Previous" showLabel onClick={() => stepComment(-1)} />
-          <Btn icon={ChevronRight} label="Next" showLabel onClick={() => stepComment(1)} />
-          <Btn icon={MessageSquare} label="Show Comments" showLabel active={pane === 'comments'} onClick={() => setPane(pane === 'comments' ? null : 'comments')} />
+          <Btn icon={ChevronLeft} label={t('Previous')} showLabel onClick={() => stepComment(-1)} />
+          <Btn icon={ChevronRight} label={t('Next')} showLabel onClick={() => stepComment(1)} />
+          <Btn icon={MessageSquare} label={t('Show Comments')} showLabel active={pane === 'comments'} onClick={() => setPane(pane === 'comments' ? null : 'comments')} />
         </div>
       </Group>
-      <Group label="Compare">
-        <Btn big icon={GitCompare} label="Compare" tip="Compare with another version of this presentation (.pptx)" onClick={() => compareInput.current?.click()} />
+      <Group label={t('Compare')}>
+        <Btn big icon={GitCompare} label={t('Compare')} tip={t('Compare with another version of this presentation (.pptx)')} onClick={() => compareInput.current?.click()} />
       </Group>
     </>
   );
 
   const viewTab = (
     <>
-      <Group label="Presentation Views">
-        <Btn big icon={Square} label="Normal" active={!sorter && viewMode === 'normal'} onClick={() => { commitText(); setSorter(false); setViewMode('normal'); }} />
-        <Btn big icon={ListTree} label="Outline View" active={!sorter && viewMode === 'outline'} onClick={() => { commitText(); setSorter(false); setViewMode('outline'); }} />
-        <Btn big icon={LayoutGrid} label="Slide Sorter" active={sorter} onClick={() => { commitText(); setSorter(true); }} />
-        <Btn big icon={NotebookText} label="Notes Page" active={!sorter && viewMode === 'notes'} onClick={() => { commitText(); setSorter(false); setViewMode('notes'); }} />
-        <Btn big icon={BookOpen} label="Reading View" onClick={() => startShow({ mode: 'reading' })} />
+      <Group label={t('Presentation Views')}>
+        <Btn big icon={Square} label={t('Normal')} active={!sorter && viewMode === 'normal'} onClick={() => { commitText(); setSorter(false); setViewMode('normal'); }} />
+        <Btn big icon={ListTree} label={t('Outline View')} active={!sorter && viewMode === 'outline'} onClick={() => { commitText(); setSorter(false); setViewMode('outline'); }} />
+        <Btn big icon={LayoutGrid} label={t('Slide Sorter')} active={sorter} onClick={() => { commitText(); setSorter(true); }} />
+        <Btn big icon={NotebookText} label={t('Notes Page')} active={!sorter && viewMode === 'notes'} onClick={() => { commitText(); setSorter(false); setViewMode('notes'); }} />
+        <Btn big icon={BookOpen} label={t('Reading View')} onClick={() => startShow({ mode: 'reading' })} />
       </Group>
-      <Group label="Master Views">
-        <Btn big icon={LayoutTemplate} label="Slide Master" onClick={openMaster} />
+      <Group label={t('Master Views')}>
+        <Btn big icon={LayoutTemplate} label={t('Slide Master')} onClick={openMaster} />
         <div className="wd-col wide">
-          <Btn icon={NotebookText} label="Notes Master" showLabel onClick={() => notAvailable('notesMaster')} />
-          <Btn icon={Printer} label="Handout Master" showLabel onClick={() => notAvailable('handoutMaster')} />
+          <Btn icon={NotebookText} label={t('Notes Master')} showLabel onClick={() => notAvailable('notesMaster')} />
+          <Btn icon={Printer} label={t('Handout Master')} showLabel onClick={() => notAvailable('handoutMaster')} />
         </div>
       </Group>
-      <Group label="Show">
+      <Group label={t('Show')}>
         <div className="wd-col wd-checks">
-          <label className="wd-check"><input type="checkbox" checked={gridlines} onChange={(e) => setGridlines(e.target.checked)} /> Gridlines</label>
-          <label className="wd-check"><input type="checkbox" checked={rulerOn} onChange={(e) => setRulerOn(e.target.checked)} /> Ruler</label>
-          <label className="wd-check"><input type="checkbox" checked={guidesOn} onChange={(e) => setGuidesOn(e.target.checked)} /> Guides</label>
-          <label className="wd-check"><input type="checkbox" checked={notesOpen} onChange={(e) => setNotesOpen(e.target.checked)} /> Notes</label>
+          <label className="wd-check"><input type="checkbox" checked={gridlines} onChange={(e) => setGridlines(e.target.checked)} /> {t('Gridlines')}</label>
+          <label className="wd-check"><input type="checkbox" checked={rulerOn} onChange={(e) => setRulerOn(e.target.checked)} /> {t('Ruler')}</label>
+          <label className="wd-check"><input type="checkbox" checked={guidesOn} onChange={(e) => setGuidesOn(e.target.checked)} /> {t('Guides')}</label>
+          <label className="wd-check"><input type="checkbox" checked={notesOpen} onChange={(e) => setNotesOpen(e.target.checked)} /> {t('Notes')}</label>
         </div>
       </Group>
-      <Group label="Zoom">
-        <Drop id="zoomdlg" {...P} big icon={Search} label="Zoom">
+      <Group label={t('Zoom')}>
+        <Drop id="zoomdlg" {...P} big icon={Search} label={t('Zoom')}>
           {[400, 300, 200, 100, 66, 50, 33].map((z) => <MenuItem key={z} label={`${z}%`} active={Math.round(scale * 100) === z} onClick={() => { setMenu(null); setZoom(z / 100); }} />)}
         </Drop>
-        <Btn big icon={Maximize} label="Fit to Window" active={zoom === 'fit'} onClick={() => setZoom('fit')} />
+        <Btn big icon={Maximize} label={t('Fit to Window')} active={zoom === 'fit'} onClick={() => setZoom('fit')} />
       </Group>
-      <Group label="Color/Grayscale">
+      <Group label={t('Color/Grayscale')}>
         <div className="wd-col wide">
-          <Btn icon={PaletteIcon} label="Color" showLabel active={colorMode === 'color'} onClick={() => setColorMode('color')} />
-          <Btn icon={Contrast} label="Grayscale" showLabel active={colorMode === 'gray'} onClick={() => setColorMode('gray')} />
-          <Btn icon={Square} label="Black and White" showLabel active={colorMode === 'bw'} onClick={() => setColorMode('bw')} />
+          <Btn icon={PaletteIcon} label={t('Color')} showLabel active={colorMode === 'color'} onClick={() => setColorMode('color')} />
+          <Btn icon={Contrast} label={t('Grayscale')} showLabel active={colorMode === 'gray'} onClick={() => setColorMode('gray')} />
+          <Btn icon={Square} label={t('Black and White')} showLabel active={colorMode === 'bw'} onClick={() => setColorMode('bw')} />
         </div>
       </Group>
     </>
@@ -3773,39 +3777,39 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const [preview, setPreview] = useState(0);
   const transitionsTab = (
     <>
-      <Group label="Preview">
-        <Btn big icon={Play} label="Preview" onClick={() => setPreview((n) => n + 1)} />
+      <Group label={t('Preview')}>
+        <Btn big icon={Play} label={t('Preview')} onClick={() => setPreview((n) => n + 1)} />
       </Group>
-      <Group label="Transition to This Slide">
+      <Group label={t('Transition to This Slide')}>
         <div className="pp-transitions">
           {TRANSITIONS.map(([k, l]) => (
             <button key={k} type="button" className={`pp-transition ${slide.transition?.type === k ? 'on' : ''}`} onMouseDown={keep} aria-pressed={slide.transition?.type === k}
               onClick={() => { mutate((_, sl) => { sl.transition = { ...(sl.transition || {}), type: k }; }); setPreview((n) => n + 1); }}>
-              <span className={`pp-tr-icon t-${k}`} /><span>{l}</span>
+              <span className={`pp-tr-icon t-${k}`} /><span>{t(l)}</span>
             </button>
           ))}
         </div>
       </Group>
-      <Group label="Effect Options">
-        <Drop id="tropts" {...P} big icon={SlidersHorizontal} label="Effect Options">
+      <Group label={t('Effect Options')}>
+        <Drop id="tropts" {...P} big icon={SlidersHorizontal} label={t('Effect Options')}>
           {dirsOf(slide.transition?.type) ? dirsOf(slide.transition.type).map((d) => (
-            <MenuItem key={d} label={DIR_LABEL[d]} active={(slide.transition.dir || dirsOf(slide.transition.type)[0]) === d} onClick={() => { setMenu(null); mutate((_, sl) => { sl.transition = { ...sl.transition, dir: d }; }); setPreview((n) => n + 1); }} />
-          )) : <div className="wd-dlg-note pp-pop-note">This transition has no options.</div>}
+            <MenuItem key={d} label={t(DIR_LABEL[d])} active={(slide.transition.dir || dirsOf(slide.transition.type)[0]) === d} onClick={() => { setMenu(null); mutate((_, sl) => { sl.transition = { ...sl.transition, dir: d }; }); setPreview((n) => n + 1); }} />
+          )) : <div className="wd-dlg-note pp-pop-note">{t('This transition has no options.')}</div>}
         </Drop>
       </Group>
-      <Group label="Timing">
+      <Group label={t('Timing')}>
         <div className="wd-rows">
-          <label className="wd-mini">Sound
-            <select value={slide.transition?.sound || 'none'} onChange={(e) => { const v = e.target.value; mutate((_, sl) => { sl.transition = { ...(sl.transition || { type: 'none', dur: 0.6 }), sound: v === 'none' ? undefined : v }; }); playSound(v); }} aria-label="Transition sound">
-              {Object.entries(SOUNDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          <label className="wd-mini">{t('Sound')}
+            <select value={slide.transition?.sound || 'none'} onChange={(e) => { const v = e.target.value; mutate((_, sl) => { sl.transition = { ...(sl.transition || { type: 'none', dur: 0.6 }), sound: v === 'none' ? undefined : v }; }); playSound(v); }} aria-label={t('Transition sound')}>
+              {Object.entries(SOUNDS).map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}
             </select>
           </label>
-          <label className="wd-mini">Duration
-            <select value={String(slide.transition?.dur ?? 0.6)} onChange={(e) => mutate((_, sl) => { sl.transition = { ...(sl.transition || { type: 'none' }), dur: Number(e.target.value) }; })} aria-label="Transition duration">
+          <label className="wd-mini">{t('Duration')}
+            <select value={String(slide.transition?.dur ?? 0.6)} onChange={(e) => mutate((_, sl) => { sl.transition = { ...(sl.transition || { type: 'none' }), dur: Number(e.target.value) }; })} aria-label={t('Transition duration')}>
               {[0.3, 0.6, 1, 1.5, 2].map((v) => <option key={v} value={v}>{v.toFixed(2)} s</option>)}
             </select>
           </label>
-          <Btn icon={Layers} label="Apply To All" showLabel onClick={() => { const t = slide.transition; mutate((d) => d.slides.forEach((s) => { s.transition = { ...t }; })); toast('Transition applied to all slides', { type: 'success' }); }} />
+          <Btn icon={Layers} label={t('Apply To All')} showLabel onClick={() => { const tr = slide.transition; mutate((d) => d.slides.forEach((s) => { s.transition = { ...tr }; })); toast(t('Transition applied to all slides'), { type: 'success' }); }} />
         </div>
       </Group>
       {transitionsExtra}
@@ -3826,7 +3830,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     let list = (sl.anims || []).filter((a) => sl.shapes.some((s) => s.id === a.shapeId));
     if (ids) list = list.filter((a) => ids.includes(a.id));
     if (from) list = list.slice(Math.max(0, list.findIndex((a) => a.id === from)));
-    if (!list.length) { toast('There are no animations to preview', { type: 'info' }); return; }
+    if (!list.length) { toast(t('There are no animations to preview'), { type: 'info' }); return; }
     const groups = buildSequence(sl, { only: list, allAfter: true });
     const css = sequenceCss(groups, { pos: 1, size: { w: SW, h: SH }, scope: '.pp-anim-on' });
     const paras = new Set(groups.flatMap((g) => g.items.filter((it) => it.para != null).map((it) => it.shape.id)));
@@ -3839,7 +3843,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const pickEffect = (cls, effect, add = false) => {
     setMenu(null);
     commitText();
-    if (!sel.length) { toast('Select an object on the slide to animate it', { type: 'info' }); return; }
+    if (!sel.length) { toast(t('Select an object on the slide to animate it'), { type: 'info' }); return; }
     const made = [];
     mutate((_, sl) => {
       sl.anims = sl.anims || [];
@@ -3897,7 +3901,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       p.anims.forEach((a, i) => sl.anims.push({ ...a, id: animId(), shapeId: to, start: i === 0 ? 'click' : a.start }));
     });
     setAnimPainter(null);
-    toast('Animation copied', { type: 'success' });
+    toast(t('Animation copied'), { type: 'success' });
   }, [sel]); // eslint-disable-line react-hooks/exhaustive-deps
   const animBadges = () => {
     if (tab !== 'animations' || animPlay || !anims.length) return null;
@@ -3913,7 +3917,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       return (
         <button key={`badge-${s.id}`} type="button" className={`pp-anim-badge ${on ? 'on' : ''}`} style={{ left: s.x, top: s.y, transform: `translate(-100%, 0) translate(${-3 / scale}px, 0) scale(${1 / scale})` }}
           onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); const a = anims.find((x) => x.shapeId === s.id); if (a) selectAnim(a); }}
-          aria-label={`Animations ${list.join(', ')}`}>
+          aria-label={t('Animations {list}', { list: list.join(', ') })}>
           {list.length > 3 ? `${list[0]}–${list[list.length - 1]}` : list.join(',')}
         </button>
       );
@@ -3926,89 +3930,89 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const QUICK = [['entr', 'appear'], ['entr', 'fade'], ['entr', 'fly'], ['entr', 'float'], ['entr', 'split'], ['entr', 'wipe'], ['entr', 'zoom']];
   const animationsTab = (
     <>
-      <Group label="Preview">
-        <Btn big icon={Play} label="Preview" tip="Preview the animations on this slide" onClick={() => (animPlay ? stopPreview() : previewAnims())} active={!!animPlay} />
+      <Group label={t('Preview')}>
+        <Btn big icon={Play} label={t('Preview')} tip={t('Preview the animations on this slide')} onClick={() => (animPlay ? stopPreview() : previewAnims())} active={!!animPlay} />
         <div className="wd-col wide">
-          <Btn icon={Eye} label="AutoPreview" showLabel tip="AutoPreview: play an effect when you choose it" active={autoPreview} onClick={() => setAutoPreview(!autoPreview)} />
+          <Btn icon={Eye} label={t('AutoPreview')} showLabel tip={t('AutoPreview: play an effect when you choose it')} active={autoPreview} onClick={() => setAutoPreview(!autoPreview)} />
         </div>
       </Group>
-      <Group label="Animation">
+      <Group label={t('Animation')}>
         <div className="pp-anim-quick">
-          <button type="button" className={`pp-anim-tile ${!curAnim ? 'on' : ''}`} onMouseDown={keep} onClick={() => { if (sel.length) removeAnims(anims.filter((a) => sel.includes(a.shapeId)).map((a) => a.id)); }} data-tip="None: remove the animation" disabled={!sel.length}>
-            <Ban size={20} color="#888" aria-hidden="true" /><span>None</span>
+          <button type="button" className={`pp-anim-tile ${!curAnim ? 'on' : ''}`} onMouseDown={keep} onClick={() => { if (sel.length) removeAnims(anims.filter((a) => sel.includes(a.shapeId)).map((a) => a.id)); }} data-tip={t('None: remove the animation')} disabled={!sel.length}>
+            <Ban size={20} color="#888" aria-hidden="true" /><span>{t('None')}</span>
           </button>
           {QUICK.map(([c, e]) => <EffectTile key={e} cls={c} effect={e} active={curAnim?.cls === c && curAnim?.effect === e} onPick={(cl, ef) => pickEffect(cl, ef)} />)}
-          <Drop id="agallery" {...P} icon={null} label="More effects" tip="More effects" className="pp-anim-more" wide>
+          <Drop id="agallery" {...P} icon={null} label={t('More effects')} tip={t('More effects')} className="pp-anim-more" wide>
             <EffectGallery current={curAnim} onPick={(cl, ef) => pickEffect(cl, ef)} onNone={() => { setMenu(null); if (sel.length) removeAnims(anims.filter((a) => sel.includes(a.shapeId)).map((a) => a.id)); }} />
           </Drop>
         </div>
-        <Drop id="aopts" {...P} big icon={SlidersHorizontal} label="Effect Options" tip="Effect Options: direction and sequence">
-          {!curAnim && <div className="wd-dlg-note pp-pop-note">Select an animated object first.</div>}
+        <Drop id="aopts" {...P} big icon={SlidersHorizontal} label={t('Effect Options')} tip={t('Effect Options: direction and sequence')}>
+          {!curAnim && <div className="wd-dlg-note pp-pop-note">{t('Select an animated object first.')}</div>}
           {curEffect?.dirs && (
             <>
-              <div className="sx-menu-head">Direction</div>
-              {curEffect.dirs.map(([d, l]) => <MenuItem key={d} label={l} active={curAnim.dir === d} onClick={() => { setMenu(null); setAnimProps({ dir: d }); if (autoPreview) setTimeout(() => previewAnims({ ids: targetAnims().map((a) => a.id) }), 0); }} />)}
+              <div className="sx-menu-head">{t('Direction')}</div>
+              {curEffect.dirs.map(([d, l]) => <MenuItem key={d} label={t(l)} active={curAnim.dir === d} onClick={() => { setMenu(null); setAnimProps({ dir: d }); if (autoPreview) setTimeout(() => previewAnims({ ids: targetAnims().map((a) => a.id) }), 0); }} />)}
             </>
           )}
           {canPara && (
             <>
-              <div className="sx-menu-head">Sequence</div>
-              <MenuItem label="As One Object" active={curAnim.seq !== 'para'} onClick={() => { setMenu(null); setAnimProps({ seq: 'one' }); }} />
-              <MenuItem label="By Paragraph" active={curAnim.seq === 'para'} onClick={() => { setMenu(null); setAnimProps({ seq: 'para' }); }} />
+              <div className="sx-menu-head">{t('Sequence')}</div>
+              <MenuItem label={t('As One Object')} active={curAnim.seq !== 'para'} onClick={() => { setMenu(null); setAnimProps({ seq: 'one' }); }} />
+              <MenuItem label={t('By Paragraph')} active={curAnim.seq === 'para'} onClick={() => { setMenu(null); setAnimProps({ seq: 'para' }); }} />
             </>
           )}
-          {curAnim && !curEffect?.dirs && !canPara && <div className="wd-dlg-note pp-pop-note">This effect has no options.</div>}
+          {curAnim && !curEffect?.dirs && !canPara && <div className="wd-dlg-note pp-pop-note">{t('This effect has no options.')}</div>}
         </Drop>
       </Group>
-      <Group label="Advanced Animation">
-        <Drop id="aadd" {...P} big icon={Sparkles} label="Add Animation" tip="Add Animation: give the selected object another effect" wide>
+      <Group label={t('Advanced Animation')}>
+        <Drop id="aadd" {...P} big icon={Sparkles} label={t('Add Animation')} tip={t('Add Animation: give the selected object another effect')} wide>
           <EffectGallery current={null} onPick={(cl, ef) => pickEffect(cl, ef, true)} />
         </Drop>
         <div className="wd-col wide">
-          <Btn icon={PanelRight} label="Animation Pane" showLabel active={animPane} onClick={() => setAnimPane(!animPane)} />
-          <Btn icon={Paintbrush} label="Animation Painter" showLabel tip="Animation Painter: copy this object's animation to another object" active={!!animPainter}
+          <Btn icon={PanelRight} label={t('Animation Pane')} showLabel active={animPane} onClick={() => setAnimPane(!animPane)} />
+          <Btn icon={Paintbrush} label={t('Animation Painter')} showLabel tip={t('Animation Painter: copy this object\'s animation to another object')} active={!!animPainter}
             onClick={() => {
               if (animPainter) { setAnimPainter(null); return; }
               const one1 = sel.length === 1 ? sel[0] : null;
               const list = anims.filter((a) => a.shapeId === one1);
-              if (!list.length) { toast('Select an animated object to copy its animation', { type: 'info' }); return; }
+              if (!list.length) { toast(t('Select an animated object to copy its animation'), { type: 'info' }); return; }
               setAnimPainter({ from: one1, anims: list.map((a) => ({ ...a })) });
-              toast('Now click the object to give this animation to', { type: 'info' });
+              toast(t('Now click the object to give this animation to'), { type: 'info' });
             }} />
-          <Drop id="atrigger" {...P} icon={MousePointerClick} label="Trigger" showLabel>
-            <div className="sx-menu-head">On Click of</div>
-            <MenuItem label="(No trigger: play in sequence)" active={!curAnim?.trigger} onClick={() => { setMenu(null); setAnimProps({ trigger: undefined }); }} />
+          <Drop id="atrigger" {...P} icon={MousePointerClick} label={t('Trigger')} showLabel>
+            <div className="sx-menu-head">{t('On Click of')}</div>
+            <MenuItem label={t('(No trigger: play in sequence)')} active={!curAnim?.trigger} onClick={() => { setMenu(null); setAnimProps({ trigger: undefined }); }} />
             {slide.shapes.filter((x) => x.id !== curAnim?.shapeId).map((x) => <MenuItem key={x.id} label={shapeLabel(x, slide.shapes.indexOf(x))} active={curAnim?.trigger === x.id} onClick={() => { setMenu(null); if (!curAnim) return; setAnimProps({ trigger: x.id }); }} />)}
           </Drop>
         </div>
       </Group>
-      <Group label="Timing">
+      <Group label={t('Timing')}>
         <div className="wd-rows pp-timing">
-          <label className="wd-mini">Repeat:
-            <select value={curAnim?.repeat || 1} disabled={!curAnim} onChange={(e) => setAnimProps({ repeat: Number(e.target.value) > 1 ? Number(e.target.value) : undefined })} aria-label="Repeat">
-              {[1, 2, 3, 4, 5, 10].map((n) => <option key={n} value={n}>{n === 1 ? '(none)' : n}</option>)}
+          <label className="wd-mini">{t('Repeat:')}
+            <select value={curAnim?.repeat || 1} disabled={!curAnim} onChange={(e) => setAnimProps({ repeat: Number(e.target.value) > 1 ? Number(e.target.value) : undefined })} aria-label={t('Repeat')}>
+              {[1, 2, 3, 4, 5, 10].map((n) => <option key={n} value={n}>{n === 1 ? t('(none)') : n}</option>)}
             </select>
           </label>
-          <label className="wd-mini">Sound:
-            <select value={curAnim?.sound || 'none'} disabled={!curAnim} onChange={(e) => { setAnimProps({ sound: e.target.value === 'none' ? undefined : e.target.value }); playSound(e.target.value); }} aria-label="Animation sound">
-              {Object.entries(SOUNDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          <label className="wd-mini">{t('Sound:')}
+            <select value={curAnim?.sound || 'none'} disabled={!curAnim} onChange={(e) => { setAnimProps({ sound: e.target.value === 'none' ? undefined : e.target.value }); playSound(e.target.value); }} aria-label={t('Animation sound')}>
+              {Object.entries(SOUNDS).map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}
             </select>
           </label>
-          <label className="wd-check"><input type="checkbox" checked={!!curAnim?.rewind} disabled={!curAnim} onChange={(e) => setAnimProps({ rewind: e.target.checked || undefined })} /> Rewind when done</label>
+          <label className="wd-check"><input type="checkbox" checked={!!curAnim?.rewind} disabled={!curAnim} onChange={(e) => setAnimProps({ rewind: e.target.checked || undefined })} /> {t('Rewind when done')}</label>
         </div>
         <div className="wd-rows pp-timing">
-          <label className="wd-mini">Start:
-            <select value={curAnim?.start || 'click'} disabled={!curAnim} onChange={(e) => setAnimProps({ start: e.target.value })} aria-label="Start">
-              {Object.entries(STARTS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          <label className="wd-mini">{t('Start:')}
+            <select value={curAnim?.start || 'click'} disabled={!curAnim} onChange={(e) => setAnimProps({ start: e.target.value })} aria-label={t('Start')}>
+              {Object.entries(STARTS).map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}
             </select>
           </label>
-          <SecondsBox label="Duration:" value={curAnim ? curAnim.dur : null} disabled={!curAnim} onCommit={(v) => setAnimProps({ dur: v })} />
-          <SecondsBox label="Delay:" value={curAnim ? curAnim.delay : null} disabled={!curAnim} onCommit={(v) => setAnimProps({ delay: v })} />
+          <SecondsBox label={t('Duration:')} value={curAnim ? curAnim.dur : null} disabled={!curAnim} onCommit={(v) => setAnimProps({ dur: v })} />
+          <SecondsBox label={t('Delay:')} value={curAnim ? curAnim.delay : null} disabled={!curAnim} onCommit={(v) => setAnimProps({ delay: v })} />
         </div>
         <div className="wd-col wide">
-          <div className="sx-menu-head pp-reorder-head">Reorder Animation</div>
-          <Btn icon={ArrowUp} label="Move Earlier" showLabel disabled={!curAnim || anims[0]?.id === curAnim.id} onClick={() => moveAnim(-1)} />
-          <Btn icon={ArrowDown} label="Move Later" showLabel disabled={!curAnim || anims[anims.length - 1]?.id === curAnim.id} onClick={() => moveAnim(1)} />
+          <div className="sx-menu-head pp-reorder-head">{t('Reorder Animation')}</div>
+          <Btn icon={ArrowUp} label={t('Move Earlier')} showLabel disabled={!curAnim || anims[0]?.id === curAnim.id} onClick={() => moveAnim(-1)} />
+          <Btn icon={ArrowDown} label={t('Move Later')} showLabel disabled={!curAnim || anims[anims.length - 1]?.id === curAnim.id} onClick={() => moveAnim(1)} />
         </div>
       </Group>
     </>
@@ -4051,7 +4055,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       return (
         <>
           {selShapes.map((s) => <div key={s.id} className="pp-sel" style={{ left: s.x, top: s.y, width: Math.max(1, s.w), height: Math.max(1, s.h), transform: s.rot ? `rotate(${s.rot}deg)` : undefined, borderWidth: 1 / scale, opacity: 0.45 }} />)}
-          <div className="pp-sel pp-group-sel" style={{ left: b.x, top: b.y, width: Math.max(1, b.w), height: Math.max(1, b.h), borderWidth: 1.5 / scale }} role="group" aria-label="Group">
+          <div className="pp-sel pp-group-sel" style={{ left: b.x, top: b.y, width: Math.max(1, b.w), height: Math.max(1, b.h), borderWidth: 1.5 / scale }} role="group" aria-label={t('Group')}>
             {Object.entries(pos).map(([k, [fx, fy]]) => <span key={k} data-handle={`g-${k}`} className={`pp-h h-${k}`} style={{ left: `calc(${fx * 100}% - ${hs / 2}px)`, top: `calc(${fy * 100}% - ${hs / 2}px)`, width: hs, height: hs, borderWidth: 1 / scale }} />)}
           </div>
         </>
@@ -4120,7 +4124,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   );
   const tabs = readOnly ? [] : masterView ? [['master', 'Slide Master'], ['home', 'Home'], ['insert', 'Insert'], ['draw', 'Draw'], ['review', 'Review'], ['view', 'View']] : [['home', 'Home'], ['insert', 'Insert'], ['draw', 'Draw'], ['design', 'Design'], ['transitions', 'Transitions'], ['animations', 'Animations'], ['show', 'Slide Show'], ['record', 'Record'], ['review', 'Review'], ['view', 'View']];
   const inTable = (editing && isTableShape(slide.shapes.find((x) => x.id === editing))) || (!editing && selShapes.length === 1 && isTableShape(selShapes[0]));
-  const fmtTabs = readOnly ? [] : inTable ? [['tbldesign', 'Table Design'], ['tbllayout', 'Layout']] : !selShapes.length || editing ? [] : [
+  const fmtTabs = readOnly ? [] : inTable ? [['tbldesign', 'Table Design'], ['tbllayout', 'Layout (ribbon tab)']] : !selShapes.length || editing ? [] : [
     ...(one?.kind === 'chart' ? [['chartdesign', 'Chart Design']] : []),
     ...(one?.kind === 'smartart' ? [['smartdesign', 'SmartArt Design']] : []),
     ...(selShapes.some((x) => x.kind !== 'image' && x.kind !== 'media') ? [['shapefmt', 'Shape Format']] : []),
@@ -4154,36 +4158,36 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           {(() => { const ribbonUi = (<>
           <div className="wd-tabs">
             <div className="wd-drop" data-menu="file">
-              <button type="button" className={`wd-tab wd-file pp-file ${menu === 'file' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMenu(menu === 'file' ? null : 'file')} aria-haspopup="true" aria-expanded={menu === 'file'}>File</button>
+              <button type="button" className={`wd-tab wd-file pp-file ${menu === 'file' ? 'on' : ''}`} onMouseDown={keep} onClick={() => setMenu(menu === 'file' ? null : 'file')} aria-haspopup="true" aria-expanded={menu === 'file'}>{t('File')}</button>
               {menu === 'file' && (
                 <div className="wd-pop" role="menu" onKeyDown={menuKeys}>
-                  {onSave && <MenuItem icon={Save} label="Save" detail="Ctrl+S" onClick={() => { setMenu(null); commitText(); setTimeout(() => onSave(), 0); }} />}
-                  <MenuItem icon={FileDown} label="Download as PowerPoint (.pptx)" onClick={download} />
-                  <MenuItem icon={Printer} label="Print / Save as PDF" detail="Ctrl+P" onClick={() => { setMenu(null); commitText(); printDeck(deckRef.current, name); }} />
-                  <MenuItem icon={Printer} label="Print Handouts…" onClick={() => { setMenu(null); commitText(); setDlg({ kind: 'handouts', per: 3 }); }} />
-                  <MenuItem icon={Film} label="Export to Video" onClick={exportVideo} />
-                  <MenuItem icon={Play} label="Slide Show" detail="F5" onClick={() => startShow({ start: 0 })} />
+                  {onSave && <MenuItem icon={Save} label={t('Save')} detail="Ctrl+S" onClick={() => { setMenu(null); commitText(); setTimeout(() => onSave(), 0); }} />}
+                  <MenuItem icon={FileDown} label={t('Download as PowerPoint (.pptx)')} onClick={download} />
+                  <MenuItem icon={Printer} label={t('Print / Save as PDF')} detail="Ctrl+P" onClick={() => { setMenu(null); commitText(); printDeck(deckRef.current, name); }} />
+                  <MenuItem icon={Printer} label={t('Print Handouts…')} onClick={() => { setMenu(null); commitText(); setDlg({ kind: 'handouts', per: 3 }); }} />
+                  <MenuItem icon={Film} label={t('Export to Video')} onClick={exportVideo} />
+                  <MenuItem icon={Play} label={t('Slide Show')} detail="F5" onClick={() => startShow({ start: 0 })} />
                   <div className="wd-sep" />
-                  <MenuItem icon={BadgeCheck} label={deck.final ? 'Unmark as Final' : 'Mark as Final'} detail="Ask others not to edit (not a security control)" onClick={() => setFinal(!deck.final)} />
-                  <MenuItem icon={BadgeCheck} label="Encrypt with Password…" onClick={() => { setMenu(null); notAvailable('password'); }} />
+                  <MenuItem icon={BadgeCheck} label={deck.final ? t('Unmark as Final') : t('Mark as Final')} detail={t('Ask others not to edit (not a security control)')} onClick={() => setFinal(!deck.final)} />
+                  <MenuItem icon={BadgeCheck} label={t('Encrypt with Password…')} onClick={() => { setMenu(null); notAvailable('password'); }} />
                 </div>
               )}
             </div>
             <div className="pp-tabs-wrap">
               {tabHint.left && <button type="button" className="pp-tab-arrow left" tabIndex={-1} aria-hidden="true" onClick={() => tabListRef.current?.scrollBy({ left: -160, behavior: 'smooth' })}><ChevronLeft size={16} /></button>}
-              <div className="wd-tablist" role="tablist" aria-label="Ribbon" ref={tabListRef}>
-                {tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tabNow === k} className={`wd-tab ${tabNow === k ? 'on' : ''}`} onMouseDown={keep} onClick={(ev) => { setTab(k); ev.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); }}>{l}</button>)}
-                {fmtTabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tabNow === k} className={`wd-tab ctx ${tabNow === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{l}</button>)}
+              <div className="wd-tablist" role="tablist" aria-label={t('Ribbon')} ref={tabListRef}>
+                {tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tabNow === k} className={`wd-tab ${tabNow === k ? 'on' : ''}`} onMouseDown={keep} onClick={(ev) => { setTab(k); ev.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); }}>{t(l)}</button>)}
+                {fmtTabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tabNow === k} className={`wd-tab ctx ${tabNow === k ? 'on' : ''}`} onMouseDown={keep} onClick={() => setTab(k)}>{tc(l)}</button>)}
               </div>
               {tabHint.right && <button type="button" className="pp-tab-arrow right" tabIndex={-1} aria-hidden="true" onClick={() => tabListRef.current?.scrollBy({ left: 160, behavior: 'smooth' })}><ChevronRight size={16} /></button>}
             </div>
             <div className="wd-tabs-right">
-              <Btn icon={Undo2} label="Undo" tip="Undo (Ctrl+Z)" onClick={undo} disabled={!hist.undo} />
-              <Btn icon={Redo2} label="Redo" tip="Redo (Ctrl+Y)" onClick={redo} disabled={!hist.redo} />
-              <Btn icon={Play} label="Start Slide Show" tip="Slide Show from the current slide (Shift+F5)" onClick={() => startShow({})} />
+              <Btn icon={Undo2} label={t('Undo')} tip={t('Undo (Ctrl+Z)')} onClick={undo} disabled={!hist.undo} />
+              <Btn icon={Redo2} label={t('Redo')} tip={t('Redo (Ctrl+Y)')} onClick={redo} disabled={!hist.redo} />
+              <Btn icon={Play} label={t('Start Slide Show')} tip={t('Slide Show from the current slide (Shift+F5)')} onClick={() => startShow({})} />
             </div>
           </div>
-          <div className="wd-ribbon pp-ribbon" ref={ribbonRef} role="toolbar" aria-label={`${tab} tools`}>
+          <div className="wd-ribbon pp-ribbon" ref={ribbonRef} role="toolbar" aria-label={t('{tab} tools', { tab: tc(([...tabs, ...fmtTabs].find(([k]) => k === tabNow) || [tab, tab])[1]) })}>
             {tabNow === 'master' && masterTab}
             {tabNow === 'home' && home}
             {tabNow === 'insert' && insertTab}
@@ -4215,35 +4219,35 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         </>
       )}
       <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) insertPicture(f); }} />
-      {deck.final && !readOnly && <div key={finalNudge} className={`pp-final-bar pp-final-strong ${finalNudge ? 'nudge' : ''}`} role="alert"><BadgeCheck size={16} /> <strong>Marked as Final.</strong> An author has marked this presentation as final to ask people not to edit it (a request, not a lock): editing is off here until you choose Edit Anyway.{finalNudge > 0 && <em> (Your change wasn’t made.)</em>} <button type="button" className="btn btn-primary btn-sm" onClick={() => setFinal(false)}>Edit Anyway</button></div>}
+      {deck.final && !readOnly && <div key={finalNudge} className={`pp-final-bar pp-final-strong ${finalNudge ? 'nudge' : ''}`} role="alert"><BadgeCheck size={16} /> <strong>{t('Marked as Final.')}</strong> {t('An author has marked this presentation as final to ask people not to edit it (a request, not a lock): editing is off here until you choose Edit Anyway.')}{finalNudge > 0 && <em> {t('(Your change wasn’t made.)')}</em>} <button type="button" className="btn btn-primary btn-sm" onClick={() => setFinal(false)}>{t('Edit Anyway')}</button></div>}
       {importNote && (
         <div className="pp-import-bar" role="status">
           <BadgeCheck size={16} aria-hidden="true" />
-          <div className="grow"><strong>Opened from PowerPoint.</strong> Slide masters, layouts and the theme are kept as they are in the file.<ul>{importNote.map((t) => <li key={t}>{t}</li>)}</ul></div>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setImportNote(null)}>OK</button>
+          <div className="grow"><strong>{t('Opened from PowerPoint.')}</strong> {t('Slide masters, layouts and the theme are kept as they are in the file.')}<ul>{importNote.map((n) => <li key={n}>{t(n)}</li>)}</ul></div>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setImportNote(null)}>{t('OK')}</button>
         </div>
       )}
       {videoJob && (
         <div className="pp-video-bar" role="status" aria-live="polite">
-          <Film size={15} aria-hidden="true" /> Exporting video ({videoJob.ext.toUpperCase()})… <progress max={videoJob.total || 1} value={videoJob.done} aria-label="Export progress" /> {videoJob.done} of {videoJob.total || '…'}
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => videoJob.abort.abort()}>Cancel</button>
+          <Film size={15} aria-hidden="true" /> {t('Exporting video ({format})…', { format: videoJob.ext.toUpperCase() })} <progress max={videoJob.total || 1} value={videoJob.done} aria-label={t('Export progress')} /> {t('{n} of {total}', { n: videoJob.done, total: videoJob.total || '…' })}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => videoJob.abort.abort()}>{t('Cancel')}</button>
         </div>
       )}
       <input ref={reuseInput} type="file" accept=".pptx" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; onReuseFile(f); }} />
       <input ref={compareInput} type="file" accept=".pptx" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; onCompareFile(f); }} />
-      {recording && <button type="button" className="pp-rec-bar" onClick={() => recording.stop()}><Disc size={14} /> Stop Recording</button>}
+      {recording && <button type="button" className="pp-rec-bar" onClick={() => recording.stop()}><Disc size={14} /> {t('Stop Recording')}</button>}
       <input ref={changePicInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; changePicture(f); }} />
       <input ref={mediaInput} type="file" hidden onChange={(e) => { const f = e.target.files?.[0]; const kind = e.target.dataset.kind || 'video'; e.target.value = ''; if (f) insertMedia(f, kind).catch((err) => toast(err.message, { type: 'error' })); }} />
       <input ref={bgInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; onBgFile(f); }} />
 
       {sorter ? (
-        <div className="pp-sorter" role="listbox" aria-label="Slides" tabIndex={0} onKeyDown={onRailKey}>
+        <div className="pp-sorter" role="listbox" aria-label={t('Slides')} tabIndex={0} onKeyDown={onRailKey}>
           {deck.slides.map((sl, i) => (
             <div key={sl.id} className={`pp-sort-item ${i === cur ? 'on' : ''} ${sl.hidden ? 'hidden-slide' : ''}`} role="option" aria-selected={i === cur} draggable={!readOnly}
               onClick={() => goSlide(i)} onDoubleClick={() => { goSlide(i); setSorter(false); }}
               onDragStart={(e) => { setDragSlide(i); e.dataTransfer.effectAllowed = 'move'; }} onDragOver={(e) => { e.preventDefault(); }} onDrop={(e) => { e.preventDefault(); if (dragSlide != null) moveSlide(dragSlide, i); setDragSlide(null); }}>
               <Thumb deck={deck} slide={sl} width={240} />
-              <span className="pp-sort-n"><span className="sr-only">Slide </span>{i + 1}{sl.hidden ? ' (hidden)' : ''}</span>
+              <span className="pp-sort-n"><span className="sr-only">{t('Slide')} </span>{i + 1}{sl.hidden ? ` ${t('(hidden)')}` : ''}</span>
             </div>
           ))}
         </div>
@@ -4251,26 +4255,26 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         <div className="pp-main">
           <div className="pp-rail">
             {masterView ? (
-              <div className="pp-rail-list" role="listbox" aria-label="Slide Master">
+              <div className="pp-rail-list" role="listbox" aria-label={t('Slide Master')}>
                 <div className="pp-rail-item on" role="option" aria-selected="true"><span className="pp-rail-n">M</span><Thumb deck={deck} slide={deck.master} width={thumbW} /></div>
-                <p className="wd-comments-empty">Objects, text and pictures you add to the master appear on every slide (behind the slide's own content). Use Close Master View to go back.</p>
+                <p className="wd-comments-empty">{t('Objects, text and pictures you add to the master appear on every slide (behind the slide\'s own content). Use Close Master View to go back.')}</p>
               </div>
             ) : viewMode === 'outline' ? (
-              <div className="pp-outline" role="list" aria-label="Outline">
+              <div className="pp-outline" role="list" aria-label={t('Outline')}>
                 {outlineOf(deck, shapeText).map((o, i) => (
                   <div key={o.id} role="listitem" className={`pp-outline-item ${i === cur ? 'on' : ''}`} onClick={() => { if (i !== cur) goSlide(i); }}>
                     <span className="pp-outline-n">{i + 1}</span>
                     <div className="pp-outline-text">
-                      <input key={`t${o.id}${o.title}`} className="pp-outline-title" defaultValue={o.title} placeholder="Slide title" aria-label={`Slide ${i + 1} title`} readOnly={readOnly}
+                      <input key={`t${o.id}${o.title}`} className="pp-outline-title" defaultValue={o.title} placeholder={t('Slide title')} aria-label={t('Slide {n} title', { n: i + 1 })} readOnly={readOnly}
                         onBlur={(e) => { if (e.target.value !== o.title) setOutlineTitle(i, e.target.value); }} onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }} />
-                      <textarea key={`b${o.id}${o.body}`} className="pp-outline-body" defaultValue={o.body} placeholder="Text" rows={Math.max(1, o.body.split('\n').length)} aria-label={`Slide ${i + 1} text`} readOnly={readOnly}
+                      <textarea key={`b${o.id}${o.body}`} className="pp-outline-body" defaultValue={o.body} placeholder={t('Text')} rows={Math.max(1, o.body.split('\n').length)} aria-label={t('Slide {n} text', { n: i + 1 })} readOnly={readOnly}
                         onBlur={(e) => { if (e.target.value !== o.body) setOutlineBody(i, e.target.value); }} />
                     </div>
                   </div>
                 ))}
               </div>
             ) : (
-            <div className="pp-rail-list" ref={railListRef} role="listbox" aria-label="Slides (Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D copy, cut, paste and duplicate; Ctrl+Up and Ctrl+Down move)" tabIndex={0} onKeyDown={onRailKey}>
+            <div className="pp-rail-list" ref={railListRef} role="listbox" aria-label={t('Slides (Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D copy, cut, paste and duplicate; Ctrl+Up and Ctrl+Down move)')} tabIndex={0} onKeyDown={onRailKey}>
             {deck.slides.map((sl, i) => {
               const sec = sections.find((x) => x.start === i);
               const folded = sections.find((x) => i >= x.start && i <= x.end)?.collapsed;
@@ -4288,7 +4292,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
                 onContextMenu={(e) => { e.preventDefault(); goSlide(i); if (!readOnly) setCtx({ x: e.clientX, y: e.clientY, kind: 'slide', i }); }}
                 onDragStart={(e) => { setDragSlide(i); e.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => setDragSlide(null)}
                 onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (dragSlide != null) { const r = e.currentTarget.getBoundingClientRect(); moveSlide(dragSlide, e.clientY > r.top + r.height / 2 ? i + 1 : i); } setDragSlide(null); }}>
-                <span className="pp-rail-n"><span className="sr-only">Slide </span>{i + 1}{sl.hidden ? <span className="sr-only">, hidden</span> : null}{sl.comments?.length ? <i className="pp-rail-cm" title="Has comments" aria-hidden="true">💬</i> : null}{(sl.transition?.type && sl.transition.type !== 'none') || sl.anims?.length ? <i title="Has a transition or animations" aria-hidden="true">★</i> : null}</span>
+                <span className="pp-rail-n"><span className="sr-only">{t('Slide')} </span>{i + 1}{sl.hidden ? <span className="sr-only">{t(', hidden')}</span> : null}{sl.comments?.length ? <i className="pp-rail-cm" title={t('Has comments')} aria-hidden="true">💬</i> : null}{(sl.transition?.type && sl.transition.type !== 'none') || sl.anims?.length ? <i title={t('Has a transition or animations')} aria-hidden="true">★</i> : null}</span>
                 <RailThumb deck={deck} slide={sl} width={thumbW} n={i} rev={railRevs.current.revs.get(sl.id) || ver} sig={railRevs.current.sig} />
               </div>}
               </Fragment>
@@ -4296,34 +4300,34 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
             })}
             </div>
             )}
-            {!readOnly && !masterView && <button type="button" className="pp-rail-add" onClick={() => addSlide()}><Plus size={14} /> New slide</button>}
+            {!readOnly && !masterView && <button type="button" className="pp-rail-add" onClick={() => addSlide()}><Plus size={14} /> {t('New slide')}</button>}
           </div>
           <div className="pp-center">
             {find.open && (
-              <div className="wd-find pp-find" role="search" aria-label={find.replace ? 'Find and replace' : 'Find'} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setFind((f) => ({ ...f, open: false })); focusCanvas(); } }}>
+              <div className="wd-find pp-find" role="search" aria-label={find.replace ? t('Find and replace') : t('Find')} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setFind((f) => ({ ...f, open: false })); focusCanvas(); } }}>
                 <div className="wd-find-row">
                   <Search size={15} aria-hidden="true" />
-                  <input ref={findInput} className="input" value={find.text} placeholder="Find in presentation" aria-label="Find in presentation" onChange={(e) => setFind((f) => ({ ...f, text: e.target.value, idx: 0 }))} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); goMatch(find.idx + (e.shiftKey ? -1 : 0) + (sel[0] === matches[find.idx % (matches.length || 1)]?.id && !e.shiftKey ? 1 : 0)); } }} />
-                  <span className="wd-find-count" role="status" aria-live="polite">{find.text ? (matches.length ? `${(find.idx % matches.length) + 1} of ${matches.length}` : 'No results') : ''}</span>
-                  <button type="button" className="icon-btn sm" onClick={() => goMatch(find.idx - 1)} disabled={!matches.length} aria-label="Previous match"><ChevronUp size={16} /></button>
-                  <button type="button" className="icon-btn sm" onClick={() => goMatch(find.idx + 1)} disabled={!matches.length} aria-label="Next match"><ChevronDown size={16} /></button>
-                  <button type="button" className="icon-btn sm" onClick={() => { setFind((f) => ({ ...f, open: false })); focusCanvas(); }} aria-label="Close find"><X size={16} /></button>
+                  <input ref={findInput} className="input" value={find.text} placeholder={t('Find in presentation')} aria-label={t('Find in presentation')} onChange={(e) => setFind((f) => ({ ...f, text: e.target.value, idx: 0 }))} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); goMatch(find.idx + (e.shiftKey ? -1 : 0) + (sel[0] === matches[find.idx % (matches.length || 1)]?.id && !e.shiftKey ? 1 : 0)); } }} />
+                  <span className="wd-find-count" role="status" aria-live="polite">{find.text ? (matches.length ? t('{n} of {total}', { n: (find.idx % matches.length) + 1, total: matches.length }) : t('No results')) : ''}</span>
+                  <button type="button" className="icon-btn sm" onClick={() => goMatch(find.idx - 1)} disabled={!matches.length} aria-label={t('Previous match')}><ChevronUp size={16} /></button>
+                  <button type="button" className="icon-btn sm" onClick={() => goMatch(find.idx + 1)} disabled={!matches.length} aria-label={t('Next match')}><ChevronDown size={16} /></button>
+                  <button type="button" className="icon-btn sm" onClick={() => { setFind((f) => ({ ...f, open: false })); focusCanvas(); }} aria-label={t('Close find')}><X size={16} /></button>
                 </div>
                 {find.replace && (
                   <div className="wd-find-row">
                     <Replace size={15} aria-hidden="true" />
-                    <input className="input" value={find.repl} placeholder="Replace with" aria-label="Replace with" onChange={(e) => setFind((f) => ({ ...f, repl: e.target.value }))} />
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={replaceOne} disabled={!matches.length}>Replace</button>
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={replaceAll} disabled={!matches.length}>Replace All</button>
+                    <input className="input" value={find.repl} placeholder={t('Replace with')} aria-label={t('Replace with')} onChange={(e) => setFind((f) => ({ ...f, repl: e.target.value }))} />
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={replaceOne} disabled={!matches.length}>{t('Replace')}</button>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={replaceAll} disabled={!matches.length}>{t('Replace All')}</button>
                   </div>
                 )}
-                <div className="wd-find-opts"><label><input type="checkbox" checked={find.matchCase} onChange={(e) => setFind((f) => ({ ...f, matchCase: e.target.checked, idx: 0 }))} /> Match case</label>{!find.replace && !readOnly && <button type="button" className="link-btn" onClick={() => setFind((f) => ({ ...f, replace: true }))}>Replace…</button>}</div>
+                <div className="wd-find-opts"><label><input type="checkbox" checked={find.matchCase} onChange={(e) => setFind((f) => ({ ...f, matchCase: e.target.checked, idx: 0 }))} /> {t('Match case')}</label>{!find.replace && !readOnly && <button type="button" className="link-btn" onClick={() => setFind((f) => ({ ...f, replace: true }))}>{t('Replace…')}</button>}</div>
               </div>
             )}
-            {insertMode && <div className="pp-hint" role="status">{insertMode === 'textbox' ? 'Click or drag on the slide to add a text box (Esc to cancel)' : 'Drag on the slide to draw the shape, or click for the default size (Esc to cancel)'}</div>}
-            {tab === 'draw' && drawTool === 'lasso' && <div className="pp-hint" role="status">Lasso Select: draw around objects to select them. Esc or Select to stop.</div>}
+            {insertMode && <div className="pp-hint" role="status">{insertMode === 'textbox' ? t('Click or drag on the slide to add a text box (Esc to cancel)') : t('Drag on the slide to draw the shape, or click for the default size (Esc to cancel)')}</div>}
+            {tab === 'draw' && drawTool === 'lasso' && <div className="pp-hint" role="status">{t('Lasso Select: draw around objects to select them. Esc or Select to stop.')}</div>}
             <div className="pp-stage" ref={stageRef}>
-              <div className={`pp-canvas ${insertMode || drawTool != null ? 'drawing' : ''} cm-${colorMode}`} ref={canvasRef} tabIndex={0} role="group" aria-label={`Slide ${cur + 1} of ${deck.slides.length}`}
+              <div className={`pp-canvas ${insertMode || drawTool != null ? 'drawing' : ''} cm-${colorMode}`} ref={canvasRef} tabIndex={0} role="group" aria-label={t('Slide {n} of {total}', { n: cur + 1, total: deck.slides.length })}
                 onKeyDown={onCanvasKey} onPointerDown={onSlideDown}
                 onDoubleClick={(e) => { const id = e.target.closest('.pp-canvas-slide .pp-shape[data-id]')?.dataset.id; const s = id && slide.shapes.find((x) => x.id === id); if (s && !readOnly && (s.kind === 'text' || s.kind === 'shape') && editing !== id) startEditing(id, { x: e.clientX, y: e.clientY }); if (s && !readOnly && s.kind === 'chart') { setSel([id]); setDlg({ kind: 'chartdata' }); } if (s && !readOnly && s.kind === 'smartart') { setSel([id]); setDlg({ kind: 'smarttext' }); } }}
                 onContextMenu={(e) => { if (readOnly || editing) return; e.preventDefault(); const id = e.target.closest('.pp-canvas-slide .pp-shape[data-id]')?.dataset.id; if (id && !sel.includes(id)) setSel([id]); setCtx({ x: e.clientX, y: e.clientY, kind: id ? 'shape' : 'slide-bg' }); }}
@@ -4345,8 +4349,8 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
                     {guides.map((g, i) => <div key={i} className={`pp-guide ${g.v ? 'v' : 'h'}`} style={g.v ? { left: g.at, borderLeftWidth: 1 / scale } : { top: g.at, borderTopWidth: 1 / scale }} />)}
                     {masterView && (
                       <>
-                        <span className="pp-master-badge">Slide Master</span>
-                        {(LAYOUTS.content.phs || []).map((ph, i) => <div key={i} className="pp-master-ph" style={{ left: ph.x * (SW / 1280), top: ph.y, width: ph.w * (SW / 1280), height: ph.h, fontSize: ph.size * 0.75 }}>{ph.ph === 'title' ? 'Click to edit Master title style' : '• Click to edit Master text styles'}</div>)}
+                        <span className="pp-master-badge">{t('Slide Master')}</span>
+                        {(LAYOUTS.content.phs || []).map((ph, i) => <div key={i} className="pp-master-ph" style={{ left: ph.x * (SW / 1280), top: ph.y, width: ph.w * (SW / 1280), height: ph.h, fontSize: ph.size * 0.75 }}>{ph.ph === 'title' ? t('Click to edit Master title style') : `• ${t('Click to edit Master text styles')}`}</div>)}
                       </>
                     )}
                     {handles()}
@@ -4356,7 +4360,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
                     {(tab === 'review' || pane === 'comments') && comments.map((c, ci) => {
                       const anchor = c.shapeId && slide.shapes.find((x) => x.id === c.shapeId);
                       return <button key={c.id} type="button" className={`pp-cm-marker ${c.resolved ? 'resolved' : ''}`} style={{ left: anchor ? anchor.x + anchor.w : 12 + ci * 30 / scale, top: anchor ? anchor.y : 12, transform: `scale(${1 / scale})` }}
-                        onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setPane('comments'); }} aria-label={`Comment by ${c.author}`}><MessageSquare size={18} /></button>;
+                        onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setPane('comments'); }} aria-label={t('Comment by {name}', { name: c.author })}><MessageSquare size={18} /></button>;
                     })}
                     {tab === 'draw' && drawTool === 'lasso' && !readOnly && (
                       <div className="pp-draw-layer" onPointerDown={onLassoDown}>
@@ -4374,16 +4378,16 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
               </div>
             </div>
             {viewMode === 'notes' && !sorter && (
-              <div className="pp-notes-page" role="region" aria-label="Notes page">
+              <div className="pp-notes-page" role="region" aria-label={t('Notes page')}>
                 <div className="pp-np-sheet">
                   <Thumb deck={deck} slide={slide} width={Math.min(560, Math.max(240, stage.w - 160))} />
-                  <textarea key={`np${slide.id}`} data-slide={slide.id} className="pp-np-notes" placeholder={readOnly || deck.final ? '' : 'Click to add text'} aria-label="Speaker notes" readOnly={readOnly || !!deck.final} defaultValue={slide.notes}
+                  <textarea key={`np${slide.id}`} data-slide={slide.id} className="pp-np-notes" placeholder={readOnly || deck.final ? '' : t('Click to add text')} aria-label={t('Speaker notes')} readOnly={readOnly || !!deck.final} defaultValue={slide.notes}
                     onInput={onNotesTyping} onBlur={(e) => syncNotes(e.target)} />
                 </div>
               </div>
             )}
             {notesOpen && viewMode !== 'notes' && !masterView && (() => { const notesBox = (
-              <textarea ref={notesRef} className="pp-notes" placeholder={readOnly || deck.final ? '' : 'Click to add notes'} aria-label="Speaker notes" readOnly={readOnly || !!deck.final}
+              <textarea ref={notesRef} className="pp-notes" placeholder={readOnly || deck.final ? '' : t('Click to add notes')} aria-label={t('Speaker notes')} readOnly={readOnly || !!deck.final}
                 key={slide.id} data-slide={slide.id} defaultValue={slide.notes} onFocus={commitText}
                 onInput={onNotesTyping} onBlur={(e) => syncNotes(e.target)}
                 onKeyDown={(e) => { if (e.key === 'Escape') { e.target.blur(); focusCanvas(); } }} />
@@ -4399,22 +4403,22 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           {pane === 'spell' && <SpellingPane key={proof.issue ? `${proof.issue.slide}:${proof.issue.shapeId}:${proof.issue.text}` : 'done'} issue={proof.issue} checked={proof.checked} onClose={() => setPane(null)}
             onChange={(w) => proofChange(w, false)} onChangeAll={(w) => proofChange(w, true)} onIgnore={() => proofIgnore(false)} onIgnoreAll={() => proofIgnore(true)} onAdd={() => proofIgnore(true, true)} />}
           {pane === 'thes' && <ThesaurusPane key={thes.word} word={thes.word} list={thes.list} onClose={() => setPane(null)} onSearch={async (w) => { const m = await loadWords(); setThes({ word: w, list: m.synonyms(w) }); }}
-            onInsert={(w) => { if (editing) { restoreRange(); document.execCommand('insertText', false, w); } else toast('Click into some text to insert the word', { type: 'info' }); }} />}
+            onInsert={(w) => { if (editing) { restoreRange(); document.execCommand('insertText', false, w); } else toast(t('Click into some text to insert the word'), { type: 'info' }); }} />}
           {pane === 'a11y' && <AccessibilityPane issues={a11y} running={false} onRunning={() => {}} onClose={() => setPane(null)}
             onGo={(x) => { goSlide(x.slide); if (x.shapeId) setSel([x.shapeId]); }} onFix={(x) => { goSlide(x.slide); if (x.shapeId) { setSel([x.shapeId]); setDlg({ kind: 'alt', id: x.shapeId }); } }} />}
           {pane === 'comments' && <CommentsPane key={`cm${cur}`} comments={comments} slideNo={cur + 1} draft={commentDraft} setDraft={setCommentDraft} onAdd={addComment} onClose={() => setPane(null)}
             onReply={(id, text) => editComment(id, (c) => ({ ...c, replies: [...c.replies, { author: myName, at: Date.now(), text }] }))}
             onResolve={(id, on) => editComment(id, (c) => { const n = { ...c }; if (on) n.resolved = true; else delete n.resolved; return n; })}
             onDelete={(id) => mutate((_, sl) => { sl.comments = (sl.comments || []).filter((c) => c.id !== id); })}
-            onGo={(c) => { if (c.shapeId) setSel([c.shapeId]); }} shapeName={(id) => { const i = slide.shapes.findIndex((x) => x.id === id); return i >= 0 ? shapeText(slide.shapes[i]).slice(0, 60) || `Object ${i + 1}` : ''; }} />}
+            onGo={(c) => { if (c.shapeId) setSel([c.shapeId]); }} shapeName={(id) => { const i = slide.shapes.findIndex((x) => x.id === id); return i >= 0 ? shapeText(slide.shapes[i]).slice(0, 60) || t('Object {n}', { n: i + 1 }) : ''; }} />}
           {pane === 'designer' && !readOnly && (
-            <aside className="wd-comments pp-side-pane" aria-label="Designer">
-              <div className="wd-comments-head"><strong>Designer</strong><button type="button" className="icon-btn sm" onClick={() => setPane(null)} aria-label="Close Designer"><X size={16} /></button></div>
+            <aside className="wd-comments pp-side-pane" aria-label={t('Designer')}>
+              <div className="wd-comments-head"><strong>{t('Designer')}</strong><button type="button" className="icon-btn sm" onClick={() => setPane(null)} aria-label={t('Close Designer')}><X size={16} /></button></div>
               {(() => { const ideas = designIdeas(slide, { w: SW, h: SH }, theme); return ideas.length ? ideas.map((idea) => (
-                <button key={idea.name} type="button" className="pp-idea" onClick={() => applyIdea(idea)} aria-label={`Design idea: ${idea.name}`}>
-                  <Thumb deck={deck} slide={{ ...slide, shapes: idea.shapes }} width={250} /><span>{idea.name}</span>
+                <button key={idea.name} type="button" className="pp-idea" onClick={() => applyIdea(idea)} aria-label={t('Design idea: {name}', { name: t(idea.name) })}>
+                  <Thumb deck={deck} slide={{ ...slide, shapes: idea.shapes }} width={250} /><span>{t(idea.name)}</span>
                 </button>
-              )) : <p className="wd-comments-empty">Add a title or a picture to this slide to see design ideas.</p>; })()}
+              )) : <p className="wd-comments-empty">{t('Add a title or a picture to this slide to see design ideas.')}</p>; })()}
             </aside>
           )}
           {pane === 'format' && !readOnly && <FormatPane shape={one || selShapes[0]} themeAccent={theme.accent} onClose={() => setPane(null)} onPatch={patchSel} />}
@@ -4426,7 +4430,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           {pane === 'bg' && !readOnly && <BackgroundPane bg={validBg(slide.bg)} theme={theme} hideGraphics={slide.hideGraphics} onChange={setBg} onPicture={pickBgPicture} onClose={() => setPane(null)}
             onHideGraphics={(on) => mutate((_, sl) => { if (on) sl.hideGraphics = true; else delete sl.hideGraphics; })}
             onReset={() => mutate((_, sl) => { sl.bg = null; delete sl.hideGraphics; })}
-            onApplyAll={() => { const b = slide.bg; const hg = slide.hideGraphics; mutate((d) => d.slides.forEach((x) => { x.bg = b; if (hg) x.hideGraphics = true; else delete x.hideGraphics; })); toast('Background applied to all slides', { type: 'success' }); }} />}
+            onApplyAll={() => { const b = slide.bg; const hg = slide.hideGraphics; mutate((d) => d.slides.forEach((x) => { x.bg = b; if (hg) x.hideGraphics = true; else delete x.hideGraphics; })); toast(t('Background applied to all slides'), { type: 'success' }); }} />}
           {animPane && !readOnly && (
             <AnimationPane slide={{ ...slide, anims }} selected={curAnim?.id} onSelect={selectAnim} onClose={() => setAnimPane(false)}
               onPlay={(from) => previewAnims(from ? { from } : {})} onMove={moveAnim} onRemove={(id) => removeAnims([id])} />
@@ -4437,18 +4441,18 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       {/* screen readers hear what is selected (what the canvas shows only visually) */}
       <div className="sr-only" aria-live="polite" aria-atomic="true">{selAnnounce}</div>
       <div className="wd-status pp-status" role="status" aria-live="off">
-        <span>{masterView ? 'Slide Master' : `Slide ${cur + 1} of ${deck.slides.length}`}</span>
-        {!masterView && <span className="hide-narrow">{LAYOUTS[slide.layout]?.name || 'Custom'}</span>}
-        {readOnly && <span className="sx-ro">Read-only</span>}
+        <span>{masterView ? t('Slide Master') : t('Slide {n} of {total}', { n: cur + 1, total: deck.slides.length })}</span>
+        {!masterView && <span className="hide-narrow">{LAYOUTS[slide.layout] ? t(LAYOUTS[slide.layout].name) : t('Custom')}</span>}
+        {readOnly && <span className="sx-ro">{t('Read-only')}</span>}
         <span className="grow" />
-        <button type="button" className={`wd-status-btn ${notesOpen ? 'on' : ''}`} onClick={() => setNotesOpen(!notesOpen)} aria-pressed={notesOpen} aria-label="Notes"><StickyNote size={14} /> <span className="hide-narrow">Notes</span></button>
-        <button type="button" className={`wd-status-btn ${!sorter ? 'on' : ''}`} onClick={() => { commitText(); setSorter(false); }} aria-label="Normal view" data-tip="Normal"><Square size={14} /></button>
-        <button type="button" className={`wd-status-btn ${sorter ? 'on' : ''}`} onClick={() => { commitText(); setSorter(true); }} aria-label="Slide Sorter view" data-tip="Slide Sorter"><LayoutGrid size={14} /></button>
-        <button type="button" className="wd-status-btn" onClick={() => startShow({})} aria-label="Slide Show" data-tip="Slide Show"><Play size={14} /></button>
-        <button type="button" className="wd-status-btn" onClick={() => setZoom(Math.max(0.1, Math.round(((zoom === 'fit' ? fit : zoom) - 0.1) * 10) / 10))} aria-label="Zoom out"><Minus size={14} /></button>
-        <input type="range" className="wd-zoom" min="10" max="400" step="5" value={Math.round(scale * 100)} onChange={(e) => setZoom(Number(e.target.value) / 100)} aria-label="Zoom" />
-        <button type="button" className="wd-status-btn" onClick={() => setZoom(Math.min(4, Math.round(((zoom === 'fit' ? fit : zoom) + 0.1) * 10) / 10))} aria-label="Zoom in"><Plus size={14} /></button>
-        <button type="button" className="wd-status-btn wd-zoom-val" onClick={() => setZoom('fit')} aria-label={`Zoom ${Math.round(scale * 100)}%, fit slide to window`} data-tip="Fit slide to window">{Math.round(scale * 100)}%</button>
+        <button type="button" className={`wd-status-btn ${notesOpen ? 'on' : ''}`} onClick={() => setNotesOpen(!notesOpen)} aria-pressed={notesOpen} aria-label={t('Notes')}><StickyNote size={14} /> <span className="hide-narrow">{t('Notes')}</span></button>
+        <button type="button" className={`wd-status-btn ${!sorter ? 'on' : ''}`} onClick={() => { commitText(); setSorter(false); }} aria-label={t('Normal view')} data-tip={t('Normal')}><Square size={14} /></button>
+        <button type="button" className={`wd-status-btn ${sorter ? 'on' : ''}`} onClick={() => { commitText(); setSorter(true); }} aria-label={t('Slide Sorter view')} data-tip={t('Slide Sorter')}><LayoutGrid size={14} /></button>
+        <button type="button" className="wd-status-btn" onClick={() => startShow({})} aria-label={t('Slide Show')} data-tip={t('Slide Show')}><Play size={14} /></button>
+        <button type="button" className="wd-status-btn" onClick={() => setZoom(Math.max(0.1, Math.round(((zoom === 'fit' ? fit : zoom) - 0.1) * 10) / 10))} aria-label={t('Zoom out')}><Minus size={14} /></button>
+        <input type="range" className="wd-zoom" min="10" max="400" step="5" value={Math.round(scale * 100)} onChange={(e) => setZoom(Number(e.target.value) / 100)} aria-label={t('Zoom')} />
+        <button type="button" className="wd-status-btn" onClick={() => setZoom(Math.min(4, Math.round(((zoom === 'fit' ? fit : zoom) + 0.1) * 10) / 10))} aria-label={t('Zoom in')}><Plus size={14} /></button>
+        <button type="button" className="wd-status-btn wd-zoom-val" onClick={() => setZoom('fit')} aria-label={t('Zoom {n}%, fit slide to window', { n: Math.round(scale * 100) })} data-tip={t('Fit slide to window')}>{Math.round(scale * 100)}%</button>
       </div>
 
       {ctx && (
@@ -4457,33 +4461,33 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           <div className="sx-ctx" style={{ left: Math.min(ctx.x, window.innerWidth - 230), top: Math.min(ctx.y, window.innerHeight - 330) }} role="menu">
             {ctx.kind === 'slide' ? (
               <>
-                <MenuItem icon={Plus} label="New Slide" onClick={() => { setCtx(null); addSlide(); }} />
-                <MenuItem icon={Copy} label="Copy Slide" detail="Ctrl+C" onClick={() => { setCtx(null); copySlides(false); }} />
-                <MenuItem icon={Scissors} label="Cut Slide" detail="Ctrl+X" onClick={() => { setCtx(null); copySlides(true); }} />
-                <MenuItem icon={ClipboardPaste} label="Paste Slide" detail="Ctrl+V" onClick={() => { setCtx(null); pasteSlides(); }} />
-                <MenuItem icon={CopyPlus} label="Duplicate Slide" detail="Ctrl+D" onClick={() => { setCtx(null); duplicateSlide(ctx.i); }} />
-                <MenuItem icon={ArrowUp} label="Move Slide Up" detail="Ctrl+Up" onClick={() => { setCtx(null); if (ctx.i > 0) moveSlide(ctx.i, ctx.i - 1); }} />
-                <MenuItem icon={ArrowDown} label="Move Slide Down" detail="Ctrl+Down" onClick={() => { setCtx(null); if (ctx.i < deck.slides.length - 1) moveSlide(ctx.i, ctx.i + 2); }} />
-                <MenuItem icon={Trash2} label="Delete Slide" onClick={() => { setCtx(null); deleteSlide(ctx.i); }} />
-                <MenuItem icon={deck.slides[ctx.i]?.hidden ? Eye : EyeOff} label={deck.slides[ctx.i]?.hidden ? 'Unhide Slide' : 'Hide Slide'} onClick={() => { setCtx(null); mutate((d) => { d.slides[ctx.i].hidden = !d.slides[ctx.i].hidden; }); }} />
+                <MenuItem icon={Plus} label={t('New Slide')} onClick={() => { setCtx(null); addSlide(); }} />
+                <MenuItem icon={Copy} label={t('Copy Slide')} detail="Ctrl+C" onClick={() => { setCtx(null); copySlides(false); }} />
+                <MenuItem icon={Scissors} label={t('Cut Slide')} detail="Ctrl+X" onClick={() => { setCtx(null); copySlides(true); }} />
+                <MenuItem icon={ClipboardPaste} label={t('Paste Slide')} detail="Ctrl+V" onClick={() => { setCtx(null); pasteSlides(); }} />
+                <MenuItem icon={CopyPlus} label={t('Duplicate Slide')} detail="Ctrl+D" onClick={() => { setCtx(null); duplicateSlide(ctx.i); }} />
+                <MenuItem icon={ArrowUp} label={t('Move Slide Up')} detail="Ctrl+Up" onClick={() => { setCtx(null); if (ctx.i > 0) moveSlide(ctx.i, ctx.i - 1); }} />
+                <MenuItem icon={ArrowDown} label={t('Move Slide Down')} detail="Ctrl+Down" onClick={() => { setCtx(null); if (ctx.i < deck.slides.length - 1) moveSlide(ctx.i, ctx.i + 2); }} />
+                <MenuItem icon={Trash2} label={t('Delete Slide')} onClick={() => { setCtx(null); deleteSlide(ctx.i); }} />
+                <MenuItem icon={deck.slides[ctx.i]?.hidden ? Eye : EyeOff} label={deck.slides[ctx.i]?.hidden ? t('Unhide Slide') : t('Hide Slide')} onClick={() => { setCtx(null); mutate((d) => { d.slides[ctx.i].hidden = !d.slides[ctx.i].hidden; }); }} />
               </>
             ) : ctx.kind === 'shape' ? (
               <>
-                <MenuItem icon={Scissors} label="Cut" onClick={() => { setCtx(null); copyShapes(null, true); }} />
-                <MenuItem icon={Copy} label="Copy" onClick={() => { setCtx(null); copyShapes(null); }} />
-                <MenuItem icon={ClipboardPaste} label="Paste" onClick={() => { setCtx(null); pasteShapes(); }} />
-                <MenuItem icon={CopyPlus} label="Duplicate" detail="Ctrl+D" onClick={() => { setCtx(null); duplicateShapes(); }} />
-                <MenuItem icon={Trash2} label="Delete" detail="Del" onClick={() => { setCtx(null); deleteShapes(); }} />
+                <MenuItem icon={Scissors} label={t('Cut')} onClick={() => { setCtx(null); copyShapes(null, true); }} />
+                <MenuItem icon={Copy} label={t('Copy')} onClick={() => { setCtx(null); copyShapes(null); }} />
+                <MenuItem icon={ClipboardPaste} label={t('Paste')} onClick={() => { setCtx(null); pasteShapes(); }} />
+                <MenuItem icon={CopyPlus} label={t('Duplicate')} detail="Ctrl+D" onClick={() => { setCtx(null); duplicateShapes(); }} />
+                <MenuItem icon={Trash2} label={t('Delete')} detail="Del" onClick={() => { setCtx(null); deleteShapes(); }} />
                 <div className="wd-sep" />
-                <MenuItem icon={BringToFront} label="Bring to Front" onClick={() => { setCtx(null); arrange('front'); }} />
-                <MenuItem icon={SendToBack} label="Send to Back" onClick={() => { setCtx(null); arrange('back'); }} />
-                {one && (one.kind === 'text' || one.kind === 'shape') && <MenuItem icon={Type} label="Edit Text" onClick={() => { setCtx(null); startEditing(one.id); }} />}
+                <MenuItem icon={BringToFront} label={t('Bring to Front')} onClick={() => { setCtx(null); arrange('front'); }} />
+                <MenuItem icon={SendToBack} label={t('Send to Back')} onClick={() => { setCtx(null); arrange('back'); }} />
+                {one && (one.kind === 'text' || one.kind === 'shape') && <MenuItem icon={Type} label={t('Edit Text')} onClick={() => { setCtx(null); startEditing(one.id); }} />}
               </>
             ) : (
               <>
-                <MenuItem icon={ClipboardPaste} label="Paste" onClick={() => { setCtx(null); pasteShapes(); }} />
-                {!masterView && layoutPicker(setLayout, 'ctxlayout', 'Layout', false, slide.layout)}
-                <MenuItem icon={PaletteIcon} label="Format Background…" onClick={() => { setCtx(null); setTab('design'); setMenu('bg'); }} />
+                <MenuItem icon={ClipboardPaste} label={t('Paste')} onClick={() => { setCtx(null); pasteShapes(); }} />
+                {!masterView && layoutPicker(setLayout, 'ctxlayout', t('Layout'), false, slide.layout)}
+                <MenuItem icon={PaletteIcon} label={t('Format Background…')} onClick={() => { setCtx(null); setTab('design'); setMenu('bg'); }} />
               </>
             )}
           </div>
@@ -4492,14 +4496,14 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       {show && <SlideShow deck={deck} start={show.start} mode={show.mode} custom={show.custom} subs={!!show.subs} onTimings={keepTimings} onNarration={keepNarration} onInk={readOnly ? undefined : keepInk}
         onClose={() => { if (show.mode === 'export' && exportRec.current?.state === 'recording') exportRec.current.stop(); exportRec.current = null; setShow(null); focusCanvas(); }} />}
       {dlg?.kind === 'handouts' && (
-        <Shell title="Print Handouts" width={380} onCancel={() => setDlg(null)} okLabel="Print" onOk={() => { const per = dlg.per; setDlg(null); printDeck(deckRef.current, name, per); }}>
-          <label className="wd-dlg-field">Slides per page
-            <select value={dlg.per} onChange={(e) => setDlg({ ...dlg, per: Number(e.target.value) })}>{[1, 2, 3, 4, 6, 9].map((n) => <option key={n} value={n}>{n}{n === 3 ? ' (with lines for notes)' : ''}</option>)}</select>
+        <Shell title={t('Print Handouts')} width={380} onCancel={() => setDlg(null)} okLabel={t('Print')} onOk={() => { const per = dlg.per; setDlg(null); printDeck(deckRef.current, name, per); }}>
+          <label className="wd-dlg-field">{t('Slides per page')}
+            <select value={dlg.per} onChange={(e) => setDlg({ ...dlg, per: Number(e.target.value) })}>{[1, 2, 3, 4, 6, 9].map((n) => <option key={n} value={n}>{n}{n === 3 ? ` ${t('(with lines for notes)')}` : ''}</option>)}</select>
           </label>
         </Shell>
       )}
-      {dlg?.kind === 'split' && <FieldsDialog title="Split Cells" okLabel="OK" onCancel={() => setDlg(null)}
-        fields={[{ key: 'cols', label: 'Number of columns', value: '2', type: 'number', min: 1, max: 20 }, { key: 'rows', label: 'Number of rows', value: '1', type: 'number', min: 1, max: 20 }]}
+      {dlg?.kind === 'split' && <FieldsDialog title={t('Split Cells')} okLabel={t('OK')} onCancel={() => setDlg(null)}
+        fields={[{ key: 'cols', label: t('Number of columns'), value: '2', type: 'number', min: 1, max: 20 }, { key: 'rows', label: t('Number of rows'), value: '1', type: 'number', min: 1, max: 20 }]}
         valid={(v) => Number(v.cols) >= 1 && Number(v.rows) >= 1 && Number(v.cols) * Number(v.rows) > 1}
         onOk={(v) => { setDlg(null); const cell = splitTarget.current; if (!cell?.isConnected) return; textRef.current?.focus({ preventScroll: true }); const t = cell.closest('table'); const made = splitCell(t, cell, Math.min(20, Math.round(Number(v.cols))), Math.min(20, Math.round(Number(v.rows)))); const r = document.createRange(); r.selectNodeContents(made[0]); r.collapse(true); const s2 = window.getSelection(); s2.removeAllRanges(); s2.addRange(r); setTblVer((x) => x + 1); }} />}
       {dlg?.kind === 'colors' && <CustomColorsDialog theme={theme} onCancel={() => setDlg(null)} onOk={(c) => { setDlg(null); mutate((d) => { d.custom = { ...(d.custom || {}), ...c }; }); }}
@@ -4507,14 +4511,14 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       {dlg?.kind === 'fonts' && <CustomFontsDialog theme={theme} onCancel={() => setDlg(null)} onOk={(f) => { setDlg(null); mutate((d) => { d.custom = { ...(d.custom || {}), ...f }; }); }} />}
       {dlg?.kind === 'equation' && <EquationDialog onCancel={() => setDlg(null)} onOk={insertEquation} />}
       {dlg?.kind === 'replacefonts' && (
-        <Shell title="Replace Font" width={400} onCancel={() => setDlg(null)} okLabel="Replace" onOk={() => { const { from, to } = dlg; setDlg(null); let n = 0; mutate((d) => { n = replaceFont(d, from, to); const th = themeOf(d); if (th.heading === from) { d.custom = { ...(d.custom || {}), heading: to }; n += 1; } if (th.body === from) { d.custom = { ...(d.custom || {}), body: to }; n += 1; } }); toast(n ? `Replaced ${from} with ${to} in ${n} place${n === 1 ? '' : 's'}` : `${from} isn’t used on any slide`, { type: n ? 'success' : 'info' }); }}>
-          <label className="wd-dlg-field">Replace<select value={dlg.from} onChange={(e) => setDlg({ ...dlg, from: e.target.value })}>{dlg.fonts.map((f) => <option key={f} value={f}>{f}</option>)}</select></label>
-          <label className="wd-dlg-field">With<select value={dlg.to} onChange={(e) => setDlg({ ...dlg, to: e.target.value })}>{FONTS.map((f) => <option key={f} value={f}>{f}</option>)}</select></label>
+        <Shell title={t('Replace Font')} width={400} onCancel={() => setDlg(null)} okLabel={t('Replace')} onOk={() => { const { from, to } = dlg; setDlg(null); let n = 0; mutate((d) => { n = replaceFont(d, from, to); const th = themeOf(d); if (th.heading === from) { d.custom = { ...(d.custom || {}), heading: to }; n += 1; } if (th.body === from) { d.custom = { ...(d.custom || {}), body: to }; n += 1; } }); toast(n ? t('{n, plural, one {Replaced {from} with {to} in # place} other {Replaced {from} with {to} in # places}}', { n, from, to }) : t('{font} isn’t used on any slide', { font: from }), { type: n ? 'success' : 'info' }); }}>
+          <label className="wd-dlg-field">{t('Replace')}<select value={dlg.from} onChange={(e) => setDlg({ ...dlg, from: e.target.value })}>{dlg.fonts.map((f) => <option key={f} value={f}>{f}</option>)}</select></label>
+          <label className="wd-dlg-field">{t('With')}<select value={dlg.to} onChange={(e) => setDlg({ ...dlg, to: e.target.value })}>{FONTS.map((f) => <option key={f} value={f}>{f}</option>)}</select></label>
         </Shell>
       )}
       {dlg?.kind === 'reuse' && (
-        <Shell title="Reuse Slides" width={620} onCancel={() => setDlg(null)} okLabel="Insert" okDisabled={!dlg.pick.length} onOk={() => reuseSlides(dlg.other, dlg.pick)}>
-          <p className="wd-dlg-note">Choose the slides to insert after slide {cur + 1}. They keep their own formatting.</p>
+        <Shell title={t('Reuse Slides')} width={620} onCancel={() => setDlg(null)} okLabel={t('Insert')} okDisabled={!dlg.pick.length} onOk={() => reuseSlides(dlg.other, dlg.pick)}>
+          <p className="wd-dlg-note">{t('Choose the slides to insert after slide {n}. They keep their own formatting.', { n: cur + 1 })}</p>
           <div className="pp-reuse-grid">
             {dlg.other.slides.map((x, i) => (
               <label key={x.id} className={`pp-reuse ${dlg.pick.includes(x.id) ? 'on' : ''}`}>
@@ -4526,15 +4530,15 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         </Shell>
       )}
       {dlg?.kind === 'compare' && (
-        <Shell title={`Compare with ${dlg.name}`} width={640} onCancel={() => setDlg(null)}>
-          {dlg.diffs.length === 0 ? <p className="wd-dlg-note">The two presentations have the same slides and text.</p> : (
+        <Shell title={t('Compare with {name}', { name: dlg.name })} width={640} onCancel={() => setDlg(null)}>
+          {dlg.diffs.length === 0 ? <p className="wd-dlg-note">{t('The two presentations have the same slides and text.')}</p> : (
             <div className="pp-cmp-list">
               {dlg.diffs.map((x, i) => (
                 <div key={i} className={`pp-cmp ${x.kind}`}>
-                  <strong>{x.kind === 'added' ? 'Only in the other version' : x.kind === 'removed' ? 'Only in this presentation' : 'Changed'}: {x.title || '(no title)'}</strong>
+                  <strong>{x.kind === 'added' ? t('Only in the other version') : x.kind === 'removed' ? t('Only in this presentation') : t('Changed')}: {x.title || t('(no title)')}</strong>
                   {x.before && <div className="pp-cmp-before">{x.before}</div>}
                   {x.after && <div className="pp-cmp-after">{x.after}</div>}
-                  {x.kind === 'added' && <button type="button" className="btn btn-secondary btn-sm" onClick={() => reuseSlides(dlg.other, [dlg.other.slides[x.other].id])}>Insert this slide</button>}
+                  {x.kind === 'added' && <button type="button" className="btn btn-secondary btn-sm" onClick={() => reuseSlides(dlg.other, [dlg.other.slides[x.other].id])}>{t('Insert this slide')}</button>}
                 </div>
               ))}
             </div>
@@ -4542,9 +4546,9 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         </Shell>
       )}
       {dlg?.kind === 'language' && (
-        <Shell title="Language" width={420} onCancel={() => setDlg(null)} onOk={() => { const { noProof } = dlg; setDlg(null); if (one) patchSel((x) => ({ ...x, text: { ...(x.text || {}), noProof: noProof || undefined } })); }}>
-          <p className="wd-dlg-note">Spelling is checked in English. You can turn checking off for the selected text box.</p>
-          <label className="wd-dlg-check"><input type="checkbox" disabled={!one} checked={!!dlg.noProof} onChange={(e) => setDlg({ ...dlg, noProof: e.target.checked })} /> Do not check spelling or grammar {one ? 'in the selected text box' : '(select a text box first)'}</label>
+        <Shell title={t('Language')} width={420} onCancel={() => setDlg(null)} onOk={() => { const { noProof } = dlg; setDlg(null); if (one) patchSel((x) => ({ ...x, text: { ...(x.text || {}), noProof: noProof || undefined } })); }}>
+          <p className="wd-dlg-note">{t('Spelling is checked in English. You can turn checking off for the selected text box.')}</p>
+          <label className="wd-dlg-check"><input type="checkbox" disabled={!one} checked={!!dlg.noProof} onChange={(e) => setDlg({ ...dlg, noProof: e.target.checked })} /> {one ? t('Do not check spelling or grammar in the selected text box') : t('Do not check spelling or grammar (select a text box first)')}</label>
         </Shell>
       )}
       {dlg?.kind === 'hf' && <HeaderFooterDialog hf={slide.hf || deck.hf} today={today} onApply={setHf} onCancel={() => setDlg(null)} canApplyOne={!masterView} />}
@@ -4554,23 +4558,23 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       {dlg?.kind === 'chart' && <ChartDataDialog insert theme={theme} onCancel={() => setDlg(null)} onOk={(v) => { setDlg(null); const w2 = Math.round(SW * 0.6); const h2 = Math.round(SH * 0.6); addShapes([{ id: uid('sh'), kind: 'chart', ...v, x: Math.round((SW - w2) / 2), y: Math.round((SH - h2) / 2), w: w2, h: h2, rot: 0, alt: v.chart.title || 'Chart' }]); }} />}
       {dlg?.kind === 'chartdata' && one?.kind === 'chart' && <ChartDataDialog shape={one} theme={theme} onCancel={() => setDlg(null)} onOk={(v) => { setDlg(null); updShapes([one.id], (x) => ({ ...x, ...v })); }} />}
       {dlg?.kind === 'smarttext' && one?.kind === 'smartart' && <SmartArtTextDialog shape={one} onCancel={() => setDlg(null)} onOk={(v) => { setDlg(null); updShapes([one.id], (x) => ({ ...x, ...v })); }} />}
-      {dlg?.kind === 'video' && <FieldsDialog title="Online Video" okLabel="Insert" onCancel={() => setDlg(null)} note="Paste the address of a YouTube or Vimeo video, or any video page. It plays during the slide show."
-        fields={[{ key: 'url', label: 'Video address', placeholder: 'https://www.youtube.com/watch?v=…' }, { key: 'title', label: 'Title (optional)', placeholder: 'Product demo' }]}
+      {dlg?.kind === 'video' && <FieldsDialog title={t('Online Video')} okLabel={t('Insert')} onCancel={() => setDlg(null)} note={t('Paste the address of a YouTube or Vimeo video, or any video page. It plays during the slide show.')}
+        fields={[{ key: 'url', label: t('Video address'), placeholder: 'https://www.youtube.com/watch?v=…' }, { key: 'title', label: t('Title (optional)'), placeholder: t('Product demo') }]}
         valid={(v) => !!onlineVideoSrc(v.url)} onOk={insertOnlineVideo} />}
       {dlg?.kind === 'alt' && (() => { const target = slide.shapes.find((x) => x.id === (dlg.id || one?.id)); return target ? (
-        <FieldsDialog title="Alt Text" okLabel="OK" onCancel={() => setDlg(null)} note="How would you describe this to someone who can’t see it? (1–2 sentences recommended)"
-          fields={[{ key: 'alt', label: 'Description', value: target.alt || '' }]} onOk={(v) => { setDlg(null); updShapes([target.id], (x) => ({ ...x, alt: v.alt.trim() })); if (pane === 'a11y') setTimeout(runA11y, 0); }} />
+        <FieldsDialog title={t('Alt Text')} okLabel={t('OK')} onCancel={() => setDlg(null)} note={t('How would you describe this to someone who can’t see it? (1–2 sentences recommended)')}
+          fields={[{ key: 'alt', label: t('Description'), value: target.alt || '' }]} onOk={(v) => { setDlg(null); updShapes([target.id], (x) => ({ ...x, alt: v.alt.trim() })); if (pane === 'a11y') setTimeout(runA11y, 0); }} />
       ) : null; })()}
       {dlg?.kind === 'setup' && <SetUpShowDialog show={validShow(deck.show)} onCancel={() => setDlg(null)} onOk={(v) => { setDlg(null); mutate((d) => { d.show = validShow(v); }); }} />}
       {dlg?.kind === 'custom' && <CustomShowsDialog shows={deck.customShows || []} slides={deckToSlides(deck).map((x, i) => ({ id: deck.slides[i].id, title: x.title }))} onCancel={() => setDlg(null)}
         onSave={(list) => { setDlg(null); mutate((d) => { d.customShows = list; }); }} onShow={(id) => { setTimeout(() => startShow({ start: 0, custom: id }), 0); }} />}
-      {dlg?.kind === 'section' && <FieldsDialog title={dlg.id ? 'Rename Section' : 'Add Section'} okLabel={dlg.id ? 'Rename' : 'Add'} onCancel={() => setDlg(null)}
-        fields={[{ key: 'name', label: 'Section name', value: dlg.name }]} valid={(v) => !!v.name.trim()} onOk={(v) => saveSection(dlg, v.name)} />}
+      {dlg?.kind === 'section' && <FieldsDialog title={dlg.id ? t('Rename Section') : t('Add Section')} okLabel={dlg.id ? t('Rename') : t('Add')} onCancel={() => setDlg(null)}
+        fields={[{ key: 'name', label: t('Section name'), value: dlg.name }]} valid={(v) => !!v.name.trim()} onOk={(v) => saveSection(dlg, v.name)} />}
       {dlg?.kind === 'confirm' && <ConfirmDialog title={dlg.title} message={dlg.message} okLabel={dlg.okLabel} cancelLabel={dlg.cancelLabel} danger={dlg.danger}
         onOk={() => { const f = dlg.onOk; setDlg(null); f?.(); }} onCancel={() => setDlg(null)} onSecondary={() => { const f = dlg.onCancel; setDlg(null); f?.(); }} />}
       {dlg?.kind === 'size' && (
-        <ConfirmDialog title="Slide Size" okLabel="Ensure Fit" cancelLabel="Maximize" onCancel={() => setDlg(null)}
-          message={`You are changing to ${SIZES[dlg.to].label}. Do you want to maximize the size of your content, or scale it down to make sure it fits on the new slides? Text is resized with it.`}
+        <ConfirmDialog title={t('Slide Size')} okLabel={t('Ensure Fit')} cancelLabel={t('Maximize')} onCancel={() => setDlg(null)}
+          message={t('You are changing to {size}. Do you want to maximize the size of your content, or scale it down to make sure it fits on the new slides? Text is resized with it.', { size: t(SIZES[dlg.to].label) })}
           onOk={() => { setDlg(null); applySize(dlg.to, 'fit'); }} onSecondary={() => { setDlg(null); applySize(dlg.to, 'max'); }} />
       )}
     </div>

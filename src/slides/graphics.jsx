@@ -5,6 +5,7 @@
 import { useMemo, useState } from 'react';
 import { Shell, parseChartData, smartArt, SMARTART } from '../editor/insertTools';
 import { ChartSvg, CHART_KINDS, CHART_COLORS } from '../sheet/charts';
+import { t } from '../i18n/core';
 
 export const CHART_SAMPLE_CSV = 'Category, Series 1, Series 2, Series 3\nCategory 1, 4.3, 2.4, 2\nCategory 2, 2.5, 4.4, 2\nCategory 3, 3.5, 1.8, 3\nCategory 4, 4.5, 2.8, 5';
 export const CHART_SVG_CSS = `.sx-chart-svg{font-family:Aptos,Calibri,'Segoe UI',Arial,sans-serif}.sx-ch-bg{fill:transparent}.sx-ch-title{font-size:14px;font-weight:600;fill:#404040}
@@ -58,19 +59,19 @@ export function ChartDataDialog({ shape, theme, onOk, onCancel, insert }) {
   const [text, setText] = useState(shape?.data ?? CHART_SAMPLE_CSV);
   const data = useMemo(() => parseChartData(text), [text]);
   return (
-    <Shell title={insert ? 'Insert Chart' : 'Edit Data'} width={760} onCancel={onCancel} okLabel={insert ? 'Insert' : 'OK'} okDisabled={!data.series.length}
+    <Shell title={insert ? t('Insert Chart') : t('Edit Data')} width={760} onCancel={onCancel} okLabel={insert ? t('Insert') : t('OK')} okDisabled={!data.series.length}
       onOk={() => onOk({ chart: { ...(shape?.chart || {}), kind, title }, data: text })}>
       <div className="pp-chart-dlg">
         <div className="pp-dlg-col">
-          <label className="wd-dlg-field">Chart type
-            <select value={kind} onChange={(e) => setKind(e.target.value)}>{Object.entries(CHART_KINDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+          <label className="wd-dlg-field">{t('Chart type')}
+            <select value={kind} onChange={(e) => setKind(e.target.value)}>{Object.entries(CHART_KINDS).map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}</select>
           </label>
-          <label className="wd-dlg-field">Chart title <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} /></label>
-          <label className="wd-dlg-field">Data (first row: series names; first column: categories)
+          <label className="wd-dlg-field">{t('Chart title')} <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} /></label>
+          <label className="wd-dlg-field">{t('Data (first row: series names; first column: categories)')}
             <textarea className="input mono" rows={9} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
           </label>
         </div>
-        <div className="pp-chart-preview" aria-label="Preview"><ChartSvg chart={{ kind, title, legend: shape?.chart?.legend }} data={data} w={340} h={240} colors={paletteColors(shape?.palette, theme)} /></div>
+        <div className="pp-chart-preview" aria-label={t('Preview')}><ChartSvg chart={{ kind, title, legend: shape?.chart?.legend }} data={data} w={340} h={240} colors={paletteColors(shape?.palette, theme)} /></div>
       </div>
     </Shell>
   );
@@ -83,15 +84,15 @@ export function SmartArtTextDialog({ shape, onOk, onCancel }) {
   const items = text.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 12);
   const art = useMemo(() => smartArt(layout, items), [layout, text]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <Shell title="Type your text here" width={720} onCancel={onCancel} okDisabled={!items.length} onOk={() => onOk({ layout, items })}>
+    <Shell title={t('Type your text here')} width={720} onCancel={onCancel} okDisabled={!items.length} onOk={() => onOk({ layout, items })}>
       <div className="pp-chart-dlg">
         <div className="pp-dlg-col">
-          <label className="wd-dlg-field">Layout
-            <select value={layout} onChange={(e) => setLayout(e.target.value)}>{Object.entries(SMARTART).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select>
+          <label className="wd-dlg-field">{t('Layout')}
+            <select value={layout} onChange={(e) => setLayout(e.target.value)}>{Object.entries(SMARTART).map(([k, v]) => <option key={k} value={k}>{t(v.label)}</option>)}</select>
           </label>
-          <label className="wd-dlg-field">Text (one line per shape)<textarea className="input" rows={9} value={text} onChange={(e) => setText(e.target.value)} /></label>
+          <label className="wd-dlg-field">{t('Text (one line per shape)')}<textarea className="input" rows={9} value={text} onChange={(e) => setText(e.target.value)} /></label>
         </div>
-        <div className="pp-chart-preview pp-smartart" aria-label="Preview">{art.el}</div>
+        <div className="pp-chart-preview pp-smartart" aria-label={t('Preview')}>{art.el}</div>
       </div>
     </Shell>
   );
