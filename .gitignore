@@ -16,3 +16,7 @@ tests/e2e/shots
 
 # Server data (database + uploaded files). Back this folder up; never commit it.
 /data/
+
+# Local-only screenshots and guides at the repo root (never commit them)
+/glass-*.png
+/WorkDrive-System-Overview.html

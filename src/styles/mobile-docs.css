@@ -53,6 +53,12 @@
   }
   .wd-mtb-scroll { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; }
   .wd-mtb-scroll::-webkit-scrollbar { display: none; }
+  /* At 390 px the row is wider than the screen: a fade just left of "More" (and room at the end of the row, so the last
+     button can scroll clear of it) makes a cut-off button read as "scroll for more" rather than hidden under More.
+     An overlay, not a mask: a mask would also hide the toolbar's menus, which are fixed panels inside this row. */
+  .wd-mtb-scroll { padding-right: 20px; }
+  .wd-mtb-more { position: relative; }
+  .wd-mtb-more::before { content: ''; position: absolute; right: 100%; top: 0; bottom: 0; width: 20px; pointer-events: none; background: linear-gradient(to right, transparent, var(--wd-ribbon)); }
   .wd-mtb-more { flex: none; border-left: 1px solid var(--border) !important; border-radius: 0 !important; }
   .wd-mtb .wd-btn, .wd-mtb-btn { min-width: 44px; height: 44px; flex: none; border-radius: 8px; color: var(--text); display: inline-flex; align-items: center; justify-content: center; }
   .wd-mtb .wd-btn > svg { width: 20px; height: 20px; }
@@ -60,7 +66,7 @@
   .wd-mtb .wd-drop { flex: none; }
   .wd-mtb .wd-drop .wd-btn { padding: 0 4px; }
   .wd-mtb-sep { width: 1px; height: 26px; background: var(--border); flex: none; margin: 0 3px; }
-  .wd-mtb-style { flex: none; height: 40px; max-width: 128px; font-size: 16px; padding: 0 6px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text); }
+  .wd-mtb-style { flex: none; height: 40px; max-width: 100px; /* Undo, Redo, Style, Bold and Italic fit at 390 px */ font-size: 16px; padding: 0 6px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text); }
   .wd-mtb-more { gap: 4px; padding: 0 10px !important; font-size: 14px; font-weight: 600; color: var(--wd-accent) !important; }
   .wd-editor.wd-focus > .wd-mtb { display: none; }
 

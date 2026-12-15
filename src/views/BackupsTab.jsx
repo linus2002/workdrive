@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { DatabaseBackup, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { DatabaseBackup, AlertTriangle, CheckCircle2, Copy } from 'lucide-react';
 import { serverApi } from '../data/storage';
 import { useUI } from '../store/UIContext';
 import { formatSize, formatDateTime } from '../utils/format';
@@ -38,6 +38,21 @@ export async function pollBackup({ getStatus, alive = () => true, onStatus, onFa
  * Admin Console → Backups (server only): the nightly snapshots the server makes, and "Back up now". The backup
  * runs in the background on the server (people keep working); this page follows its progress.
  */
+/** A server folder path: wraps anywhere so a long path stays inside the card, with a button to copy it. */
+export function CopyPath({ path, className = '' }) {
+  const { toast } = useUI();
+  const t = useT();
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(path); toast(t('Path copied'), { type: 'success' }); } catch { toast(path, { type: 'info', duration: 8000 }); }
+  };
+  return (
+    <span className="copy-path">
+      <span className={`mono small ${className}`}>{path}</span>
+      <button type="button" className="icon-btn sm" onClick={copy} aria-label={t('Copy path')} title={t('Copy path')}><Copy size={14} /></button>
+    </span>
+  );
+}
+
 export default function BackupsTab() {
   const t = useT();
   const { toast } = useUI();
@@ -128,12 +143,12 @@ export default function BackupsTab() {
           <span>{s.enabled ? t('Every night at {hour}:00, keeping the last {n}', { hour: String(s.hour).padStart(2, '0'), n: s.keep }) : t('Off: only when you press Back up now')}</span>
         </SettingRow>
         <SettingRow title={t('Location')} desc={s.sameDisk ? null : t('Copy this folder off-site regularly (see SELF-HOSTING.md).')}>
-          <span className={`mono small ${s.sameDisk ? 'field-error' : ''}`}>{s.dir}</span>
+          <CopyPath path={s.dir} className={s.sameDisk ? 'field-error' : ''} />
         </SettingRow>
         <SettingRow title={t('Second copy')} desc={s.copyDir
           ? (last.copy && !last.copy.ok ? t('The last copy failed: {error}', { error: last.copy.error }) : s.copySameDisk ? t('This is on the same disk as the data.') : t('Each backup is also copied here.'))
           : t('Optional: set BACKUP_COPY_DIR to copy each backup to another disk or a network share.')}>
-          <span className={`mono small ${(last.copy && !last.copy.ok) || s.copySameDisk ? 'field-error' : ''}`}>{s.copyDir || t('Not set')}</span>
+          {s.copyDir ? <CopyPath path={s.copyDir} className={(last.copy && !last.copy.ok) || s.copySameDisk ? 'field-error' : ''} /> : <span className="mono small">{t('Not set')}</span>}
         </SettingRow>
       </Section>
       <Section title={t('Snapshots')} desc={t('To restore one, stop the server and run: npm run server:backups -- --restore <name>')}>

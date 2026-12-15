@@ -336,7 +336,6 @@ export default {
   "User Agreement": "Kasunduan ng User",
   "Privacy Policy": "Patakaran sa Privacy",
   "Signing in…": "Nagsa-sign in…",
-  "Sign In": "Mag-sign In",
   "New to WorkDrive?": "Bago sa WorkDrive?",
   "Use demo account": "Gamitin ang demo account",
   "Or sign in with": "O mag-sign in gamit ang",
@@ -5320,4 +5319,14 @@ export default {
   "Template|• Announce": "• Ianunsiyo",
   "Template|• Promote": "• I-promote",
   "Template|• Sell": "• Ibenta",
+  // Batch C4, app UI
+  "Light, with a navy sidebar": "Maliwanag, may navy na sidebar",
+  "Light, with a light sidebar": "Maliwanag, may maliwanag na sidebar",
+  "Dark everywhere": "Madilim sa lahat",
+  "Follows your device’s light or dark setting": "Sumusunod sa maliwanag o madilim na setting ng iyong device",
+  "Setting up: it isn’t on until you enter a code from the app below.": "Sine-set up: hindi pa ito naka-on hangga't hindi mo inilalagay sa ibaba ang code mula sa app.",
+  "Search time zones": "Maghanap ng time zone",
+  "Path copied": "Nakopya ang path",
+  "Copy path": "Kopyahin ang path",
+  "Shared by link": "May link",
 };
