@@ -2944,6 +2944,8 @@ export default {
   "Could not replace (locked, removed, or not enough storage)": "No se pudo reemplazar (bloqueado, eliminado o sin espacio suficiente)",
   "Exceeds {size} file limit": "Supera el límite de {size} por archivo",
   "Not enough storage space": "No hay suficiente espacio de almacenamiento",
+  "This file is too large to save. Its contents can be at most 40 MB.": "Este archivo es demasiado grande para guardarlo. Su contenido puede ocupar como máximo 40 MB.",
+  "The server has no room for more file contents. Ask your admin to free up space.": "El servidor no tiene espacio para más contenido de archivos. Pide a tu administrador que libere espacio.",
   "Empty or unsupported item": "Elemento vacío o no compatible",
   "{n, plural, one {Created # folder} other {Created # folders}}": "{n, plural, one {Se creó # carpeta} other {Se crearon # carpetas}}",
   "{n, plural, one {# file could not be uploaded} other {# files could not be uploaded}}": "{n, plural, one {No se pudo subir # archivo} other {No se pudieron subir # archivos}}",

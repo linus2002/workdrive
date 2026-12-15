@@ -97,6 +97,9 @@ export function adminStats(ws, now = Date.now()) {
     byType[c] = (byType[c] || 0) + n;
   }
 
+  // Presentation media count against their uploader's My Folders (see Workspace.refreshMediaUsage).
+  for (const [id, n] of ws.mediaUse || []) if (n > 0 && id) { person(id).my += n; stored += n; }
+
   // Storage over time: today's files by the month they were added (12 months, cumulative).
   const d = new Date(now);
   const growth = Array.from({ length: 12 }, (_, k) => {
