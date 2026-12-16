@@ -8,7 +8,7 @@ import { clearIndex } from '../search/searchIndex';
 import { clearEditorData } from '../editor/userData';
 import { nextBatch, exitBodies, MAX_BATCH_OPS } from './opBatches';
 import { withAudit, withNotification, withJournal } from './listLimits';
-import { descendantIds, childIds, lockedInside, isTrashedDeep, uniqueName, ancestors, lockedByOther, canForceUnlock, canManage, holdOn, blocksPermanentDelete, accessOf, canEdit, teamRoleOf, quotaError, activeHolds, canDownload, ownsToManage } from './selectors';
+import { descendantIds, childIds, lockedInside, isTrashedDeep, uniqueName, ancestors, lockedByOther, canForceUnlock, canManage, holdOn, blocksPermanentDelete, accessOf, canEdit, teamRoleOf, quotaError, activeHolds, canDownload, ownsToManage, requestTarget } from './selectors';
 import { deviceLabel, browserVisitorId, newLinkToken } from '../utils/sharing';
 import { DEFAULT_OFFBOARD } from '../offboard/offboard';
 import { canShareItem } from '../sharing/canShare';
@@ -2635,14 +2635,16 @@ export function DriveStoreProvider({ children }) {
       },
 
       // ---- File requests (upload-only links into a folder) ----
-      createFileRequest({ folderId, title, message = '', expires = null, secretHash = null, secret = null, requireIdentity = true }) {
+      createFileRequest({ folderId, space = null, title, message = '', expires = null, secretHash = null, secret = null, requireIdentity = true }) {
         // The id is the request's address and all an uploader needs: random and unguessable, like a share link's.
         const id = `fr_${newLinkToken()}`;
         update((s) => {
-          const folder = s.items[folderId];
+          const folder = folderId ? s.items[folderId] : null;
+          // folderId null: uploads go to the top level of `space` (My Folders, or a team folder).
+          const where = folderId ? { folderId, space: folder?.space || space || 'my' } : { folderId: null, space: space || 'my' };
           // secretHash: a hashSecret() digest. A plain `secret` still works but is hashed right after (see plainSecrets).
-          const req = { id, folderId, title: title.trim(), message: message.trim(), createdBy: s.meId, createdAt: Date.now(), expires, secretHash: secretHash || null, ...(secret ? { secret } : {}), requireIdentity, enabled: true, uploads: [] };
-          return log({ ...s, fileRequests: [req, ...(s.fileRequests || [])] }, 'File request created', folder?.name || '', req.title, { itemId: folderId });
+          const req = { id, ...where, title: title.trim(), message: message.trim(), createdBy: s.meId, createdAt: Date.now(), expires, secretHash: secretHash || null, ...(secret ? { secret } : {}), requireIdentity, enabled: true, uploads: [] };
+          return log({ ...s, fileRequests: [req, ...(s.fileRequests || [])] }, 'File request created', folder?.name || requestTarget(s, req)?.name || '', req.title, folderId ? { itemId: folderId } : undefined);
         });
         return id;
       },
@@ -2661,15 +2663,14 @@ export function DriveStoreProvider({ children }) {
           const r = s.fileRequests.find((x) => x.id === id);
           if (!r) return s;
           const upload = { id: uid('ru'), name: name || 'Anonymous', email: email || '', at: Date.now(), fileIds, fileNames };
-          const folder = s.items[r.folderId];
           const who = name || email || 'Someone';
-          const route = folder?.space?.startsWith('t') ? `/team-folders/${folder.space}/${folder.id}` : `/folders/${r.folderId}`;
+          const route = requestTarget(s, r)?.route || '/file-requests';
           // The notification is for the person who made the request (not whoever is signed in here).
           const ns = notify({
             ...s,
             fileRequests: s.fileRequests.map((x) => (x.id === id ? { ...x, uploads: [upload, ...x.uploads] } : x)),
           }, [{ id: uid('n'), type: 'upload', actorId: null, text: `${who} uploaded ${fileNames.length} file${fileNames.length === 1 ? '' : 's'} to your request "${r.title}"`, link: `${route}?highlight=${fileIds[0]}`, at: Date.now(), read: false }]);
-          return log(ns, 'Files received via request', r.title, `${fileNames.length} file(s) from ${who}${email && name ? ` <${email}>` : ''}`, { itemId: r.folderId });
+          return log(ns, 'Files received via request', r.title, `${fileNames.length} file(s) from ${who}${email && name ? ` <${email}>` : ''}`, r.folderId ? { itemId: r.folderId } : undefined);
         });
       },
 

@@ -250,6 +250,17 @@ export const SHORTCUT_GROUPS = [
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 /** The keys as pressed on this computer: ⌘ for Ctrl on a Mac, and ⌘⌫ for Delete (Macs have no Delete key; plain ⌫ goes back). */
 export const keyLabel = (k, mac = isMac) => (!mac ? k : k === 'Delete' ? '⌘ + ⌫' : k.replace(/Ctrl/g, '⌘'));
+// Key names that read differently in other languages (the rest: letters, symbols, Ctrl, Shift, Esc… stay as printed).
+const KEY_NAMES = new Set(['Space', 'Delete']);
+/**
+ * A shortcut's keys, each in its own <kbd>, with "then" and the key names in the reader's language
+ * ("G luego M", "Espacio"). Used by the shortcuts sheet and the Help panel alike.
+ */
+export function KeyCombo({ k, t, mac = isMac }) {
+  return keyLabel(k, mac).split(/( then | \+ | \/ | )/).filter((x) => x && x.trim()).map((part, i) => (
+    part !== part.trim() ? <span key={i} className="muted small">{part.trim() === 'then' ? t('then') : part.trim()}</span> : <kbd key={i}>{KEY_NAMES.has(part) ? t(part) : part}</kbd>
+  ));
+}
 
 export function ShortcutsDialog({ onClose }) {
   const t = useT();
@@ -262,9 +273,7 @@ export function ShortcutsDialog({ onClose }) {
             {rows.map(([k, d]) => (
               <div key={k + d} className="shortcut-row">
                 <span>{t(d)}</span>
-                <span className="keys">{keyLabel(k).split(/( then | \+ | \/ | )/).filter((x) => x && x.trim()).map((part, i) => (
-                  part !== part.trim() ? <span key={i} className="muted small">{part.trim() === 'then' ? t('then') : part.trim()}</span> : <kbd key={i}>{part}</kbd>
-                ))}</span>
+                <span className="keys"><KeyCombo k={k} t={t} /></span>
               </div>
             ))}
           </section>

@@ -159,8 +159,8 @@ export const FileRow = memo(function FileRow({
  * (which remounted the button and lost keyboard focus after each sort). */
 function Head({ k, label, className, sort, onSort }) {
   return (
-    <button className={`th ${className || ''} ${sort.key === k ? 'sorted' : ''}`} onClick={() => onSort(k)}>
-      {label}
+    <button className={`th ${className || ''} ${sort.key === k ? 'sorted' : ''}`} onClick={() => onSort(k)} title={label}>
+      <span className="th-label">{label}</span>
       {sort.key === k && (sort.dir === 'asc' ? <ChevronUp size={14} /> : <ChevronDown size={14} />)}
     </button>
   );

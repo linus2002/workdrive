@@ -1,12 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Inbox, Copy, CheckCircle2, QrCode, Eye, EyeOff } from 'lucide-react';
 import { useDrive } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
-import { writableFolders } from '../../store/selectors';
+import { requestTarget } from '../../store/selectors';
 import { toDateInput, fromDateInput, pastDateError } from '../../utils/format';
 import { requestUrl } from '../../utils/sharing';
 import { hashSecret } from '../../data/storage/secrets';
 import { Modal, Switch } from '../common';
+import { FolderSelect } from './FileDialogs';
 import { useT } from '../../i18n';
 
 // Renders a translated sentence whose {placeholder} is an element (e.g. a bold name).
@@ -18,10 +19,18 @@ export default function FileRequestDialog({ folderId, onClose }) {
   const ui = useUI();
   const { toast } = ui;
   const t = useT();
-  const folders = useMemo(() => writableFolders(state).filter((f) => f.id), [state]);
-  const [target, setTarget] = useState(folderId || folders[0]?.id || '');
-  const folder = state.items[target];
+  // The destination, as FolderSelect keys it ("space|folderId"; the top of My Folders or a team folder has no id).
+  // Any folder the person can add files to, including the top of My Folders and team folders they can edit.
+  const [dest, setDest] = useState(() => (folderId ? `${state.items[folderId]?.space || 'my'}|${folderId}` : 'my|'));
+  const [space, destId = ''] = dest.split('|');
+  const folder = requestTarget(state, { folderId: destId || null, space }); // { name, … } | null
   const [title, setTitle] = useState(folder ? t('Files for {name}', { name: folder.name }) : '');
+  const pickDest = (v) => {
+    const [sp, id = ''] = v.split('|');
+    const next = requestTarget(state, { folderId: id || null, space: sp });
+    if (!title.trim() || (folder && title === t('Files for {name}', { name: folder.name }))) setTitle(next ? t('Files for {name}', { name: next.name }) : '');
+    setDest(v);
+  };
   const [message, setMessage] = useState('');
   const [expires, setExpires] = useState(toDateInput(Date.now() + 14 * 86400000));
   const [usePwd, setUsePwd] = useState(false);
@@ -46,7 +55,7 @@ export default function FileRequestDialog({ folderId, onClose }) {
       // Only a PBKDF2 digest of the password is stored.
       const secretHash = usePwd ? await hashSecret(pwd) : null;
       const id = api.createFileRequest({
-        folderId: target, title, message, requireIdentity,
+        folderId: destId || null, space, title, message, requireIdentity,
         expires: fromDateInput(expires),
         secretHash,
       });
@@ -78,11 +87,9 @@ export default function FileRequestDialog({ folderId, onClose }) {
       footer={<><button className="btn btn-secondary" onClick={onClose}>{t('Cancel')}</button><button className="btn btn-primary" type="submit" form="fr-form" disabled={!!err || busy}>{busy ? t('Creating…') : t('Create link')}</button></>}>
       <form id="fr-form" className="form" onSubmit={submit}>
         {!folderId ? (
-          <label className="field"><span className="field-label">{t('Upload into')}</span>
-            <select className="select full" value={target} onChange={(e) => { setTarget(e.target.value); if (!title.trim() || (folder && title === t('Files for {name}', { name: folder.name }))) setTitle(t('Files for {name}', { name: state.items[e.target.value]?.name })); }}>
-              {folders.map((f) => <option key={f.id} value={f.id}>{f.path}</option>)}
-            </select>
-          </label>
+          <div className="field"><span className="field-label">{t('Upload into')}</span>
+            <FolderSelect value={dest} onChange={pickDest} label={t('Upload into')} />
+          </div>
         ) : <div className="muted small">{rich(t('Uploads go to {folder}.', { folder: '\u0000' }), <strong>{folder?.name}</strong>)}</div>}
         <label className="field"><span className="field-label">{t('Title')}</span><input className="input" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={80} /></label>
         <label className="field"><span className="field-label">{t('Instructions')} <span className="muted">{t('(optional)')}</span></span>

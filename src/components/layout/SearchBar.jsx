@@ -122,8 +122,10 @@ export default function SearchBar() {
   const pick = (item) => {
     api.addRecentSearch(q);
     pop.setOpen(false);
-    inputRef.current?.blur();
+    // Opened while the search box still has focus, so a preview this opens remembers the box (not <body>) and gives
+    // focus back to it when it closes. Then the box lets go (a file opened as a page doesn't keep it).
     actions.open(item, [item]);
+    inputRef.current?.blur();
   };
 
   // Arrow keys walk the results, or the recent searches while the box is empty.

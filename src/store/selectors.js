@@ -193,6 +193,23 @@ export function spaceLabel(state, space) {
   return state.teams.find((tm) => tm.id === space)?.name || t('Team Folder');
 }
 
+/**
+ * Where a file request's uploads land: a folder, or the top level of My Folders or a team folder (folderId null,
+ * `space` set). { folderId, space, name, label, route }, or null when it's gone (folder deleted or in Trash, team removed).
+ */
+export function requestTarget(state, r) {
+  if (!r) return null;
+  if (r.folderId) {
+    const f = state.items[r.folderId];
+    if (!f || f.type !== 'folder' || isTrashedDeep(state.items, f.id)) return null;
+    return { folderId: f.id, space: f.space, name: f.name, label: `${locationOf(state, f)} / ${f.name}`, route: folderRoute(f) };
+  }
+  const space = r.space;
+  if (space !== 'my' && !(typeof space === 'string' && space.startsWith('t') && state.teams.some((tm) => tm.id === space))) return null;
+  const name = spaceLabel(state, space);
+  return { folderId: null, space, name, label: name, route: spaceRoute(space) };
+}
+
 /** Human readable location path, e.g. "My Folders / Projects / Client Portal" */
 export function locationOf(state, item) {
   const chain = ancestors(state.items, item.id).map((a) => a.name);

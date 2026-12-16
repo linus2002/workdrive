@@ -2050,8 +2050,9 @@ export class Workspace {
         if (kind === 'del') return e.createdBy === userId;
         return e.createdBy === userId || this.signerOf(e, userId) !== null;
       // File requests: only into a folder the person can add files to (uploads are stored there as theirs).
+      // Or into the top level of My Folders or a team folder they can edit (folderId null, `space` saying which).
       case 'fileRequests':
-        if (kind === 'put') return sees(e.folderId) && canEdit(accessOf(S, this.items[e.folderId]));
+        if (kind === 'put') return this.requestTargetOk(S, e, userId, sees);
         return e.createdBy === userId;
       default: return false;
     }
@@ -2061,6 +2062,18 @@ export class Workspace {
   seesAs(S, u, id) {
     const it = id && this.items[id];
     return typeof u === 'string' && !!it && this.userRows.has(u) && accessOf({ ...S, meId: u }, it) !== 'none';
+  }
+
+  /**
+   * Can this person point a file request at e's destination: a folder they can add files to, or (folderId null) the
+   * top level of their My Folders or of a team folder where they're an editor or above.
+   */
+  requestTargetOk(S, e, userId, sees = (id) => accessOf(S, this.items[id]) !== 'none') {
+    if (e.folderId != null) {
+      const f = this.items[e.folderId];
+      return !!f && f.type === 'folder' && sees(e.folderId) && canEdit(accessOf(S, f));
+    }
+    return (e.space === 'my' || (typeof e.space === 'string' && e.space.startsWith('t'))) && this.canWriteTo(S, null, e.space, userId);
   }
 
   /** A file request's password digest: checked like a share link's (so checking a password can't be made to cost minutes). */
@@ -2160,8 +2173,7 @@ export class Workspace {
       // Who asked stays who asked (anonymous uploads are stored as theirs), and a request can only be pointed at
       // another folder the person can add files to.
       if (changed.includes('createdBy')) throw new Reject('You can’t change who made this request', 403);
-      const f = this.items[next.folderId];
-      if (changed.includes('folderId') && !(f && accessOf(S, f) !== 'none' && canEdit(accessOf(S, f)))) throw new Reject('You can’t add files to that folder', 403);
+      if ((changed.includes('folderId') || changed.includes('space')) && !this.requestTargetOk(S, next, userId)) throw new Reject('You can’t add files to that folder', 403);
       return next;
     }
     if (c === 'tasks') {

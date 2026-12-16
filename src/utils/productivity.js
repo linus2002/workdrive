@@ -169,9 +169,21 @@ export function activityPhrase(action, you = false) {
 export const AUDIT_WORDS = new Set(['Team folder', 'Organization', 'Anyone with the link', 'Edited', 'From trash', 'Kept signed in', 'This session only',
   'First admin account created', 'Run manually', 'Automatic', 'Moved to trash', 'Checked in', 'Checked out for editing', 'All markup removed',
   'Wrong current password', 'Wrong two-factor code', 'Email on', 'Email off', 'A link to choose a password was emailed', 'A reset link was emailed',
-  'With an emailed link', 'signed out everywhere', 'signed out on other devices', 'Limited to organization from Data protection']);
+  'With an emailed link', 'signed out everywhere', 'signed out on other devices', 'Limited to organization from Data protection',
+  'Wrong password']);
+// Targets recorded as a fixed word (the rest are names, addresses and titles, shown as they are).
+const AUDIT_TARGET_WORDS = new Set(['Account']);
+const DEVICE_RE = /^(.+) on (Windows|iOS|Android|macOS|Linux)$/;
+const SHARE_ROLE_RE = / \((viewer|commenter|editor|organizer|owner)\)(?=,|$)/g;
+/** A device as the server records it ("Edge on Windows", "Browser"), in the reader's language. */
+export function deviceLabel(t, d) {
+  const m = DEVICE_RE.exec(String(d || ''));
+  if (m) return t('{browser} on {os}', { browser: m[1] === 'Browser' ? t('Browser') : m[1], os: m[2] });
+  return d === 'Browser' ? t('Browser') : d;
+}
 function auditPart(t, p, whole) {
   let m;
+  if (whole && AUDIT_TARGET_WORDS.has(p)) return t(p);
   if ((m = p.match(/^(\d+) (files?|file\(s\))$/))) return t('{n, plural, one {# file} other {# files}}', { n: Number(m[1]) });
   if ((m = p.match(/^(\d+) (items?|item\(s\))$/))) return t('{n, plural, one {# item} other {# items}}', { n: Number(m[1]) });
   if ((m = p.match(/^(\d+) (users?)$/))) return t('{n, plural, one {# user} other {# users}}', { n: Number(m[1]) });
@@ -185,6 +197,16 @@ function auditPart(t, p, whole) {
   if ((m = p.match(/^Uploaded (.+)$/))) return t('Uploaded {name}', { name: m[1] });
   if ((m = p.match(/^Role: (Admin|Member|Guest)$/))) return t('Role: {role}', { role: t(m[1]) });
   if ((m = p.match(/^(\d+) kept for legal hold$/))) return t('{n} kept for legal hold', { n: m[1] });
+  if (DEVICE_RE.test(p) || p === 'Browser') return deviceLabel(t, p);
+  // Sharing: "Gina Guest (viewer), Bob (editor)": the roles in the reader's language, as notifications show them.
+  const roles = p.replace(SHARE_ROLE_RE, (x, role) => ` (${t(role[0].toUpperCase() + role.slice(1)).toLowerCase()})`);
+  if (roles !== p) return roles;
+  // Grouped failed sign-ins: "Wrong password (3 attempts)", "… (5 attempts on 2 accounts: a@x.com, b@x.com)".
+  if ((m = p.match(/^(Wrong password|Wrong two-factor code) \((\d+) attempts(?: on (\d+) accounts: (.*))?\)$/))) {
+    return m[3]
+      ? t('{why} ({n} attempts on {accounts} accounts: {emails})', { why: t(m[1]), n: m[2], accounts: m[3], emails: m[4] })
+      : t('{why} ({n} attempts)', { why: t(m[1]), n: m[2] });
+  }
   return AUDIT_WORDS.has(p) ? t(p) : p;
 }
 /** An audit entry's details in the reader's language (t: a translator). */

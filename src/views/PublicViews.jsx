@@ -9,7 +9,7 @@ import { useDrive, useMe, registerBlob, needsContent } from '../store/DriveStore
 import { useUI } from '../store/UIContext';
 import { readUploadExtras, MAX_FILE_SIZE } from '../store/UploadContext';
 import { fileBlob } from '../store/useItemActions';
-import { accessOf, canEdit, quotaError, isTrashedDeep, folderRoute, parentRoute, zipPlan } from '../store/selectors';
+import { accessOf, canEdit, quotaError, isTrashedDeep, folderRoute, parentRoute, zipPlan, requestTarget, teamRoleOf } from '../store/selectors';
 import { getFileType } from '../utils/fileTypes';
 import { formatSize, formatDate, formatDateTime, splitName } from '../utils/format';
 import { saveBlob, makeZip } from '../utils/exporters';
@@ -725,9 +725,9 @@ function LocalFileRequestView() {
   const { state, api } = useDrive();
   const ui = useUI();
   const req = (state.fileRequests || []).find((r) => r.id === id);
-  const folder = req ? state.items[req.folderId] : null;
+  const dest = req ? requestTarget(state, req) : null; // a folder, or the top of My Folders / a team folder
   // Closed too when the admin has turned off file requests for the organization.
-  const st = req && folder && !isTrashedDeep(state.items, folder.id) ? requestStatus(req, Date.now(), state) : 'missing';
+  const st = req && dest ? requestStatus(req, Date.now(), state) : 'missing';
   const requester = req ? state.users.find((u) => u.id === req.createdBy) : null;
   const [unlocked, setUnlocked] = useState(false);
   const [pwdError, setPwdError] = useState('');
@@ -776,9 +776,12 @@ function LocalFileRequestView() {
     // Uploads land with the requester's rights: they must still be able to add files to the folder,
     // and the folder's storage (their My Folders or the team folder) must have room.
     const asRequester = { ...fresh, meId: freshReq.createdBy };
-    const target = fresh.items[folder.id];
-    if (!target || isTrashedDeep(fresh.items, folder.id) || !canEdit(accessOf(asRequester, target))) { ui.toast(t('This request is no longer accepting uploads.'), { type: 'error' }); return; }
-    if (quotaError(asRequester, target.space, files.reduce((n, f) => n + f.size, 0))) { ui.toast(t('There isn’t enough storage space for these files. Contact the requester.'), { type: 'error' }); return; }
+    const where = requestTarget(fresh, freshReq);
+    const target = where?.folderId ? fresh.items[where.folderId] : null;
+    const writable = where && (target ? canEdit(accessOf(asRequester, target))
+      : where.space === 'my' || ['admin', 'organizer', 'editor'].includes(teamRoleOf(asRequester, where.space)));
+    if (!writable) { ui.toast(t('This request is no longer accepting uploads.'), { type: 'error' }); return; }
+    if (quotaError(asRequester, where.space, files.reduce((n, f) => n + f.size, 0))) { ui.toast(t('There isn’t enough storage space for these files. Contact the requester.'), { type: 'error' }); return; }
     setBusy(5);
     setFailed([]);
     const ids = [];
@@ -791,7 +794,7 @@ function LocalFileRequestView() {
         try {
           const extras = await readUploadExtras(f);
           const created = api.createFile({
-            name: f.name, size: f.size, mime: f.type, parentId: folder.id, space: folder.space, silent: true,
+            name: f.name, size: f.size, mime: f.type, parentId: where.folderId, space: where.space, silent: true,
             uploadedBy: { name: name.trim() || 'Anonymous', email: email.trim(), requestId: req.id }, ...extras,
           });
           if (!created?.id) throw new Error('not created');
@@ -840,7 +843,7 @@ function LocalFileRequestView() {
         <span className="gate-icon"><Inbox size={26} /></span>
         <h1>{req.title}</h1>
         <p className="muted">{t('{name} from {org} is requesting files.', { name: requester?.name || t('Someone'), org: state.org.name })}{req.expires ? ` ${t('Open until {date}.', { date: formatDateTime(req.expires) })}` : ''}</p>
-        <Welcome kind="request" sender={requester?.name} file={folder?.name} />
+        <Welcome kind="request" sender={requester?.name} file={dest?.name} />
         {req.message && <blockquote className="request-msg">{req.message}</blockquote>}
 
         {req.requireIdentity && (

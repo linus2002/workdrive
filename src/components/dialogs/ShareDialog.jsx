@@ -13,6 +13,7 @@ import { canShareItem } from '../../sharing/canShare';
 import { featureAvailable } from '../common/availability';
 import { Modal, Avatar, RoleSelect, Switch, FileIcon, CommitDateInput } from '../common';
 import { useT } from '../../i18n';
+import { deviceLabel } from '../../utils/productivity';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const VIA = { qr: 'via QR code', embed: 'via embed' }; // translated where shown
@@ -597,7 +598,7 @@ export default function ShareDialog({ id, onClose }) {
                   <span className={`log-dot tone-${ev.tone}`} />
                   <div className="grow min0">
                     <div className="truncate"><strong>{e.who ? e.who.name : t('Anonymous visitor')}</strong> <span className="muted">· {t(ev.label).toLowerCase()}{e.file && e.file !== item.name ? ` “${e.file}”` : ''}{e.via ? ` ${VIA[e.via] ? t(VIA[e.via]) : ''}` : ''}</span></div>
-                    <div className="muted small truncate">{formatDateTime(e.at)} · {e.device}{shownIp(e.ip) ? ` · ${shownIp(e.ip)}` : ''}{e.who?.email ? ` · ${e.who.email}` : ''}</div>
+                    <div className="muted small truncate">{formatDateTime(e.at)} · {deviceLabel(t, e.device)}{shownIp(e.ip) ? ` · ${shownIp(e.ip)}` : ''}{e.who?.email ? ` · ${e.who.email}` : ''}</div>
                   </div>
                 </li>
               );

@@ -128,6 +128,8 @@ export function Highlight({ text, query }) {
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
 const openModals = []; // mount order = stacking order (also covers modals rendered outside DialogHost)
 const textValue = (el) => (el.type === 'checkbox' || el.type === 'radio' ? String(el.checked) : el.value);
+/** True while a dialog is open (something else on the page shouldn't take focus then). */
+export const anyModalOpen = () => openModals.length > 0;
 
 /**
  * dismissible=false: Escape and backdrop clicks don't close it (only the buttons do).
@@ -319,6 +321,10 @@ export function ContextMenuHost() {
   const ref = useRef(null);
   const trigger = useRef(null);
   const [pos, setPos] = useState({ x: 0, y: 0 });
+  const refocusTrigger = () => {
+    const t = trigger.current;
+    if (t && t !== document.body && document.contains(t)) t.focus?.({ preventScroll: true });
+  };
   useLayoutEffect(() => {
     if (!menu || !ref.current) return;
     // Remember what had focus (the row / ⋮ button) so Escape can return there.
@@ -336,8 +342,7 @@ export function ContextMenuHost() {
       if (e.key !== 'Escape') return;
       e.stopPropagation();
       hideMenu();
-      const t = trigger.current;
-      if (t && t !== document.body && document.contains(t)) t.focus?.({ preventScroll: true });
+      refocusTrigger();
     };
     // Close when the *user* scrolls (wheel/touch) outside the menu. Plain 'scroll' events also fire when a panel
     // re-renders and the browser adjusts its scroll position, which used to close the menu the moment it opened.
@@ -360,7 +365,9 @@ export function ContextMenuHost() {
   if (!menu) return null;
   return createPortal(
     <div className="context-menu pop-in" ref={ref} style={{ left: pos.x, top: pos.y }} onContextMenu={(e) => e.preventDefault()}>
-      <MenuList items={menu.items} onClose={hideMenu} />
+      {/* Choosing an item hands focus back to the row / ⋮ button first, so a dialog the item opens remembers that
+          (not the menu item, which is gone once the menu closes) and returns focus there when it closes. */}
+      <MenuList items={menu.items} onClose={() => { hideMenu(); refocusTrigger(); }} />
     </div>,
     document.body,
   );
