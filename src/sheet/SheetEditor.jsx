@@ -38,7 +38,7 @@ import {
   printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt as deleteSheetAt0, xlsxExportGaps,
   isSheetHidden, visibleActive,
 } from './workbook';
-import { setCellRaw, findCells, replaceText, removeDuplicateRows, clipText, clipAttr, readClip, clampFreeze } from './editorOps';
+import { setCellRaw, findCells, replaceText, removeDuplicateRows, clipText, clipAttr, readClip, clampFreeze, excelClipHints, pasteValue } from './editorOps';
 import { permuteRows } from './structure';
 import { ensureSheetIds, diffBook, applyOps as applyBookOps, invertOps, transformOps as transformBookOps, MACROS as BOOK_MACROS, copyBook, trackBook, ownBook } from './collab';
 
@@ -68,6 +68,7 @@ import './sheet-extra.css';
 import '../styles/mobile-sheets.css';
 import { saveBlob } from '../utils/exporters';
 import { hashSecret, verifySecret } from '../data/storage/secrets';
+import { xlsxHash, verifyProtection } from './xlsxProtect';
 import {
   protectionViolation, cellEditable, isLocked, inRange, editRangeAt, cellChanges, recordChanges, annotatedCells, stepAnnotated,
   notesToComments, commentId, workbookStats, accessibilityIssues, performanceIssues, cleanEmptyFormatted, contrast, wordsIn, isKnown, suggest,
@@ -871,9 +872,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     el.setSelectionRange(el.value.length, el.value.length);
   }, [editKey]);
   const cancelEdit = () => { setEdit(null); pointRef.current = null; focusGrid(); };
-  const writeCell = (sh, r, c, text, { widen = false } = {}) => {
+  const writeCell = (sh, r, c, text, { widen = false, as = null } = {}) => {
     const cur = effFmt(sh, r, c);
-    const parsedIn = parseInput(tidyFormula(text), cur);
+    const parsedIn = as || parseInput(tidyFormula(text), cur); // as: what a paste decided the cell holds (pasteValue)
     const { raw } = parsedIn;
     let { fmt } = parsedIn;
     // A formula that returns a date (TODAY, DATE, EDATE, NOW…) in a General cell gets a date format, as in Excel.
@@ -1441,11 +1442,17 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const text = e.clipboardData.getData('text/plain');
     const cp = clip.current;
     if (cp && text.replace(/\r/g, '').replace(/\n$/, '') === cp.tsv) { pasteInternal(); return; }
-    if (pasteCells(readClip(e.clipboardData.getData('text/html')))) return;
+    const html = e.clipboardData.getData('text/html');
+    if (pasteCells(readClip(html))) return;
     if (!text) return;
     const rows = parseTsv(text);
-    mutate((sh) => rows.forEach((row, i) => row.forEach((v, j) => writeCell(sh, act.r + i, act.c + j, v))));
+    pasteText(rows, html);
     setFoc({ r: act.r + rows.length - 1, c: act.c + maxOf(rows.map((r) => r.length)) - 1 });
+  };
+  /** Paste text (rows of cells), with what the clipboard's HTML says about them (Excel: Text cells, full numbers). */
+  const pasteText = (rows, html) => {
+    const hints = excelClipHints(html);
+    mutate((sh) => rows.forEach((row, i) => row.forEach((v, j) => writeCell(sh, act.r + i, act.c + j, v, { as: pasteValue(v, hints?.[i]?.[j]) }))));
   };
   /** Paste cells copied from a workbook here (another one, tab or session): formulas' relative references follow. */
   const pasteCells = (p) => {
@@ -1468,10 +1475,11 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     try {
       const text = await navigator.clipboard.readText();
       if (clip.current && text.replace(/\r/g, '').replace(/\n$/, '') === clip.current.tsv) pasteInternal(mode);
-      else if (mode === 'all' && pasteCells(readClip(await clipHtml()))) { /* cells from another workbook */ } else if (text) {
-        const rows = parseTsv(text);
-        mutate((sh) => rows.forEach((row, i) => row.forEach((v, j) => writeCell(sh, act.r + i, act.c + j, v))));
-      } else if (!pasteInternal(mode)) toast(t('There’s nothing to paste. Copy some cells or text first.'), { type: 'info' });
+      else {
+        const html = mode === 'all' ? await clipHtml() : '';
+        if (pasteCells(readClip(html))) { /* cells from another workbook */ } else if (text) pasteText(parseTsv(text), html);
+        else if (!pasteInternal(mode)) toast(t('There’s nothing to paste. Copy some cells or text first.'), { type: 'info' });
+      }
     } catch {
       if (!pasteInternal(mode)) toast(t('Your browser blocked access to the clipboard. Press Ctrl+V to paste.'), { type: 'info' });
     }
@@ -3309,7 +3317,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       if (kind === 'xlsx') {
         saveBlob(bookToXlsx(bookRef.current), `${base}.xlsx`);
         const gaps = xlsxExportGaps(bookRef.current);
-        if (gaps.length) toast(t('Downloaded. Not included in the .xlsx: {list}.', { list: gaps.join(', ') }), { type: 'warning', duration: 9000 });
+        if (gaps.length) toast(t('Downloaded. Not included in the .xlsx: {list}.', { list: gaps.map((g) => t(g)).join(', ') }), { type: 'warning', duration: 9000 });
       }
       else saveBlob(new Blob([`\uFEFF${toCsv(csvValuesOf(bookRef.current, si))}`], { type: 'text/csv' }), `${base}${book.sheets.length > 1 ? ` - ${s.name}` : ''}.csv`);
     } catch (e) { toast(e?.message || t('Could not create the file'), { type: 'error' }); }
@@ -4131,7 +4139,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   };
   const doProtectSheet = async ({ password, allow }) => {
     const hash = password ? await hashSecret(password) : null;
-    mutate((sh) => { sh.protect = { hash, allow }; }, { force: true });
+    // Also hashed Excel's way, so the sheet keeps its password in a downloaded .xlsx.
+    const xlsx = password ? xlsxHash(password) : null;
+    mutate((sh) => { sh.protect = { hash, allow, ...(xlsx ? { xlsx } : {}) }; }, { force: true });
     setXd(null); setOpenRanges(new Set()); focusGrid();
     // Short, so it isn't still on screen repeating the protected-cell alert when someone then tries to type.
     toast(t('“{sheet}” is now protected', { sheet: s.name }), { type: 'success', duration: 2500 });
@@ -4144,17 +4154,18 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   };
   const doProtectBook = async ({ password }) => {
     const hash = password ? await hashSecret(password) : null;
-    mutate((_, b) => { b.protect = { structure: true, hash }; }, { force: true });
+    const xlsx = password ? xlsxHash(password) : null;
+    mutate((_, b) => { b.protect = { structure: true, hash, ...(xlsx ? { xlsx } : {}) }; }, { force: true });
     setXd(null); focusGrid();
     toast(t('Workbook structure protected: sheets can’t be added, deleted, renamed or moved'), { type: 'success' });
   };
   const checkPassword = async (pw) => {
     const x = xd;
     if (x.mode === 'sheet') {
-      if (!(await verifySecret(pw, s.protect?.hash))) return false;
+      if (!(await verifyProtection(pw, s.protect?.hash))) return false; // (a file's own Excel password works too)
       mutate((sh) => { delete sh.protect; }, { force: true }); toast(t('“{sheet}” is no longer protected', { sheet: s.name }), { type: 'info' });
     } else if (x.mode === 'book') {
-      if (!(await verifySecret(pw, book.protect?.hash))) return false;
+      if (!(await verifyProtection(pw, book.protect?.hash))) return false;
       mutate((_, b) => { delete b.protect; }, { force: true }); toast(t('The workbook structure is no longer protected'), { type: 'info' });
     } else {
       if (!(await verifySecret(pw, x.er.hash))) return false;

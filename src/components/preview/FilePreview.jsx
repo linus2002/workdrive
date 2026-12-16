@@ -143,8 +143,20 @@ function FindBar({ value, onChange, result, index, unavailable, onNext, onPrev, 
 const typingIn = (el) => !!el && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable);
 // The spreadsheet grid keeps focus in a hidden textarea (.sx-sink) to catch keys; for Escape that's the grid, not a text field.
 const gridSink = (el) => !!el?.classList?.contains('sx-sink');
-/** A document's page: its first Esc is the editor's (Esc, Tab leaves the page); one it leaves unused closes. */
+/** A document's page: Esc there is the editor's (Esc, Tab leaves the page). */
 const docBody = (el) => !!el?.classList?.contains('wd-body') && !!el.isContentEditable;
+/**
+ * What an Escape does in the file viewer: close the shortcuts list, the find bar or markup first; otherwise a
+ * preview closes ('close'), but a file open in an editor (document, spreadsheet, presentation) stays open (null).
+ * There Escape cancels a cell edit, a copy marquee or a menu, and people press it often (twice, often) without
+ * meaning to leave the file, as in Excel and Word. The editor's close button leaves it.
+ */
+export function escapeStep({ keysOpen = false, findOpen = false, markup = false, inEditor = false } = {}) {
+  if (keysOpen) return 'keys';
+  if (findOpen) return 'find';
+  if (markup) return 'markup';
+  return inEditor ? null : 'close';
+}
 const NARROW = '(max-width: 480px)';
 
 function useNarrow() {
@@ -374,7 +386,7 @@ function FilePreviewInner() {
           const b = await wb.xlsxToBook(blob);
           // Only part of it could be read: editing it live would save that part over the whole file.
           if (b.truncated) throw new Error(t('This file is too large to edit here — download it to edit it in Excel.'));
-          if (b.importNotes?.length) ui.toast(t('This Excel file has {list}, which can’t be kept here. Saving changes here removes them (the original stays in Version history). To keep them, download it and edit it in Excel.', { list: b.importNotes.join(', ') }), { type: 'warning', duration: 15000 });
+          if (b.importNotes?.length) ui.toast(t('This Excel file has {list}, which can’t be kept here. Saving changes here removes them (the original stays in Version history). To keep them, download it and edit it in Excel.', { list: b.importNotes.map((x) => t(x)).join(', ') }), { type: 'warning', duration: 15000 });
           return b;
         }
         return wb.bookFromCsv(item, await blob.text());
@@ -511,13 +523,10 @@ function FilePreviewInner() {
       const typing = typingIn(document.activeElement);
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f' && findHere && !e.defaultPrevented) { e.preventDefault(); openFind(); return; }
       if (e.key === 'Escape' && !e.isComposing && (!typing || gridSink(document.activeElement) || docBody(document.activeElement))) {
-        const taken = e.defaultPrevented; // something inside (a menu, a dialog, a cell edit) already used this Escape
         e.preventDefault();
-        if (keysOpen) setKeysOpen(false); else if (findOpen) closeFind(); else if (m.active) cancelMarkup();
-        // Files open in an editor (documents, spreadsheets, presentations) close like any other file, but only on
-        // an Escape the editor left unused: cancelling a cell edit, closing a menu or the find bar keep theirs.
-        // Closing goes through the unsaved-changes check (live files are flushed first).
-        else if (!inEditor || !taken) close();
+        const step = escapeStep({ keysOpen, findOpen, markup: m.active, inEditor });
+        if (step === 'keys') setKeysOpen(false); else if (step === 'find') closeFind(); else if (step === 'markup') cancelMarkup();
+        else if (step === 'close') close(); // (through the unsaved-changes check; live files are flushed first)
         return;
       }
       // Live files save by themselves: Ctrl+S only keeps the browser's own "save page" away.
@@ -610,7 +619,7 @@ function FilePreviewInner() {
             const b = await wb.xlsxToBook(blob);
             // Only part of it could be read: never edit (and save) that part over the whole file. It stays read-only.
             if (b.truncated) { setTooBig(item.id); ui.toast(t('This file is too large to edit here — download it to edit it in Excel.'), { type: 'warning', duration: 8000 }); return; }
-            if (b.importNotes?.length) ui.toast(t('This Excel file has {list}, which can’t be kept here. Saving changes here removes them (the original stays in Version history). To keep them, download it and edit it in Excel.', { list: b.importNotes.join(', ') }), { type: 'warning', duration: 15000 });
+            if (b.importNotes?.length) ui.toast(t('This Excel file has {list}, which can’t be kept here. Saving changes here removes them (the original stays in Version history). To keep them, download it and edit it in Excel.', { list: b.importNotes.map((x) => t(x)).join(', ') }), { type: 'warning', duration: 15000 });
             setSheet(b);
           } catch (e) { ui.toast(e?.message || t('This Excel file can’t be opened for editing'), { type: 'error' }); return; }
         } else setSheet(wb.bookFromCsv(item, await blob.text()));

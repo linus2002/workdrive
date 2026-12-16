@@ -9,6 +9,7 @@
 // Fmt = { b, i, u, s, font, size, color, fill, ha, va, wrap, indent, rot, nf, dp, sep, bd: { t, r, b, l } }
 
 import { Engine, shiftFormula, colName, cellName, isErr, literal, dateToSerial, serialToDate, MAX_ROWS, MAX_COLS, setFilterHook, toFileFormula, fromFileFormula, parseDateText, maxOf, minOf, compare } from './formula';
+import { readSheetProtection, sheetProtectionXml, readWorkbookProtection, workbookProtectionXml } from './xlsxProtect';
 import { display, toExcelFormat, fromExcelFormat, csvValue, DATE_FORMATS, safeColor, hasDatePart } from './format';
 import { parseDelimited } from './dataTools';
 import { makeZip } from '../utils/exporters';
@@ -206,13 +207,42 @@ export function pasteBlock(s, r0, c0, block, { from, fromRows = null, formats = 
   }));
 }
 
+const quarters = (f) => [1, 2, 3, 4].map(f);
 const SERIES = [
   ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
   ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
   ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
   ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
-  ['Q1', 'Q2', 'Q3', 'Q4'],
+  // Quarters go round 1–4, as in Excel: Qtr3 → Qtr4, Qtr1, Qtr2.
+  quarters((q) => `Q${q}`), quarters((q) => `Qtr${q}`), quarters((q) => `Qtr ${q}`),
+  quarters((q) => `Quarter${q}`), quarters((q) => `Quarter ${q}`),
+  quarters((q) => `${ordinal(q)} Qtr`), quarters((q) => `${ordinal(q)} Quarter`),
 ];
+/** 1 → "1st", 2 → "2nd", 11 → "11th", 22 → "22nd". */
+function ordinal(n) {
+  const a = Math.abs(n) % 100;
+  return `${n}${a >= 11 && a <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][a % 10] || 'th'}`;
+}
+/** Keep the case of how a list item was typed: "JAN" → "FEB", "jan" → "feb". */
+function sameCase(typed, w) {
+  if (typed.length > 1 && typed === typed.toUpperCase() && typed !== typed.toLowerCase()) return w.toUpperCase();
+  if (typed === typed.toLowerCase() && typed !== typed.toUpperCase()) return w.toLowerCase();
+  return w;
+}
+/** Text with a number in it, split up: "Item 007" → ["Item ", "007", ""]; "1st Period" → ["", "1", " Period"] (the ordinal suffix is dropped). */
+function textNumber(raw) {
+  if (!raw || raw[0] === '=' || typeof literal(raw) === 'number') return null;
+  const m = /^(.*?)(\d+)(\D*)$/.exec(raw);
+  if (!m) return null;
+  const ord = /^(st|nd|rd|th)(?![a-z])/i.exec(m[3]);
+  return { pre: m[1], digits: m[2], post: ord ? m[3].slice(2) : m[3], ord: ord ? ord[1] : null };
+}
+function joinTextNumber(t, x) {
+  const num = x < 0 ? String(x) : String(x).padStart(t.digits.length, '0');
+  let suf = '';
+  if (t.ord) { suf = ordinal(Math.abs(x)).replace(/^\d+/, ''); if (t.ord === t.ord.toUpperCase()) suf = suf.toUpperCase(); }
+  return `${t.pre}${num}${suf}${t.post}`;
+}
 /**
  * The k-th value continuing `src` (k counts from the first source value), like Excel's fill handle.
  * `sign` is -1 when filling up / left (src is then listed starting from the cell next to the fill).
@@ -220,6 +250,10 @@ const SERIES = [
 function continueSeries(src, k, sign = 1) {
   const n = src.length;
   const raws = src.map((x) => x.raw);
+  // One time steps on by an hour, as in Excel (9:00 → 10:00, 11:00); two or more step by their difference (below).
+  if (n === 1 && raws[0] !== '' && typeof literal(raws[0]) === 'number' && src[0].fmt?.nf === 'time') {
+    return String(Number((Number(raws[0]) + (sign * k) / 24).toPrecision(15)));
+  }
   // Dates, as Excel fills them: one date counts on by a day; dates on the same day of the month go on by months
   // (12/7, 1/7 → 2/7, 3/7, also past a 31st: 1/31, 2/28 → month ends); otherwise by the steady number of days.
   const dates = raws.every((v, i) => v !== '' && typeof literal(v) === 'number' && DATE_FORMATS.has(src[i].fmt?.nf) && src[i].fmt.nf !== 'time');
@@ -249,18 +283,26 @@ function continueSeries(src, k, sign = 1) {
   const cycle = Math.floor(k / n);
   if (!base.raw || base.raw[0] === '=') return null; // formulas are shifted by the caller
   const mod = (x, len) => ((x % len) + len) % len;
+  // Built-in lists: the items step by their distance in the list (Jan, Apr → Jul, Oct; Mon, Wed → Fri, Sun).
   for (const list of SERIES) {
-    const i = list.findIndex((x) => x.toLowerCase() === raws[0].toLowerCase());
-    if (i >= 0 && raws.every((x, j) => x.toLowerCase() === list[mod(i + j * sign, list.length)].toLowerCase())) {
-      const w = list[mod(i + k * sign, list.length)];
-      return raws[0].length > 1 && raws[0] === raws[0].toUpperCase() ? w.toUpperCase() : w;
-    }
+    const at = raws.map((x) => list.findIndex((w) => w.toLowerCase() === String(x).toLowerCase()));
+    if (at.some((i) => i < 0)) continue;
+    const step = n === 1 ? sign : mod(at[1] - at[0], list.length);
+    if (!at.every((i, j) => i === mod(at[0] + j * step, list.length))) continue;
+    return sameCase(raws[0], list[mod(at[0] + k * step, list.length)]);
   }
-  const m = /^(.*?)(\d+)(\D*)$/.exec(base.raw);
-  if (m && typeof literal(base.raw) !== 'number') {
-    // Leading zeros are kept, as in Excel: Item001 → Item002 (…Item999 → Item1000).
-    const x = Number(m[2]) + sign * cycle * n;
-    return `${m[1]}${x < 0 ? x : String(x).padStart(m[2].length, '0')}${m[3]}`;
+  const t = textNumber(base.raw);
+  if (t) {
+    // A selection made only of the same text with numbers follows their trend (Item 1, Item 3 → Item 5, Item 7);
+    // otherwise each text+number cell counts on by 1 per repeat (text1, textA → text2, textA, text3), as in Excel.
+    const all = raws.map(textNumber);
+    const same = n >= 2 && all.every((x) => x && x.pre.toLowerCase() === t.pre.toLowerCase() && x.post.toLowerCase() === t.post.toLowerCase());
+    if (same) {
+      const v = all.map((x) => Number(x.digits));
+      const step = (v[n - 1] - v[0]) / (n - 1);
+      if (Number.isInteger(step)) return joinTextNumber(all[0], v[0] + step * k);
+    }
+    return joinTextNumber(t, Number(t.digits) + sign * cycle);
   }
   return base.raw;
 }
@@ -776,7 +818,8 @@ export function bookToXlsx(bookIn) {
     }
     const align = f.ha || f.va || f.wrap || f.indent || f.rot
       ? `<alignment${f.ha ? ` horizontal="${f.ha}"` : ''}${f.va ? ` vertical="${f.va === 'middle' ? 'center' : f.va}"` : ''}${f.wrap ? ' wrapText="1"' : ''}${f.indent ? ` indent="${f.indent}"` : ''}${f.rot ? ` textRotation="${f.rot < 0 ? 90 - f.rot : f.rot}"` : ''}/>` : '';
-    const xf = `<xf numFmtId="${numFmtId}" fontId="${fontId}" fillId="${fillId}" borderId="${borderId}" xfId="0"${f.q ? ' quotePrefix="1"' : ''}${numFmtId ? ' applyNumberFormat="1"' : ''}${fontId ? ' applyFont="1"' : ''}${fillId ? ' applyFill="1"' : ''}${borderId ? ' applyBorder="1"' : ''}${align ? ' applyAlignment="1">' : '>'}${align}</xf>`;
+    const prot = f.unlocked || f.hideFx ? `<protection${f.unlocked ? ' locked="0"' : ''}${f.hideFx ? ' hidden="1"' : ''}/>` : '';
+    const xf = `<xf numFmtId="${numFmtId}" fontId="${fontId}" fillId="${fillId}" borderId="${borderId}" xfId="0"${f.q ? ' quotePrefix="1"' : ''}${numFmtId ? ' applyNumberFormat="1"' : ''}${fontId ? ' applyFont="1"' : ''}${fillId ? ' applyFill="1"' : ''}${borderId ? ' applyBorder="1"' : ''}${align ? ' applyAlignment="1"' : ''}${prot ? ' applyProtection="1"' : ''}>${align}${prot}</xf>`;
     const id = idx(xfs, xf);
     xfCache.set(k, id);
     return id;
@@ -896,11 +939,11 @@ export function bookToXlsx(bookIn) {
     const sparks = sparklinesExt(s);
     if (rels.length) extra.push({ path: `xl/worksheets/_rels/sheet${n}.xml.rels`, data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join('')}</Relationships>` });
     // Child elements in the order the schema requires.
-    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${pr.sheetPr}${view}<sheetFormatPr defaultRowHeight="15"/>${cols}<sheetData>${rows.join('')}</sheetData>${filter}${merges}${cf}${dv}${links}${pr.after}${drawing}${legacy}${sparks ? `<extLst>${sparks}</extLst>` : ''}</worksheet>`;
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${pr.sheetPr}${view}<sheetFormatPr defaultRowHeight="15"/>${cols}<sheetData>${rows.join('')}</sheetData>${sheetProtectionXml(s.protect)}${filter}${merges}${cf}${dv}${links}${pr.after}${drawing}${legacy}${sparks ? `<extLst>${sparks}</extLst>` : ''}</worksheet>`;
   });
 
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${numFmts.length ? `<numFmts count="${numFmts.length}">${numFmts.map((n) => `<numFmt numFmtId="${n.id}" formatCode="${xmlEsc(n.code)}"/>`).join('')}</numFmts>` : ''}<fonts count="${fonts.length}">${fonts.join('')}</fonts><fills count="${fills.length}">${fills.join('')}</fills><borders count="${borders.length}">${borders.join('')}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>${dxfs.length ? `<dxfs count="${dxfs.length}">${dxfs.join('')}</dxfs>` : ''}</styleSheet>`;
-  const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="${book.active}"/></bookViews><sheets>${book.sheets.map((s, i) => `<sheet name="${xmlEsc(s.name)}" sheetId="${i + 1}"${isSheetHidden(s) ? ` state="${s.hidden}"` : ''} r:id="rId${i + 1}"/>`).join('')}</sheets>${definedNamesXml(book)}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`;
+  const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${workbookProtectionXml(book.protect)}<bookViews><workbookView activeTab="${book.active}"/></bookViews><sheets>${book.sheets.map((s, i) => `<sheet name="${xmlEsc(s.name)}" sheetId="${i + 1}"${isSheetHidden(s) ? ` state="${s.hidden}"` : ''} r:id="rId${i + 1}"/>`).join('')}</sheets>${definedNamesXml(book)}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`;
   const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${book.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${book.sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>${people.list.length ? `<Relationship Id="rId${book.sheets.length + 2}" Type="${NS.person}" Target="persons/person.xml"/>` : ''}${dynamic ? `<Relationship Id="rId${book.sheets.length + 3}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata" Target="metadata.xml"/>` : ''}</Relationships>`;
   if (people.list.length) { extra.push({ path: 'xl/persons/person.xml', data: people.xml() }); overrides.push(['/xl/persons/person.xml', 'application/vnd.ms-excel.person+xml']); }
   if (dynamic) { extra.push({ path: 'xl/metadata.xml', data: DYNAMIC_ARRAY_METADATA }); overrides.push(['/xl/metadata.xml', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml']); }
@@ -946,9 +989,11 @@ function tint(hex, t) {
 /** Read an Excel (.xlsx) file into a workbook (values, formulas, formatting, sizes, merges, freeze panes, filters). */
 const breathe = () => new Promise((done) => { setTimeout(done, 0); });
 export async function xlsxToBook(blob) {
+  // Notes, threaded comments and drawings may sit in sub-folders (openpyxl writes xl/comments/comment1.xml);
+  // any other place a sheet's relationships point at is fetched below.
   const entries = await readZip(blob, {
     maxEntries: 5000,
-    only: (p) => p === '[Content_Types].xml' || /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|styles\.xml|theme\/theme1\.xml|worksheets\/[^/]+\.xml|worksheets\/_rels\/[^/]+\.rels|comments[^/]*\.xml|threadedComments\/[^/]+\.xml|persons\/[^/]+\.xml|drawings\/[^/]+\.xml|drawings\/_rels\/[^/]+\.rels|charts\/[^/]+\.xml|media\/[^/]+)$/.test(p),
+    only: (p) => p === '[Content_Types].xml' || /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|styles\.xml|theme\/theme1\.xml|worksheets\/[^/]+\.xml|worksheets\/_rels\/[^/]+\.rels|comments[^/]*\.xml|(?:comments|threadedComments|persons|drawings|charts)\/(?:[^/]+\/)*(?:[^/]+\.xml|_rels\/[^/]+\.rels)|media\/[^/]+)$/.test(p),
   });
   const byPath = new Map(entries.map((e) => [e.path, e]));
   const get = (p) => byPath.get(p);
@@ -1073,6 +1118,9 @@ export async function xlsxToBook(blob) {
         const rot = Number(al.getAttribute('textRotation') || 0); if (rot && rot !== 255) f.rot = rot > 90 ? 90 - rot : rot;
       }
       if (xf.getAttribute('quotePrefix') === '1') f.q = true; // typed with a leading apostrophe
+      const pr = kid(xf, 'protection'); // Format Cells → Protection: what stays editable on a protected sheet
+      if (pr?.getAttribute('locked') === '0' || pr?.getAttribute('locked') === 'false') f.unlocked = true;
+      if (pr?.getAttribute('hidden') === '1' || pr?.getAttribute('hidden') === 'true') f.hideFx = true;
       xfFmt.push(Object.keys(f).length ? f : null);
     }
     // Conditional formatting styles.
@@ -1085,7 +1133,23 @@ export async function xlsxToBook(blob) {
     }
   }
 
+  // Comments and drawings the sheets' relationships point at that the first read left out (a part named in a way
+  // the filter above doesn't know): read them now, so their notes aren't dropped and then lost on save.
+  const sheetPaths = [...wb.getElementsByTagNameNS(S, 'sheet')].map((sh) => `xl/${(rels[sh.getAttributeNS(RNS, 'id') || sh.getAttribute('r:id')] || '').replace(/^\/?xl\//, '').replace(/^\//, '')}`);
+  const missing = new Set();
+  for (const sp of sheetPaths) {
+    for (const r of Object.values(relsOf(sp))) {
+      if (/\/(comments|threadedComment|drawing)$/.test(r.type) && /\.xml$/i.test(r.target) && !byPath.has(r.target)) {
+        missing.add(r.target);
+        const i = r.target.lastIndexOf('/');
+        missing.add(`${r.target.slice(0, i)}/_rels/${r.target.slice(i + 1)}.rels`);
+      }
+    }
+  }
+  if (missing.size) for (const e of await readZip(blob, { maxEntries: 5000, only: (p) => missing.has(p) })) byPath.set(e.path, e);
+
   const sheets = [];
+  const rangeNotes = new Set();
   let truncated = false;
   let cells = 0;
   let slice = performance.now();
@@ -1223,6 +1287,10 @@ export async function xlsxToBook(blob) {
       const p = /^([A-Z]+)(\d+)$/.exec(a || ''); const q = /^([A-Z]+)(\d+)$/.exec(b || a || '');
       if (p && q) s.filter = { r1: Number(p[2]) - 1, c1: ci(p[1]), r2: Number(q[2]) - 1, c2: ci(q[1]), hide: {} };
     }
+    // Protect Sheet: kept with its options and Excel's password hash, so the sheet stays protected here and when saved.
+    const prot = readSheetProtection(kid(doc?.documentElement, 'sheetProtection'));
+    if (prot) s.protect = prot;
+    if (kid(doc?.documentElement, 'protectedRanges')) rangeNotes.add('ranges unlocked with a password (Allow Edit Ranges)');
     // Links, notes / comments, conditional formatting, validation, page setup, sparklines and drawings.
     try {
       const srels = relsOf(sheetPath);
@@ -1250,11 +1318,13 @@ export async function xlsxToBook(blob) {
   // the one Excel had open, counted among all of them.
   if (sheets.length && sheets.every(isSheetHidden)) delete sheets[0].hidden;
   const book = normalizeBook({ sheets, active: activeTab, names });
+  const bookProt = readWorkbookProtection(wb.getElementsByTagNameNS(S, 'workbookProtection')[0]);
+  if (bookProt) book.protect = bookProt;
   if (truncated) book.truncated = true;
   // What this file has that the editor doesn't keep (a save here replaces the file without it): listed from the
   // package's table of contents, so nothing big has to be read. Not stored with the workbook (not enumerable).
   const types = get('[Content_Types].xml') ? new TextDecoder().decode(get('[Content_Types].xml').data) : '';
-  const notes = [...cfNotes];
+  const notes = [...cfNotes, ...rangeNotes];
   const has = (re) => re.test(types);
   if (has(/PartName="\/xl\/tables\//i)) notes.push('Excel tables (their names, styles and structured references)');
   if (has(/PartName="\/xl\/pivotTables\//i)) notes.push('pivot tables');

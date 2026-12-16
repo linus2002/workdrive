@@ -3,6 +3,7 @@
 // pictures, shapes and text boxes). Writers return XML strings; readers take parsed worksheet / part documents.
 import { cellName, colName, parseDateText, serialToDate, parseRangeName, quoteSheet, toFileFormula, fromFileFormula, scopedNameKey } from './formula';
 import { chartData } from './charts';
+import { passwordLost } from './xlsxProtect';
 import { CF_STYLES, SCALES } from './workbook';
 
 export const xmlEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
@@ -656,11 +657,12 @@ export function exportGaps(book) {
     if (s.bg) gaps.add('sheet background pictures');
     const both = Object.keys(s.notes || {}).filter((k) => s.comments?.[k]?.thread?.length);
     if (both.length) gaps.add('notes on cells that also have a comment');
-    if (s.protect) gaps.add('sheet protection');
+    // Protection is written to the file; only a password set before Excel's hash was kept can't go with it.
+    if (passwordLost(s.protect)) gaps.add('the passwords on protected sheets (they stay protected)');
     if ((s.editRanges || []).length) gaps.add('Allow Edit Ranges');
     if ((s.outline?.rows || []).length || (s.outline?.cols || []).length) gaps.add('row and column groups');
   }
-  if (book.protect) gaps.add('workbook protection');
+  if (passwordLost(book.protect)) gaps.add('the workbook protection password (the structure stays protected)');
   if ((book.views || []).length) gaps.add('custom views');
   if ((book.queries || []).length) gaps.add('data query connections');
   return [...gaps];
