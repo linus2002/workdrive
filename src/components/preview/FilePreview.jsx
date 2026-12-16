@@ -662,7 +662,7 @@ function FilePreviewInner() {
     const dm = cat === 'presentation' ? await loadDeck() : null;
     // A workbook only partly read (too large) is never saved: it would replace the whole file with that part.
     if (cat === 'spreadsheet' && sheet?.truncated) { ui.toast(t('This file is too large to edit here — download it to edit it in Excel. Nothing was saved.'), { type: 'error', duration: 8000 }); return; }
-    const patch = cat === 'spreadsheet' ? (() => { const book = wb.cloneBook(sheet); return { book, sheet: wb.valuesOf(book, 0), size: JSON.stringify(book).length + 4096 }; })()
+    const patch = cat === 'spreadsheet' ? (() => { const book = wb.cloneBook(sheet); return { book, sheet: wb.previewValuesOf(book), size: JSON.stringify(book).length + 4096 }; })()
       : cat === 'presentation' ? (() => { const deck = dm.normalizeDeck(dm.cloneDeck(slides)); return { deck, slides: dm.deckToSlides(deck), size: JSON.stringify(deck).length + 8192 }; })()
       : cat === 'document' ? (() => { const html = rich.sanitizeDoc(draft); let size; try { size = rich.htmlToDocx(html, { title: item.name.replace(/\.[^.]+$/, '') }).size; } catch { size = new Blob([html]).size; } return { html, content: rich.htmlToText(html), size }; })() // the size of the Word file a download makes
       : { content: draft, size: new Blob([draft]).size };

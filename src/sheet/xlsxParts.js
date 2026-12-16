@@ -14,7 +14,9 @@ export const sheetRef = (name, g) => `${quoteSheet(name)}!${absRef(g)}`;
 const cellKey = (ref) => { const g = parseRangeName(ref); return g ? `${g.r1},${g.c1}` : null; };
 const kids = (el, local) => [...(el?.childNodes || [])].filter((n) => n.nodeType === 1 && n.localName === local);
 const kid = (el, local) => kids(el, local)[0] || null;
-const desc = (el, local) => (el ? [...el.getElementsByTagName('*')].filter((n) => n.localName === local) : []);
+// Descendants by local name, any namespace (the browser's own lookup: copying every element of a big sheet into
+// an array to filter it took most of a second per call on a 50,000-row file).
+const desc = (el, local) => (el ? [...el.getElementsByTagNameNS('*', local)] : []);
 const attr = (el, n) => el?.getAttribute(n) ?? null;
 const guid = (n) => `{00000000-0000-4000-8000-${n.toString(16).toUpperCase().padStart(12, '0')}}`;
 const EMU = 9525; // per pixel at 96 dpi

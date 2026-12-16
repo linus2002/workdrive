@@ -34,7 +34,7 @@ import { Engine, parsed, colName, cellName, parseRangeName, rangeName, MAX_ROWS,
 import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat, csvValue, defaultCurrency, safeColor } from './format';
 import {
   normalizeBook, cloneBook, newSheet, getRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis as shiftAxis0, renameSheet as renameSheet0, freshSheetName,
-  copyBlock, pasteBlock, fillRange, sortRows as sortRows0, mergesBlockSort, MERGE_SORT_MSG, currentRegion, filteredRows, shownRuns, textOf, cfFor, CF_STYLES, CF_PERIOD_LABELS, SCALES, bookToXlsx, valuesOf, csvValuesOf, toCsv,
+  copyBlock, pasteBlock, fillRange, sortRows as sortRows0, mergesBlockSort, MERGE_SORT_MSG, currentRegion, filteredRows, shownRuns, textOf, cfFor, CF_STYLES, CF_PERIOD_LABELS, SCALES, bookToXlsx, valuesOf, previewValuesOf, csvValuesOf, toCsv,
   printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt as deleteSheetAt0, xlsxExportGaps,
   isSheetHidden, visibleActive,
 } from './workbook';
@@ -740,7 +740,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       const e = engineRef.current?.book === b ? engineRef.current : new Engine(b);
       let size = 4096;
       for (const sh of b.sheets) for (const row of sh.data) for (const v of row) size += v.length + 3;
-      return { sheet: valuesOf(b, 0, e).slice(0, 2000).map((r) => r.slice(0, 100)), size };
+      // Only the rows and columns kept are worked out (a 50,000-row sheet used to be calculated in full here,
+      // freezing the page for seconds after every pause in typing).
+      return { sheet: previewValuesOf(b, e), size };
     });
   }, [collab]);
   // Tell the others where this person is (selection, and whether they're typing in a cell).
