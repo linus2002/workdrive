@@ -13,12 +13,12 @@ const orgPatch = (s, set) => ({ c: 'org', id: 'org', op: 'patch', set, base: Obj
 const LONG = '_0123456789abcdefghijkl';
 
 describe('audit 4 (server)', () => {
-  let s; let ann; let bob; let adm; let annId; let bobId; let gusId; let admId;
+  let s; let ann; let bob; let adm; let annId; let bobId; let gusId;
   before(async () => {
     s = await startServer(undefined, { quiet: true, linkReadMax: 1000, requestReadMax: 5 });
     annId = await addUser(s.app, { name: 'Ann', email: 'ann@acme.ph' });
     bobId = await addUser(s.app, { name: 'Bob', email: 'bob@acme.ph' });
-    admId = await addUser(s.app, { name: 'Adm', email: 'adm@acme.ph', role: 'Admin' });
+    await addUser(s.app, { name: 'Adm', email: 'adm@acme.ph', role: 'Admin' });
     gusId = await addUser(s.app, { name: 'Gus', email: 'gus@evil.com', role: 'Guest' });
     ann = client(s.base); bob = client(s.base); adm = client(s.base);
     await ann.login('ann@acme.ph'); await bob.login('bob@acme.ph'); await adm.login('adm@acme.ph');
