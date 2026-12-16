@@ -7095,4 +7095,12 @@ export default {
   "Blocked · too many wrong passwords": "Bloqueado · demasiadas contraseñas incorrectas",
   "This file is empty, so it wasn’t sent.": "Este archivo está vacío, así que no se envió.",
   "Too many files for one .zip (at most 65,534). Download fewer at a time.": "Demasiados archivos para un solo .zip (65.534 como máximo). Descarga menos a la vez.",
+  "Row Labels": "Etiquetas de fila",
+  "Grand Total": "Total general",
+  "(blank)": "(en blanco)",
+  "Sum of {field}": "Suma de {field}",
+  "Count of {field}": "Cuenta de {field}",
+  "Average of {field}": "Promedio de {field}",
+  "Max of {field}": "Máx. de {field}",
+  "Min of {field}": "Mín. de {field}",
 };

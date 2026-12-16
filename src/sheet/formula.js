@@ -1733,23 +1733,128 @@ function viewCount(v) {
 /** A criterion test that never fails on an error value in the range (such cells just don't match, as in Excel). */
 const safeTest = (t) => (v) => { try { return !!t(v); } catch (e) { passDeep(e); return false; } };
 /**
- * Offsets (0-based) of the items meeting every criterion pair [range, crit], for single-column ranges, by the
- * value index when one criterion is a plain "equals" on a column view; null when this way doesn't apply.
+ * A COUNTIF-style criterion read once: its test (never failing on an error cell), the index keys of a plain
+ * "equals" (see critKeys), and for a numeric ">5" / ">=1/1/2024" / "<"&A2+7 its operator and number (such a
+ * criterion matches numbers only, so it can be answered from a sorted list of the range's numbers).
+ */
+function critPlan(crit) {
+  if (isErr(crit)) throw crit;
+  let test = null;
+  const plan = { crit, keys: critKeys(crit), op: null, num: null, get test() { return (test ||= safeTest(matcher(crit))); } };
+  if (typeof crit === 'string') {
+    const m = /^(<=|>=|<>|<|>)(.*)$/s.exec(crit);
+    if (m && m[1] !== '<>' && m[2] !== '' && !critError(m[2])) {
+      const num = critNumber(m[2]);
+      if (typeof num === 'number') { plan.op = m[1]; plan.num = num; }
+    }
+  }
+  return plan;
+}
+/**
+ * A column view's numbers sorted by value: { offs, vals, pos } (offs[k] / vals[k]: the k-th smallest's offset and
+ * value; pos[i]: where offset i is in that order, -1 for a cell that isn't a number). Made the second time a
+ * view is asked (a range read once, like a growing $A$2:A9 filled down, isn't sorted); null before that.
+ */
+function sortedIdx(view) {
+  if (view._sorted) return view._sorted;
+  view._sortAsks = (view._sortAsks || 0) + 1;
+  if (view._sortAsks < 2) return null;
+  const n = view.n; const list = [];
+  for (let i = 0; i < n; i++) { const v = view.arr[view.from + i]; if (typeof v === 'number') list.push(i); }
+  list.sort((p, q) => view.arr[view.from + p] - view.arr[view.from + q] || p - q);
+  const offs = Int32Array.from(list);
+  const vals = Float64Array.from(list, (i) => view.arr[view.from + i]);
+  const pos = new Int32Array(n).fill(-1);
+  for (let k = 0; k < offs.length; k++) pos[offs[k]] = k;
+  view._sorted = { offs, vals, pos };
+  return view._sorted;
+}
+/**
+ * The part [lo, hi) of a sorted list of numbers meeting a numeric criterion (compare is monotonic in the value, so
+ * the numbers meeting "≥ x" / "> x" come last and those meeting "≤ x" / "< x" first).
+ */
+function critWindow(vals, op, num) {
+  const len = vals.length;
+  let lo = 0; let hi = len;
+  const ok = (k) => compare(vals[k], num, op);
+  if (op === '>' || op === '>=') { while (lo < hi) { const m = (lo + hi) >> 1; if (ok(m)) hi = m; else lo = m + 1; } return [lo, len]; }
+  while (lo < hi) { const m = (lo + hi) >> 1; if (ok(m)) lo = m + 1; else hi = m; }
+  return [0, lo];
+}
+/**
+ * Which read cells of a column view meet a criterion with no index (text, "<>x", wildcards): a Uint8Array kept
+ * on the view from the second time the same criterion is asked; null the first time (the caller tests the cells).
+ */
+function viewMask(view, plan) {
+  const key = `${typeof plan.crit}:${String(plan.crit)}`;
+  const masks = (view._masks ||= new Map());
+  const hit = masks.get(key);
+  if (hit) return hit;
+  const seen = (view._maskSeen ||= new Set());
+  if (!seen.has(key)) { if (seen.size > 5000) seen.clear(); seen.add(key); return null; }
+  const m = new Uint8Array(view.n);
+  for (let i = 0; i < m.length; i++) m[i] = plan.test(view.arr[view.from + i] ?? null) ? 1 : 0;
+  if (masks.size >= 64) masks.delete(masks.keys().next().value);
+  masks.set(key, m);
+  return m;
+}
+/**
+ * Offsets (0-based, in order) of the items meeting every criterion pair [range, crit], for single-column ranges;
+ * null for other ranges. Each criterion is read once (critPlan): a plain "equals" on a column view is looked up in
+ * its value index, a numeric < <= > >= on a column view becomes a window of its sorted numbers (two on one column,
+ * a date window, are one window), and other criteria test the cells — no copy of the range and no per-criterion
+ * mask for a criterion used once (a SUMIFS per row with its own dates stays fast). The order of the offsets is the
+ * cells' order, so totals are added exactly as one by one. `.tail`: how many blank cells past the part that was
+ * read also meet every criterion (COUNTIFS counts them).
  */
 function ifsOffsets(pairs) {
   if (!pairs.length || !pairs.every(([g]) => g instanceof ColView || (isArr(g) && dims(g).w === 1))) return null;
-  let cand = null; let used = -1;
+  const plans = pairs.map(([, crit]) => critPlan(crit));
+  const done = pairs.map(() => false);
+  let cand = null;
   for (let k = 0; k < pairs.length && cand == null; k++) {
-    const [g, crit] = pairs[k];
-    if (!(g instanceof ColView)) continue;
-    const keys = critKeys(crit);
-    if (!keys) continue;
-    cand = viewMatches(g, keys);
-    if (cand) used = k;
+    const g = pairs[k][0];
+    if (!(g instanceof ColView) || !plans[k].keys) continue;
+    cand = viewMatches(g, plans[k].keys);
+    if (cand) done[k] = true;
   }
-  if (cand == null) return null;
-  const tests = pairs.map(([, crit], k) => (k === used ? null : safeTest(matcher(crit))));
-  return cand.filter((i) => pairs.every(([g], k) => k === used || tests[k](valAt(g, i, 0) ?? null)));
+  // Numeric windows, one per column view (">="&A2 and "<"&A2+7 on one column: their overlap).
+  const wins = new Map();
+  for (let k = 0; k < pairs.length; k++) {
+    const g = pairs[k][0];
+    if (done[k] || !(g instanceof ColView) || !plans[k].op) continue;
+    const idx = sortedIdx(g);
+    if (!idx) continue;
+    const [lo, hi] = critWindow(idx.vals, plans[k].op, plans[k].num);
+    const w = wins.get(g);
+    wins.set(g, w ? { idx, lo: Math.max(w.lo, lo), hi: Math.min(w.hi, hi) } : { idx, lo, hi });
+    done[k] = true;
+  }
+  const checks = [];
+  let narrow = null;
+  for (const w of wins.values()) {
+    if (w.hi <= w.lo) return Object.assign([], { tail: 0 });
+    const { pos } = w.idx; const { lo, hi } = w;
+    checks.push((i) => { const p = i < pos.length ? pos[i] : -1; return p >= lo && p < hi; });
+    if (!narrow || w.hi - w.lo < narrow.hi - narrow.lo) narrow = w;
+  }
+  const len = Math.max(...pairs.map(([g]) => (g instanceof ColView ? g.n : g.rows.length)));
+  if (cand == null && narrow && (narrow.hi - narrow.lo) * 4 <= len) {
+    cand = Array.from(narrow.idx.offs.subarray(narrow.lo, narrow.hi)).sort((p, q) => p - q);
+  }
+  for (let k = 0; k < pairs.length; k++) {
+    if (done[k]) continue;
+    const g = pairs[k][0]; const { test } = plans[k];
+    const mask = g instanceof ColView ? viewMask(g, plans[k]) : null;
+    checks.push(mask ? (i) => (i < mask.length ? mask[i] === 1 : test(null)) : (i) => test(valAt(g, i, 0) ?? null));
+  }
+  const out = [];
+  if (cand != null) { for (const i of cand) if (checks.every((f) => f(i))) out.push(i); return Object.assign(out, { tail: 0 }); }
+  for (let i = 0; i < len; i++) if (checks.every((f) => f(i))) out.push(i);
+  // Cells past the part that was read are blank: windows and value-index keys never match a blank.
+  const h = dims(pairs[0][0]).h;
+  const tail = !wins.size && pairs.every((_, k) => plans[k].test(null)) ? Math.max(0, h - len) : 0;
+  return Object.assign(out, { tail });
 }
 /** TRUE / FALSE values for AND, OR and XOR: in ranges numbers and logicals count (text and blanks don't). */
 function logicals(args) {
@@ -2200,24 +2305,14 @@ const fns = {
   COUNTA: (...a) => flat(a).filter(({ v }) => v !== null && v !== undefined).length,
   COUNTBLANK: (...a) => flat(a).filter(({ v }) => v === null || v === '').length + a.reduce((n, x) => n + virtualBlanks(x), 0),
   COUNTIF: (range, crit) => {
-    if (range instanceof ColView) {
-      const keys = critKeys(crit);
-      const hits = keys && viewMatches(range, keys);
-      if (hits) return hits.length;
-      const t = safeTest(matcher(crit));
-      let n = 0;
-      for (let r = range.from; r <= range.to; r++) if (t(range.arr[r] ?? null)) n++;
-      return n + (t(null) ? virtualBlanks(range) : 0);
-    }
+    if (range instanceof ColView) { const hits = ifsOffsets([[range, crit]]); return hits.length + hits.tail; }
     const m = maskOf(grid(range), crit);
     return m.count + (m.blank ? virtualBlanks(range) : 0);
   },
   SUMIF: (range, crit, sumRange) => {
     if (range instanceof ColView) {
       const src = sumRange ?? range;
-      const keys = critKeys(crit);
-      let hits = keys && viewMatches(range, keys);
-      if (!hits) { const t = safeTest(matcher(crit)); hits = []; for (let i = 0; i < range.n; i++) if (t(range.at(i))) hits.push(i); }
+      const hits = ifsOffsets([[range, crit]]);
       let total = 0;
       for (const i of hits) { const x = valAt(src, i, 0); if (typeof x === 'number') total += x; }
       return total;
@@ -2243,7 +2338,7 @@ const fns = {
     const d0 = dims(ranges[0]);
     if (ranges.some((g) => { const d = dims(g); return d.h !== d0.h || d.w !== d0.w; })) return ERR.value; // ranges of different sizes
     const fast0 = ifsOffsets(ranges.map((g, k) => [g, a[k * 2 + 1]]));
-    if (fast0) return fast0.length;
+    if (fast0) return fast0.length + fast0.tail;
     const pairs = ranges.map((g, k) => [g, maskOf(grid(g), a[k * 2 + 1])]);
     const R = Math.max(...pairs.map(([g]) => grid(g).length)); const C = d0.w;
     let n = 0;
@@ -3357,6 +3452,18 @@ const lazy = {
   },
 };
 
+// A criterion that is an empty cell (=SUMIFS(Sales,Region,H1) with H1 empty) means 0, as in Excel ("If the criteria
+// argument is a reference to an empty cell, the COUNTIFS function treats the empty cell as a 0 value"): it matches
+// zeros, not blanks. A criterion that is text "" (typed "", or a formula giving "", or H1&"") still matches blanks.
+for (const [name, first] of [['COUNTIF', 1], ['SUMIF', 1], ['AVERAGEIF', 1], ['COUNTIFS', 1], ['SUMIFS', 2], ['AVERAGEIFS', 2], ['MAXIFS', 2], ['MINIFS', 2]]) {
+  const f = fns[name];
+  const single = name === 'COUNTIF' || name === 'SUMIF' || name === 'AVERAGEIF';
+  fns[name] = (...a) => {
+    const b = a.slice();
+    for (let i = first; i < b.length; i += single ? b.length : 2) if (b[i] === null || b[i] === undefined) b[i] = 0;
+    return f(...b);
+  };
+}
 // A criterion given as an array (=SUM(COUNTIF(A:A,{"x","y"}))) gives one result per item, as in Excel.
 for (const [name, at] of [['COUNTIF', 1], ['SUMIF', 1], ['AVERAGEIF', 1]]) {
   const f = fns[name];

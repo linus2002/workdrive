@@ -2368,14 +2368,15 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     setXd({ type: 'pivot', g, headers });
   };
   const makePivot = ({ rowCol, valCol, agg }) => {
-    const rows = pivotRows(s, engine, si, xd.g, rowCol, valCol, agg);
+    const rows = pivotRows(s, engine, si, xd.g, rowCol, valCol, agg, t);
     const at = si + 1;
     mutate((_, b) => {
-      const sh = newSheet(freshSheetName(b, 'PivotTable'), rows);
+      const sh = newSheet(freshSheetName(b, 'PivotTable'), [...rows]);
       const last = rows.length - 1;
       patchFmt(sh, { r1: 0, c1: 0, r2: 0, c2: 1 }, { b: true, fill: '#DDEBF7', bd: { b: 'thin' } });
       patchFmt(sh, { r1: last, c1: 0, r2: last, c2: 1 }, { b: true, fill: '#DDEBF7', bd: { t: 'thin' } });
-      patchFmt(sh, { r1: 1, c1: 1, r2: last, c2: 1 }, { nf: 'number', dp: agg === 'average' ? 2 : 0, sep: true });
+      // The values keep the source column's number format (prices keep their cents), else General.
+      if (rows.valueFmt) patchFmt(sh, { r1: 1, c1: 1, r2: last, c2: 1 }, rows.valueFmt);
       sh.colW = { 0: 170, 1: 150 };
       b.sheets.splice(at, 0, sh);
     });

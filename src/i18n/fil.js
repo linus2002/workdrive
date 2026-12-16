@@ -7095,4 +7095,12 @@ export default {
   "Blocked · too many wrong passwords": "Na-block · masyadong maraming maling password",
   "This file is empty, so it wasn’t sent.": "Walang laman ang file na ito, kaya hindi ito naipadala.",
   "Too many files for one .zip (at most 65,534). Download fewer at a time.": "Masyadong maraming file para sa isang .zip (hanggang 65,534 lang). Mag-download ng mas kaunti bawat beses.",
+  "Row Labels": "Mga label ng row",
+  "Grand Total": "Kabuuang lahat",
+  "(blank)": "(blangko)",
+  "Sum of {field}": "Sum ng {field}",
+  "Count of {field}": "Bilang ng {field}",
+  "Average of {field}": "Average ng {field}",
+  "Max of {field}": "Max ng {field}",
+  "Min of {field}": "Min ng {field}",
 };

@@ -366,39 +366,80 @@ export function looksLikeHeader(engine, s, si, g) {
 
 /** The block of non-empty cells around (r, c) (Excel's "current region"). */
 export const PIVOT_AGGS = { sum: 'Sum', count: 'Count', average: 'Average', max: 'Max', min: 'Min' };
+/** The heading of a PivotTable's values column, by summary function (translated with the caller's t). */
+const PIVOT_HEADS = { sum: 'Sum of {field}', count: 'Count of {field}', average: 'Average of {field}', max: 'Max of {field}', min: 'Min of {field}' };
+/** English text with its {placeholders} filled: pivotRows' t when the caller doesn't pass one. */
+const fillVars = (key, vars) => String(key).replace(/\{(\w+)\}/g, (m, k) => (vars && k in vars ? String(vars[k]) : m));
+/** Number-format fields of a cell format (what a PivotTable's values column takes from its source column). */
+const NUM_FMT_KEYS = ['nf', 'dp', 'sep', 'sym', 'code'];
+/** A sum without the rounding drift of adding floats one by one (Neumaier), cut to Excel's 15 digits. */
+function exactSum(list) {
+  let sum = 0; let comp = 0;
+  for (const x of list) {
+    const t = sum + x;
+    comp += Math.abs(sum) >= Math.abs(x) ? (sum - t) + x : (x - t) + sum;
+    sum = t;
+  }
+  return digits15(sum + comp);
+}
+const digits15 = (x) => (Number.isFinite(x) && x !== 0 ? Number(x.toPrecision(15)) : x);
 /**
- * PivotTable values for a range whose first row holds the headers: one row per distinct value of `rowCol`
- * (sorted), the `agg` of `valCol` beside it, then a Grand Total row. Returns string rows ready for a sheet.
+ * PivotTable values for a range whose first row holds the headers: one row per distinct value of `rowCol`, the
+ * `agg` of `valCol` beside it, then a Grand Total row. Like Excel, items are grouped by their value (numbers and
+ * dates by number, text without regard to case — North, north and NORTH are one item, shown as first met) and
+ * sorted by it (numbers and dates in order, then text, then TRUE / FALSE, errors, and (blank) last). Labels go
+ * through `t` (Grand Total, Sum of …). Returns string rows ready for a sheet, with `.valueFmt`: the number format
+ * for the values column (the source column's, so prices keep their cents; General when it has none).
  */
-export function pivotRows(s, engine, si, g, rowCol, valCol, agg = 'sum') {
+export function pivotRows(s, engine, si, g, rowCol, valCol, agg = 'sum', t = fillVars) {
   const groups = new Map();
   const all = [];
+  let srcFmt = null;
   for (let r = g.r1 + 1; r <= g.r2; r++) {
     const rawKey = getRaw(s, r, rowCol);
     const rawVal = getRaw(s, r, valCol);
     if (rawKey === '' && rawVal === '') continue;
-    const k = rawKey === '' ? '(blank)' : textOf(engine, s, si, r, rowCol);
+    const kv = rawKey === '' ? null : engine.value(si, r, rowCol);
+    const blank = kv === null || kv === undefined || kv === '';
+    const rank = blank ? 9 : typeof kv === 'number' ? 0 : typeof kv === 'string' ? 1 : typeof kv === 'boolean' ? 2 : 3;
+    const id = blank ? 'blank' : rank === 0 ? `n:${digits15(kv)}` : rank === 1 ? `s:${kv.toLowerCase()}` : rank === 2 ? `b:${kv}` : `e:${textOf(engine, s, si, r, rowCol)}`;
+    let grp = groups.get(id);
+    if (!grp) {
+      grp = { rank, sortV: kv, label: blank ? t('(blank)') : textOf(engine, s, si, r, rowCol), vals: [] };
+      groups.set(id, grp);
+    }
     const v = engine.value(si, r, valCol);
-    if (!groups.has(k)) groups.set(k, []);
-    const bucket = groups.get(k);
-    if (agg === 'count') { if (rawVal !== '') { bucket.push(1); all.push(1); } continue; }
-    if (typeof v === 'number') { bucket.push(v); all.push(v); }
+    if (agg === 'count') { if (rawVal !== '') { grp.vals.push(1); all.push(1); } continue; }
+    if (typeof v === 'number') {
+      grp.vals.push(v); all.push(v);
+      if (!srcFmt) srcFmt = effFmt(s, r, valCol);
+    }
   }
   const reduce = (list) => {
     if (agg === 'count') return list.length;
     if (!list.length) return agg === 'sum' ? 0 : '';
-    if (agg === 'sum') return list.reduce((a, b) => a + b, 0);
-    if (agg === 'average') return list.reduce((a, b) => a + b, 0) / list.length;
+    if (agg === 'sum') return exactSum(list);
+    if (agg === 'average') return digits15(exactSum(list) / list.length);
     return agg === 'max' ? maxOf(list) : minOf(list);
   };
-  const num = (x) => (x === '' ? '' : String(Number(Number(x).toPrecision(12))));
-  const keys = [...groups.keys()].sort((a, b) => {
-    const na = Number(a); const nb = Number(b);
-    if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
-    return SORT_TEXT.compare(a, b);
+  const num = (x) => (x === '' ? '' : String(x));
+  const items = [...groups.values()].sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    if (a.rank === 0) return a.sortV - b.sortV;
+    if (a.rank === 2) return Number(a.sortV) - Number(b.sortV);
+    return SORT_TEXT.compare(String(a.label), String(b.label));
   });
-  const head = [textOf(engine, s, si, g.r1, rowCol) || 'Row Labels', `${PIVOT_AGGS[agg]} of ${textOf(engine, s, si, g.r1, valCol) || 'Values'}`];
-  return [head, ...keys.map((k) => [k, num(reduce(groups.get(k)))]), ['Grand Total', num(reduce(all))]];
+  const field = textOf(engine, s, si, g.r1, valCol) || t('Values');
+  const head = [textOf(engine, s, si, g.r1, rowCol) || t('Row Labels'), t(PIVOT_HEADS[agg] || PIVOT_HEADS.sum, { field })];
+  const rows = [head, ...items.map((it) => [it.label, num(reduce(it.vals))]), [t('Grand Total'), num(reduce(all))]];
+  // The values column shows numbers as the source column does (₱28.46 keeps its cents); a total of dates isn't a date.
+  let valueFmt = null;
+  if (agg === 'count') valueFmt = { nf: 'number', dp: 0, sep: true };
+  else if (srcFmt && srcFmt.nf && srcFmt.nf !== 'general' && srcFmt.nf !== 'text' && !((agg === 'sum' || agg === 'average') && (hasDatePart(srcFmt) || DATE_FORMATS.has(srcFmt.nf)))) {
+    valueFmt = {};
+    for (const k of NUM_FMT_KEYS) if (srcFmt[k] !== undefined) valueFmt[k] = srcFmt[k];
+  }
+  return Object.assign(rows, { valueFmt });
 }
 
 /**
