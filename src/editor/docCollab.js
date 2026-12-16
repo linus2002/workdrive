@@ -9,7 +9,9 @@
  *                                              first), or before `next` when `after` is gone. `base`: the block as
  *                                              the sender last saw it (changes to an existing block). A changed
  *                                              block someone else deleted meanwhile comes back at the same place.
- *   { t: 'del', id }                           a block removed
+ *   { t: 'del', id, base }                     a block removed. `base`: the block as the sender last saw it (left
+ *                                              out for very large blocks); a block someone changed meanwhile isn't
+ *                                              lost (see foldInto)
  *   { t: 'order', ids }                        the blocks reordered (rare: moving a paragraph)
  *
  * Two people typing in different paragraphs never touch each other's work. In the same paragraph (or table) at
@@ -23,13 +25,16 @@
 /** The stored document HTML from head and blocks. */
 export const docHtml = (c) => `${c.head}${c.blocks.map((b) => b.html).join('')}</div>`;
 
+// A deleted block's old HTML goes with the delete up to this size (a big picture or table would bloat the room's log).
+const DEL_BASE_MAX = 64 * 1024;
+
 /** Operations that turn document content `a` into `b`. */
 export function diffDoc(a, b) {
   const ops = [];
   if (a.head !== b.head) ops.push({ t: 'head', v: b.head, base: a.head });
   const aMap = new Map(a.blocks.map((x) => [x.id, x]));
   const bIds = new Set(b.blocks.map((x) => x.id));
-  for (const x of a.blocks) if (!bIds.has(x.id)) ops.push({ t: 'del', id: x.id });
+  for (const x of a.blocks) if (!bIds.has(x.id)) ops.push(x.html.length <= DEL_BASE_MAX ? { t: 'del', id: x.id, base: x.html } : { t: 'del', id: x.id });
   b.blocks.forEach((x, i) => {
     const old = aMap.get(x.id);
     // Every put says where the block sits, so a changed block someone else deleted meanwhile comes back in place.
@@ -197,6 +202,7 @@ export function mergeHead(base, theirs, mine) {
 
 /** Apply operations to document content in place. */
 export function applyDocOps(c, ops) {
+  const later = []; // deletes of blocks changed meanwhile: settled once the batch's other changes (the join) are in
   for (const op of ops || []) {
     if (!op) continue;
     if (op.t === 'head') c.head = typeof op.base === 'string' && op.base !== c.head ? mergeHead(op.base, c.head, String(op.v)) : String(op.v);
@@ -223,9 +229,20 @@ export function applyDocOps(c, ops) {
         let pos = op.after === null ? 0 : at(op.after) >= 0 ? at(op.after) + 1 : -1;
         if (pos < 0 && at(op.next) >= 0) pos = at(op.next);
         if (pos < 0) pos = c.blocks.length;
-        c.blocks.splice(pos, 0, { id: op.id, html: String(op.html) });
+        const html = String(op.html);
+        // A change to a paragraph someone joined to the one before it (Backspace at its start) meanwhile: the change
+        // goes into the joined paragraph. Any other change to a deleted block brings it back, marked, so the
+        // conflict banner points at it (its text may now be in the document twice).
+        if (typeof op.base === 'string') {
+          if (!foldInto(c, pos - 1, op.base, html)) c.blocks.splice(pos, 0, { id: op.id, html: withClass(html, 'doc-conflict') });
+        } else c.blocks.splice(pos, 0, { id: op.id, html });
       }
-    } else if (op.t === 'del') c.blocks = c.blocks.filter((x) => x.id !== op.id);
+    } else if (op.t === 'del') {
+      const i = c.blocks.findIndex((x) => x.id === op.id);
+      if (i < 0) continue;
+      if (typeof op.base === 'string' && op.base !== c.blocks[i].html) later.push(op);
+      else c.blocks.splice(i, 1);
+    }
     else if (op.t === 'order') {
       const rank = new Map((op.ids || []).map((id, i) => [id, i]));
       const named = c.blocks.filter((x) => rank.has(x.id)).sort((x, y) => rank.get(x.id) - rank.get(y.id));
@@ -239,10 +256,36 @@ export function applyDocOps(c, ops) {
       c.blocks = out;
     }
   }
+  // Someone changed a deleted block since the sender saw it (typed in the paragraph being joined to the one before):
+  // their change goes into the joined paragraph, or the block stays, marked, rather than being lost.
+  for (const op of later) {
+    const i = c.blocks.findIndex((x) => x.id === op.id);
+    if (i < 0) continue;
+    const cur = c.blocks[i].html;
+    if (foldInto(c, i - 1, op.base, cur)) c.blocks.splice(i, 1);
+    else c.blocks[i] = { id: op.id, html: withClass(cur, 'doc-conflict') };
+  }
   if (!c.blocks.length) c.blocks.push({ id: 'b0', html: '<p data-bid="b0"><br></p>' });
   return c;
 }
 
+/** What is inside a block's outer element. */
+const innerOf = (html) => { const m = /^<([a-z][\w-]*)[^>]*>([\s\S]*)<\/\1>$/i.exec(html); return m ? m[2] : null; };
+/**
+ * A paragraph `base` was joined into block `i` (its content is there, once): put `now` (the paragraph's content as
+ * changed by someone else meanwhile) in its place there. Returns whether it did. Joining paragraphs while someone
+ * typed in the second one used to keep that paragraph twice, unmarked.
+ */
+function foldInto(c, i, base, now) {
+  const into = c.blocks[i];
+  const from = innerOf(base); const to = innerOf(now);
+  if (!into || from == null || to == null) return false;
+  if (!from.replace(/<[^>]*>|&nbsp;|\s/g, '')) return false; // an empty paragraph: nothing to find it by
+  const at = into.html.indexOf(from);
+  if (at < 0 || into.html.indexOf(from, at + 1) >= 0 || at < into.html.indexOf('>') + 1) return false;
+  c.blocks[i] = { id: into.id, html: into.html.slice(0, at) + to + into.html.slice(at + from.length) };
+  return true;
+}
 /** A block's HTML with its data-bid set to `id` (on its outer element). */
 const withBid = (html, id) => (/^<[a-z][\w-]*[^>]*\sdata-bid="[^"]*"/i.test(html) ? html.replace(/(^<[a-z][\w-]*[^>]*\sdata-bid=")[^"]*"/i, `$1${id}"`) : html.replace(/^<([a-z][\w-]*)/i, `<$1 data-bid="${id}"`));
 /** A block's HTML with a class added to its outer element. */
