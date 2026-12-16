@@ -46,6 +46,17 @@ function codeColor(code, v) {
 /** Does a custom format show dates or times (so editing shows a date, as Excel does)? */
 export const isDateCode = (code) => /[dyhs]|(^|[^"])m/i.test(String(code || '').replace(/"[^"]*"|\[[^\]]*\]|\\./g, '')) && !/[0#?]/.test(String(code || '').replace(/"[^"]*"/g, ''));
 export const DATE_FORMATS = new Set(['shortDate', 'longDate', 'time', 'dateTime']);
+/** Does a cell format show a calendar date (not only a time of day or a duration)? */
+export function hasDatePart(f) {
+  if (!f) return false;
+  if (f.nf === 'shortDate' || f.nf === 'longDate' || f.nf === 'dateTime') return true;
+  if (f.nf !== 'custom') return false;
+  // Elapsed-time brackets ([h], [mm], [ss]) count as time letters; other brackets ([$-409], [Red]), quoted text
+  // and escaped characters don't count. Digit placeholders make it a number format.
+  const c = String(f.code || '').replace(/"[^"]*"|\\./g, '').replace(/\[(h+|m+|s+)\]/gi, '$1').replace(/\[[^\]]*\]/g, '');
+  if (/[0#?]/.test(c)) return false;
+  return /[dy]/i.test(c) || (/m/i.test(c) && !/[hs]/i.test(c));
+}
 const MN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 

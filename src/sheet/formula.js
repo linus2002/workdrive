@@ -511,6 +511,13 @@ export function parseDateText(s) {
  * Evaluates a workbook's cells on demand, caching results until the workbook changes.
  * book: { sheets: [{ name, data: string[][] , fmt }] }
  */
+/** Per row of cells (the array itself): the columns of the formulas that spill there, and what they were found from. */
+const ROW_ANCHORS = new WeakMap();
+const sameCells = (a, b) => {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
 export class Engine {
   constructor(book) {
     this.book = book;
@@ -526,9 +533,24 @@ export class Engine {
     let list = this.anchorCache.get(si);
     if (!list) {
       list = [];
-      (this.book.sheets[si]?.data || []).forEach((row, r) => (row || []).forEach((raw, c) => {
-        if (typeof raw === 'string' && raw[0] === '=' && (this.spillsRaw(raw, si) || this.arrayArea(si, r, c))) list.push({ r, c });
-      }));
+      const s = this.book.sheets[si];
+      const names = this.book.names ? JSON.stringify(this.book.names) : '';
+      // The editor makes a new Engine after every change; the rows that didn't change keep what was found in them
+      // (a 50,000-row sheet was searched formula by formula after each keystroke).
+      (s?.data || []).forEach((row, r) => {
+        if (!row) return;
+        let hit = ROW_ANCHORS.get(row);
+        if (!hit || hit.r !== r || hit.si !== si || hit.fmt !== s.fmt || hit.names !== names || !sameCells(hit.raws, row)) {
+          const cols = [];
+          for (let c = 0; c < row.length; c++) {
+            const raw = row[c];
+            if (typeof raw === 'string' && raw[0] === '=' && (this.spillsRaw(raw, si) || this.arrayArea(si, r, c))) cols.push(c);
+          }
+          hit = { r, si, fmt: s.fmt, names, raws: row.slice(), cols };
+          ROW_ANCHORS.set(row, hit);
+        }
+        for (const c of hit.cols) list.push({ r, c });
+      });
       this.anchorCache.set(si, list);
     }
     return list;

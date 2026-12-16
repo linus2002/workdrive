@@ -9,7 +9,7 @@
 // Fmt = { b, i, u, s, font, size, color, fill, ha, va, wrap, indent, rot, nf, dp, sep, bd: { t, r, b, l } }
 
 import { Engine, shiftFormula, colName, cellName, isErr, literal, dateToSerial, serialToDate, MAX_ROWS, MAX_COLS, setFilterHook, toFileFormula, fromFileFormula, parseDateText, maxOf, minOf, compare } from './formula';
-import { display, toExcelFormat, fromExcelFormat, csvValue, DATE_FORMATS, safeColor } from './format';
+import { display, toExcelFormat, fromExcelFormat, csvValue, DATE_FORMATS, safeColor, hasDatePart } from './format';
 import { parseDelimited } from './dataTools';
 import { makeZip } from '../utils/exporters';
 import { readZip } from '../utils/zip';
@@ -624,21 +624,30 @@ export function cfFor(s, engine, si, r, c, memo) {
 
 /* ---------------- Values for older code (search, compare, thumbnails, CSV) ---------------- */
 
-/** Displayed text of a sheet's used cells, as rows of strings. */
-export function valuesOf(book, si = 0, engine = new Engine(book)) {
+/**
+ * Displayed text of a sheet's used cells, as rows of strings. `limit` ({ rows, cols }) stops at that many rows and
+ * columns: only the formulas there (and what they use) are worked out, not the whole sheet.
+ */
+export function valuesOf(book, si = 0, engine = new Engine(book), limit = null) {
   const s = book.sheets[si];
   const spills = engine.hasSpills(si);
   const u = shownRange(engine, s, si);
+  const maxR = Math.min(u.rows, limit?.rows ?? Infinity); const maxC = limit?.cols ?? Infinity;
   const rows = [];
-  for (let r = 0; r < u.rows; r++) {
-    const n = s.data[r]?.length || 0;
+  for (let r = 0; r < maxR; r++) {
+    const n = Math.min(s.data[r]?.length || 0, maxC);
     const row = [];
-    for (let c = 0; c < (spills ? u.cols : n); c++) row.push(textOf(engine, s, si, r, c));
+    for (let c = 0; c < (spills ? Math.min(u.cols, maxC) : n); c++) row.push(textOf(engine, s, si, r, c));
     while (row.length > n && row[row.length - 1] === '') row.pop(); // (no padding past what the row shows)
     rows.push(row);
   }
   return rows;
 }
+
+/** How much of the first sheet the file list, previews and search keep: rows × columns of displayed text. */
+export const PREVIEW_LIMIT = Object.freeze({ rows: 2000, cols: 100 });
+/** The first sheet's displayed values as kept for previews and search (see PREVIEW_LIMIT). */
+export const previewValuesOf = (book, engine = new Engine(book)) => valuesOf(book, 0, engine, PREVIEW_LIMIT);
 
 /**
  * A sheet's used cells as CSV text values: displayed text, except numbers in General format (no decimals set),
@@ -880,8 +889,10 @@ const RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships
 // Only the shared filter counts, never someone's "just for me" view: a formula's result is stored in the file and
 // must be the same for everyone (and for Excel), so a personal view changes what's shown, not the totals.
 setFilterHook((engine, si) => { const s = engine.book.sheets[si]; return s?.filter ? filteredRows(s, engine, si) : []; });
-const kids = (el, local) => [...(el?.childNodes || [])].filter((n) => n.nodeType === 1 && n.localName === local);
-const kid = (el, local) => kids(el, local)[0] || null;
+// Child elements by local name. Walked sibling by sibling: a big sheet has a million cells, and copying every
+// childNodes list into an array first was a good part of the time a 50,000-row file took to open.
+const kids = (el, local) => { const out = []; for (let n = el?.firstElementChild; n; n = n.nextElementSibling) if (n.localName === local) out.push(n); return out; };
+const kid = (el, local) => { for (let n = el?.firstElementChild; n; n = n.nextElementSibling) if (n.localName === local) return n; return null; };
 const INDEXED = ['000000', 'FFFFFF', 'FF0000', '00FF00', '0000FF', 'FFFF00', 'FF00FF', '00FFFF', '000000', 'FFFFFF', 'FF0000', '00FF00', '0000FF', 'FFFF00', 'FF00FF', '00FFFF', '800000', '008000', '000080', '808000', '800080', '008080', 'C0C0C0', '808080', '9999FF', '993366', 'FFFFCC', 'CCFFFF', '660066', 'FF8080', '0066CC', 'CCCCFF', '000080', 'FF00FF', 'FFFF00', '00FFFF', '800080', '800000', '008080', '0000FF', '00CCFF', 'CCFFFF', 'CCFFCC', 'FFFF99', '99CCFF', 'FF99CC', 'CC99FF', 'FFCC99', '3366FF', '33CCCC', '99CC00', 'FFCC00', 'FF9900', 'FF6600', '666699', '969696', '003366', '339966', '003300', '333300', '993300', '993366', '333399', '333333'];
 
 function tint(hex, t) {
@@ -892,6 +903,7 @@ function tint(hex, t) {
 }
 
 /** Read an Excel (.xlsx) file into a workbook (values, formulas, formatting, sizes, merges, freeze panes, filters). */
+const breathe = () => new Promise((done) => { setTimeout(done, 0); });
 export async function xlsxToBook(blob) {
   const entries = await readZip(blob, {
     maxEntries: 5000,
@@ -909,6 +921,10 @@ export async function xlsxToBook(blob) {
   if (!wb) throw new Error('This file doesn’t look like an Excel workbook.');
   // Workbooks made on a Mac may count dates from 1904: dates there are 1,462 days less than in the 1900 system.
   const date1904 = /^(1|true)$/i.test(wb.getElementsByTagNameNS(S, 'workbookPr')[0]?.getAttribute('date1904') || '');
+  // Such a workbook is brought into the 1900 system here: every number shown as a date (built-in or custom
+  // format, with or without t="n") moves on 1,462 days, so it shows, calculates and saves as the date Excel shows.
+  // Pure times (h:mm, [h]:mm:ss) are the same in both systems and stay as they are.
+  const from1904 = (n, f) => (date1904 && hasDatePart(f) ? n + 1462 : n);
   const rels = {};
   const relDoc = xml(get('xl/_rels/workbook.xml.rels'));
   for (const r of relDoc ? [...relDoc.getElementsByTagName('Relationship')] : []) rels[r.getAttribute('Id')] = r.getAttribute('Target');
@@ -1031,6 +1047,7 @@ export async function xlsxToBook(blob) {
   const sheets = [];
   let truncated = false;
   let cells = 0;
+  let slice = performance.now();
   for (const sh of wb.getElementsByTagNameNS(S, 'sheet')) {
     const name = sh.getAttribute('name') || `Sheet${sheets.length + 1}`;
     const target = rels[sh.getAttributeNS(RNS, 'id') || sh.getAttribute('r:id')] || '';
@@ -1051,6 +1068,8 @@ export async function xlsxToBook(blob) {
     const saved = {}; // Excel's results of formula cells (used when a formula can't be calculated here)
     let rIdx = -1;
     for (const row of doc.getElementsByTagNameNS(S, 'row')) {
+      // A big sheet takes seconds to read: let the page draw and answer clicks every few dozen milliseconds.
+      if (performance.now() - slice > 40) { await breathe(); slice = performance.now(); }
       // r is optional: a row without it follows the one before.
       const rAttr = Number(row.getAttribute('r'));
       const r = Number.isInteger(rAttr) && rAttr >= 1 ? rAttr - 1 : rIdx + 1;
@@ -1098,14 +1117,14 @@ export async function xlsxToBook(blob) {
           if (raw && vEl) {
             const tx = vEl.textContent ?? '';
             const v = t === 'e' ? { e: tx } : t === 'b' ? tx === '1' : t === 'str' || t === 's' || t === 'inlineStr' ? (t === 's' ? strings[Number(tx)] ?? '' : tx) : tx === '' ? null : Number(tx);
-            if (v !== null && !(typeof v === 'number' && Number.isNaN(v))) saved[key(r, c)] = v;
+            if (v !== null && !(typeof v === 'number' && Number.isNaN(v))) saved[key(r, c)] = typeof v === 'number' ? from1904(v, s.fmt[key(r, c)]) : v;
           }
         }
         if (!raw && spillArea.has(key(r, c))) { // filled by an array formula above / to the left
           const tx = vEl?.textContent;
           if (tx != null) {
             const v = t === 'e' ? { e: tx } : t === 'b' ? tx === '1' : t === 's' ? strings[Number(tx)] ?? '' : t === 'str' || t === 'inlineStr' ? tx : tx === '' ? null : Number(tx);
-            if (v !== null && !(typeof v === 'number' && Number.isNaN(v))) saved[key(r, c)] = v;
+            if (v !== null && !(typeof v === 'number' && Number.isNaN(v))) saved[key(r, c)] = typeof v === 'number' ? from1904(v, s.fmt[key(r, c)]) : v;
           }
           continue;
         }
@@ -1121,12 +1140,18 @@ export async function xlsxToBook(blob) {
           if (t === 's' || t === 'inlineStr' || t === 'str') {
             if (typeof literal(raw) !== 'string' && raw !== '') s.fmt[key(r, c)] = { ...(s.fmt[key(r, c)] || {}), nf: 'text' }; // keep "00123" as text
             else if (raw[0] === '=' && raw.length > 1) s.fmt[key(r, c)] = { ...(s.fmt[key(r, c)] || {}), q: true }; // "=x" saved as text stays text
-          } else if (date1904 && !t && raw !== '' && /^(shortDate|longDate|dateTime)$/.test(s.fmt[key(r, c)]?.nf || '')) {
+          } else if (date1904 && (!t || t === 'n') && raw !== '') {
             const n = Number(raw);
-            if (Number.isFinite(n)) raw = String(n + 1462);
+            if (Number.isFinite(n)) raw = String(from1904(n, s.fmt[key(r, c)]));
           }
         }
-        if (raw !== '') { setRaw(s, r, c, raw); cells += 1; }
+        if (raw !== '') { // setRaw's work, less what can't apply yet (no saved results or array marks so far)
+          while (s.data.length <= r) s.data.push([]);
+          const cellsRow = s.data[r];
+          while (cellsRow.length <= c) cellsRow.push('');
+          cellsRow[c] = raw;
+          cells += 1;
+        }
       }
     }
     for (const [r, c, arr] of arrays) if (getRaw(s, r, c)[0] === '=') s.fmt[key(r, c)] = { ...(s.fmt[key(r, c)] || {}), arr };
