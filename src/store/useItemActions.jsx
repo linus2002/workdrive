@@ -204,7 +204,7 @@ export function useItemActions() {
           saveBlob(blob, it.name);
           // An edited workbook may hold things the .xlsx can't carry: say so rather than drop them silently.
           const gaps = it.ext === 'xlsx' && it.book ? (await import('../sheet/workbook')).xlsxExportGaps(it.book) : [];
-          if (gaps.length) toast(t('Downloading "{name}". Not included in the .xlsx: {list}.', { name: it.name, list: gaps.join(', ') }), { type: 'warning', duration: 9000 });
+          if (gaps.length) toast(t('Downloading "{name}". Not included in the .xlsx: {list}.', { name: it.name, list: gaps.map((g) => t(g)).join(', ') }), { type: 'warning', duration: 9000 });
           else toast(t('Downloading "{name}"', { name: it.name }), { type: 'success' });
         }
         else { saveBlob(placeholderBlob(it), `${it.name}.txt`); toast(t('"{name}" is a sample file, so a text placeholder was downloaded', { name: it.name }), { type: 'info' }); }

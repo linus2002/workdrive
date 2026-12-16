@@ -5,7 +5,7 @@
  */
 import { permuteRows } from './structure.js';
 import { setRaw, dropArray, key, textOf, effFmt, usedRange, shownRange, isShownCell } from './workbook.js';
-import { NUMBER_FORMATS, clampDp, safeColor, editText } from './format.js';
+import { NUMBER_FORMATS, clampDp, safeColor, editText, parseInput } from './format.js';
 
 /**
  * setRaw, except that clearing a cell tidies only its own row and the empty rows at the end: setRaw goes through
@@ -178,6 +178,74 @@ export function readClip(html) {
   } catch {
     return null;
   }
+}
+
+/* ---------------- Pasting from Excel (and other spreadsheets) ---------------- */
+
+const decodeEntities = (s) => s
+  .replace(/&nbsp;/gi, ' ')
+  .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+  .replace(/&#x([\da-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)));
+const squash = (s) => String(s).replace(/\s+/g, ' ').trim();
+const attrOf = (attrs, name) => {
+  const m = new RegExp(`(?:^|\\s)${name}(?:\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+)))?(?=\\s|$)`, 'i').exec(attrs);
+  return m ? (m[1] ?? m[2] ?? m[3] ?? '') : null;
+};
+// mso-number-format:"\@" (or \@, '\@', "@"): Excel's Text format.
+const TEXT_FMT = /mso-number-format\s*:\s*["']?\\?@["']?\s*(?:;|$)/i;
+
+/**
+ * What Excel's clipboard HTML says about each copied cell, by row and column as in its text/plain copy:
+ * { text: true } for a cell formatted as Text (mso-number-format "\@"), { num: "1234.5678" } for a number with its
+ * full value (x:num; the plain text has only the digits shown), with `shown` the cell's text to check against.
+ * null when the HTML isn't a table of cells (an empty or other clipboard).
+ */
+export function excelClipHints(html) {
+  if (!html || !/<td\b/i.test(html)) return null;
+  const classes = {};
+  for (const st of html.match(/<style\b[^>]*>[\s\S]*?<\/style>/gi) || []) {
+    for (const m of st.matchAll(/(?:^|[\s,}])(?:td)?\.([\w-]+)\s*\{([^}]*)\}/g)) classes[m[1]] = (classes[m[1]] || '') + m[2];
+  }
+  const table = /<table\b[\s\S]*?<\/table>/i.exec(html)?.[0] || html;
+  const rows = [];
+  for (const tr of table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const row = [];
+    for (const td of tr[1].matchAll(/<t[dh]\b([^>]*)>([\s\S]*?)<\/t[dh]>/gi)) {
+      const attrs = td[1].replace(/\r?\n/g, ' ');
+      const css = `${(attrOf(attrs, 'class') || '').split(/\s+/).map((c) => classes[c] || '').join(';')};${attrOf(attrs, 'style') || ''}`;
+      const shown = squash(decodeEntities(td[2].replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")).replace(/&amp;/g, '&'));
+      const num = attrOf(attrs, 'x:num');
+      const hint = { shown };
+      if (TEXT_FMT.test(css.replace(/\s+/g, ' ')) || attrOf(attrs, 'x:str') != null) hint.text = true;
+      else if (num && Number.isFinite(Number(num))) hint.num = num;
+      row.push(hint);
+      for (let i = 1; i < (Number(attrOf(attrs, 'colspan')) || 1); i++) row.push(null);
+    }
+    rows.push(row);
+  }
+  return rows.length ? rows : null;
+}
+
+/**
+ * What a pasted cell stores ({ raw, fmt }), or null to read it as if typed. Excel's own clipboard (see
+ * excelClipHints) keeps Text cells as text ("00123" stays 00123) and numbers at their full value (1,234.57 shown,
+ * 1234.5678 kept). Without that, as Excel does when it reads text, digits a number would change stay text:
+ * leading zeros (00123) and more than the 15 digits a number keeps (a 19-digit card number).
+ */
+export function pasteValue(text, hint) {
+  const s = String(text ?? '');
+  if (s === '') return null;
+  const same = hint && squash(hint.shown) === squash(s);
+  if (same && hint.text) return { raw: s, fmt: { nf: 'text' } };
+  if (same && hint.num != null) {
+    const typed = parseInput(s);
+    if (typed.raw !== '' && Number.isFinite(Number(typed.raw)) && typed.raw[0] !== '=') return { raw: String(Number(hint.num)), ...(typed.fmt ? { fmt: typed.fmt } : {}) };
+    return null;
+  }
+  const t = s.trim();
+  if (/^[-+]?0\d+$/.test(t)) return { raw: s, fmt: { nf: 'text' } };
+  if (/^[-+]?[\d,.]+$/.test(t) && t.replace(/\D/g, '').replace(/^0+/, '').length > 15) return { raw: s, fmt: { nf: 'text' } };
+  return null;
 }
 
 /* ---------------- Freeze Panes ---------------- */
