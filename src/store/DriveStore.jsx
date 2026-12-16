@@ -520,6 +520,17 @@ export function registerUploadedBlob(id, blob) {
   blobRegistry.set(id, { blob, url: URL.createObjectURL(blob) });
 }
 
+/**
+ * Bytes uploaded for a file the server then refused to add (no space, the folder went to Trash, access removed):
+ * forgotten here and deleted on the server (the uploader may delete bytes no item has), so they don't wait there
+ * as an orphan, counting against the uploader, until the server's cleanup.
+ */
+export function discardUploadedBlob(id) {
+  forgetBlob(id);
+  if (isServerMode()) return fileStore.delete(id).catch(() => {});
+  return Promise.resolve();
+}
+
 /** Resolves once file bytes saved in IndexedDB have been loaded after startup (see fileBlob). */
 let markBlobsReady;
 export const blobsReady = new Promise((resolve) => { markBlobsReady = resolve; });
@@ -690,9 +701,12 @@ export function whenOnServer(id, base, cur, { maxMs = 20000, watch = (i, ok, fai
     watch(id, () => end(true), () => end(false));
   });
 }
-/** Run the callbacks for the items in a request that was just answered. */
-function settleSaved(ops, rejected, sent) {
-  const refused = new Set((rejected || []).filter((r) => r.c === 'items').map((r) => String(r.id)));
+/**
+ * Run the callbacks for the items in a request that was just answered. A refused change's fail() gets the server's
+ * reason (its own words: translate with tr()).
+ */
+export function settleSaved(ops, rejected, sent) {
+  const refused = new Map((rejected || []).filter((r) => r.c === 'items').map((r) => [String(r.id), r.reason ? String(r.reason) : '']));
   for (const op of ops) {
     if (op.c !== 'items' || !afterSave.has(op.id)) continue;
     const list = afterSave.get(op.id);
@@ -701,7 +715,7 @@ function settleSaved(ops, rejected, sent) {
     if (!due.length) continue;
     const rest = list.filter((x) => !due.includes(x));
     if (rest.length) afterSave.set(op.id, rest); else afterSave.delete(op.id);
-    for (const x of due) { try { (refused.has(op.id) ? x.fail : x.ok)(); } catch { /* a callback's problem */ } }
+    for (const x of due) { try { if (refused.has(String(op.id))) x.fail(refused.get(String(op.id))); else x.ok(); } catch { /* a callback's problem */ } }
   }
 }
 
@@ -1286,7 +1300,7 @@ export function DriveStoreProvider({ children }) {
           sy.maxOps = Math.max(1, Math.floor(ops.length / 2));
         } else {
           dropLocal(ops[0]);
-          settleSaved(ops, [{ c: ops[0].c, id: ops[0].id }], sent);
+          settleSaved(ops, [{ c: ops[0].c, id: ops[0].id, reason: e.serverMessage || e.message }], sent);
           again = 250; // after the undo has rendered
           const name = ops[0].c === 'items' ? (sent.items[ops[0].id]?.name || baseRef.current?.items?.[ops[0].id]?.name) : null;
           setSyncError(name
@@ -1622,9 +1636,10 @@ export function DriveStoreProvider({ children }) {
        * Resolves true once the server has accepted the item a change just created (straight away in the browser-only
        * demo), false when it refused it (the change is undone and the sync message says why). While the server
        * can't be reached or fails, the change is retried and this keeps waiting: say "Saving…", not "created".
+       * onRefused(reason): called first when it is refused, with the server's reason (untranslated; see tr()).
        */
-      whenItemSaved(id) {
-        return new Promise((resolve) => { whenSaved(id, (sentItem) => !!sentItem, () => resolve(true), () => resolve(false)); });
+      whenItemSaved(id, onRefused = null) {
+        return new Promise((resolve) => { whenSaved(id, (sentItem) => !!sentItem, () => resolve(true), (reason) => { try { onRefused?.(reason || ''); } finally { resolve(false); } }); });
       },
 
       /** See whenOnServer: a file created here a moment ago is opened for live editing only once the server has it. */
@@ -1816,7 +1831,8 @@ export function DriveStoreProvider({ children }) {
           if (w) { result.skipped++; if (w in result) result[w]++; continue; }
           result.moved++;
           const it = snap.items[id];
-          if (it.space !== targetSpace) {
+          // Between My Folders and folders shared with me the files stay their owners' (counted for them as before).
+          if (it.space !== targetSpace && (String(it.space).startsWith('t') || String(targetSpace).startsWith('t'))) {
             for (const fid of [id, ...(it.type === 'folder' ? descendantIds(snap.items, id) : [])]) {
               const f = snap.items[fid];
               if (f?.type === 'file') incoming += f.size || 0;
@@ -2295,7 +2311,7 @@ export function DriveStoreProvider({ children }) {
         if (!blobsLoaded) { blobsReady.then(() => o.uploadVersion(id, file, { content, dataUrl, staged }, note)); return !lockedByOther(get(), get().items[id]); }
         const it = get().items[id];
         if (!it || lockedByOther(get(), it)) return false;
-        if (quotaError(get(), it.space, Math.max(0, file.size - (it.size || 0)))) return false;
+        if (quotaError(get(), it.space, Math.max(0, file.size - (it.size || 0)), it.ownerId)) return false;
         const snap = snapshotVersion(it);
         if (staged) registerUploadedBlob(id, file);
         else registerBlob(id, file);

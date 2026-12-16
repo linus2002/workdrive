@@ -92,6 +92,29 @@ export function itemSizeProblem(item, changed) {
   return JSON.stringify(item).length > MAX_ITEM_BYTES ? 'This file’s details are too large' : null;
 }
 
+/**
+ * Largest JSON size of an item's comments and markup together. They travel inline with the item in every
+ * snapshot, to everyone who sees it, so commenters must not be able to make a shared item huge for all of them.
+ */
+export const MAX_DISCUSSION_BYTES = 2 * 1024 * 1024;
+export const DISCUSSION_TOO_LARGE = 'This item has too many comments and markup. Delete some to add more.';
+/** JSON size of an item's comments and markup. */
+export function discussionBytes(it) {
+  let n = 0;
+  if (Array.isArray(it?.comments)) n += JSON.stringify(it.comments).length;
+  if (Array.isArray(it?.annotations)) n += JSON.stringify(it.annotations).length;
+  return n;
+}
+/**
+ * Why comments and markup going from prev (null for a new item) to next are refused, or null. Over the limit, a
+ * change that doesn't make them bigger (deleting or resolving comments) is still allowed.
+ */
+export function discussionProblem(prev, next) {
+  const n = discussionBytes(next);
+  if (n <= MAX_DISCUSSION_BYTES) return null;
+  return prev && n <= discussionBytes(prev) ? null : DISCUSSION_TOO_LARGE;
+}
+
 /** A team entry (list collection 'teams'). */
 /** prev: the team as stored, when this is a change; a description that was already long is kept until it is edited. */
 export function teamProblem(t, prev) {

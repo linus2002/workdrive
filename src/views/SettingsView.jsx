@@ -3,7 +3,7 @@ import { NavLink, useParams, Navigate, useNavigate, useSearchParams } from 'reac
 import { User, SlidersHorizontal, Bell, Palette, Languages, Shield, HardDrive, Monitor, Moon, Sun, PanelLeft, Smartphone, Laptop, RotateCcw, DatabaseBackup } from 'lucide-react';
 import { useDrive, useMe, currentSessionId } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
-import { myUsage, usageByCategory } from '../store/selectors';
+import { myUsage, myQuota, countsForMe, usageByCategory } from '../store/selectors';
 import { formatSize, formatDate, formatDateTime } from '../utils/format';
 import { getFileType } from '../utils/fileTypes';
 import PageHeader from '../components/layout/PageHeader';
@@ -460,14 +460,18 @@ function Storage() {
   const t = useT();
   const navigate = useNavigate();
   const used = myUsage(state);
-  const quota = state.org.userQuota;
-  const trash = Object.values(state.items).filter((i) => i.trashed && i.space === 'my').reduce((s, i) => s + i.size, 0);
-  const largest = useMemo(() => Object.values(state.items).filter((i) => i.type === 'file' && i.space === 'my' && !i.trashed).sort((a, b) => b.size - a.size).slice(0, 5), [state.items]);
+  // The figure the server counts the quota with (see myUsage): my own files outside team folders, wherever they are.
+  const quota = myQuota(state);
+  const hasQuota = quota > 0;
+  const scale = hasQuota ? quota : Math.max(1, used);
+  const mine = (i) => countsForMe(state, i);
+  const trash = Object.values(state.items).filter((i) => i.trashed && mine(i)).reduce((s, i) => s + i.size, 0);
+  const largest = useMemo(() => Object.values(state.items).filter((i) => mine(i) && !i.trashed).sort((a, b) => b.size - a.size).slice(0, 5), [state.items, state.meId]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
-      <Section title={t('Storage usage')} desc={t('{used} of {quota} used', { used: formatSize(used), quota: formatSize(quota) })}>
-        <div className="big-meter"><ProgressBar value={(used / quota) * 100} tone={used / quota > 0.9 ? 'danger' : ''} /><span>{Math.round((used / quota) * 100)}%</span></div>
-        <StorageBreakdown filter={(i) => i.space === 'my'} total={used} quota={quota} />
+      <Section title={t('Storage usage')} desc={hasQuota ? t('{used} of {quota} used', { used: formatSize(used), quota: formatSize(quota) }) : t('{used} used', { used: formatSize(used) })}>
+        {hasQuota && <div className="big-meter"><ProgressBar value={Math.min(100, (used / quota) * 100)} tone={used / quota > 0.9 ? 'danger' : ''} /><span>{Math.round((used / quota) * 100)}%</span></div>}
+        <StorageBreakdown filter={mine} total={used} quota={scale} />
       </Section>
       <Section title={t('Free up space')}>
         <SettingRow title={isServerMode() ? t('Backups') : t('Browser storage and backups')} desc={isServerMode() ? t('Export a copy of your workspace.') : t('See how much space this browser allows, keep your data from being cleared, and export a backup.')}>

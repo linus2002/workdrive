@@ -8,7 +8,7 @@ import {
 import { useDrive, useMe } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { useUploads, useUploadActions } from '../../store/UploadContext';
-import { myUsage } from '../../store/selectors';
+import { myUsage, myQuota } from '../../store/selectors';
 import { formatDate, formatDateTime, formatSize } from '../../utils/format';
 import { Avatar, MenuList, usePopover, ProgressBar, EmptyState, FileGlyph, Switch } from '../common';
 import { isDemoView, setDemoView } from '../../data/storage';
@@ -236,7 +236,7 @@ export function AccountPanel({ page = false, onClose }) {
   const navigate = useNavigate();
   const used = myUsage(state);
   // No quota known yet (as in the sidebar): show what's used, without a bar that divides by nothing.
-  const quota = state.org.userQuota;
+  const quota = myQuota(state);
   const hasQuota = Number(quota) > 0;
   const signOut = () => { api.signOut(); navigate('/login', { replace: true }); };
   // Signing out stops uploads still on their way: ask first.

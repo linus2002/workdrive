@@ -265,7 +265,7 @@ export default {
   "Request approval": "Solicitar aprobación",
   "Remove from Shared with Me": "Quitar de Compartido conmigo",
   "My Files": "Mis archivos",
-  "Every file you own, across all of your folders.": "Todos los archivos de tu propiedad, en todas tus carpetas.",
+  "Every file you own outside team folders, also the ones you added to folders shared with you. These count toward your storage.": "Todos los archivos de tu propiedad fuera de las carpetas de equipo, también los que agregaste a carpetas compartidas contigo. Cuentan para tu almacenamiento.",
   "No files yet": "Aún no hay archivos",
   "Files you upload or create will appear here.": "Aquí aparecerán los archivos que subas o crees.",
   "Files and folders other people have shared with you.": "Archivos y carpetas que otras personas han compartido contigo.",
@@ -7095,4 +7095,8 @@ export default {
   "Blocked · too many wrong passwords": "Bloqueado · demasiadas contraseñas incorrectas",
   "This file is empty, so it wasn’t sent.": "Este archivo está vacío, así que no se envió.",
   "Too many files for one .zip (at most 65,534). Download fewer at a time.": "Demasiados archivos para un solo .zip (65.534 como máximo). Descarga menos a la vez.",
+  "Not saved: {reason}": "No se guardó: {reason}",
+  "The server didn’t accept this file": "El servidor no aceptó este archivo",
+  "{n, plural, one {Saving # file…} other {Saving # files…}}": "{n, plural, one {Guardando # archivo…} other {Guardando # archivos…}}",
+  "This item has too many comments and markup. Delete some to add more.": "Este elemento tiene demasiados comentarios y marcas. Elimina algunos para agregar más.",
 };

@@ -16,7 +16,7 @@ import { employeeIdOwner } from './users.js';
 import { mediaRefs } from './mediaIndex.js';
 import { scanText, SEVERITY } from '../../src/dlp/detect.js';
 import { computeStatus } from '../../src/signatures/status.js';
-import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem, labelsProblem, templatesProblem, legalHoldsProblem, MAX_FIELD_BYTES, MAX_ITEM_BYTES } from './validate.js';
+import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem, labelsProblem, templatesProblem, legalHoldsProblem, MAX_FIELD_BYTES, MAX_ITEM_BYTES, discussionProblem } from './validate.js';
 
 export class Reject extends Error {
   /** extra.code / extra.fields go back to the browser with the refusal (e.g. code 'conflict'). */
@@ -464,6 +464,21 @@ export class Workspace {
   /** Refuses (Reject) when `adding` bytes of new media would take userId's My Folders over its quota. */
   checkMediaQuota(userId, adding) { this.checkQuota({ space: 'my', ownerId: userId }, adding); }
   /**
+   * The storage figures userId's browser shows and checks uploads against, counted exactly as checkQuota counts them:
+   * { used: their My Folders (every file they own outside team folders, wherever it sits, and their media),
+   *   quota: the per-person limit (0 = none), teams: { teamId: bytes } for the team folders they belong to (all for
+   *   admins) }. Sent in each snapshot and again in live updates whenever it changes (see drain).
+   */
+  storageOf(userId) {
+    const used = (this.usage.get(`my:${userId}`) || 0) + (this.mediaUse?.get(userId) || 0);
+    const admin = this.isAdmin(userId);
+    const teams = {};
+    for (const t of this.array('teams')) {
+      if (admin || arr(t.members).some((m) => m.userId === userId && shareActive(m))) teams[t.id] = this.usage.get(t.id) || 0;
+    }
+    return { used, quota: Number(this.org?.userQuota) || 0, teams };
+  }
+  /**
    * Contents (contentBytes) an item gains when it goes from prev to next: refused when the item would hold more than
    * MAX_CONTENT_TOTAL, or all contents together more than the server keeps in memory (contentBudget). Shrinking, or
    * any change that doesn't add contents, is always allowed.
@@ -888,6 +903,8 @@ export class Workspace {
     state.users = this.usersFor(userId, vis);
     state.sessions = this.sessionsList().filter((s) => admin || s.userId === userId).sort((a, b) => b.lastActive - a.lastActive);
     Object.assign(state, this.clientPrefsOf(userId));
+    state.storage = this.storageOf(userId);
+    (this.storageSent ||= new Map()).set(userId, hashValue(state.storage));
     return state;
   }
 
@@ -1024,6 +1041,14 @@ export class Workspace {
     }
     if (p.org) for (const u of connected) push(u, { c: 'org', id: 'org', v: this.orgFor(u) });
     for (const u of p.prefs) push(u, { c: 'prefs', id: u, v: this.clientPrefsOf(u) });
+    // Storage figures that changed (an upload, a delete, a new quota, a team joined) go to the people they're for.
+    const sentStorage = (this.storageSent ||= new Map());
+    for (const u of connected) {
+      if (resync.has(u)) continue;
+      const v = this.storageOf(u);
+      const h = hashValue(v);
+      if (sentStorage.get(u) !== h) { sentStorage.set(u, h); push(u, { c: 'storage', id: u, v }); }
+    }
     return { out, resync };
   }
 
@@ -1402,6 +1427,8 @@ export class Workspace {
       Object.assign(it, this.externalize(it, ctx.versionData, true)); // version contents are stored apart (externalize)
       const big = itemSizeProblem(it, Object.keys(it));
       if (big) throw new Reject(big, 413);
+      const talk = discussionProblem(null, it); // comments and markup it starts with (a copy's), bounded per item
+      if (talk) throw new Reject(talk, 413);
       this.checkContent(null, it);
       // Bytes that arrived first and its contents count, whatever it says. A size it says that doesn't fit is
       // refused up front too (but never counted: see sizeOf).
@@ -1603,6 +1630,11 @@ export class Workspace {
     next = this.externalize(next, ctx.versionData); // version contents are stored apart (externalize)
     const big = changedItemSizeProblem(next, Object.keys(set));
     if (big) throw new Reject(big, 413);
+    // Comments and markup go inline to everyone who sees the item: bounded per item (see discussionProblem).
+    if ([...Object.keys(set), ...unset].some((f) => COMMENT_FIELDS.has(f))) {
+      const talk = discussionProblem(cur, next);
+      if (talk) throw new Reject(talk, 413);
+    }
     // A move, a rename or new contents while the item (or a folder above it) is public or shared outside is checked too.
     const arrived = next.parentId !== cur.parentId || next.space !== cur.space || ['name', ...CONTENT_FIELDS].some((f) => f in set || unset.includes(f));
     if ('link' in set || 'sharedWith' in set || arrived) this.checkDlp(cur, next, arrived);

@@ -66,6 +66,7 @@ export function getEntity(state, c, id) {
   if (c === 'items') return state.items?.[id];
   if (c === 'org') return state.org;
   if (c === 'prefs') return prefsOf(state);
+  if (c === 'storage') return state.storage;
   const list = state[c];
   if (!Array.isArray(list)) return undefined;
   const i = indexOf(list).get(id);
@@ -273,6 +274,10 @@ export function applyChanges(state, changes) {
     } else if (c === 'org') {
       const last = list[list.length - 1];
       if (last.v) out.org = last.v;
+    } else if (c === 'storage') {
+      // The signed-in person's storage figures, worked out by the server (never sent from here).
+      const last = list[list.length - 1];
+      if (last.v) out.storage = last.v;
     } else if (c === 'prefs') {
       const last = list[list.length - 1];
       if (last.v) {
@@ -319,6 +324,7 @@ export function changedKeys(a, b, meId) {
   }
   if (a?.org !== b?.org) keys.push(['org', 'org']);
   if (prefsOf(a || {}) !== prefsOf(b || {})) keys.push(['prefs', meId]);
+  if (a?.storage !== b?.storage) keys.push(['storage', meId]);
   return keys;
 }
 

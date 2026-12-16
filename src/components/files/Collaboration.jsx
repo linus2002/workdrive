@@ -322,7 +322,7 @@ export function VersionsTab({ item }) {
       if (cat === 'text' && pending.size < 1024 * 1024) extra.content = await readAs(pending, 'text');
       if (pending.size <= 400 * 1024 && ['image', 'pdf'].includes(cat)) extra.dataUrl = await readAs(pending, 'url');
     } catch { /* blob only */ }
-    const overQuota = quotaError(state, item.space, Math.max(0, pending.size - (item.size || 0)));
+    const overQuota = quotaError(state, item.space, Math.max(0, pending.size - (item.size || 0)), item.ownerId);
     const ok = api.uploadVersion(item.id, pending, extra, note.trim());
     setBusy(false);
     if (ok) {
