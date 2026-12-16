@@ -2925,6 +2925,8 @@ export default {
   "You can’t change your own role or status": "Hindi mo mapapalitan ang sarili mong role o status",
   "You can’t end someone else’s session": "Hindi mo matatapos ang session ng ibang tao",
   "You can’t change this": "Hindi mo ito mapapalitan",
+  "Only people who can edit this file can have the “Approved” label added": "Ang mga makakapag-edit lang ng file na ito ang makakapagpalagay ng label na “Approved”",
+  "The person you assign a task to must be able to open the file": "Dapat mabuksan ng taong pinagtatalagahan mo ng gawain ang file",
   "You can’t add this": "Hindi mo ito maidadagdag",
   "This entry no longer exists": "Wala na ang entry na ito",
   "Unknown role": "Hindi kilalang role",

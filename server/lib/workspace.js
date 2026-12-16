@@ -1997,14 +1997,20 @@ export class Workspace {
         if (kind === 'put') { const role = this.userRows.get(userId)?.role; return role === 'Admin' || (role !== 'Guest' && this.org?.policies?.teamCreation !== 'admins'); }
         return ['admin', 'organizer'].includes(teamRoleOf(S, e.id, userId));
       }
-      // Tasks: anyone who can see the file may add one; its creator and assignee change it; its creator (or the
-      // file's manager) deletes it.
+      // Tasks: anyone who can see the file may add one, for someone who can see it too (the task names the file); its
+      // creator and assignee change it; its creator (or the file's manager) deletes it.
       case 'tasks':
-        if (kind === 'put') return sees(e.itemId);
+        if (kind === 'put') return sees(e.itemId) && this.seesAs(S, e.assigneeId, e.itemId);
         if (kind === 'del') return e.createdBy === userId || (!!this.items[e.itemId] && canManage(accessOf(S, this.items[e.itemId])));
         return e.createdBy === userId || e.assigneeId === userId;
+      // Approvals: every approver must be able to open the file, and only someone who can edit it may have the
+      // "Approved" label put on it (labelApproved).
       case 'approvals':
-        if (kind === 'put') return sees(e.itemId);
+        if (kind === 'put') {
+          if (!sees(e.itemId) || !arr(e.approvers).every((a) => this.seesAs(S, a.userId, e.itemId))) return false;
+          if (e.applyLabel && !canEdit(accessOf(S, this.items[e.itemId]))) throw new Reject('Only people who can edit this file can have the “Approved” label added', 403);
+          return true;
+        }
         if (kind === 'del') return e.requestedBy === userId;
         return e.requestedBy === userId || arr(e.approvers).some((a) => a.userId === userId);
       case 'signRequests':
@@ -2017,6 +2023,12 @@ export class Workspace {
         return e.createdBy === userId;
       default: return false;
     }
+  }
+
+  /** Can user u (an account) open item id? The same accessOf() as everyone else's, worked out for u. */
+  seesAs(S, u, id) {
+    const it = id && this.items[id];
+    return typeof u === 'string' && !!it && this.userRows.has(u) && accessOf({ ...S, meId: u }, it) !== 'none';
   }
 
   /** A file request's password digest: checked like a share link's (so checking a password can't be made to cost minutes). */
@@ -2121,7 +2133,12 @@ export class Workspace {
       return next;
     }
     if (c === 'tasks') {
-      if (cur.createdBy === userId) { only(Object.keys(next).filter((k) => k !== 'createdBy')); return next; }
+      if (cur.createdBy === userId) {
+        only(Object.keys(next).filter((k) => k !== 'createdBy'));
+        // Moved to another file or handed to someone else: the same rule as a new task.
+        if ((changed.includes('itemId') || changed.includes('assigneeId')) && !(this.seesAs(S, userId, next.itemId) && this.seesAs(S, next.assigneeId, next.itemId))) throw new Reject('The person you assign a task to must be able to open the file', 403);
+        return next;
+      }
       only(['status', 'completedAt', 'completedBy']);
       if (next.completedBy != null && next.completedBy !== userId) throw new Reject('Invalid change', 400);
       return next;
@@ -2315,6 +2332,9 @@ export class Workspace {
     const it = this.items[a.itemId];
     const label = arr(this.org?.labels).find((x) => isObj(x) && (x.id === 'lb-approved' || String(x.name || '').toLowerCase() === 'approved'));
     if (!it || !label || arr(it.labels).includes(label.id)) return;
+    // Checked again now: the requester may have lost edit access since asking (the label is theirs to add).
+    const by = a.requestedBy;
+    if (!this.isAdmin(by) && !canEdit(accessOf(this.stateFor(by), it))) return;
     this.setItem({ ...it, labels: [...arr(it.labels), label.id] });
     ctx.dirty.add(entityKey('items', it.id));
     (ctx.alsoTouched ||= []).push(['items', it.id]);
@@ -2330,6 +2350,9 @@ export class Workspace {
       if (key && this.prefsOf(to).settings?.notifications?.[key] === false) return;
       ctx.notes.push({ id: `n_${randomToken(9)}`, at: Date.now(), read: false, actorId: userId, userId: to, ...n });
     };
+    // A file's name, for someone who can open it (notifications and their emails never name a file to anyone else).
+    const S0 = this.stateFor(userId);
+    const nameFor = (to, it) => (it && this.seesAs(S0, to, it.id) ? it.name : null);
     for (const k of ctx.dirty) {
       const i = k.indexOf('|'); const c = k.slice(0, i); const id = k.slice(i + 1);
       // Notifications are a courtesy: one that can't be worked out never fails the change itself.
@@ -2351,18 +2374,18 @@ export class Workspace {
         } else if (c === 'tasks' && !before.lists.get('tasks').has(id)) {
           const t = this.lists.get('tasks').map.get(id)?.v;
           const it = t && this.items[t.itemId];
-          if (t) notify(t.assigneeId, { type: 'task', text: `assigned you a task${it ? ` on "${it.name}"` : ''}: "${t.title}"`, link: '/tasks' });
+          if (t) notify(t.assigneeId, { type: 'task', text: `assigned you a task${it && nameFor(t.assigneeId, it) ? ` on "${it.name}"` : ''}: "${t.title}"`, link: '/tasks' });
         } else if (c === 'approvals' && !before.lists.get('approvals').has(id)) {
           const a = this.lists.get('approvals').map.get(id)?.v;
           const it = a && this.items[a.itemId];
-          for (const ap of arr(a?.approvers)) notify(ap.userId, { type: 'approval', text: `asked you to approve "${it?.name || 'a file'}"`, link: '/approvals' });
+          for (const ap of arr(a?.approvers)) notify(ap.userId, { type: 'approval', text: `asked you to approve "${nameFor(ap.userId, it) || 'a file'}"`, link: '/approvals' });
         } else if (c === 'approvals') {
           // The requester's reminder (a new remindedAt): everyone who hasn't answered yet hears about it again.
           const a = this.lists.get('approvals').map.get(id)?.v;
           const was = before.lists.get('approvals').get(id)?.v;
           if (!a || a.status !== 'pending' || hashValue(a.remindedAt) === hashValue(was?.remindedAt) || a.remindedAt == null) continue;
           const it = this.items[a.itemId];
-          for (const ap of arr(a.approvers)) if (ap.decision === 'pending') notify(ap.userId, { type: 'approval', text: `reminded you to approve "${it?.name || 'a file'}"`, link: '/approvals' });
+          for (const ap of arr(a.approvers)) if (ap.decision === 'pending') notify(ap.userId, { type: 'approval', text: `reminded you to approve "${nameFor(ap.userId, it) || 'a file'}"`, link: '/approvals' });
         } else if (c === 'teams') {
           // Someone added to a team folder hears about it (the browser's own notification goes to whoever added them).
           const t = this.lists.get('teams').map.get(id)?.v;

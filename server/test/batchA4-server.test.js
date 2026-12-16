@@ -150,7 +150,7 @@ describe('audit 4 (server)', () => {
     stored.v = { ...stored.v, description: 'y'.repeat(3000) };
     assert.equal(reason(await ann.ops([{ c: 'teams', id: 't_s5', op: 'patch', set: { name: 'Big team' }, base: { name: hashValue(stored.v.name) } }])), undefined);
     assert.equal(reason(await ann.ops([{ c: 'teams', id: 't_s5', op: 'patch', set: { description: 'w'.repeat(3001) }, base: { description: hashValue(stored.v.description) } }])), 'The team’s description is too long');
-    const task = { id: 'tk_s5', title: 'z'.repeat(200 * 1024), assigneeId: admId, itemId: 'f_s2' };
+    const task = { id: 'tk_s5', title: 'z'.repeat(200 * 1024), assigneeId: annId, itemId: 'f_s2' };
     assert.equal(reason(await ann.ops([{ c: 'tasks', id: task.id, op: 'put', v: task }])), 'This entry is too large');
     assert.equal(reason(await ann.ops([{ c: 'tasks', id: task.id, op: 'put', v: { ...task, title: 'Small' } }])), undefined);
     const cur = s.app.ws.lists.get('tasks').map.get('tk_s5').v;

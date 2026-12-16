@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { CheckSquare, BadgeCheck, Keyboard, X, AlertTriangle } from 'lucide-react';
 import { useDrive } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
-import { peopleWithAccess } from '../../store/selectors';
+import { peopleWithAccess, accessOf, canEdit } from '../../store/selectors';
 import { toDateInput, fromDateInput, pastDateError } from '../../utils/format';
 import { Modal, Avatar, FileIcon, RadioGroup } from '../common';
 import { useT } from '../../i18n';
@@ -41,13 +41,21 @@ export function shareGate(state, item, noAccess, t) {
   return { canShare, policyBlock };
 }
 
-/** Share the item as Viewer with these people (guests get the usual time limit). False when the change was refused. */
-function shareAsViewer(state, api, itemId, people) {
+/**
+ * Share the item as Viewer with those of these people who can't open it yet (guests get the usual time limit).
+ * Someone who already has access (directly, through a folder above, or as a team member) is left as they are: a
+ * Viewer entry on the item would override a higher inherited role. An entry of theirs that grants nothing (expired,
+ * or "no access") is replaced. False when the change was refused.
+ */
+export function shareAsViewer(state, api, itemId, people) {
+  const item = state.items[itemId];
+  const add = people.filter((p) => accessOf({ ...state, meId: p.id }, item) === 'none');
+  if (!add.length) return true;
   const now = Date.now();
   const expires = defaultGuestExpiry(state);
-  const cur = state.items[itemId]?.sharedWith || [];
-  const entries = people.filter((p) => !cur.some((s) => s.userId === p.id))
-    .map((p) => ({ userId: p.id, role: 'viewer', sharedAt: now, sharedBy: state.meId, ...((isExternalUser(state, p) || isGuest(state, p)) && expires ? { expires } : {}) }));
+  const ids = new Set(add.map((p) => p.id));
+  const cur = (item?.sharedWith || []).filter((s) => !ids.has(s?.userId));
+  const entries = add.map((p) => ({ userId: p.id, role: 'viewer', sharedAt: now, sharedBy: state.meId, ...((isExternalUser(state, p) || isGuest(state, p)) && expires ? { expires } : {}) }));
   return api.setShares(itemId, [...cur, ...entries]) !== false;
 }
 
@@ -151,6 +159,9 @@ export function ApprovalDialog({ itemId, onClose }) {
   const [shareToo, setShareToo] = useState(true);
   if (!item) return null;
   const pending = (state.approvals || []).find((a) => a.itemId === itemId && a.status === 'pending');
+  // The "Approved" label is the requester's change to the file: only offered to someone who can edit it (the server
+  // refuses it otherwise).
+  const canLabel = canEdit(accessOf(state, item)) || state.users.find((u) => u.id === state.meId)?.role === 'Admin';
   const shown = people.filter((p) => !picked.includes(p.id) && (!q || p.name.toLowerCase().includes(q.toLowerCase()) || p.email.toLowerCase().includes(q.toLowerCase())));
   const noAccess = picked.map((id) => people.find((p) => p.id === id)).filter((p) => p && !p.hasAccess);
   // An approver who can't open the file can't act on the request (it would wait forever): share it with them as
@@ -167,7 +178,7 @@ export function ApprovalDialog({ itemId, onClose }) {
     if (noAccess.length) {
       if (!shareAsViewer(state, api, itemId, noAccess)) { ui.toast(t('Couldn’t share the file with the approvers. The request wasn’t sent.'), { type: 'error' }); return; }
     }
-    api.requestApproval({ itemId, approverIds: picked, mode, due: endOfDay(due), message, applyLabel });
+    api.requestApproval({ itemId, approverIds: picked, mode, due: endOfDay(due), message, applyLabel: applyLabel && canLabel });
     ui.toast(t('{n, plural, one {Approval requested from # person} other {Approval requested from # people}}', { n: picked.length }), { type: 'success' });
     onClose();
   };
@@ -214,7 +225,7 @@ export function ApprovalDialog({ itemId, onClose }) {
         )}
         <div className="form-grid">
           <label className="field"><span className="field-label">{t('Respond by')}</span><input className="input" type="date" value={due} min={toDateInput(Date.now())} onChange={(e) => setDue(e.target.value)} aria-invalid={!!pastDateError(due) || undefined} />{pastDateError(due) && <span className="field-error">{t(pastDateError(due))}</span>}</label>
-          <label className="check-row self-end"><input type="checkbox" className="cb" checked={applyLabel} onChange={(e) => setApplyLabel(e.target.checked)} /> {t('Add the “Approved” label when approved')}</label>
+          {canLabel && <label className="check-row self-end"><input type="checkbox" className="cb" checked={applyLabel} onChange={(e) => setApplyLabel(e.target.checked)} /> {t('Add the “Approved” label when approved')}</label>}
         </div>
         <label className="field"><span className="field-label">{t('Message')} <span className="muted">{t('(optional)')}</span></span>
           <textarea className="input textarea" rows={2} value={message} onChange={(e) => setMessage(e.target.value)} placeholder={t('What should they look at?')} />

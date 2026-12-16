@@ -406,15 +406,14 @@ export function organizeText(state, item) {
 
 export const isPinned = (state, id) => (state.settings.pinned || []).includes(id);
 
-/** People who can see the item (for @mentions and presence), excluding nobody. */
+/**
+ * People who can see the item (for @mentions, presence, task assignees and approvers): exactly those accessOf()
+ * gives access (audienceOf) — team members, people it or a folder above it is shared with (in a team folder too),
+ * and the owner of the My Folders it sits in. The server checks assignees and approvers the same way.
+ */
 export function peopleWithAccess(state, item) {
   if (!item) return [];
-  const ids = new Set();
-  if (item.space?.startsWith('t')) state.teams.find((t) => t.id === item.space)?.members.forEach((m) => ids.add(m.userId));
-  else {
-    ids.add(item.ownerId);
-    effectiveShares(state.items, item.id).forEach((s) => ids.add(s.userId));
-  }
+  const ids = audienceOf(state, item);
   return state.users.filter((u) => ids.has(u.id));
 }
 

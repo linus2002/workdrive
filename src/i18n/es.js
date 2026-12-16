@@ -2925,6 +2925,8 @@ export default {
   "You can’t change your own role or status": "No puedes cambiar tu propio rol ni tu estado",
   "You can’t end someone else’s session": "No puedes cerrar la sesión de otra persona",
   "You can’t change this": "No puedes cambiar esto",
+  "Only people who can edit this file can have the “Approved” label added": "Solo quienes pueden editar este archivo pueden pedir que se le añada la etiqueta “Aprobado”",
+  "The person you assign a task to must be able to open the file": "La persona a quien asignas una tarea debe poder abrir el archivo",
   "You can’t add this": "No puedes añadir esto",
   "This entry no longer exists": "Esta entrada ya no existe",
   "Unknown role": "Rol desconocido",
