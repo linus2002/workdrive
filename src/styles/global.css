@@ -699,7 +699,11 @@ a.crumb:hover { background: var(--bg-hover); color: var(--text); }
 .file-row:hover .row-quick, .file-row.selected .row-quick, .row-quick:focus-visible { opacity: 1; }
 /* Touch screens (tablets) have no hover: show the buttons, since they can be tapped anyway. */
 @media (hover: none) { .row-quick { opacity: 1; } }
-.th { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--text-2); padding: 4px 6px; margin-left: -6px; border-radius: 4px; white-space: nowrap; }
+.th { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--text-2); padding: 4px 6px; margin-left: -6px; border-radius: 4px; white-space: nowrap; min-width: 0; max-width: calc(100% + 6px); }
+/* A column title longer than its column (Spanish, Filipino on narrow screens) ends in "…" instead of running into
+   the next one. */
+.th-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.th > svg { flex: none; }
 .th:hover { background: var(--bg-hover); color: var(--text); }
 .th.sorted { color: var(--text); }
 .cell-muted { font-size: 12.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -791,6 +795,7 @@ a.crumb:hover { background: var(--bg-hover); color: var(--text); }
 
 /* ---------- details panel ---------- */
 .details-panel { width: 320px; flex: none; border-left: 1px solid var(--border); display: flex; flex-direction: column; background: var(--bg); min-height: 0; }
+.details-panel:focus { outline: none; } /* it takes focus when opened from a file's menu */
 .details-head { height: 52px; display: flex; align-items: center; justify-content: space-between; padding: 0 10px 0 18px; border-bottom: 1px solid var(--border); flex: none; }
 .details-scroll { flex: 1; overflow-y: auto; }
 .details-hero { display: flex; flex-direction: column; align-items: center; padding: 18px 18px 14px; gap: 4px; text-align: center; }
@@ -1118,6 +1123,7 @@ body:has(.browser.with-details) .upload-panel { right: 340px; }
 /* help */
 .shortcut-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px 20px; }
 .shortcut { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.shortcut .keys { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .faq { display: flex; flex-direction: column; }
 .faq-item { border-bottom: 1px solid var(--border); }
 .faq-item button { display: flex; justify-content: space-between; align-items: center; width: 100%; padding: 12px 0; font-weight: 500; text-align: left; gap: 10px; }
@@ -1143,8 +1149,11 @@ body:has(.browser.with-details) .upload-panel { right: 340px; }
 }
 
 @media (max-width: 1100px) {
-  /* hide the last data column when space gets tight */
-  .file-list.cols-4 { --cols: minmax(90px,150px) minmax(90px,140px) minmax(80px,100px) !important; }
+  /* hide the last data column when space gets tight; the tracks follow (the first 3 columns, sharing the row's
+     width), so the cells left don't shift into the wrong tracks and no part of the row stays empty (audit 5 U4) */
+  .file-list.cols-4 { --cols-fr: var(--cols-fr-3) !important; }
+  /* the name gives the other columns a bigger share than on wide screens, so their text isn't cut first */
+  .file-row { grid-template-columns: 44px minmax(180px, 3fr) var(--cols-fr, var(--cols)) 96px; }
   .file-list.cols-4 .file-row > .cell:nth-child(6) { display: none; }
   .browser.with-details .details-panel { position: absolute; right: 0; top: 0; bottom: 0; z-index: 40; box-shadow: var(--shadow-lg); }
   .browser { position: relative; }
@@ -1161,15 +1170,19 @@ body:has(.browser.with-details) .upload-panel { right: 340px; }
   .sidebar:not(.mobile-open) .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .sidebar:not(.mobile-open) .sidebar-brand { justify-content: center; padding: 0; }
   .sidebar:not(.mobile-open) .brand { flex: none; }
-  .file-list.cols-3 .file-row > .cell:nth-child(5), .file-list.cols-4 .file-row > .cell:nth-child(5) { display: none; }
-  .file-list.cols-3 { --cols: minmax(90px,150px) minmax(80px,120px) !important; }
-  .file-list.cols-4 { --cols: minmax(90px,150px) minmax(80px,120px) !important; }
   .settings-layout { flex-direction: column; gap: 12px; }
   .settings-nav { width: 100%; flex-direction: row; overflow-x: auto; position: static; padding-bottom: 4px; }
   .settings-link { white-space: nowrap; }
   .stat-row { grid-template-columns: repeat(2, 1fr); }
   .tool-label { display: none; }
   .tool-btn { padding: 0 8px; }
+}
+
+/* Below ~760px three columns no longer fit beside the name: keep the first two (wider, the icon sidebar leaves
+   room for three down to here). */
+@media (max-width: 760px) {
+  .file-list.cols-3 .file-row > .cell:nth-child(5), .file-list.cols-4 .file-row > .cell:nth-child(5) { display: none; }
+  .file-list.cols-3, .file-list.cols-4 { --cols-fr: var(--cols-fr-2) !important; }
 }
 
 @media (max-width: 720px) {

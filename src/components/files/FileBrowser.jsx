@@ -13,8 +13,23 @@ import { FileRow, FileListHeader } from './FileList';
 import { FileCard, FolderTile } from './FileGrid';
 import { COLUMNS, nameSort } from './columns';
 
-// Date columns need room for "Yesterday, 12:00 PM"; the others can shrink further before the name does.
+// Date columns need room for "Yesterday, 12:00 PM" (and Filipino "18 min. ang nakalipas"); the others can shrink further before the name does.
 const DATE_COLS = new Set(['modified', 'lastOpened', 'sharedOn', 'deletedOn']);
+
+/**
+ * The list's column tracks, as CSS custom properties: --cols (fixed widths, wide screens), --cols-fr (the columns
+ * share the room with the name) and --cols-fr-3 / --cols-fr-2 (only the first 3 or 2 columns: narrower screens hide
+ * the others, see global.css, and the tracks must match the cells still shown or they shift into the wrong tracks).
+ */
+export function columnTracks(columns) {
+  const fr = (list) => list.map((k) => `minmax(${DATE_COLS.has(k) ? 148 : 80}px, ${parseInt(COLUMNS[k].width, 10) / 100}fr)`).join(' ');
+  return {
+    '--cols': columns.map((k) => `minmax(90px, ${COLUMNS[k].width})`).join(' '),
+    '--cols-fr': fr(columns),
+    '--cols-fr-3': fr(columns.slice(0, 3)),
+    '--cols-fr-2': fr(columns.slice(0, 2)),
+  };
+}
 const NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 import { useDropTarget } from './dnd';
 import { useT } from '../../i18n';
@@ -624,7 +639,7 @@ export default function FileBrowser({
               <EmptyState {...emptyState} />
             )
           ) : view === 'list' ? (
-            <div className={`file-list cols-${columns.length}`} role="grid" aria-multiselectable="true" aria-rowcount={processed.length + 1} style={{ '--cols': columns.map((k) => `minmax(90px, ${COLUMNS[k].width})`).join(' '), '--cols-fr': columns.map((k) => { const w = parseInt(COLUMNS[k].width, 10); return `minmax(${DATE_COLS.has(k) ? 124 : 80}px, ${w / 100}fr)`; }).join(' ') }}>
+            <div className={`file-list cols-${columns.length}`} role="grid" aria-multiselectable="true" aria-rowcount={processed.length + 1} style={columnTracks(columns)}>
               <FileListHeader columns={columns} sort={sort} onSort={onSort}
                 allChecked={selected.size > 0 && selected.size === processed.length} someChecked={selected.size > 0}
                 onToggleAll={() => setSelected(selected.size === processed.length ? new Set() : new Set(processed.map((i) => i.id)))} />

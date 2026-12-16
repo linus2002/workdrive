@@ -8,6 +8,7 @@ import { Avatar, Modal, EmptyState, FileIcon, Switch } from '../components/commo
 import { getEntry, indexStatus, clearIndex, useSearchIndex } from '../search/searchIndex';
 import { Section, SettingRow } from './SettingsView';
 import { useT } from '../i18n';
+import { deviceLabel } from '../utils/productivity';
 import { featureAvailable } from '../components/common/availability';
 import { isServerMode } from '../data/storage';
 import { useAdminStats } from './StorageAnalytics';
@@ -338,7 +339,7 @@ export function SessionsTab() {
     if (s.id === sid) { api.signOut(); return; }
     const u = state.users.find((x) => x.id === s.userId);
     api.endSession(s.id, 'Signed out by an administrator');
-    ui.toast(t('Signed {name} out of {device}', { name: u?.name || t('user'), device: s.device }), { type: 'success' });
+    ui.toast(t('Signed {name} out of {device}', { name: u?.name || t('user'), device: deviceLabel(t, s.device) }), { type: 'success' });
   };
   const endAll = () => ui.openDialog('confirm', {
     title: t('Sign {name} out everywhere?', { name: person.name }), message: who === state.meId
@@ -375,7 +376,7 @@ export function SessionsTab() {
                 return (
                   <tr key={s.id}>
                     <td><span className="cell-owner"><Avatar user={u} size={26} /><span className="truncate">{u?.name || t('Removed user')}</span></span></td>
-                    <td className="sessions-device"><Icon size={14} className="muted" /> {s.device} {s.id === sid && <span className="pill pill-green">{t('This device')}</span>}</td>
+                    <td className="sessions-device"><Icon size={14} className="muted" /> {deviceLabel(t, s.device)} {s.id === sid && <span className="pill pill-green">{t('This device')}</span>}</td>
                     <td className="hide-sm muted sessions-where">{s.location}<span className="block small mono">{s.ip}</span></td>
                     <td className="muted"><span className="nowrap">{Date.now() - s.lastActive < 5 * 60000 ? t('Now') : formatDate(s.lastActive)}</span><span className="block small">{t('Signed in {date}', { date: formatDate(s.startedAt) })}</span></td>
                     <td className="row-actions"><button className="btn btn-secondary btn-sm" onClick={() => end(s)}><LogOut size={13} /> {t('Sign out')}</button></td>

@@ -13,7 +13,7 @@ import SensitivePanel from '../../dlp/SensitivePanel';
 import { CommentsTab, VersionsTab, LockBanner, PresenceStack, useLockActions } from './Collaboration';
 import { formatDateTime, formatSize, formatDate } from '../../utils/format';
 import { typeName } from '../../utils/fileTypes';
-import { Avatar, EmptyState, FileIcon, thumbUrl, FolderGlyph, Tabs } from '../common';
+import { Avatar, EmptyState, FileIcon, thumbUrl, FolderGlyph, Tabs, anyModalOpen } from '../common';
 import { usePdfThumb } from './usePdfThumb';
 import { useT } from '../../i18n';
 import { localizeDataTemplate } from '../../data/builtinText';
@@ -282,10 +282,24 @@ function ItemDetails({ item, compact, initialTab, onTabChange }) {
   );
 }
 
+/** Whether a details request should move focus into the panel: asked for with focus, just now, and no dialog is on top. */
+export function wantsPanelFocus(req, now = Date.now(), modalOpen = false) {
+  return !!(req && req.focus && now - req.at < 1500 && !modalOpen);
+}
+
 export default function FileDetailsPanel({ item, onClose, selectionCount }) {
   const t = useT();
+  const ui = useUI();
+  const ref = useRef(null);
+  // Opened from a file's menu ("View details", "Comments", "Version history"): the panel takes focus, as the menu
+  // item that had it is gone. Runs on mount too (the panel may only now be opening).
+  useEffect(() => {
+    if (!wantsPanelFocus(ui.detailsTab, Date.now(), anyModalOpen())) return undefined;
+    const id = setTimeout(() => { if (ref.current && !ref.current.contains(document.activeElement)) ref.current.focus({ preventScroll: true }); }, 0);
+    return () => clearTimeout(id);
+  }, [ui.detailsTab]);
   return (
-    <aside className="details-panel slide-in" aria-label={t('Details')}>
+    <aside className="details-panel slide-in" aria-label={t('Details')} ref={ref} tabIndex={-1}>
       <div className="details-head">
         <strong>{t('Details')}</strong>
         <button className="icon-btn" onClick={onClose} aria-label={t('Close details')}><X size={18} /></button>

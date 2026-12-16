@@ -12,6 +12,7 @@ import { colourName } from '../components/dialogs/labels';
 import { lazyNamed } from '../utils/lazy';
 import LanguagePicker from '../i18n/LanguagePicker';
 import { useT } from '../i18n';
+import { auditDetails, deviceLabel } from '../utils/productivity';
 import { THEMES } from '../data/themes';
 import { checkPassword, changeOwnPassword, twoFactorOn } from '../store/account';
 import { isServerMode, serverApi, serverMail } from '../data/storage';
@@ -407,19 +408,19 @@ function Security() {
             <div key={s.id} className="access-row big">
               <span className="notif-sys"><s.icon size={16} /></span>
               <div className="grow min0">
-                <div className="strong">{s.device} {s.current && <span className="pill pill-green">{t('This device')}</span>}</div>
+                <div className="strong">{deviceLabel(t, s.device)} {s.current && <span className="pill pill-green">{t('This device')}</span>}</div>
                 <div className="muted small">{[s.location, s.ip, t('signed in {date}', { date: formatDate(s.startedAt) }), s.current ? t('active now') : t('last active {date}', { date: formatDate(s.lastActive) })].filter(Boolean).join(' · ')}</div>
               </div>
               {s.current
                 ? <button className="btn btn-secondary btn-sm" onClick={() => api.signOut()}>{t('Sign out')}</button>
-                : <button className="btn btn-secondary btn-sm" onClick={() => { api.endSession(s.id, 'Signed out by the account owner'); toast(t('Signed out {device}', { device: s.device }), { type: 'success' }); }}>{t('Sign out')}</button>}
+                : <button className="btn btn-secondary btn-sm" onClick={() => { api.endSession(s.id, 'Signed out by the account owner'); toast(t('Signed out {device}', { device: deviceLabel(t, s.device) }), { type: 'success' }); }}>{t('Sign out')}</button>}
             </div>
           ))}
         </div>
         {recent.length > 0 && (
           <div className="recent-signins">
             <div className="setting-title">{t('Recent sign-in activity')}</div>
-            {recent.map((a) => <div key={a.id} className="muted small">{formatDateTime(a.at)} · {a.action}{a.details ? ` · ${a.details}` : ''}</div>)}
+            {recent.map((a) => <div key={a.id} className="muted small">{formatDateTime(a.at)} · {t(a.action)}{a.details ? ` · ${auditDetails(t, a.details)}` : ''}</div>)}
           </div>
         )}
       </Section>

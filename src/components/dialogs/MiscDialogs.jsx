@@ -3,7 +3,7 @@ import { LifeBuoy, Keyboard, BookOpen, MessageCircle, ChevronDown } from 'lucide
 import { useUI } from '../../store/UIContext';
 import { useDrive, useMe } from '../../store/DriveStore';
 import { Modal } from '../common';
-import { SHORTCUT_GROUPS, keyLabel } from './ProductivityDialogs';
+import { SHORTCUT_GROUPS, KeyCombo } from './ProductivityDialogs';
 import { useT } from '../../i18n';
 
 // The most useful ones; the full list lives in the shortcuts sheet (press ?).
@@ -61,7 +61,7 @@ Browser: ${navigator.userAgent}`;
       {tab === 'shortcuts' && (
         <>
           <div className="shortcut-grid">
-            {SHORTCUTS.map(([k, d]) => <div key={k} className="shortcut"><kbd>{keyLabel(k)}</kbd><span>{t(d)}</span></div>)}
+            {SHORTCUTS.map(([k, d]) => <div key={k} className="shortcut"><span className="keys"><KeyCombo k={k} t={t} /></span><span>{t(d)}</span></div>)}
           </div>
           <div className="btn-row end"><button className="btn btn-secondary btn-sm" onClick={() => pushDialog('shortcuts')}><Keyboard size={14} /> {t('All shortcuts')}</button></div>
         </>

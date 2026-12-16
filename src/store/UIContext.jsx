@@ -35,7 +35,8 @@ export function UIProvider({ children }) {
   // Ask any open details view (side panel or preview info) to switch tab: { tab, n } — n changes on every request.
   // A view that mounts just after the request (e.g. the panel opening) also honours it, via id + at.
   const [detailsTab, setDetailsTabState] = useState({ tab: null, id: null, at: 0, n: 0 });
-  const requestDetailsTab = useCallback((tab, id = null) => setDetailsTabState((p) => ({ tab, id, at: Date.now(), n: p.n + 1 })), []);
+  // focus: the details panel takes keyboard focus (opened from a file's menu, whose item disappears).
+  const requestDetailsTab = useCallback((tab, id = null, focus = false) => setDetailsTabState((p) => ({ tab, id, focus, at: Date.now(), n: p.n + 1 })), []);
   const [mobileNav, setMobileNav] = useState(false);
   // Current working folder: target for New / Upload. inFolder=false means no folder page is open.
   const [cwd, setCwd] = useState({ parentId: null, space: 'my', writable: true, inFolder: false, label: 'My Folders' });

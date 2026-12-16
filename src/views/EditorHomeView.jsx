@@ -224,7 +224,7 @@ export default function EditorHomeView({ kind }) {
               </span>
             </button>
             {templates.map((tpl) => (
-              <button type="button" key={tpl.id} className="eh-tpl" onClick={() => create(tpl)} title={tpl.description}>
+              <button type="button" key={tpl.id} className="eh-tpl" onClick={() => create(tpl)} title={t(tpl.description)}>
                 <TemplateThumb tpl={tpl} ext={k.ext} />
                 <span className="eh-tpl-cap">
                   <span className="eh-tpl-name truncate">{t(tpl.name)}</span>

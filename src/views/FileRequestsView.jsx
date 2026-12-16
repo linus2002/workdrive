@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Inbox, Plus, Copy, QrCode, ExternalLink, Trash2, ChevronDown, ChevronRight, KeyRound, CalendarClock, UserRound } from 'lucide-react';
 import { useDrive } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
-import { folderRoute, locationOf, isTrashedDeep } from '../store/selectors';
+import { locationOf, requestTarget } from '../store/selectors';
 import { formatDate, formatDateTime, toDateInput, fromDateInput } from '../utils/format';
 import { requestStatus, requestUrl } from '../utils/sharing';
 import PageHeader from '../components/layout/PageHeader';
@@ -60,8 +60,8 @@ export default function FileRequestsView() {
         ) : (
           <div className="request-list">
             {requests.map((r) => {
-              const folder = state.items[r.folderId];
-              const gone = !folder || isTrashedDeep(state.items, folder.id);
+              const dest = requestTarget(state, r); // a folder, or the top of My Folders / a team folder
+              const gone = !dest;
               const st = gone ? 'closed' : requestStatus(r, Date.now(), state); // closed while the admin has file requests turned off
               const files = r.uploads.reduce((n, u) => n + u.fileNames.length, 0);
               const expanded = open === r.id;
@@ -75,7 +75,7 @@ export default function FileRequestsView() {
                     <div className="grow min0">
                       <div className="strong truncate">{r.title}</div>
                       <div className="muted small truncate">
-                        {gone ? t('Folder deleted') : <Link to={folderRoute(folder)} className="cell-loc-link" title={t('Uploads go to {place}', { place: requestDestination(state, folder) })}>{requestDestination(state, folder)}</Link>}
+                        {gone ? t('Folder deleted') : <Link to={dest.route} className="cell-loc-link" title={t('Uploads go to {place}', { place: dest.label })}>{dest.label}</Link>}
                         {' · '}{t('{n, plural, one {# file received} other {# files received}}', { n: files })}
                         {r.expires && <> · <CalendarClock size={12} /> {st === 'expired' ? t('closed {date}', { date: formatDate(r.expires) }) : t('closes {date}', { date: formatDate(r.expires) })}</>}
                         {(r.secretHash || r.secret) && <> · <KeyRound size={12} /> {t('password')}</>}
@@ -116,7 +116,7 @@ export default function FileRequestsView() {
                               {u.fileIds.map((fid, i) => {
                                 const it = state.items[fid];
                                 return it && !it.trashed
-                                  ? <Link key={fid} className="chip" to={`${folderRoute(folder)}?highlight=${fid}&preview=${fid}`}><FileIcon item={it} size={14} /> {it.name}</Link>
+                                  ? <Link key={fid} className="chip" to={`${dest?.route || '/folders'}?highlight=${fid}&preview=${fid}`}><FileIcon item={it} size={14} /> {it.name}</Link>
                                   : <span key={fid} className="chip muted">{t('{name} (removed)', { name: u.fileNames[i] })}</span>;
                               })}
                             </div>

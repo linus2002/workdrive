@@ -450,11 +450,14 @@ export function useItemActions() {
     toast(value ? (items.length === 1 ? t('Added "{name}" to Favorites', { name: items[0].name }) : t('{n} items added to Favorites', { n: items.length })) : t('Removed from Favorites'), { type: 'success' });
   }, [api, toast, t]);
 
-  /** Open the details panel for an item, optionally on a tab ('comments' | 'versions' | 'activity'). */
-  const showDetails = useCallback((item, tab) => {
+  /**
+   * Open the details panel for an item, optionally on a tab ('comments' | 'versions' | 'activity').
+   * focus: the panel takes keyboard focus (from a menu, whose item is gone once it closes).
+   */
+  const showDetails = useCallback((item, tab, focus = false) => {
     setDetailsId(item.id);
     api.updateSettings({ showDetailsPanel: true });
-    if (tab) requestDetailsTab(tab, item.id);
+    if (tab || focus) requestDetailsTab(tab || null, item.id, focus);
   }, [api, setDetailsId, requestDetailsTab]);
 
   const toggleLock = useCallback((item) => {
@@ -491,7 +494,7 @@ export function useItemActions() {
           ? { id: 'deleteForever', label: items.length === 1 ? t('On legal hold — can’t delete') : t('Some items are on legal hold'), icon: ShieldAlert, disabled: items.every((i) => blocksPermanentDelete(state, i.id)) || !deletable.length, onClick: () => deleteForever(deletable) }
           : { id: 'deleteForever', label: t('Delete permanently'), icon: XCircle, danger: true, onClick: () => deleteForever(deletable), disabled: !deletable.length, hint: deletable.length ? undefined : t('Only the owner can delete this permanently') },
         single && { divider: true },
-        single && { label: t('View details'), icon: Info, onClick: () => showDetails(single) },
+        single && { label: t('View details'), icon: Info, onClick: () => showDetails(single, null, true) },
       ].filter(Boolean);
     }
     const ids = items.map((i) => i.id);
@@ -508,7 +511,7 @@ export function useItemActions() {
         { label: t('Rename shortcut'), icon: PenLine, onClick: () => openDialog('rename', { id: single.id }), disabled: !own, shortcut: 'F2' },
         { id: 'move', label: t('Move shortcut'), icon: FolderInput, onClick: () => openDialog('moveCopy', { ids, mode: 'move' }), disabled: !own },
         isPinned(state, single.id) ? { label: t('Unpin from sidebar'), icon: PinOff, onClick: () => togglePin(single) } : { label: t('Pin to sidebar'), icon: Pin, onClick: () => togglePin(single) },
-        { label: t('View details'), icon: Info, onClick: () => showDetails(single), shortcut: 'I' },
+        { label: t('View details'), icon: Info, onClick: () => showDetails(single, null, true), shortcut: 'I' },
         { divider: true },
         { id: 'trash', label: t('Remove shortcut'), icon: Trash2, danger: true, onClick: () => trash([single]), disabled: !own, shortcut: 'Del' },
       ].filter(Boolean);
@@ -558,17 +561,17 @@ export function useItemActions() {
       { label: t('Labels'), icon: Tag, onClick: () => openDialog('labels', { ids: items.map((i) => i.id) }), disabled: !editable, hint: editable ? undefined : why },
       items.every((i) => i.type === 'folder') && { label: t('Folder colour'), icon: Palette, onClick: () => openDialog('folderColor', { ids: items.map((i) => i.id) }), disabled: !editable },
       singleFile && { label: singleFile.meta ? t('Edit custom fields') : t('Add custom fields'), icon: ListPlus, onClick: () => openDialog('metadata', { id: singleFile.id }), disabled: !modifiable },
-      singleFile && { label: comments ? t('Comments ({n})', { n: comments }) : t('Comments'), icon: MessageSquare, onClick: () => showDetails(singleFile, 'comments') },
-      singleFile && { label: t('Version history'), icon: History, onClick: () => showDetails(singleFile, 'versions') },
+      singleFile && { label: comments ? t('Comments ({n})', { n: comments }) : t('Comments'), icon: MessageSquare, onClick: () => showDetails(singleFile, 'comments', true) },
+      singleFile && { label: t('Version history'), icon: History, onClick: () => showDetails(singleFile, 'versions', true) },
       singleFile?.versions?.length > 0 && { label: t('Compare versions'), icon: GitCompare, onClick: () => openDialog('compareVersions', { itemId: singleFile.id }) },
       mySign && { label: t('Sign document'), icon: PenTool, onClick: () => openDialog('signDocument', { requestId: mySign.id, signerId: mySign.mySigner.id }) },
       isPdf && !mySign && featureAvailable('signatures') && { label: t('Request signature'), icon: PenTool, onClick: () => openDialog('signRequest', { itemId: singleFile.id }), disabled: !editable },
       lockEntry || null,
       single && canCommentAccess(accesses[0]) && { label: t('Add task'), icon: CheckSquare, onClick: () => openDialog('task', { itemId: single.id }) },
       singleFile && editable && (pendingApproval
-        ? { label: t('View approval'), icon: BadgeCheck, onClick: () => showDetails(singleFile) }
+        ? { label: t('View approval'), icon: BadgeCheck, onClick: () => showDetails(singleFile, null, true) }
         : { label: t('Request approval'), icon: BadgeCheck, onClick: () => openDialog('approval', { itemId: singleFile.id }) }),
-      single && { label: t('View details'), icon: Info, onClick: () => showDetails(single), shortcut: 'I' },
+      single && { label: t('View details'), icon: Info, onClick: () => showDetails(single, null, true), shortcut: 'I' },
       { divider: true },
       sharedWithMe && items.every((i) => isHiddenShared(state, i.id))
         ? { id: 'trash', label: t('Add back to Shared with Me'), icon: RotateCcw, onClick: () => unhideShared(items) }

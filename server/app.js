@@ -1776,15 +1776,35 @@ export function createApp(config = {}) {
   const reqReadLimit = createRateLimiter({ max: config.requestReadMax ?? 60, windowMs: 60000 }); // request pages opened, per address
   const requestOf = (id) => (REQ_ID_RE.test(id) ? ws.lists.get('fileRequests')?.map.get(id)?.v || null : null);
   /** 'active', 'expired' or 'closed' (turned off, its folder or requester gone, or file requests off for everyone). */
+  /**
+   * Where a request's files go: { parentId, space } (parentId null: the top level of the requester's My Folders or of
+   * a team folder), or null when that place is gone.
+   */
+  const requestPlace = (r) => {
+    if (r.folderId != null) {
+      const folder = ws.items[r.folderId];
+      if (!folder || folder.type !== 'folder' || isTrashedDeep(ws.items, folder.id)) return null;
+      return { parentId: folder.id, space: folder.space };
+    }
+    if (r.space === 'my' || (typeof r.space === 'string' && r.space.startsWith('t') && !!ws.lists.get('teams')?.map.get(r.space)?.v)) return { parentId: null, space: r.space };
+    return null;
+  };
   const requestState = (r) => {
     if (!r || !r.enabled || ws.org?.policies?.fileRequests === false) return 'closed';
-    const folder = ws.items[r.folderId];
+    const place = requestPlace(r);
     const by = ws.userRows.get(r.createdBy);
-    if (!folder || folder.type !== 'folder' || isTrashedDeep(ws.items, folder.id) || !by || by.status !== 'active') return 'closed';
+    if (!place || !by || by.status !== 'active') return 'closed';
     if (r.expires && r.expires < Date.now()) return 'expired';
     // The requester must still be able to add files there.
-    if (!ws.canWriteTo(ws.stateFor(r.createdBy), folder.id, folder.space, r.createdBy)) return 'closed';
+    if (!ws.canWriteTo(ws.stateFor(r.createdBy), place.parentId, place.space, r.createdBy)) return 'closed';
     return 'active';
+  };
+  /** The name the upload page shows for where files go (a folder's name, a team folder's, or "My Folders"). */
+  const requestPlaceName = (r) => {
+    const place = requestPlace(r);
+    if (!place) return '';
+    if (place.parentId) return ws.items[place.parentId]?.name || '';
+    return place.space === 'my' ? 'My Folders' : ws.lists.get('teams')?.map.get(place.space)?.v?.name || '';
   };
   const reqCookieName = (id) => `wdq_${crypto.createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
   const reqUnlockValue = (r) => sign(secret, `req|${r.id}|${hashValue(r.secretHash || r.secret || null)}`);
@@ -1793,9 +1813,11 @@ export function createApp(config = {}) {
     const n = String(s || '').replace(/[\u0000-\u001f\u007f/\\]/g, '').trim().slice(0, 200); // eslint-disable-line no-control-regex
     return n === '.' || n === '..' ? '' : n;
   };
-  const uniqueChildName = (parentId, name) => {
+  /** A name not yet used in the folder (or, parentId null, the top level of `space`: for My Folders, the owner's). */
+  const uniqueChildName = (parentId, name, space = null, ownerId = null) => {
     const taken = new Set();
-    for (const it of Object.values(ws.items)) if (it.parentId === parentId && !it.trashed) taken.add(String(it.name).toLowerCase());
+    const here = (it) => (parentId ? it.parentId === parentId : !it.parentId && it.space === space && (space !== 'my' || it.ownerId === ownerId));
+    for (const it of Object.values(ws.items)) if (here(it) && !it.trashed) taken.add(String(it.name).toLowerCase());
     if (!taken.has(name.toLowerCase())) return name;
     const dot = name.lastIndexOf('.');
     const base = dot > 0 ? name.slice(0, dot) : name;
@@ -1821,7 +1843,7 @@ export function createApp(config = {}) {
     if (reqLocked(req, r)) { send(res, 200, { ...base, locked: true }); return; }
     send(res, 200, {
       ...base, locked: false, maxFileSize: maxUpload,
-      request: { id: r.id, title: String(r.title || ''), message: String(r.message || ''), requireIdentity: !!r.requireIdentity, folderName: ws.items[r.folderId]?.name || '' },
+      request: { id: r.id, title: String(r.title || ''), message: String(r.message || ''), requireIdentity: !!r.requireIdentity, folderName: requestPlaceName(r) },
     });
   });
 
@@ -1881,11 +1903,11 @@ export function createApp(config = {}) {
     } finally { release(owner, hold); }
     ws.bytesChanged(id);
     // The file is the requester's, added with their rights (the folder, its quota, the organization's rules).
-    const folder = ws.items[r.folderId];
+    const place = requestPlace(r); // checked by requestState above
     const now = Date.now();
     const item = {
-      id, name: uniqueChildName(folder.id, name), type: 'file', ext: (name.match(/\.([A-Za-z0-9]{1,10})$/)?.[1] || '').toLowerCase(), size: stored.size,
-      parentId: folder.id, space: folder.space, createdAt: now, modifiedAt: now, modifiedBy: owner, trashed: false,
+      id, name: uniqueChildName(place.parentId, name, place.space, owner), type: 'file', ext: (name.match(/\.([A-Za-z0-9]{1,10})$/)?.[1] || '').toLowerCase(), size: stored.size,
+      parentId: place.parentId, space: place.space, createdAt: now, modifiedAt: now, modifiedBy: owner, trashed: false,
       sharedWith: [], link: null, mime, description: '', version: 1, versions: [], comments: [], lock: null, labels: [], color: null, meta: null,
       uploadedBy: { name: uploader || 'Anonymous', email, requestId: r.id },
     };
@@ -1897,10 +1919,10 @@ export function createApp(config = {}) {
       throw new HttpError(403, out?.rejected[0]?.reason || 'This file couldn’t be saved', { code: 'request_refused' });
     }
     const who = uploader || email || 'Someone';
-    const place = String(folder.space || '').startsWith('t') ? `/team-folders/${folder.space}/${folder.id}` : `/folders/${folder.id}`;
+    const where = String(place.space || '').startsWith('t') ? `/team-folders/${place.space}${place.parentId ? `/${place.parentId}` : ''}` : `/folders${place.parentId ? `/${place.parentId}` : ''}`;
     try {
       ws.recordRequestUpload(r.id, { batch, name: uploader, email, fileId: id, fileName: item.name },
-        { text: `${who} uploaded files to your request "${String(r.title || '').slice(0, 200)}"`, link: `${place}?highlight=${id}` });
+        { text: `${who} uploaded files to your request "${String(r.title || '').slice(0, 200)}"`, link: `${where}?highlight=${id}` });
       auditRequestUpload(owner, r, item.name, `${who}${email && uploader ? ` <${email}>` : ''}`, ip);
     } catch (e) { console.error('Couldn’t record a file request upload', e); }
     send(res, 200, { ok: true, name: item.name, size: stored.size });
