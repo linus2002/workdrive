@@ -417,26 +417,58 @@ export function peopleWithAccess(state, item) {
   return state.users.filter((u) => ids.has(u.id));
 }
 
-/** Bytes per space (My Folders, each team folder), from one pass over the items. */
+const isTeamSpace = (space) => String(space || '').startsWith('t');
+/**
+ * Does this file count toward my My Folders storage? As the server counts it: every file I own outside team folders,
+ * also the ones I added to folders other people shared with me (space 'user' here), and not files others added to
+ * my folders (those count for them).
+ */
+export const countsForMe = (state, i) => i.type === 'file' && i.ownerId === state.meId && !isTeamSpace(i.space);
+
+/** Bytes per team folder, and of my own files (see countsForMe), from one pass over the items. */
 const usageBySpace = perItems((state) => {
   const m = new Map();
-  for (const i of Object.values(state.items)) if (i.type === 'file') m.set(i.space, (m.get(i.space) || 0) + (i.size || 0));
+  let mine = 0;
+  for (const i of Object.values(state.items)) {
+    if (i.type !== 'file') continue;
+    if (isTeamSpace(i.space)) m.set(i.space, (m.get(i.space) || 0) + (i.size || 0));
+    else if (i.ownerId === state.meId) mine += i.size || 0;
+  }
+  m.set('my', mine);
   return m;
 });
-export const teamUsage = (state, teamId) => usageBySpace(state).get(teamId) || 0;
-export const myUsage = (state) => usageBySpace(state).get('my') || 0;
+/**
+ * Server mode: the figures the server counts quotas with (state.storage, see Workspace.storageOf), so the meter and
+ * the checks here agree with what the server accepts. They also count what I can't see here (my files in folders
+ * no longer shared with me, my presentation media). Without them (browser-only demo, or before they arrive) the
+ * files here are counted.
+ */
+const serverStorage = (state) => (state.storage && Number.isFinite(state.storage.used) ? state.storage : null);
+export const teamUsage = (state, teamId) => {
+  const n = serverStorage(state)?.teams?.[teamId];
+  return Number.isFinite(n) ? n : usageBySpace(state).get(teamId) || 0;
+};
+export const myUsage = (state) => serverStorage(state)?.used ?? (usageBySpace(state).get('my') || 0);
+/** My Folders' limit in bytes (0 or less: no limit). */
+export const myQuota = (state) => {
+  const q = serverStorage(state)?.quota;
+  return Number.isFinite(q) ? q : Number(state.org?.userQuota) || 0;
+};
 
 /**
  * Would adding `bytes` to `space` go over its quota? Returns an error message, or null when it fits.
- * My Folders use the per-user quota; team folders use the team's quota.
+ * Outside team folders the bytes count for the file's owner (`ownerId`, me for a new file), as on the server: my own
+ * files use my per-person quota wherever they are, also in folders others shared with me. Someone else's file (a
+ * replacement of it) counts for them, whose usage isn't known here. Team folders use the team's quota.
  */
-export function quotaError(state, space, bytes) {
+export function quotaError(state, space, bytes, ownerId = state.meId) {
   if (!bytes) return null;
-  if (space === 'my') {
-    if (myUsage(state) + bytes > state.org.userQuota) return t('Not enough storage space in My Folders');
-  } else if (space && space.startsWith('t')) {
+  if (isTeamSpace(space)) {
     const team = state.teams.find((x) => x.id === space);
     if (team?.quota && teamUsage(state, space) + bytes > team.quota) return t('Not enough storage space in {name}', { name: team.name });
+  } else if ((space === 'my' || space === 'user' || !space) && ownerId === state.meId) {
+    const quota = myQuota(state);
+    if (quota > 0 && myUsage(state) + bytes > quota) return t('Not enough storage space in My Folders');
   }
   return null;
 }

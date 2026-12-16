@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { FileText, UserRoundCheck, Share2, Clock, Star, Trash2, Info } from 'lucide-react';
 import { useDrive, isHiddenShared, trashDeletable } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
-import { aliveItems, ancestors, trashedForMe, canSee, blocksPermanentDelete, shareActive } from '../store/selectors';
+import { aliveItems, countsForMe, ancestors, trashedForMe, canSee, blocksPermanentDelete, shareActive } from '../store/selectors';
 import FileBrowser from '../components/files/FileBrowser';
 import PageHeader from '../components/layout/PageHeader';
 import { useT } from '../i18n';
@@ -13,10 +13,10 @@ const alive = (state) => aliveItems(state.items);
 export function MyFilesView() {
   const { state } = useDrive();
   const t = useT();
-  const items = useMemo(() => alive(state).filter((i) => i.type === 'file' && i.ownerId === state.meId && i.space === 'my'), [state.items, state.meId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const items = useMemo(() => alive(state).filter((i) => countsForMe(state, i)), [state.items, state.meId]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="page page-browser">
-      <PageHeader title={t('My Files')} subtitle={t('Every file you own, across all of your folders.')} />
+      <PageHeader title={t('My Files')} subtitle={t('Every file you own outside team folders, also the ones you added to folders shared with you. These count toward your storage.')} />
       <FileBrowser items={items} loadingKey="my-files" sortScope="my-files" columns={['location', 'modified', 'size', 'shared']} foldersFirst={false}
         defaultSort={{ key: 'modified', dir: 'desc' }}
         emptyState={{ icon: FileText, title: t('No files yet'), text: t('Files you upload or create will appear here.') }} />

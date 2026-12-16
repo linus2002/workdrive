@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { useDrive, registerBlob, registerUploadedBlob, INLINE_TEXT_MAX } from './DriveStore';
+import { useDrive, registerBlob, registerUploadedBlob, discardUploadedBlob, INLINE_TEXT_MAX } from './DriveStore';
 import { isServerMode, bootInfo, fileStore } from '../data/storage';
 import { uploadBlob, watchUpload, cancelUpload } from '../data/storage/uploads';
 import { useUI } from './UIContext';
@@ -22,7 +22,7 @@ export const maxFileSize = () => (isServerMode() ? (bootInfo().maxUploadMb || 10
 export function cancelAllPlan(statusOf, batchOf = {}) {
   const ids = Object.keys(statusOf).filter((id) => statusOf[id] === 'uploading' || statusOf[id] === 'queued');
   const batches = new Set(ids.map((id) => batchOf[id]).filter(Boolean));
-  const kept = Object.keys(statusOf).filter((id) => statusOf[id] === 'done' && batches.has(batchOf[id])).length;
+  const kept = Object.keys(statusOf).filter((id) => (statusOf[id] === 'done' || statusOf[id] === 'saving') && batches.has(batchOf[id])).length;
   return { ids, kept };
 }
 
@@ -48,6 +48,15 @@ export const MAX_PARALLEL_UPLOADS = 4;
 const CREATE_BATCH_MS = 1000;
 const FINAL = new Set(['done', 'error', 'cancelled']);
 
+/**
+ * What the upload panel says when the server refused to add an uploaded file: its reason, in the person's language
+ * when it is one the app knows (the server's reasons are English sentences used as translation keys).
+ */
+export function uploadRefusedMessage(reason) {
+  const r = String(reason || '').trim();
+  return r ? tr('Not saved: {reason}', { reason: tr(r) }) : tr('The server didn’t accept this file');
+}
+
 const readAs = (file, kind) => new Promise((resolve, reject) => {
   const r = new FileReader();
   r.onload = () => resolve(r.result);
@@ -64,6 +73,27 @@ export async function readUploadExtras(file) {
     if (cat === 'text' && file.size <= INLINE_TEXT_MAX) out.content = await readAs(file, 'text');
   } catch { /* fall back to blob only */ }
   return out;
+}
+
+/**
+ * An upload whose file was just added (created: { id, name }): "Saving…" until the server has the file (api.whenItemSaved),
+ * then done and logged (log()). When the server refuses it, the entry fails with the server's reason, nothing is
+ * logged and the uploaded bytes are deleted (discard(id)); it can be tried again (as a new upload) unless the folder
+ * is gone (gone()). patch(entryId, fields) updates the entry. Resolves true when saved.
+ */
+export function confirmUpload(api, entry, created, { patch, log = () => {}, discard = () => {}, gone = () => false }) {
+  patch(entry.id, { status: 'saving', progress: 100, itemId: created.id, finalName: created.name, note: null });
+  let why = '';
+  return api.whenItemSaved(created.id, (reason) => { why = reason; }).then((ok) => {
+    if (ok) {
+      log();
+      patch(entry.id, { status: 'done' });
+      return true;
+    }
+    discard(created.id);
+    patch(entry.id, { status: 'error', progress: 0, itemId: null, fileId: null, error: uploadRefusedMessage(why), retryable: !gone() });
+    return false;
+  });
 }
 
 /** Is this destination folder gone (deleted, in Trash, or not a folder)? Uploads and new items must not go there. */
@@ -229,11 +259,29 @@ export function UploadProvider({ children }) {
       else patch(entry.id, { status: 'error', progress: 0, error: tr('Could not replace (locked, removed, or not enough storage)'), retryable: true });
       return;
     }
-    const opts = { name: file.name, size: file.size, parentId, space, mime: file.type, uploaded: true, silent: inBatch(entry.id), ...extras };
+    const opts = { name: file.name, size: file.size, parentId, space, mime: file.type, uploaded: true, silent: true, ...extras };
     const created = api.createFile(opts);
     registerBlob(created.id, file);
-    patch(entry.id, { status: 'done', progress: 100, itemId: created.id, finalName: created.name });
+    confirmCreated(entry, created);
   }, [api]); // eslint-disable-line react-hooks/exhaustive-deps -- patch only uses refs and setters
+
+  /**
+   * A file just added for an upload: "Saving…" until the server has it, then done (and logged: one entry for the
+   * batch, see settleBatch, or "File uploaded" for a single file). When the server refuses it (no space, the folder
+   * went to Trash, access removed) the entry fails with the server's reason, nothing is logged, and the uploaded
+   * bytes are deleted. In the browser-only demo it is done straight away.
+   */
+  const confirmCreated = (entry, created) => confirmUpload(api, entry, created, {
+    patch,
+    // A single file gets its own entry; a batch's files are logged together (settleBatch).
+    log: () => {
+      if (inBatch(entry.id)) return;
+      const team = entry.space?.startsWith('t') ? entry.space : undefined;
+      api.logEvent('File uploaded', created.name, team ? 'Team folder' : '', { teamId: team });
+    },
+    discard: (id) => { if (isServerMode()) discardUploadedBlob(id); },
+    gone: () => destinationGone(stateRef.current, entry.parentId),
+  });
 
   /**
    * Uploaded files waiting to be added to the workspace: added together in one change (api.createFiles) shortly
@@ -246,10 +294,11 @@ export function UploadProvider({ children }) {
     const list = toCreate.current.filter(({ entry }) => statusOf.current[entry.id] === 'uploading');
     toCreate.current = [];
     if (!list.length) return;
-    const created = api.createFiles(list.map(({ entry, opts }) => ({ ...opts, silent: inBatch(entry.id) })));
+    // Logged once the server has them (confirmCreated), never for a file it refused.
+    const created = api.createFiles(list.map(({ opts }) => ({ ...opts, silent: true })));
     list.forEach(({ entry }, i) => {
       registerUploadedBlob(created[i].id, entry.file);
-      patch(entry.id, { status: 'done', progress: 100, itemId: created[i].id, finalName: created[i].name, note: null });
+      confirmCreated(entry, created[i]);
     });
   };
   const createSoon = (entry, opts) => {
@@ -432,7 +481,7 @@ export function UploadProvider({ children }) {
 
   const clearFinished = useCallback(() => {
     tidyFolders();
-    setQueue((q) => q.filter((x) => x.status === 'uploading' || x.status === 'queued'));
+    setQueue((q) => q.filter((x) => x.status === 'uploading' || x.status === 'queued' || x.status === 'saving'));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Hide the panel. Uploads in progress keep going (the caller confirms before cancelling them). */

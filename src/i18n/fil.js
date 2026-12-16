@@ -265,7 +265,7 @@ export default {
   "Request approval": "Humiling ng pag-apruba",
   "Remove from Shared with Me": "Alisin sa Ibinahagi sa Akin",
   "My Files": "Aking mga File",
-  "Every file you own, across all of your folders.": "Lahat ng file na pagmamay-ari mo, sa lahat ng iyong folder.",
+  "Every file you own outside team folders, also the ones you added to folders shared with you. These count toward your storage.": "Lahat ng file na pagmamay-ari mo sa labas ng mga team folder, pati ang mga idinagdag mo sa mga folder na ibinahagi sa iyo. Kasama ang mga ito sa iyong storage.",
   "No files yet": "Wala pang file",
   "Files you upload or create will appear here.": "Lalabas dito ang mga file na ia-upload o gagawin mo.",
   "Files and folders other people have shared with you.": "Mga file at folder na ibinahagi sa iyo ng ibang tao.",
@@ -7097,4 +7097,8 @@ export default {
   "Blocked · too many wrong passwords": "Na-block · masyadong maraming maling password",
   "This file is empty, so it wasn’t sent.": "Walang laman ang file na ito, kaya hindi ito naipadala.",
   "Too many files for one .zip (at most 65,534). Download fewer at a time.": "Masyadong maraming file para sa isang .zip (hanggang 65,534 lang). Mag-download ng mas kaunti bawat beses.",
+  "Not saved: {reason}": "Hindi na-save: {reason}",
+  "The server didn’t accept this file": "Hindi tinanggap ng server ang file na ito",
+  "{n, plural, one {Saving # file…} other {Saving # files…}}": "{n, plural, one {Sine-save ang # file…} other {Sine-save ang # file…}}",
+  "This item has too many comments and markup. Delete some to add more.": "Masyadong marami ang komento at markup sa item na ito. Magbura ng ilan para makapagdagdag pa.",
 };

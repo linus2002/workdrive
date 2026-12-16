@@ -185,6 +185,8 @@ export function UploadConflictDialog({ files, parentId, space, conflicts, onClos
 const STATUS = {
   queued: { label: 'Waiting…', icon: Loader2 },
   uploading: { label: 'Uploading', icon: Loader2 },
+  // The bytes are in; waiting for the server to accept the file (see UploadContext confirmCreated).
+  saving: { label: 'Saving…', icon: Loader2 },
   done: { label: 'Uploaded', icon: CheckCircle2 },
   error: { label: 'Failed', icon: AlertCircle },
   cancelled: { label: 'Cancelled', icon: Ban },
@@ -210,7 +212,7 @@ const UploadRow = memo(function UploadRow({ x, cancel, retry, openPreview }) {
       ) : x.status === 'cancelled' || (x.status === 'error' && x.retryable) ? (
         <button className="icon-btn sm" onClick={() => retry(x.id)} aria-label={t('Retry {name}', { name: x.name })} data-tip={t('Retry')}><RotateCw size={15} /></button>
       ) : (
-        <S.icon size={17} className={x.status === 'done' ? 'text-success' : 'text-danger'} />
+        <S.icon size={17} className={x.status === 'done' ? 'text-success' : x.status === 'saving' ? 'spin text-primary' : 'text-danger'} />
       )}
     </li>
   );
@@ -238,6 +240,7 @@ export function UploadPanel() {
   const queue = u.queue;
   const summary = useMemo(() => {
     const active = queue.filter((x) => x.status === 'uploading' || x.status === 'queued');
+    const saving = queue.filter((x) => x.status === 'saving').length;
     const done = queue.filter((x) => x.status === 'done').length;
     const failed = queue.filter((x) => x.status === 'error').length;
     // Progress of the whole batch by size (finished files count as done), so it never goes backwards as files finish.
@@ -246,16 +249,16 @@ export function UploadPanel() {
     const counted = queue.slice(Math.max(0, firstActive)).filter((x) => x.status !== 'error' && x.status !== 'cancelled');
     const totalBytes = counted.reduce((s, x) => s + sizeOf(x), 0);
     const pct = active.length && totalBytes ? counted.reduce((s, x) => s + sizeOf(x) * (x.status === 'done' ? 100 : x.progress || 0), 0) / totalBytes : 100;
-    return { active, done, failed, pct };
+    return { active, saving, done, failed, pct };
   }, [queue]);
   const { shown, hidden } = useMemo(() => visibleUploads(queue, limit), [queue, limit]);
   if (!u.panelOpen || !queue.length) return null;
-  const { active, done, failed, pct } = summary;
-  const title = active.length ? t('{n, plural, one {Uploading # item} other {Uploading # items}}', { n: active.length }) : failed ? t('{n, plural, one {# upload complete, {failed} failed} other {# uploads complete, {failed} failed}}', { n: done, failed }) : t('{n, plural, one {# upload complete} other {# uploads complete}}', { n: done });
+  const { active, saving, done, failed, pct } = summary;
+  const title = active.length ? t('{n, plural, one {Uploading # item} other {Uploading # items}}', { n: active.length }) : saving ? t('{n, plural, one {Saving # file…} other {Saving # files…}}', { n: saving }) : failed ? t('{n, plural, one {# upload complete, {failed} failed} other {# uploads complete, {failed} failed}}', { n: done, failed }) : t('{n, plural, one {# upload complete} other {# uploads complete}}', { n: done });
   return (
     <section className="upload-panel slide-up" aria-label={t('Upload progress')}>
       <header className="up-head">
-        {active.length ? <Loader2 size={16} className="spin text-primary" /> : failed ? <AlertCircle size={16} className="text-danger" /> : <CheckCircle2 size={16} className="text-success" />}
+        {active.length || saving ? <Loader2 size={16} className="spin text-primary" /> : failed ? <AlertCircle size={16} className="text-danger" /> : <CheckCircle2 size={16} className="text-success" />}
         <strong className="grow">{title}</strong>
         {active.length > 0 && <button className="link-btn" onClick={() => u.cancelAll({ announce: true })}>{t('Cancel all')}</button>}
         <button className="icon-btn sm" onClick={() => u.setMinimized(!u.minimized)} aria-label={u.minimized ? t('Expand') : t('Minimize')}>{u.minimized ? <ChevronUp size={16} /> : <ChevronDown size={16} />}</button>

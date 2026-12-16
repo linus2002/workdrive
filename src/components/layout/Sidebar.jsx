@@ -10,7 +10,7 @@ import { requestStatus } from '../../utils/sharing';
 import { productivityCounts, newActivityCount } from '../../utils/productivity';
 import { useDrive, isHiddenShared } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
-import { childIds, ancestors, myUsage, accessOf, canEdit, trashedForMe, isTrashedDeep, canSee, folderRoute, parentRoute, locationOf, resolveItem, teamRoleOf, shareActive } from '../../store/selectors';
+import { childIds, ancestors, myUsage, myQuota, accessOf, canEdit, trashedForMe, isTrashedDeep, canSee, folderRoute, parentRoute, locationOf, resolveItem, teamRoleOf, shareActive } from '../../store/selectors';
 import { formatSize } from '../../utils/format';
 import { FolderGlyph, FileIcon, ProgressBar } from '../common';
 import { useDropTarget } from '../files/dnd';
@@ -208,7 +208,7 @@ export default function Sidebar() {
   const unseenShared = useMemo(() => Object.values(state.items).filter((i) => i.space === 'user' && !i.parentId && i.sharedWith.some((s) => s.userId === state.meId && shareActive(s)) && !i.lastOpened && !isHiddenShared(state, i.id)).length,
     [state.items, state.meId, state.settings]); // eslint-disable-line react-hooks/exhaustive-deps
   const used = myUsage(state);
-  const quota = state.org.userQuota;
+  const quota = myQuota(state);
   // No quota known yet (e.g. while 2FA still has to be set up, the server sends only the person's own account).
   const hasQuota = Number(quota) > 0;
   const pct = hasQuota ? Math.min(100, (used / quota) * 100) : 0;
