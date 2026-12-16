@@ -204,7 +204,7 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
     // The base of each change is the block as the room has it: a block drawn from the room can be written a little
     // differently on this page (a picture's attributes in another order…), which is no change by anyone else, and
     // must not make the room merge (or keep two copies of) the paragraph.
-    const sent = ops.map((op) => (op.t === 'put' && op.base != null && viewHtml.current.has(op.id) ? { ...op, base: viewHtml.current.get(op.id) }
+    const sent = ops.map((op) => ((op.t === 'put' || op.t === 'del') && op.base != null && viewHtml.current.has(op.id) ? { ...op, base: viewHtml.current.get(op.id) }
       : op.t === 'head' && viewHead.current != null ? { ...op, base: viewHead.current } : op));
     // These are now the room's view of those blocks too: a change from someone else won't redraw them.
     for (const op of ops) { if (op.t === 'put') viewHtml.current.set(op.id, op.html); else if (op.t === 'del') viewHtml.current.delete(op.id); else if (op.t === 'head') viewHead.current = op.v; }
@@ -345,8 +345,10 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
       // Each paragraph was checked unchanged (above), so this replaces it outright: here, based on what the page has;
       // for the room, on its own last copy of the paragraph. Leaving the recorded base (which may differ only in how
       // the HTML is written) made it look like someone else's edit, and the paragraph was kept twice.
-      const local = safe.map((op) => (op.t === 'put' && now.has(op.id) ? { ...op, base: now.get(op.id) } : op));
-      const remote = safe.map((op) => (op.t === 'put' && viewHtml.current.has(op.id) ? { ...op, base: viewHtml.current.get(op.id) } : op));
+      // (A delete carries its base too: the room keeps a block someone else changed instead of deleting it.)
+      const based = (op) => op.t === 'put' || (op.t === 'del' && op.base != null);
+      const local = safe.map((op) => (based(op) && now.has(op.id) ? { ...op, base: now.get(op.id) } : op));
+      const remote = safe.map((op) => (based(op) && viewHtml.current.has(op.id) ? { ...op, base: viewHtml.current.get(op.id) } : op));
       const target = applyDocOps(clone(read()), local);
       show(target, false);
       collab.send(remote);

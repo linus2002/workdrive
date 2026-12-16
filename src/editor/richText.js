@@ -1480,6 +1480,58 @@ function markerContent({ fmts, text }) {
   return out.trim() || '""';
 }
 /**
+ * Numbered lists continued after other paragraphs (pieces of one Word list, same data-num) count on through the
+ * document as Word counts: each later piece's start is recomputed from the items before it (headings numbered from
+ * the list count too; an item at a level restarts the levels below it). Only the first piece of a level keeps the
+ * start it was given. A start frozen at import showed two clause 3s once a clause was added, and the export made a
+ * restart of it. Changes `root` in place; returns whether anything changed.
+ */
+export function renumberLists(root) {
+  if (!root?.querySelectorAll) return false;
+  const cnt = new Map(); // data-num → numbers counted so far, per level
+  const isList = (n) => n.tagName === 'OL' || n.tagName === 'UL';
+  const depthOf = (el) => { let l = 0; for (let p = el.parentElement; p && p !== root; p = p.parentElement) if (isList(p)) l++; return Math.min(8, l); };
+  const counted = (key) => { let c = cnt.get(key); if (!c) cnt.set(key, (c = [])); return c; };
+  /** An item only holding the place of the one above a deeper item (no number, nothing of its own). */
+  const holds = (li) => li?.tagName === 'LI' && /list-style-type:\s*none/.test(li.getAttribute('style') || '')
+    && [...li.childNodes].every((k) => (k.nodeType === 3 ? !k.nodeValue.replace(/\u200b/g, '').trim() : k.nodeType !== 1 || isList(k) || k.tagName === 'BR'));
+  let changed = false;
+  for (const el of root.querySelectorAll('ol[data-num], ul[data-num], li, h1[data-num], h2[data-num], h3[data-num], h4[data-num], h5[data-num], h6[data-num], p[data-num]')) {
+    if (el.tagName === 'LI') {
+      const list = el.parentElement;
+      if (!list || !isList(list) || !list.hasAttribute('data-num')) continue;
+      const c = counted(list.getAttribute('data-num'));
+      const lvl = depthOf(list);
+      c[lvl] = (c[lvl] ?? 0) + 1;
+      if (!holds(el)) c.length = lvl + 1; // deeper levels start again (not under a place holder: same item)
+      continue;
+    }
+    const key = el.getAttribute('data-num');
+    const c = counted(key);
+    if (!isList(el)) { // a numbered heading
+      const s = parseListSpec(el.getAttribute('data-lt'));
+      if (!s) continue;
+      c[s.lvl] = (c[s.lvl] ?? 0) + 1;
+      c.length = s.lvl + 1;
+      continue;
+    }
+    if (el.tagName !== 'OL') continue;
+    const lvl = depthOf(el);
+    const given = el.hasAttribute('start') && Number(el.getAttribute('start')) >= 0 ? Number(el.getAttribute('start')) : 1;
+    if (c[lvl] == null) { c[lvl] = given - 1; continue; } // the first piece of this level: its own start
+    // A piece opened only to reach a deeper item starts with an item holding the place of the one above (no number
+    // of its own): it shows that number again, so the next item there counts on from it.
+    const holder = holds(el.firstElementChild);
+    const start = Math.max(0, c[lvl] + (holder ? 0 : 1));
+    c[lvl] = start - 1;
+    if (start === given) continue;
+    if (start === 1) el.removeAttribute('start'); else el.setAttribute('start', String(start));
+    changed = true;
+  }
+  return changed;
+}
+
+/**
  * CSS drawing Word's list and heading numbers ("1.1", "(a)", "Article 1") for the elements carrying a level text
  * (data-lt) under `root` (an element or document): one counter per Word level, so a number can show the numbers of
  * the levels above it, each in its own style. Lists keep their start number (start="…") and any items added later.
@@ -1582,6 +1634,7 @@ export function docxParts(html, { title = '' } = {}) {
     return `<w:bookmarkStart w:id="${n}" w:name="${xmlEsc(id.slice(0, 40))}"/><w:bookmarkEnd w:id="${n}"/>${runs}`;
   };
   const root = parseHtml(sanitizeHtml(body)).body;
+  renumberLists(root); // continued list pieces count on (an older saved start isn't made a restart)
   // Comments (one comment may highlight several pieces of text); replies become Word replies to it.
   const cmts = new Map();
   root.querySelectorAll('span.doc-comment[data-cid]').forEach((sp) => {

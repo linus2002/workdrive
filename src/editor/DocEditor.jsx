@@ -17,9 +17,9 @@ import {
   Globe, Focus, Glasses, SquareSplitVertical, ArrowUp, ArrowDown, Plus, LetterText, ChevronsLeft, ChevronsRight, Rows3,
   TableCellsMerge, TableCellsSplit, Grid2x2, SquareDashed, TableProperties, MoveHorizontal,
 } from 'lucide-react';
-import { splitDoc, joinDoc, sanitizeHtml, docHtmlOf, PAGE_SIZES, MARGINS, pageInches, printDoc, htmlToDocx, PAGE_CSS, DEFAULT_FONT, DEFAULT_SIZE_PT, hfFill, docxToHtml, textToHtml, marginsOf, columnStyle, LINE_NUMBERS, htmlToText, DEFAULT_SETUP, commentThread, numberingCss } from './richText';
+import { splitDoc, joinDoc, sanitizeHtml, docHtmlOf, PAGE_SIZES, MARGINS, pageInches, printDoc, htmlToDocx, PAGE_CSS, DEFAULT_FONT, DEFAULT_SIZE_PT, hfFill, docxToHtml, textToHtml, marginsOf, columnStyle, LINE_NUMBERS, htmlToText, DEFAULT_SETUP, commentThread, numberingCss, renumberLists } from './richText';
 import {
-  MERGE_TYPES, ENVELOPES, LABEL_PRODUCTS, hasList, activeRecords, recordObj, mfLabel, mfValue, mergeFieldNames, guessMap, parseCsv, listFromGrid, mergeCopies, headerLine, encodeHeader,
+  MERGE_TYPES, ENVELOPES, LABEL_PRODUCTS, hasList, activeRecords, recordObj, mfLabel, mfValue, mergeFieldNames, guessMap, parseCsv, decodeText, listFromGrid, mergeCopies, headerLine, encodeHeader,
 } from './mail';
 import {
   AddressListDialog, RecipientsDialog, MatchFieldsDialog, AddressBlockDialog, GreetingDialog, RuleDialog, FinishDialog, EmailsDialog, EnvelopesDialog,
@@ -469,6 +469,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     emitTimer.current = 0;
     setPending(false);
     if (!ed.current) return;
+    // Pieces of a Word list continued after other paragraphs renumber when an item is added or removed (W5).
+    renumberLists(ed.current);
     // Live: only the paragraphs that changed are read and sent (docLive); nothing else needs the whole page.
     if (liveRef.current) { liveRef.current.sync(); return; }
     lastEmitted.current = pageHtml();
@@ -539,7 +541,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const altRef = useRef(null); // opens Alt Text for the picture last inserted
   const redo = () => { if (!canEdit('history')) return; if (collab) { liveStep(liveRef.current?.redo()); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i < h.stack.length - 1) { h.i += 1; applySnap(h.stack[h.i]); } };
   /** Call after any change made by a command. */
-  const changed = () => { syncRefs(); pushHistory(); emit(); refresh(); };
+  const changed = () => { if (ed.current) renumberLists(ed.current); syncRefs(); pushHistory(); emit(); refresh(); };
 
   /* ----- Formatting state for the ribbon ----- */
   const refreshFrame = useRef(0);
@@ -2151,6 +2153,16 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       changed();
       return;
     }
+    if (/[\r\n]/.test(text)) {
+      // Several lines (plain-text paste, Keep Text Only, a drop): one tracked paragraph per line, as an untracked
+      // paste makes. A single <ins> holding "\n" looked like lines but was one paragraph, and Word got one line.
+      const html = text.replace(/\r\n?/g, '\n').split('\n').map((l) => `<p>${l ? escHtml(l) : '<br>'}</p>`).join('');
+      const caret = trackedInsertBlocks(r, html, author, ed.current);
+      const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(caret); rangeRef.current = caret.cloneRange();
+      elOf(caret.startContainer)?.scrollIntoView?.({ block: 'nearest' });
+      changed();
+      return;
+    }
     let at = r.cloneRange();
     if (!r.collapsed) { const res = trackDelete(r, author, ed.current); at = document.createRange(); if (res?.last?.isConnected) at.setStartAfter(res.last); else at.setStart(r.startContainer, r.startOffset); }
     const inDel = elOf(at.startContainer)?.closest('del.rev-del');
@@ -2574,7 +2586,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const readListFile = async (file) => {
     if (!file) return;
     try {
-      const grid = /\.xlsx$/i.test(file.name) ? await xlsxGrid(file, 2001, 60) : parseCsv(await file.text());
+      const grid = /\.xlsx$/i.test(file.name) ? await xlsxGrid(file, 2001, 60) : parseCsv(decodeText(await file.arrayBuffer()));
       applyList(listFromGrid(grid), file.name);
     } catch {
       toast(t('Couldn’t read that list. Use a CSV, text or Excel (.xlsx) file whose first row names the columns.'), { type: 'error' });

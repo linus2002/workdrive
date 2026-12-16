@@ -154,6 +154,19 @@ export function mfValue(mf, opt, rec, merge, ctx = {}) {
   }
 }
 
+/**
+ * Turn the bytes of a recipient list into text. Excel on Windows saves "CSV (Comma delimited)" as Windows-1252
+ * (no BOM) and "Unicode Text" as UTF-16 LE with a BOM; "CSV UTF-8" has a UTF-8 BOM. Reading every file as UTF-8
+ * turned ñ, á and é into �. BOMs win; otherwise strict UTF-8, falling back to Windows-1252.
+ */
+export function decodeText(buf) {
+  const b = buf instanceof Uint8Array ? buf : new Uint8Array(buf || new ArrayBuffer(0));
+  if (b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) return new TextDecoder('utf-8').decode(b.subarray(3));
+  if (b[0] === 0xFF && b[1] === 0xFE) return new TextDecoder('utf-16le').decode(b.subarray(2));
+  if (b[0] === 0xFE && b[1] === 0xFF) return new TextDecoder('utf-16be').decode(b.subarray(2));
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { return new TextDecoder('windows-1252').decode(b); }
+}
+
 /** Read a CSV / tab-separated text into rows (quotes, doubled quotes and line breaks inside quotes handled). */
 export function parseCsv(text) {
   const t = String(text || '').replace(/^\uFEFF/, ''); // byte-order mark from Excel's "CSV UTF-8"
