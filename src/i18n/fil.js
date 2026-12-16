@@ -7101,4 +7101,12 @@ export default {
   "The server didn’t accept this file": "Hindi tinanggap ng server ang file na ito",
   "{n, plural, one {Saving # file…} other {Saving # files…}}": "{n, plural, one {Sine-save ang # file…} other {Sine-save ang # file…}}",
   "This item has too many comments and markup. Delete some to add more.": "Masyadong marami ang komento at markup sa item na ito. Magbura ng ilan para makapagdagdag pa.",
+  "Row Labels": "Mga label ng row",
+  "Grand Total": "Kabuuang lahat",
+  "(blank)": "(blangko)",
+  "Sum of {field}": "Sum ng {field}",
+  "Count of {field}": "Bilang ng {field}",
+  "Average of {field}": "Average ng {field}",
+  "Max of {field}": "Max ng {field}",
+  "Min of {field}": "Min ng {field}",
 };

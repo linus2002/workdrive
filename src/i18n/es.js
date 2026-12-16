@@ -7101,4 +7101,12 @@ export default {
   "The server didn’t accept this file": "El servidor no aceptó este archivo",
   "{n, plural, one {Saving # file…} other {Saving # files…}}": "{n, plural, one {Guardando # archivo…} other {Guardando # archivos…}}",
   "This item has too many comments and markup. Delete some to add more.": "Este elemento tiene demasiados comentarios y marcas. Elimina algunos para agregar más.",
+  "Row Labels": "Etiquetas de fila",
+  "Grand Total": "Total general",
+  "(blank)": "(en blanco)",
+  "Sum of {field}": "Suma de {field}",
+  "Count of {field}": "Cuenta de {field}",
+  "Average of {field}": "Promedio de {field}",
+  "Max of {field}": "Máx. de {field}",
+  "Min of {field}": "Mín. de {field}",
 };
