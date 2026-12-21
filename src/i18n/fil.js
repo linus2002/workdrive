@@ -133,6 +133,7 @@ export default {
   "{n, plural, one {# member} other {# members}}": "{n, plural, other {# miyembro}}",
   "Only you": "Ikaw lang",
   "{n, plural, one {# person} other {# people}}": "{n, plural, other {# tao}}",
+  "{n, plural, one {# person} other {# people}} and a link": "{n, plural, other {# tao}} at isang link",
   "Link sharing on": "Naka-on ang pagbabahagi ng link",
   "Shortcut to {name}": "Shortcut papunta sa {name}",
   "Shortcut": "Shortcut",

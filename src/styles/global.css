@@ -662,17 +662,23 @@ a.crumb:hover { background: var(--bg-hover); color: var(--text); }
 .load-more { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--text-2); font-size: 13px; padding: 16px; }
 
 /* list */
-.file-list { --cols: 160px 150px 110px 140px; min-width: 0; }
+.file-list { --cols: 160px 150px 110px 140px; --check-w: 44px; min-width: 0; }
+/* With a mouse (as in Google Drive) there are no checkboxes: a click highlights the row, Ctrl/Shift+click and
+   Ctrl+A select more. Touch screens keep them, for selecting with a long press. */
+@media (pointer: fine) {
+  .file-list { --check-w: 4px; }
+  .file-row > .cell-check { visibility: hidden; overflow: hidden; }
+  .tile-check, .tile-check.show { display: none !important; }
+}
 .file-row {
-  display: grid; grid-template-columns: 44px minmax(220px, 1fr) var(--cols) 96px; align-items: center;
+  display: grid; grid-template-columns: var(--check-w) minmax(220px, 1fr) var(--cols) 96px; align-items: center;
   height: var(--row-h); padding: 0 16px 0 12px; border-bottom: 1px solid var(--border); cursor: default; user-select: none; position: relative;
   transition: background 0.08s;
 }
 /* On laptop widths the other columns share the space with the name instead of taking their full width first (M35). */
-@media (max-width: 1400px) { .file-row { grid-template-columns: 44px minmax(200px, 5fr) var(--cols-fr, var(--cols)) 96px; } }
+@media (max-width: 1400px) { .file-row { grid-template-columns: var(--check-w) minmax(200px, 5fr) var(--cols-fr, var(--cols)) 96px; } }
 .file-row:not(.file-head):hover { background: var(--bg-sub); }
-.file-row.selected { background: var(--primary-soft) !important; }
-.file-row.selected::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--primary); }
+.file-row.selected { background: var(--tile-selected, var(--primary-soft-2)) !important; } /* the same light blue as selected grid tiles, as in Google Drive */
 .file-row.focused { box-shadow: inset 0 0 0 1px var(--primary-soft-2); }
 .file-row.drop-over { background: var(--primary-soft); box-shadow: inset 0 0 0 2px var(--primary); }
 .file-row[draggable='true'] { cursor: default; }
@@ -1156,7 +1162,7 @@ body:has(.browser.with-details) .upload-panel { right: 340px; }
      width), so the cells left don't shift into the wrong tracks and no part of the row stays empty (audit 5 U4) */
   .file-list.cols-4 { --cols-fr: var(--cols-fr-3) !important; }
   /* the name gives the other columns a bigger share than on wide screens, so their text isn't cut first */
-  .file-row { grid-template-columns: 44px minmax(180px, 3fr) var(--cols-fr, var(--cols)) 96px; }
+  .file-row { grid-template-columns: var(--check-w) minmax(180px, 3fr) var(--cols-fr, var(--cols)) 96px; }
   .file-list.cols-4 .file-row > .cell:nth-child(6) { display: none; }
   .browser.with-details .details-panel { position: absolute; right: 0; top: 0; bottom: 0; z-index: 40; box-shadow: var(--shadow-lg); }
   .browser { position: relative; }

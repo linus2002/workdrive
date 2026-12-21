@@ -133,6 +133,7 @@ export default {
   "{n, plural, one {# member} other {# members}}": "{n, plural, one {# miembro} other {# miembros}}",
   "Only you": "Solo tú",
   "{n, plural, one {# person} other {# people}}": "{n, plural, one {# persona} other {# personas}}",
+  "{n, plural, one {# person} other {# people}} and a link": "{n, plural, one {# persona} other {# personas}} y un enlace",
   "Link sharing on": "Compartir por enlace activado",
   "Shortcut to {name}": "Acceso directo a {name}",
   "Shortcut": "Acceso directo",

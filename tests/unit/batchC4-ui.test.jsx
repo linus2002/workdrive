@@ -108,11 +108,13 @@ describe('U12: link-only sharing says so in the Shared column', () => {
     expect(html).toContain('title="Anyone with the link"');
     expect(render(COLUMNS.shared.render(file({ enabled: true, access: 'org' }), state))).toContain('title="Anyone at Acme"');
   });
-  it('keeps "Only you" and the people count (plus a link chip) as before', () => {
-    expect(render(COLUMNS.shared.render(file(null), state))).toContain('Only you');
+  it('keeps "Only you" (no lock icon) and the people count, saying "and a link" in words', () => {
+    const only = render(COLUMNS.shared.render(file(null), state));
+    expect(only).toContain('Only you');
+    expect(only).not.toContain('<svg');
     const html = render(COLUMNS.shared.render(file({ enabled: true, access: 'org' }, [{ userId: 'u2', role: 'viewer' }]), state));
-    expect(html).toContain('1 person');
-    expect(html).toContain('link-chip');
+    expect(html).toContain('1 person and a link');
+    expect(html).not.toContain('<svg');
     expect(html).not.toContain('Shared by link');
   });
 });

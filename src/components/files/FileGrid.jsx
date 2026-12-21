@@ -15,6 +15,9 @@ import { blobRegistry } from '../../store/DriveStore';
 import { useT } from '../../i18n';
 import { labelName } from '../../data/builtinText';
 
+// With a mouse there are no checkboxes (see .tile-check in global.css): the item keeps its icon when selected.
+const touchScreen = () => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
+
 function CardThumb({ item }) {
   const t = useT();
   const url = useImageThumb(item, thumbUrl(item));
@@ -35,7 +38,7 @@ export const FolderTile = memo(function FolderTile({ item, state, selected, focu
     <div className={`folder-tile ${selected ? 'selected' : ''} ${focused ? 'focused' : ''} ${drop.over ? 'drop-over' : ''}`} data-id={item.id} {...tap} onDoubleClick={openOnDoubleClick(onOpen, item)} onContextMenu={(e) => onContext(e, item)}
       {...dragSourceProps(item, selectedIds, draggable)} {...drop.props} role="row" id={`fi-${item.id}`} aria-selected={selected} aria-label={t('{name}, folder, {count}', { name: item.name, count: countLabel })}>
       <div className={`tile-check ${selected || selectionMode ? 'show' : ''}`} role="gridcell"><Checkbox checked={selected} onChange={() => toggleSelect(item)} label={t('Select {name}', { name: item.name })} /></div>
-      {!(selected || selectionMode) && <FolderGlyph size={20} shared={item.sharedWith?.length > 0} color={item.color || teamColor} />}
+      {!((selected || selectionMode) && touchScreen()) && <FolderGlyph size={20} shared={item.sharedWith?.length > 0} color={item.color || teamColor} />}
       <div className="min0 grow" role="gridcell">
         <div className="card-name-row">
           <div className="tile-name truncate" title={`${item.name} · ${countLabel}`}><Highlight text={item.name} query={query} /></div>
@@ -71,7 +74,7 @@ export const FileCard = memo(function FileCard({ item, state, selected, focused,
       <div className="card-body" role="gridcell">
         {/* While selecting, the checkbox takes the file icon's place (as on folder tiles). */}
         <div className={`tile-check ${selected || selectionMode ? 'show' : ''}`}><Checkbox checked={selected} onChange={() => toggleSelect(item)} label={t('Select {name}', { name: item.name })} /></div>
-        {!(selected || selectionMode) && <FileIcon item={item} size={18} />}
+        {!((selected || selectionMode) && touchScreen()) && <FileIcon item={item} size={18} />}
         <div className="card-name-row min0 grow">
           <div className="card-name truncate" title={`${item.name}
 ${meta}`}><Highlight text={item.name} query={query} /></div>
