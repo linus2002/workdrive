@@ -1,7 +1,7 @@
 // First-page previews for grid cards (like Google Drive): the real start of a document, the top-left cells of a
 // spreadsheet, the first slide, the first lines of code. Everything is drawn with HTML in container-relative
 // units, so it scales with the card.
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Play } from 'lucide-react';
 import { blobRegistry } from '../../store/DriveStore';
 import { getFileType } from '../../utils/fileTypes';
@@ -13,13 +13,24 @@ import { useVideoThumb } from './useVideoThumb';
 import { formatDuration } from '../../utils/videoThumb';
 import { useT } from '../../i18n';
 
+// Rich documents are drawn as their real first page (formatting, tables, pictures), from the document code.
+const DocThumb = lazy(() => import('../../editor/DocThumb'));
+const RICH_MAX = 8 * 1024 * 1024; // larger documents (big pictures) show their text instead
+
 const PROSE_TEXT = new Set(['txt', 'md', 'markdown', 'rtf', 'log']);
 const MAX_ROWS = 24;
 const MAX_COLS = 8;
 
 // A big file on a server counts as "no bytes here": its card shows the file icon instead of downloading it.
 const hasBytes = (item) => !!(item.dataUrl || (thumbAllowed(item) && blobRegistry.get(item.id)));
-const blobOf = (item) => blobRegistry.get(item.id)?.blob || (item.dataUrl ? fetch(item.dataUrl).then((r) => r.blob()) : null);
+// On a server the bytes may still be downloading (get() hands back a placeholder without them): wait for them,
+// or the card would remember "nothing to show" for this version.
+const blobOf = async (item) => {
+  const here = blobRegistry.get(item.id)?.blob;
+  if (here) return here;
+  if (item.dataUrl) return (await fetch(item.dataUrl)).blob();
+  return (await blobRegistry.load(item.id).catch(() => null))?.blob || null;
+};
 /** An upload whose bytes aren't in this browser: nothing real to show, and no sample either. */
 const missingUpload = (item) => !!item.mime && !hasBytes(item) && item.content == null && !item.sheet && !item.slides;
 
@@ -37,6 +48,7 @@ function syncContent(item) {
     return undefined;
   }
   if (cat === 'document' || cat === 'pdf') {
+    if (cat === 'document' && typeof item.html === 'string' && item.html.length <= RICH_MAX) return { kind: 'rich', html: item.html };
     if (item.content != null) return { kind: 'doc', paras: paragraphsOf(item.content) };
     if (!hasBytes(item)) return missingUpload(item) ? null : { kind: 'doc', paras: paragraphsOf(sampleText(item)) };
     return cat === 'pdf' ? null : undefined; // PDFs with bytes are rendered by pdf.js (usePdfThumb)
@@ -64,6 +76,10 @@ async function readContent(item) {
   if (cat === 'presentation') return item.ext === 'pptx' ? { kind: 'slide', ...(await pptxFirstSlide(blob)) } : null;
   if (cat === 'document') {
     if (item.ext !== 'docx') return null;
+    try {
+      const html = await (await import('../../editor/richText')).docxToHtml(blob);
+      if (html && html.length <= RICH_MAX) return { kind: 'rich', html };
+    } catch { /* fall back to the text */ }
     const paras = await docxParagraphs(blob);
     if (paras[0] && paras[0].text.length < 120) paras[0] = { ...paras[0], heading: true }; // a short opening line is the title
     return { kind: 'doc', paras };
@@ -197,6 +213,7 @@ export default function CardPreview({ item }) {
 function DocumentPreview({ item, t }) {
   const content = useCardContent(item);
   if (content === 'loading') return <div className="tp-page" aria-hidden="true" />;
+  if (content?.kind === 'rich') return <Suspense fallback={<div className="tp-page" aria-hidden="true" />}><DocThumb html={content.html} /></Suspense>;
   if (content?.kind === 'doc' && content.paras.length) return <DocPage paras={content.paras} />;
   if (content?.kind === 'code' && content.text.trim()) return <pre className="tp-code" aria-hidden="true">{content.text}</pre>;
   if (content?.kind === 'sheet' && content.rows.length) return <SheetPage rows={content.rows} />;

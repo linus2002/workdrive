@@ -739,6 +739,9 @@ a.crumb:hover { background: var(--bg-hover); color: var(--text); }
 /* First-page previews (CardPreview): sized in container units so they scale with the card. Documents are
    always white paper with dark text, as in the file itself. */
 .tp-page { position: absolute; inset: 0; background: #fff; color: #202124; padding: 6cqw 8cqw; overflow: hidden; font-size: 2.5cqw; line-height: 1.45; text-align: left; }
+/* A rich document's real first page, laid out at full page width and scaled to the card. */
+.tp-rich { padding: 0; font-size: initial; line-height: normal; pointer-events: none; }
+.tp-rich-page { transform-origin: 0 0; background: #fff; color: #000; box-sizing: border-box; }
 .tp-title { font-weight: 700; font-size: 4.2cqw; line-height: 1.25; margin-bottom: 2.4cqw; }
 .tp-h { font-weight: 700; font-size: 2.9cqw; margin: 2.2cqw 0 1cqw; }
 .tp-p { margin: 0 0 1.6cqw; white-space: pre-wrap; overflow-wrap: anywhere; }
