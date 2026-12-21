@@ -38,7 +38,7 @@ import {
   printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt as deleteSheetAt0, xlsxExportGaps,
   isSheetHidden, visibleActive,
 } from './workbook';
-import { setCellRaw, findCells, replaceText, removeDuplicateRows, clipText, clipAttr, readClip, clampFreeze, excelClipHints, pasteValue } from './editorOps';
+import { setCellRaw, findCells, replaceText, removeDuplicateRows, clipText, clipAttr, readClip, clampFreeze, excelClipHints, pasteValue, stampText, wrapsEntry } from './editorOps';
 import { permuteRows } from './structure';
 import { ensureSheetIds, diffBook, applyOps as applyBookOps, invertOps, transformOps as transformBookOps, MACROS as BOOK_MACROS, copyBook, trackBook, ownBook } from './collab';
 
@@ -924,6 +924,10 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     onPending(pendingNow);
   }, [pendingNow]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { if (pendingSent.current) onPending?.(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Text typed with a line break (Alt+Enter) turns on Wrap Text for its cell, so the row grows to show every line, as in Excel.
+  const wrapBreaks = (sh, r, c, text) => {
+    if (wrapsEntry(text, effFmt(sh, r, c))) patchFmt(sh, { r1: r, c1: c, r2: r, c2: c }, { wrap: true });
+  };
   const commitEdit = (dr = 0, dc = 0, { all = false, force = false } = {}) => {
     const e = live.current.edit;
     if (!e) return;
@@ -948,8 +952,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         const g = clampRange(sh, sel);
         const { raw } = parseInput(tidyFormula(e.text), effFmt(sh, e.r, e.c));
         // Rows a filter hides are left alone, as in Excel.
-        for (let r = g.r1; r <= g.r2; r++) if (!filteredOut.has(r)) for (let c = g.c1; c <= g.c2; c++) writeCell(sh, r, c, raw[0] === '=' ? shiftByCell(raw, r - e.r, c - e.c) : e.text);
-      } else writeCell(sh, e.r, e.c, e.text, { widen: true });
+        for (let r = g.r1; r <= g.r2; r++) if (!filteredOut.has(r)) for (let c = g.c1; c <= g.c2; c++) { writeCell(sh, r, c, raw[0] === '=' ? shiftByCell(raw, r - e.r, c - e.c) : e.text); wrapBreaks(sh, r, c, e.text); }
+      } else { writeCell(sh, e.r, e.c, e.text, { widen: true }); wrapBreaks(sh, e.r, e.c, e.text); }
     });
     setEdit(null);
     pointRef.current = null;
@@ -1571,7 +1575,9 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         z: () => (e.shiftKey ? redo() : undo()), y: redo,
         b: () => toggle('b'), i: () => toggle('i'), u: () => toggle('u'), 5: () => toggle('s'),
         d: () => fillShortcut('down'), r: () => fillShortcut('right'), e: () => flashFillNow(), k: () => linkDialog(), '`': () => setShowFormulas((x) => !x),
-        ';': () => { if (!readOnly) { const t = new Date(); mutate((sh) => writeCell(sh, act.r, act.c, `${t.getMonth() + 1}/${t.getDate()}/${t.getFullYear()}`)); } },
+        // Ctrl+; / Ctrl+Shift+; start an edit holding today's date / the time, as Excel does: Enter keeps it, Esc
+        // leaves the cell as it was.
+        ';': () => { if (!readOnly) startEdit(stampText(false), 'enter'); },
         p: () => printSheet(bookRef.current, si, name),
         ' ': () => select({ r: 0, c: act.c }, { r: MAX_ROWS - 1, c: foc.c }, { scrollTo: false }),
         l: () => e.shiftKey && toggleFilter(),
@@ -1585,7 +1591,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
         '+': () => { if (readOnly) return; if (isFullRow(sel)) insertAxis('row'); else if (isFullCol(sel)) insertAxis('col'); else cellDialog('insert'); },
         9: () => { if (!readOnly && !e.shiftKey) hideAxis('row', true); },
         0: () => { if (!readOnly && !e.shiftKey) hideAxis('col', true); },
-        ':': () => { if (!readOnly) { const t = new Date(); const h = t.getHours(); mutate((sh) => writeCell(sh, act.r, act.c, `${((h + 11) % 12) + 1}:${String(t.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`)); } },
+        ':': () => { if (!readOnly) startEdit(stampText(true), 'enter'); },
 
       };
       if (readOnly && !['a', 'f', 'g', 'p', ' ', 'c'].includes(lk)) return;
@@ -1610,6 +1616,17 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       if (e.key === 'ArrowDown') { e.preventDefault(); setAcIdx((i) => (i + 1) % acList.length); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); setAcIdx((i) => (i - 1 + acList.length) % acList.length); return; }
       if (e.key === 'Tab') { e.preventDefault(); acceptAc(acList[acIdx] || acList[0]); return; }
+    }
+    // Ctrl+; / Ctrl+Shift+; while editing: today's date / the time typed at the caret.
+    if (mod && !e.altKey && (e.key === ';' || e.key === ':' || (e.shiftKey && e.code === 'Semicolon'))) {
+      e.preventDefault();
+      // (A key that reached the grid first goes at the end of the entry.)
+      const el = e.currentTarget; const own = el === cellInput.current || el === barInput.current;
+      const p = own ? el.selectionStart ?? edit.text.length : edit.text.length; const q = own ? el.selectionEnd ?? p : p;
+      const ins = stampText(e.shiftKey || e.key === ':');
+      setEdit({ ...edit, text: `${edit.text.slice(0, p)}${ins}${edit.text.slice(q)}` });
+      if (own) setTimeout(() => el.setSelectionRange(p + ins.length, p + ins.length), 0);
+      return;
     }
     if (e.key === 'Enter' && e.altKey) {
       e.preventDefault();

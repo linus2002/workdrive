@@ -27,12 +27,27 @@ export function setCellRaw(s, r, c, raw) {
 /* ---------------- Find & Replace ---------------- */
 
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** Does `text` match the search (`find.text`, Match case, Match entire cell contents)? */
+/**
+ * The search text as a regular expression, with Excel's wildcards: * any run of characters, ? any one character,
+ * and ~ before *, ? or ~ for that character itself (~* finds an asterisk). `whole`: the entire text must match.
+ */
+export function findPattern(text, { matchCase = false, whole = false, global = false } = {}) {
+  let src = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '~' && i + 1 < text.length && '*?~'.includes(text[i + 1])) { src += escRe(text[++i]); continue; }
+    src += ch === '*' ? '[\\s\\S]*' : ch === '?' ? '[\\s\\S]' : escRe(ch);
+  }
+  return new RegExp(whole ? `^(?:${src})$` : src, `${matchCase ? '' : 'i'}${global ? 'g' : ''}`);
+}
+const lastPattern = { k: null, re: null };
+/** Does `text` match the search (`find.text`, Match case, Match entire cell contents; * ? ~ as in Excel)? */
 export function textMatches(text, find) {
   if (!find?.text) return false;
-  const t = find.matchCase ? text : text.toLowerCase();
-  const n = find.matchCase ? find.text : find.text.toLowerCase();
-  return find.whole ? t === n : t.includes(n);
+  // (Built once per search, not once per cell: Find goes through every cell of the sheet.)
+  const k = `${find.matchCase ? 1 : 0}${find.whole ? 1 : 0}${find.text}`;
+  if (lastPattern.k !== k) { lastPattern.k = k; lastPattern.re = findPattern(find.text, find); }
+  return lastPattern.re.test(text);
 }
 /**
  * The cells of sheet si that match the search, in row order ([{ r, c }], at most `max`). Find looks at what cells
@@ -67,9 +82,26 @@ export function findCells(engine, s, si, find, max = 10000) {
  */
 export function replaceText(text, find) {
   if (!textMatches(text, find)) return null;
-  const out = find.whole ? find.repl : text.replace(new RegExp(escRe(find.text), find.matchCase ? 'g' : 'gi'), () => find.repl);
+  // (A pattern that can match nothing, like "*", replaces what it matched, not also the empty end of the text.)
+  let end = -1;
+  const out = find.whole ? find.repl : text.replace(findPattern(find.text, { matchCase: find.matchCase, global: true }), (m, at) => {
+    if (m === '' && at === end) return '';
+    end = at + m.length;
+    return find.repl;
+  });
   return out === text ? null : out;
 }
+
+/* ---------------- Typing ---------------- */
+
+/** What Ctrl+; (today's date) and Ctrl+Shift+; (`time`: the time) type into a cell: 12/15/2026, 3:07 PM. */
+export function stampText(time, now = new Date()) {
+  if (!time) return `${now.getMonth() + 1}/${now.getDate()}/${now.getFullYear()}`;
+  const h = now.getHours();
+  return `${((h + 11) % 12) + 1}:${String(now.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+}
+/** Does entering `text` turn on Wrap Text (format `fmt`)? Yes for text with a line break (Alt+Enter), as in Excel. */
+export const wrapsEntry = (text, fmt = {}) => { const t = String(text ?? ''); return t.includes('\n') && t.trim()[0] !== '=' && !fmt.wrap; };
 
 /* ---------------- Remove Duplicates ---------------- */
 

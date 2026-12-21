@@ -476,19 +476,51 @@ export function serialToDate(n) {
   return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), hh: d.getUTCHours(), mm: d.getUTCMinutes(), ss: d.getUTCSeconds(), dow };
 }
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-/** Recognise typed dates / times: 2026-11-28, 11/28/2026, 28-Nov-2026, Nov 28 2026, 14:30, 2:30 PM. Returns a serial or null. */
-export function parseDateText(s) {
+const MONTH_WORDS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+/** 1–12 for a month name Excel reads ("Mar", "March", "Sept"), else 0. */
+const monthOf = (w) => { const l = w.toLowerCase(); const i = MONTHS.indexOf(l.slice(0, 3)); return i >= 0 && MONTH_WORDS[i].startsWith(l.replace(/^sept$/, 'sep')) ? i + 1 : 0; };
+/**
+ * Recognise typed dates / times: 2026-11-28, 2026/11/28, 11/28/2026, 28-Nov-2026, Nov 28 2026, 5-Mar, Mar 5,
+ * Mar-2024, March 2024, 12/2024, 14:30, 2:30 PM, 5 PM, 25:00. Returns a serial or null.
+ * info (optional) gets .kind: 'dm' (day and month, this year), 'my' (month and year), 'ampm' (5 PM),
+ * 'elapsed' (24 hours or more) or 'time' / 'date', so typing can pick the format Excel would.
+ */
+export function parseDateText(s, info) {
   const t = String(s).trim();
-  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(t);
-  if (m) return valid(+m[1], +m[2], +m[3]) + timeOf(m[4], m[5], m[6]);
+  const out = (v, kind) => { if (info) info.kind = kind; return v; };
+  let m = /^(\d{4})([-/])(\d{1,2})\2(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(t);
+  if (m) return out(valid(+m[1], +m[3], +m[4]) + timeOf(m[5], m[6], m[7]), 'date');
   m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?)?$/.exec(t);
-  if (m) return valid(year(m[3]), +m[1], +m[2]) + timeOf(m[4], m[5], m[6], m[7]);
+  if (m) return out(valid(year(m[3]), +m[1], +m[2]) + timeOf(m[4], m[5], m[6], m[7]), 'date');
   m = /^(\d{1,2})[-\s]([A-Za-z]{3,9})[-\s,]*(\d{2,4})$/.exec(t);
-  if (m && MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()) >= 0) return valid(year(m[3]), MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()) + 1, +m[1]);
+  if (m && MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()) >= 0) return out(valid(year(m[3]), MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()) + 1, +m[1]), 'date');
   m = /^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{2,4})$/.exec(t);
-  if (m && MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) >= 0) return valid(year(m[3]), MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1, +m[2]);
-  m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?$/.exec(t);
-  if (m) { const v = timeOf(m[1], m[2], m[3], m[4]); return Number.isNaN(v) ? null : v; }
+  if (m && MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) >= 0) return out(valid(year(m[3]), MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1, +m[2]), 'date');
+  // 5-Mar, 5 March: that day this year. Mar 5, Mar-5: the same.
+  m = /^(\d{1,2})[-\s]([A-Za-z]{3,9})$/.exec(t) || /^([A-Za-z]{3,9})[-\s](\d{1,2})$/.exec(t);
+  if (m) {
+    const dayFirst = /^\d/.test(m[1]);
+    const mo = monthOf(dayFirst ? m[2] : m[1]); const n = +(dayFirst ? m[1] : m[2]);
+    if (mo) {
+      const y = new Date().getFullYear();
+      const v = valid(y, mo, n);
+      // Mar-32: no 32nd, so Excel reads it as March 1932 (two digits are a year).
+      if (!Number.isNaN(v)) return out(v, 'dm');
+      if (!dayFirst) return out(valid(year(m[2]), mo, 1), 'my');
+      return null;
+    }
+  }
+  // Mar-2024, March 2024, 12/2024: the 1st of that month.
+  m = /^([A-Za-z]{3,9})[-\s,]+(\d{4})$/.exec(t);
+  if (m && monthOf(m[1])) return out(valid(+m[2], monthOf(m[1]), 1), 'my');
+  m = /^(\d{1,2})\/(\d{4})$/.exec(t);
+  if (m) { const v = valid(+m[2], +m[1], 1); return Number.isNaN(v) ? null : out(v, 'my'); }
+  // 5 PM, 11am.
+  m = /^(\d{1,2})\s*([AaPp][Mm])$/.exec(t);
+  if (m) { const v = timeOf(m[1], '0', null, m[2]); return Number.isNaN(v) ? null : out(v, 'ampm'); }
+  // 14:30, 2:30 PM; without AM/PM the hours may be 24 or more (25:00 is 1 day and 1 hour, as Excel stores it).
+  m = /^(\d{1,4}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?$/.exec(t);
+  if (m) { const v = timeOf(m[1], m[2], m[3], m[4], true); return Number.isNaN(v) ? null : out(v, v >= 1 ? 'elapsed' : 'time'); }
   return null;
   function year(y) { const n = +y; return y.length <= 2 ? (n < 30 ? 2000 + n : 1900 + n) : n; }
   function valid(y, mo, d) {
@@ -496,11 +528,11 @@ export function parseDateText(s) {
     const dt = new Date(Date.UTC(y, mo - 1, d));
     return dt.getUTCMonth() === mo - 1 ? dateToSerial(y, mo, d) : NaN;
   }
-  function timeOf(h, mi, se, ap) {
+  function timeOf(h, mi, se, ap, elapsed = false) {
     if (h == null) return 0;
     let hh = +h;
     if (ap) { if (hh > 12) return NaN; hh = (hh % 12) + (/p/i.test(ap) ? 12 : 0); }
-    if (hh > 23 || +mi > 59 || +(se || 0) > 59) return NaN;
+    if ((hh > 23 && !(elapsed && !ap && hh <= 9999)) || +mi > 59 || +(se || 0) > 59) return NaN;
     return (hh * 3600 + +mi * 60 + +(se || 0)) / 86400;
   }
 }
