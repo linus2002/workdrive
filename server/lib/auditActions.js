@@ -21,7 +21,7 @@ export const CLIENT_AUDIT_ACTIONS = new Set([
   'Sensitive data dismissed', 'Sensitive data restored', 'Session ended', 'Share blocked (DLP)', 'Shortcut created',
   'Sign-in failed', 'Signature declined', 'Signature reminder sent', 'Signature request blocked (DLP)',
   'Signature request cancelled', 'Signature request completed', 'Signature request viewed', 'Signature requested',
-  'Signed in', 'Signed out', 'Signed out everywhere', 'Suggestions applied', 'Task assigned', 'Task completed',
+  'Sign-in details copied', 'Signed in', 'Signed out', 'Signed out everywhere', 'Suggestions applied', 'Task assigned', 'Task completed',
   'Task reassigned', 'Task reopened', 'Team folder created', 'Team folder deleted', 'Team folder renamed',
   'Two-factor authentication disabled', 'Two-factor authentication enabled', 'User invited', 'User offboarded',
   'User removed', 'User updated', 'Users exported', 'Version deleted', 'Version downloaded', 'Version restored',
