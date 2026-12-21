@@ -228,7 +228,7 @@ describe('commands Track Changes can’t mark are refused while it is on (W3)', 
     const es = (await import('../../src/i18n/es.js')).default;
     const fil = (await import('../../src/i18n/fil.js')).default;
     const keys = [...read('src/editor/DocEditor.jsx').matchAll(/t\('(Turn off Track Changes[^']*)'\)/g)].map((m) => m[1]);
-    expect(keys.length).toBe(4);
+    expect(keys.length).toBe(5); // sort, move paragraphs, labels (2), move pictures in the text
     for (const k of keys) { expect(es[k]).toBeTruthy(); expect(fil[k]).toBeTruthy(); }
   });
 });

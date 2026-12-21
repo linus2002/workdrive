@@ -7485,4 +7485,6 @@ export default {
   "{n, plural, one {The item in Trash will go back to its original folder. If that folder no longer exists, it goes to the top level.} other {All # items in Trash will go back to their original folders. Items whose folder no longer exists go to the top level.}}": "{n, plural, one {Babalik sa orihinal nitong folder ang item sa Basurahan. Kung wala na ang folder na iyon, mapupunta ito sa pinakaitaas na antas.} other {Babalik sa orihinal nilang folder ang lahat ng # item sa Basurahan. Mapupunta sa pinakaitaas na antas ang mga item na wala na ang folder.}}",
   "{n, plural, one {Their session ends now. They'll need to sign in again.} other {All # of their sessions end now. They'll need to sign in again.}}": "{n, plural, one {Matatapos na ngayon ang session nila. Kailangan nilang mag-sign in ulit.} other {Matatapos na ngayon ang lahat ng # session nila. Kailangan nilang mag-sign in ulit.}}",
   "{n, plural, one {# person + link} other {# people + link}}": "{n, plural, other {# tao + link}}",
+  "Delete Shape": "Burahin ang Hugis",
+  "Turn off Track Changes to move pictures in the text: moves can’t be marked as tracked changes.": "I-off ang Track Changes para ilipat ang mga larawan sa teksto: hindi maaaring markahan bilang tracked changes ang paglipat.",
 };
