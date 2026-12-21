@@ -286,10 +286,13 @@ export function createFileStore(dataDir) {
         await place(toKey, tmpFile, null, opts);
       } catch (e) { await fsp.rm(tmpFile, { force: true }); throw e; }
     },
-    /** onRemoved(): forget the bytes (in the database) in the same step, so a write to the key can't come between. */
+    /**
+     * onRemoved(): forget the bytes (in the database) in the same step, so a write to the key can't come between.
+     * It runs only once the file is gone: when removing it fails (and the error is thrown), the bytes stay
+     * recorded, so they go on counting and a later clean-up tries again, instead of being forgotten on disk.
+     */
     remove(key, onRemoved) {
       return withKey(key, async () => {
-        const out = onRemoved ? onRemoved() : undefined;
         guard(pathOf(key));
         for (let i = 0; ; i++) {
           try { await fsp.rm(pathOf(key), { force: true }); break; } catch (e) { // eslint-disable-line no-await-in-loop
@@ -297,7 +300,7 @@ export function createFileStore(dataDir) {
             await sleep(RETRY_DELAYS[i]); // eslint-disable-line no-await-in-loop
           }
         }
-        return out;
+        return onRemoved ? onRemoved() : undefined;
       });
     },
     /**

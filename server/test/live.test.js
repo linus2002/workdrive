@@ -56,7 +56,7 @@ function randomOps(ws, view, u, rnd, pick, n) {
     return [{ c: 'teams', id: t.id, op: 'patch', set: { members: dedup }, base: { members: hashValue(t.members) } }];
   }
   if (r < 0.84 && all.length) return [{ c: 'tasks', id: `k${n}`, op: 'put', v: { id: `k${n}`, title: `Task ${n}`, itemId: pick(all).id, assigneeId: pick(USERS) }, pos: 'front' }];
-  if (r < 0.88 && all.length) return [{ c: 'audit', id: `a${n}`, op: 'put', v: { id: `a${n}`, action: 'Viewed', itemId: pick(all).id, at: n }, pos: 'front' }];
+  if (r < 0.88 && all.length) return [{ c: 'audit', id: `a${n}`, op: 'put', v: { id: `a${n}`, action: 'File downloaded', itemId: pick(all).id, at: n }, pos: 'front' }];
   if (r < 0.92 && u === 'u1') { const target = pick(USERS.slice(1)); const cur = view.users.find((x) => x.id === target); return [{ c: 'users', id: target, op: 'patch', set: { role: cur.role === 'Admin' ? 'Member' : 'Admin' }, base: { role: hashValue(cur.role) } }]; }
   if (r < 0.96 && mine.length) { const it = pick(mine); return [patch(it, { favorite: !it.favorite })]; }
   return [{ c: 'prefs', id: u, op: 'patch', set: { recentSearches: [`q${n}`] } }];

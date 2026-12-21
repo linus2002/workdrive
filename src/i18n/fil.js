@@ -7469,4 +7469,6 @@ export default {
   "conditional formatting icon sets": "mga icon set ng conditional formatting",
   "other kinds of conditional formatting rules": "iba pang uri ng panuntunan sa conditional formatting",
   "Delete (key)": "Delete",
+  "Task reassigned": "Na-reassign ang task",
+  "Change your own password in Settings → Security": "Palitan ang sarili mong password sa Settings → Security",
 };

@@ -7469,4 +7469,6 @@ export default {
   "conditional formatting icon sets": "conjuntos de iconos de formato condicional",
   "other kinds of conditional formatting rules": "otros tipos de reglas de formato condicional",
   "Delete (key)": "Supr",
+  "Task reassigned": "Tarea reasignada",
+  "Change your own password in Settings → Security": "Cambia tu propia contraseña en Configuración → Seguridad",
 };

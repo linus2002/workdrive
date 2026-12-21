@@ -1939,13 +1939,14 @@ export function DriveStoreProvider({ children }) {
           const it = snap.items[id];
           if (!it) continue;
           if (lockedInside(snap, id)) res.locked++;
-          else if (!canEdit(accessOf(snap, it)) && it.ownerId !== snap.meId) res.denied++;
+          // The server's rule: edit access (owning a file you can now only view isn't enough, e.g. in a team folder).
+          else if (!canEdit(accessOf(snap, it))) res.denied++;
           else res.trashed++;
         }
         update((s) => {
           const now = Date.now();
           const patches = {};
-          const ok = ids.filter((id) => s.items[id] && !lockedInside(s, id) && (canEdit(accessOf(s, s.items[id])) || s.items[id].ownerId === s.meId));
+          const ok = ids.filter((id) => s.items[id] && !lockedInside(s, id) && canEdit(accessOf(s, s.items[id])));
           if (!ok.length) return s;
           // Favorites stay starred: Favorites never lists trashed items, and Undo / Restore brings the star back.
           for (const id of ok) patches[id] = { trashed: true, trashedAt: now, trashedBy: s.meId };
@@ -1961,10 +1962,11 @@ export function DriveStoreProvider({ children }) {
       /** Restore from trash. Returns number restored to root because their original folder is gone. */
       restoreItems(requested) {
         const snap = get();
-        // Same rule as moving to Trash: edit access, or it's yours, or you trashed it.
+        // Same rule as moving to Trash, and the server's: edit access (having trashed it, or owning it, isn't enough
+        // once you can only view it).
         const ids = requested.filter((id) => {
           const it = snap.items[id];
-          return it && (canEdit(accessOf(snap, it)) || it.ownerId === snap.meId || it.trashedBy === snap.meId);
+          return it && canEdit(accessOf(snap, it));
         });
         o.restoreItems.restored = ids.length; // how many really came back (the messages say that number)
         if (!ids.length) return 0;
@@ -2455,7 +2457,9 @@ export function DriveStoreProvider({ children }) {
       deleteLabel(id) {
         update((s) => {
           const label = s.org.labels.find((l) => l.id === id);
-          const items = Object.fromEntries(Object.entries(s.items).map(([k, v]) => [k, v.labels?.includes(id) ? { ...v, labels: v.labels.filter((x) => x !== id) } : v]));
+          // On a server, the server takes it off every item (items this browser may only view included: changing
+          // those from here would be refused); here, only the organization's list changes.
+          const items = isServerMode() ? s.items : Object.fromEntries(Object.entries(s.items).map(([k, v]) => [k, v.labels?.includes(id) ? { ...v, labels: v.labels.filter((x) => x !== id) } : v]));
           return log({ ...s, items, org: { ...s.org, labels: s.org.labels.filter((l) => l.id !== id) } }, 'Label deleted', label?.name || id);
         });
       },
@@ -2587,7 +2591,8 @@ export function DriveStoreProvider({ children }) {
       deleteDataTemplate(id) {
         update((s) => {
           const tpl = s.org.dataTemplates.find((t) => t.id === id);
-          const items = Object.fromEntries(Object.entries(s.items).map(([k, v]) => [k, v.meta?.templateId === id ? { ...v, meta: null } : v]));
+          // On a server, the server clears it from every item that uses it (see deleteLabel).
+          const items = isServerMode() ? s.items : Object.fromEntries(Object.entries(s.items).map(([k, v]) => [k, v.meta?.templateId === id ? { ...v, meta: null } : v]));
           return log({ ...s, items, org: { ...s.org, dataTemplates: s.org.dataTemplates.filter((t) => t.id !== id) } }, 'Data template deleted', tpl?.name || id);
         });
       },
@@ -2686,7 +2691,16 @@ export function DriveStoreProvider({ children }) {
         return id;
       },
       updateTask(id, patch) {
-        update((s) => ({ ...s, tasks: s.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)) }));
+        update((s) => {
+          const t0 = s.tasks.find((t) => t.id === id);
+          const ns = { ...s, tasks: s.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)) };
+          // Reassigned: recorded in the activity (the server tells the new assignee, see sideEffects in workspace.js).
+          if (!t0 || !('assigneeId' in patch) || !patch.assigneeId || patch.assigneeId === t0.assigneeId) return ns;
+          const it = s.items[t0.itemId];
+          const title = patch.title ?? t0.title;
+          const who = patch.assigneeId === s.meId ? 'me' : s.users.find((u) => u.id === patch.assigneeId)?.name;
+          return log(ns, 'Task reassigned', it?.name || '', `"${title}" → ${who}`, { itemId: t0.itemId, teamId: it?.space?.startsWith('t') ? it.space : undefined });
+        });
       },
       setTaskDone(id, done) {
         update((s) => {
