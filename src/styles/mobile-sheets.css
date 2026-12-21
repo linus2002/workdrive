@@ -22,7 +22,7 @@
   /* ---- Menus from the toolbar (and the ribbon in the More sheet): a sheet from the bottom of the screen ---- */
   .sx-editor-root .wd-pop {
     position: fixed !important; left: 0 !important; right: 0 !important; top: auto !important; bottom: 0 !important; z-index: 44;
-    width: auto !important; min-width: 0; max-height: min(70vh, 560px) !important; padding: 8px 8px calc(10px + env(safe-area-inset-bottom));
+    width: auto !important; min-width: 0 !important; max-width: none !important; max-height: min(70vh, 560px) !important; padding: 8px 8px calc(10px + env(safe-area-inset-bottom));
     border-radius: 14px 14px 0 0; border-width: 1px 0 0; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.32), var(--shadow-lg); overscroll-behavior: contain;
   }
   .sx-editor-root .wd-pop .wd-menu-item { min-height: 44px; font-size: 15px; padding: 8px 12px; }

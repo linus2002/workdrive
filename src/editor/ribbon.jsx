@@ -193,7 +193,7 @@ export function Combo({ value, options, onPick, label, width, render, menu, setM
         }} />
       <button type="button" className="wd-combo-btn" onMouseDown={keep} onClick={() => setMenu(open ? null : id)} aria-label={t('{label} list', { label })} aria-expanded={open}><ChevronDown size={13} /></button>
       {open && (
-        <div className="wd-pop wd-combo-list" role="listbox" onKeyDown={menuKeys}>
+        <div className="wd-pop wd-combo-list" role="listbox" style={{ minWidth: width }} onKeyDown={menuKeys}>
           {options.map((o) => (
             <button key={o} type="button" role="option" aria-selected={String(o) === String(value)} className={`wd-menu-item ${String(o) === String(value) ? 'on' : ''}`} onMouseDown={keep} onClick={() => { onPick(String(o)); setMenu(null); }}>
               {render ? render(o) : o}
