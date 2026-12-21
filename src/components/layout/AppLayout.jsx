@@ -19,6 +19,7 @@ import { returnFocus } from '../../utils/focusReturn';
 import { showProblem } from '../../utils/saveNotice';
 import useLiveNotifications from '../../notifications/useLiveNotifications';
 import { twoFactorMissing } from '../../store/account';
+import { unreachableFile } from '../../store/selectors';
 import { useT, t as tr } from '../../i18n';
 import { appName } from './brand';
 
@@ -250,7 +251,8 @@ export default function AppLayout() {
   // file list, and screen readers don't read them. (Dialogs, menus and toasts stay usable.)
   // Closing gives focus back to what opened the preview (the file row or card): only here, once the page is no longer
   // inert, can it take focus (the preview's own cleanup runs while the page is still inert).
-  const previewOpen = !!preview;
+  // A link to a file you can't reach shows no preview (the folder page says why), so nothing goes inert.
+  const previewOpen = !!preview && !unreachableFile(state, preview.id);
   useEffect(() => {
     if (!previewOpen) return undefined;
     // Everything in the page except the toasts, which show above the preview (their Undo / View buttons stay usable).

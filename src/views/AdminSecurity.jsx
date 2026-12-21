@@ -344,7 +344,7 @@ export function SessionsTab() {
   const endAll = () => ui.openDialog('confirm', {
     title: t('Sign {name} out everywhere?', { name: person.name }), message: who === state.meId
       ? t('Your other {n, plural, one {# session ends} other {# sessions end}} now; this one stays signed in.', { n: rows.length - 1 })
-      : t("All {n} of their sessions end now. They'll need to sign in again.", { n: rows.length }),
+      : t("{n, plural, one {Their session ends now. They'll need to sign in again.} other {All # of their sessions end now. They'll need to sign in again.}}", { n: rows.length }),
     confirmLabel: t('Sign out everywhere'), danger: true,
     onConfirm: () => { const n = api.endUserSessions(who, who === state.meId ? sid : null); ui.toast(t('Ended {n, plural, one {# session} other {# sessions}}', { n }), { type: 'success' }); },
   });

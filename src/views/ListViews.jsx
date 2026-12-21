@@ -137,7 +137,7 @@ export function TrashView() {
   const emptyTrash = () => ui.openDialog('confirm', {
     title: t('Empty Trash?'),
     message: deletableCount === items.length
-      ? t('{n, plural, one {All # item in Trash will be permanently deleted. This action cannot be undone.} other {All # items in Trash will be permanently deleted. This action cannot be undone.}}', { n: deletableCount })
+      ? t('{n, plural, one {The item in Trash will be permanently deleted. This action cannot be undone.} other {All # items in Trash will be permanently deleted. This action cannot be undone.}}', { n: deletableCount })
       : t('{n, plural, one {# of the {total} items in Trash will be permanently deleted. The others stay: they’re on legal hold, checked out, or only their owner can delete them. This action cannot be undone.} other {# of the {total} items in Trash will be permanently deleted. The others stay: they’re on legal hold, checked out, or only their owner can delete them. This action cannot be undone.}}', { n: deletableCount, total: items.length }),
     confirmLabel: t('Empty Trash'), cancelLabel: t('Cancel'), danger: true,
     onConfirm: () => {
@@ -154,7 +154,7 @@ export function TrashView() {
     const n = items.length;
     ui.openDialog('confirm', {
       title: t('{n, plural, one {Restore all # item?} other {Restore all # items?}}', { n }),
-      message: t('{n, plural, one {All # item in Trash will go back to their original folders. Items whose folder no longer exists go to the top level.} other {All # items in Trash will go back to their original folders. Items whose folder no longer exists go to the top level.}}', { n }),
+      message: t('{n, plural, one {The item in Trash will go back to its original folder. If that folder no longer exists, it goes to the top level.} other {All # items in Trash will go back to their original folders. Items whose folder no longer exists go to the top level.}}', { n }),
       confirmLabel: t('Restore all'), cancelLabel: t('Cancel'),
       onConfirm: () => {
         const relocated = api.restoreItems(items.map((i) => i.id)) || 0;

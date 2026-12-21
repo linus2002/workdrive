@@ -24,7 +24,7 @@ export function exportProgress(t, { phase, done, total }) {
 
 /** Export the workspace as a .zip, or replace it with one. */
 function BackupSection({ onChanged }) {
-  const { api } = useDrive();
+  const { api, state } = useDrive();
   const t = useT();
   const { toast, openDialog } = useUI();
   const [progress, setProgress] = useState(null); // { label, pct } while exporting
@@ -53,6 +53,9 @@ function BackupSection({ onChanged }) {
 
   // Server mode: importing isn't possible; say so up front instead of after someone confirms.
   const importable = canImportBackup();
+  // On a server nobody can import here; only an admin can do anything about it (restore the server's data folder),
+  // so members and guests don't see a control they can never use, or advice meant for whoever runs the server.
+  const showImport = importable.ok || state.users.find((u) => u.id === state.meId)?.role === 'Admin';
   const pick = async (file) => {
     if (!file) return;
     if (!importable.ok) { setError(t(importable.reason)); return; }
@@ -105,10 +108,10 @@ function BackupSection({ onChanged }) {
           <ProgressBar value={progress.pct} /><span className="muted small">{progress.label}</span>
         </div>
       )}
-      <SettingRow title={t('Import workspace')} desc={importable.ok ? t('Replace everything in this browser with a backup made by this app.') : t(importable.reason)}>
+      {showImport && <SettingRow title={t('Import workspace')} desc={importable.ok ? t('Replace everything in this browser with a backup made by this app.') : t(importable.reason)}>
         <input ref={inputRef} type="file" accept=".zip,application/zip" hidden onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ''; }} aria-label={t('Backup file')} />
         <button className="btn btn-secondary btn-sm" onClick={() => inputRef.current?.click()} disabled={reading || importing || !importable.ok}><Upload size={15} /> {reading ? t('Reading…') : t('Choose backup…')}</button>
-      </SettingRow>
+      </SettingRow>}
       {error && <div className="notice warn small backup-msg" role="alert"><AlertTriangle size={14} /> <span className="grow">{error}</span><button type="button" className="icon-btn sm" onClick={() => setError('')} aria-label={t('Dismiss')}><X size={14} /></button></div>}
       {pending && (
         <div className="backup-summary" aria-label={t('Backup to import')}>

@@ -79,8 +79,8 @@ describe('D6: audit log actions and details in Spanish and Filipino', () => {
   });
   it('the Audit log shows actions translated (pill and filter) and keeps the English value for filtering', () => {
     const code = source('views/AdminView.jsx');
-    expect(code).toMatch(/<option key=\{a\} value=\{a\}>\{t\(a\)\}<\/option>/);
-    expect(code).toMatch(/audit-action">\{t\(a\.action\)\}/);
+    expect(code).toMatch(/<option key=\{a\} value=\{a\}>\{auditAction\(t, a\)\}<\/option>/);
+    expect(code).toMatch(/audit-action">\{auditAction\(t, a\.action\)\}/); // t() with a clearer label for a few (audit 5 U10)
   });
   it('fixed details ("Moved to trash", "Wrong two-factor code"…) are translated too', async () => {
     for (const w of AUDIT_WORDS) { expect(es[w], w).toBeTruthy(); expect(fil[w], w).toBeTruthy(); }

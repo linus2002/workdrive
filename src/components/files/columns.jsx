@@ -66,7 +66,8 @@ export const COLUMNS = {
   permission: { get label() { return t('Permission'); }, width: '120px', sort: (i, s) => ROLE_RANK[myRole(i, s)] || 0, render: (i, s) => { const r = myRole(i, s); return <span className={`pill pill-${r === 'editor' ? 'green' : r === 'commenter' ? 'amber' : 'gray'}`}>{ROLE_LABEL[r] ? t(ROLE_LABEL[r]) : '—'}</span>; } },
   sharedWith: { get label() { return t('Shared with'); }, width: '180px', sort: (i) => i.sharedWith.length, render: (i, s) => {
     const users = i.sharedWith.map((x) => s.users.find((u) => u.id === x.userId)).filter(Boolean);
-    return <span className="cell-owner">{users.slice(0, 3).map((u) => <Avatar key={u.id} user={u} size={28} />)}<span className="cell-muted">{users.length ? t('{n, plural, one {# person} other {# people}}', { n: users.length }) : ''}{i.link?.enabled ? `${users.length ? ' + ' : ''}${t('link')}` : ''}</span></span>;
+    return <span className="cell-owner">{users.slice(0, 3).map((u) => <Avatar key={u.id} user={u} size={28} />)}<span className="cell-muted">{!users.length ? (i.link?.enabled ? <><Link2 size={14} /> {t('Shared by link')}</> : '')
+      : i.link?.enabled ? t('{n, plural, one {# person + link} other {# people + link}}', { n: users.length }) : t('{n, plural, one {# person} other {# people}}', { n: users.length })}</span></span>;
   } },
   lastOpened: { get label() { return t('Last opened'); }, width: '150px', sort: (i) => i.lastOpened || 0, render: (i) => <span className="cell-muted">{i.lastOpened ? formatDate(i.lastOpened) : '—'}</span> },
   location: { get label() { return t('Location'); }, width: '220px', sort: (i, s) => locationOf(s, i), render: (i, s) => (

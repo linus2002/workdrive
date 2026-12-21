@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate, useLocation, Link, Navigate } from 'react-router-dom';
-import { FolderOpen, FolderPlus, Upload, Share2, UserPlus, MoreHorizontal, PenLine, Activity, Trash2, FileText, Sheet, FolderX, Settings2, Eye, Lock, History } from 'lucide-react';
+import { FolderOpen, FolderPlus, Upload, Share2, UserPlus, MoreHorizontal, PenLine, Activity, Trash2, FileText, Sheet, FolderX, FileX, Settings2, Eye, Lock, History } from 'lucide-react';
 import { useDrive } from '../store/DriveStore';
 import { useT } from '../i18n';
 import { useUI } from '../store/UIContext';
 import { useItemActions } from '../store/useItemActions';
-import { accessOf, ancestors, canEdit, canManage, childrenOf, folderRoute, isTrashedDeep, teamUsage, teamRoleOf } from '../store/selectors';
+import { accessOf, ancestors, canEdit, canManage, childrenOf, folderRoute, isTrashedDeep, teamUsage, teamRoleOf, unreachableFile } from '../store/selectors';
 import { formatSize } from '../utils/format';
 import FileBrowser from '../components/files/FileBrowser';
 import PageHeader from '../components/layout/PageHeader';
@@ -83,6 +83,18 @@ export default function FolderView({ mode }) {
         {missing
           ? <EmptyState heading="h1" icon={FolderX} title={t('This folder doesn’t exist or isn’t shared with you')} text={t('It may have been moved or deleted, the link may be wrong, or you may not have access.')} action={<><Link className="btn btn-primary" to="/folders">{t('Go to My Folders')}</Link>{askable && <RequestAccess id={folderId} secondary />}</>} />
           : <EmptyState heading="h1" icon={Lock} title={t("You don't have access")} text={team && !folder ? (membershipExpired ? t('Your access to "{name}" has expired. Ask a team admin to extend it.', { name: team.name }) : t('You\'re not a member of "{name}". Ask a team admin to add you.', { name: team.name })) : t('Ask the owner to share this folder with you.')} action={<>{askAction}<Link className={`btn ${askable ? 'btn-secondary' : 'btn-primary'}`} to="/folders">{t('Go to My Folders')}</Link></>} />}
+      </div>
+    );
+  }
+
+  // A copied link to a file (?preview=<id>) that isn't shared with you, or no longer exists: the same page as for a
+  // folder, with a way to ask the owner (FilePreview leaves the link in the URL for this page).
+  const previewId = new URLSearchParams(location.search).get('preview');
+  if (unreachableFile(state, previewId)) {
+    return (
+      <div className="page">
+        <EmptyState heading="h1" icon={FileX} title={t('This file doesn’t exist or isn’t shared with you')} text={t('It may have been moved or deleted, the link may be wrong, or you may not have access.')}
+          action={<><Link className="btn btn-primary" to={location.pathname}>{folder || team ? t('Go to {name}', { name: (folder || team).name }) : t('Go to My Folders')}</Link>{isServerMode() && <RequestAccess key={previewId} id={previewId} kind="file" secondary />}</>} />
       </div>
     );
   }
@@ -197,7 +209,7 @@ export default function FolderView({ mode }) {
 }
 
 /** "Request access": the owner (or the team folder's admins) get a notification with a link to its sharing. */
-function RequestAccess({ id, secondary = false }) {
+function RequestAccess({ id, secondary = false, kind = 'folder' }) {
   const t = useT();
   const { toast } = useUI();
   const [state, setState] = useState('idle');
@@ -210,7 +222,7 @@ function RequestAccess({ id, secondary = false }) {
       toast(t('Request sent. You’ll get a notification when it’s shared with you.'), { type: 'success' });
     } catch (e) {
       setState('idle');
-      toast(/no longer exists/.test(e.message) ? t('This folder doesn’t exist any more.') : t('Couldn’t send the request: {error}', { error: e.message }), { type: 'error' });
+      toast(/no longer exists/.test(e.message) ? (kind === 'file' ? t('This file doesn’t exist any more.') : t('This folder doesn’t exist any more.')) : t('Couldn’t send the request: {error}', { error: e.message }), { type: 'error' });
     }
   };
   return <button className={`btn ${secondary ? 'btn-secondary' : 'btn-primary'}`} onClick={ask} disabled={state !== 'idle'}>{state === 'sent' ? t('Request sent') : secondary ? t('Ask the owner for access') : t('Request access')}</button>;
