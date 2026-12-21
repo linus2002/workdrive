@@ -172,7 +172,7 @@ describe('batch C4: the activity log can’t be flooded from outside (S11)', () 
       rec('a_noise3', 'Sign-in failed');
       LIST_LIMITS.audit = 3;
       // Any change runs the trimming; Ann's browser adds an entry of its own.
-      const r = await ann.ops([{ c: 'audit', id: 'a_app1', op: 'put', pos: 'front', v: { id: 'a_app1', action: 'File viewed', target: 'x', at: Date.now() } }]);
+      const r = await ann.ops([{ c: 'audit', id: 'a_app1', op: 'put', pos: 'front', v: { id: 'a_app1', action: 'File downloaded', target: 'x', at: Date.now() } }]);
       assert.deepEqual(r.data.rejected, []);
       const left = [...ws.lists.get('audit').map.keys()].sort();
       assert.deepEqual(left, ['a_noise3', 'a_sec1', 'a_sec2'], 'the browser’s entry first, then the oldest anonymous ones');

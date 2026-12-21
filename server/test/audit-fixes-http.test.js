@@ -183,12 +183,12 @@ describe('previous bytes are kept when a file is overwritten (S8)', () => {
     await A.put(`/api/files/${it.id}`, bytes('one'));
     await A.put(`/api/files/${it.id}`, bytes('two'));
     assert.equal(priors(it.id).length, 1);
-    s.app.cleanPriors();
+    await s.app.cleanPriors();
     assert.equal(priors(it.id).length, 1, 'kept within the retention');
     s.app.db.raw.prepare('UPDATE blobs SET created_at = ? WHERE item_id = ?').run(Date.now() - 8 * 86400000, `~prior:${it.id}`);
-    s.app.cleanOrphanBlobs();
+    await s.app.cleanOrphanBlobs();
     assert.equal(priors(it.id).length, 1, 'not an orphan');
-    s.app.cleanPriors();
+    await s.app.cleanPriors();
     assert.equal(priors(it.id).length, 0);
     await A.put(`/api/files/${it.id}`, bytes('three'));
     assert.equal(priors(it.id).length, 1);

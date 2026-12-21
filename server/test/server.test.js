@@ -348,14 +348,14 @@ describe('presentation media', () => {
     await A.ops([{ c: 'items', id: deck.id, op: 'put', v: deck }]);
     const age = (id) => { const r = s.app.db.blob(`media_${id}`); s.app.db.putBlob({ key: r.key, itemId: '~media', size: r.size, mime: r.mime, etag: r.etag, uploader: r.uploader, createdAt: Date.now() - 2 * 86400000 }); };
     age(unused); age(used);
-    s.app.cleanOrphanBlobs();
+    await s.app.cleanOrphanBlobs();
     assert.ok(s.app.db.blob(`media_${unused}`), 'kept while its uploader may still be about to save the deck (this run)');
     assert.ok(s.app.db.blob(`media_${used}`));
     // After a restart nobody is about to save it any more.
     const dir = s.dataDir;
     await s.close();
     s = await startServer(dir);
-    s.app.cleanOrphanBlobs();
+    await s.app.cleanOrphanBlobs();
     assert.equal(s.app.db.blob(`media_${unused}`), null);
     assert.ok(s.app.db.blob(`media_${used}`));
   });

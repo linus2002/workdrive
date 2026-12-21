@@ -16,6 +16,7 @@ import { employeeIdOwner } from './users.js';
 import { mediaRefs } from './mediaIndex.js';
 import { scanText, SEVERITY } from '../../src/dlp/detect.js';
 import { computeStatus } from '../../src/signatures/status.js';
+import { CLIENT_AUDIT_ACTIONS, CLIENT_AUDIT_DETAILS } from './auditActions.js';
 import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem, labelsProblem, templatesProblem, legalHoldsProblem, MAX_FIELD_BYTES, MAX_ITEM_BYTES, discussionProblem } from './validate.js';
 
 export class Reject extends Error {
@@ -1816,9 +1817,30 @@ export class Workspace {
       if (JSON.stringify(set.legalHolds).length > 4 * 1024 * 1024) throw new Reject('legalHolds is too large', 413);
     }
     if ('domain' in set) next.domainSetByAdmin = true;
+    const gone = (f) => { const keep = new Set(arr(next[f]).map((x) => x.id)); return new Set(arr(this.org[f]).map((x) => x.id).filter((id) => !keep.has(id))); };
+    const goneLabels = gone('labels'); const goneTemplates = gone('dataTemplates');
     this.org = next;
+    if (goneLabels.size || goneTemplates.size) this.dropDeadOrgRefs(ctx, goneLabels, goneTemplates);
     this.pend.org = true;
     ctx.dirty.add(entityKey('org', 'org'));
+  }
+
+  /**
+   * A deleted label or data template is taken off every item that has it, here, whoever can open the item: the
+   * browser that deleted it can change only the items it may edit (an admin may only view many of them).
+   */
+  dropDeadOrgRefs(ctx, labels, templates) {
+    for (const it of Object.values(this.items)) {
+      if (!it) continue;
+      const dropLabels = labels.size && Array.isArray(it.labels) && it.labels.some((l) => labels.has(l));
+      const dropMeta = templates.size && isObj(it.meta) && templates.has(it.meta.templateId);
+      if (!dropLabels && !dropMeta) continue;
+      const next = { ...it };
+      if (dropLabels) next.labels = it.labels.filter((l) => !labels.has(l));
+      if (dropMeta) next.meta = null;
+      this.setItem(next);
+      ctx.dirty.add(entityKey('items', it.id));
+    }
   }
 
   /**
@@ -2280,7 +2302,18 @@ export class Workspace {
       // Who did it (and from where) is decided by the server, not the browser.
       if (c === 'notifications') v.userId = userId;
       if (c === 'audit') {
-        v = { ...v, actorId: userId, ip: ctx.ip || '', client: true }; // written by a browser (see trimLists)
+        // What it says is one of the app's own actions, when is now, and whose activity it shows up in is limited to
+        // what the writer may see: an entry can't be slipped into another team's (or another file's) activity.
+        if (typeof v.action !== 'string' || !CLIENT_AUDIT_ACTIONS.has(v.action)) throw new Reject('Invalid activity entry', 400);
+        if (!ctx.admin) {
+          const seen = (id) => typeof id === 'string' && (!this.items[id] || accessOf(S, this.items[id]) !== 'none');
+          if (v.itemId != null && !seen(v.itemId)) delete v.itemId;
+          if (v.itemIds != null) { v.itemIds = (Array.isArray(v.itemIds) ? v.itemIds : []).filter(seen); if (!v.itemIds.length) delete v.itemIds; }
+          if (v.teamId != null && (typeof v.teamId !== 'string' || !teamRoleOf(S, v.teamId, userId))) delete v.teamId;
+        }
+        if (v.details != null) v.details = String(v.details).slice(0, CLIENT_AUDIT_DETAILS);
+        if (v.target != null) v.target = String(v.target).slice(0, CLIENT_AUDIT_DETAILS);
+        v = { ...v, actorId: userId, ip: ctx.ip || '', client: true, at: Date.now() }; // written by a browser (see trimLists)
         if (JSON.stringify(v).length > AUDIT_ENTRY_BYTES) throw new Reject('This activity entry is too large', 413);
       }
       // The change journal ("restore a folder to a date") is written by the server from what it really changed
@@ -2419,6 +2452,13 @@ export class Workspace {
           const t = this.lists.get('tasks').map.get(id)?.v;
           const it = t && this.items[t.itemId];
           if (t) notify(t.assigneeId, { type: 'task', text: `assigned you a task${it && nameFor(t.assigneeId, it) ? ` on "${it.name}"` : ''}: "${t.title}"`, link: '/tasks' });
+        } else if (c === 'tasks') {
+          // Reassigned (an edit, or Offboarding → Reassign open tasks): the new assignee hears about it, as for a new task.
+          const t = this.lists.get('tasks').map.get(id)?.v;
+          const was = before.lists.get('tasks').get(id)?.v;
+          if (!t || !t.assigneeId || t.assigneeId === was?.assigneeId || t.status === 'done') continue;
+          const it = this.items[t.itemId];
+          notify(t.assigneeId, { type: 'task', text: `assigned you a task${it && nameFor(t.assigneeId, it) ? ` on "${it.name}"` : ''}: "${t.title}"`, link: '/tasks' });
         } else if (c === 'approvals' && !before.lists.get('approvals').has(id)) {
           const a = this.lists.get('approvals').map.get(id)?.v;
           const it = a && this.items[a.itemId];

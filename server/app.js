@@ -416,6 +416,15 @@ export function createApp(config = {}) {
   heartbeat.unref?.();
   // Each step on its own: one failing (a busy disk) doesn't skip the others or stop the server.
   const safely = (name, fn) => { Promise.resolve().then(fn).catch((e) => console.error(`${name} failed: ${e?.message || e}`)); }; // sync or async
+  /**
+   * Remove stored bytes, then forget them (the database row goes only once the file is gone: see files.remove).
+   * A removal that fails is logged and leaves the row, so the next clean-up tries again. then(): run once removed.
+   * Never rejects.
+   */
+  const dropBlob = (key, then) => files.remove(key, () => db.deleteBlob(key)).then(
+    () => { try { then?.(); } catch (e) { console.error(`After removing the bytes of ${key}: ${e?.message || e}`); } },
+    (e) => console.warn(`Could not remove the stored bytes of ${key}: ${e?.code || ''} ${e?.message || e}`),
+  );
   const sweeper = setInterval(() => { safely('Pruning sessions', () => db.pruneSessions(Date.now() - 90 * 86400000)); safely('Cleaning unused files', cleanOrphanBlobs); safely('Cleaning kept previous bytes', cleanPriors); safely('Emptying expired trash', purgeTrash); safely('Cleaning old version contents', () => ws.cleanVersionData()); }, 6 * 3600000);
   sweeper.unref?.();
   const firstSweep = setTimeout(() => safely('Emptying expired trash', purgeTrash), 60000);
@@ -444,6 +453,7 @@ export function createApp(config = {}) {
    * media that no deck (or deck version) refers to is removed a day after it was uploaded.
    */
   function cleanOrphanBlobs() {
+    const drops = []; // resolves once every removal tried here is done (tests; the sweep doesn't wait)
     const cutoff = Date.now() - 86400000;
     const orphanCutoff = Date.now() - ORPHAN_KEEP_MS;
     let usedMedia = null;
@@ -451,16 +461,17 @@ export function createApp(config = {}) {
       if (b.created_at >= cutoff || b.item_id.startsWith('~prior:')) continue; // kept previous bytes: cleanPriors
       // A staged upload (a new version on its way, see checkWrite) is copied into place within moments: one left a
       // day is an upload that never went through, and would go on counting against the storage limit.
-      if (/@v9\d{5}$/.test(b.key)) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); ws.bytesChanged(b.item_id); continue; }
+      if (/@v9\d{5}$/.test(b.key)) { drops.push(dropBlob(b.key, () => ws.bytesChanged(b.item_id))); continue; }
       if (b.item_id !== '~media' && b.created_at >= orphanCutoff) continue;
       if (b.item_id === '~media') {
         if (!usedMedia) usedMedia = new Set([...mediaIndex.used(), ...rooms.media()]); // decks, old versions' decks (lib/mediaIndex.js) and decks open live
         const id = b.key.slice('media_'.length);
-        if (!usedMedia.has(id) && !recentMedia.has(id)) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); ws.refreshMediaUsage(); }
+        if (!usedMedia.has(id) && !recentMedia.has(id)) drops.push(dropBlob(b.key, () => ws.refreshMediaUsage()));
         continue;
       }
-      if (!ws.items[b.item_id]) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); ws.bytesChanged(b.item_id); }
+      if (!ws.items[b.item_id]) drops.push(dropBlob(b.key, () => ws.bytesChanged(b.item_id)));
     }
+    return Promise.all(drops);
   }
   /**
    * Bytes made outdated by an accepted change. A new version of a file (an edit saved in place, a new upload, a
@@ -507,8 +518,8 @@ export function createApp(config = {}) {
     }
     for (const k of dropped) {
       if (!db.blob(k)) continue;
-      db.deleteBlob(k);
-      try { files.removeSync(k); } catch (e) { console.error(`Could not remove the bytes of ${k}: ${e?.code || ''} ${e?.message || e}`); }
+      // Forgotten only once removed: bytes that couldn’t be removed stay recorded (and counted), not lost on disk.
+      try { files.removeSync(k); db.deleteBlob(k); } catch (e) { console.error(`Could not remove the bytes of ${k}: ${e?.code || ''} ${e?.message || e}`); }
       ws.bytesChanged(itemIdOf(k));
     }
     return failed;
@@ -562,7 +573,7 @@ export function createApp(config = {}) {
         const by = cur.uploader || ws.items[id]?.ownerId || null;
         db.putBlob({ key: aside, itemId: priorOf(id), size: cur.size, mime: cur.mime, etag: cur.etag, uploader: by });
         const priors = db.blobsOfItem(priorOf(id)).sort((a, b) => b.created_at - a.created_at);
-        for (const b of priors.slice(PRIOR_MAX_PER_ITEM)) { db.deleteBlob(b.key); files.remove(b.key).catch(() => {}); }
+        for (const b of priors.slice(PRIOR_MAX_PER_ITEM)) dropBlob(b.key);
         // Once the new bytes are recorded too (this runs inside the transaction that records them).
         if (by && userQuota > 0) setImmediate(() => safely('Trimming kept previous bytes', () => trimPriors(by)));
       },
@@ -575,16 +586,18 @@ export function createApp(config = {}) {
     const theirs = db.blobsOfUploader(userId).filter((b) => b.item_id.startsWith('~prior:')).sort((a, b) => a.created_at - b.created_at);
     for (const b of theirs) {
       if (over <= 0) break;
-      db.deleteBlob(b.key); files.remove(b.key).catch(() => {});
+      dropBlob(b.key);
       over -= b.size;
     }
   }
   /** Remove kept previous bytes older than the retention (and those of files deleted for good: removeItemBlobs). */
   function cleanPriors() {
+    const drops = [];
     for (const b of db.allBlobs()) {
       if (!b.item_id.startsWith('~prior:') || Date.now() - b.created_at < priorKeepMs) continue;
-      db.deleteBlob(b.key); files.remove(b.key).catch(() => {});
+      drops.push(dropBlob(b.key));
     }
+    return Promise.all(drops); // resolves once every removal tried here is done (tests; the sweep doesn't wait)
   }
   /** Trash retention (the organization's trashRetentionDays): removes old Trash and its bytes. */
   async function purgeTrash() {
@@ -597,7 +610,7 @@ export function createApp(config = {}) {
   }
   async function removeItemBlobs(ids) {
     for (const id of ids) {
-      for (const b of [...db.blobsOfItem(id), ...db.blobsOfItem(priorOf(id))]) { db.deleteBlob(b.key); await files.remove(b.key).catch(() => {}); }
+      for (const b of [...db.blobsOfItem(id), ...db.blobsOfItem(priorOf(id))]) await dropBlob(b.key);
       ws.bytesChanged(id);
     }
   }
@@ -612,6 +625,17 @@ export function createApp(config = {}) {
    * once every few seconds. Download counts waiting here count already (see downloadsOf).
    */
   const LINK_LOG_EVERY = 5000;
+  /**
+   * A link's log keeps its newest 300 visits (views, downloads, ...) and, apart from them, its newest 50 wrong
+   * passwords: guesses (which anyone with the address can send) never push real visits out of the log.
+   */
+  const LINK_LOG_VISITS = 300;
+  const LINK_LOG_FAILED = 50;
+  const FAILED_EVENTS = new Set(['password-failed', 'password-limit']);
+  const capLinkLog = (list) => {
+    let visits = 0; let failed = 0;
+    return list.filter((e) => (FAILED_EVENTS.has(e?.event) ? ++failed <= LINK_LOG_FAILED : ++visits <= LINK_LOG_VISITS));
+  };
   const linkLogQueue = new Map(); // itemId -> { entries (newest first), downloads }
   let linkLogTimer = null;
   function flushLinkLog(quiet = false) {
@@ -622,7 +646,7 @@ export function createApp(config = {}) {
       try {
         ws.patchItem(id, (it) => ({
           ...it,
-          linkLog: [...q.entries, ...(Array.isArray(it.linkLog) ? it.linkLog : [])].slice(0, 300),
+          linkLog: capLinkLog([...q.entries, ...(Array.isArray(it.linkLog) ? it.linkLog : [])]),
           ...(q.downloads && it.link ? { link: { ...it.link, downloads: (it.link.downloads || 0) + q.downloads } } : {}),
         }));
       } catch (e) { console.error(`Couldn't record share-link visits for ${id}: ${e?.message || e}`); } // runs from a timer: never stop the server
@@ -634,8 +658,7 @@ export function createApp(config = {}) {
   function queueLinkLog(itemId, entry, download = false) {
     let q = linkLogQueue.get(itemId);
     if (!q) linkLogQueue.set(itemId, q = { entries: [], downloads: 0 });
-    if (entry) q.entries.unshift(entry);
-    if (q.entries.length > 300) q.entries.length = 300;
+    if (entry) { q.entries.unshift(entry); if (q.entries.length > LINK_LOG_VISITS) q.entries = capLinkLog(q.entries); }
     if (download) q.downloads += download === true ? 1 : Number(download) || 0;
     // The first entry is written at once; more arriving soon after wait for the next write.
     if (!linkLogTimer) { flushLinkLog(); linkLogTimer = setTimeout(linkLogTick, LINK_LOG_EVERY); }
@@ -1093,6 +1116,9 @@ export function createApp(config = {}) {
     const target = db.userById(p.id);
     if (!target) throw new HttpError(404, 'Unknown user');
     const body = await readJson(req, 64 * 1024);
+    // Their own password needs the current one, as in Settings → Security (POST /api/auth/password): an unattended
+    // or stolen admin session must not be able to take the account over for good.
+    if (target.id === user.id && !(await checkOwnPassword(user, body.current))) throw new HttpError(400, 'Your current password is wrong', { code: 'wrong_password' });
     const problem = passwordProblem(body.password);
     if (problem) throw new HttpError(400, problem);
     // Someone else's new password is a temporary one: they choose their own at their next sign-in.
@@ -1611,6 +1637,9 @@ export function createApp(config = {}) {
     const it = ws.items[itemIdOf(p.key)];
     const dl = new URL(req.url, 'http://x').searchParams.get('download') === '1';
     if (dl && it && !canDownload(ws.stateFor(user.id), it)) throw new HttpError(403, 'Downloads are turned off for viewers', { code: 'download_restricted' });
+    // An earlier version's bytes (<id>@vN) follow the versions' own rule (GET /api/items/:id/versions/:vid): a viewer
+    // under a download restriction can't open earlier versions, by address or otherwise.
+    if (p.key !== itemIdOf(p.key) && it && !canDownload(ws.stateFor(user.id), it)) throw new HttpError(403, 'You can’t open earlier versions of this file', { code: 'download_restricted' });
     streamBlob(req, res, p.key, { download: dl, name: it?.name });
   });
 
@@ -1914,7 +1943,7 @@ export function createApp(config = {}) {
     let out = null;
     try { out = ws.apply(owner, [{ c: 'items', id, op: 'put', v: item }], { ip }); } catch (e) { console.error('A file request upload failed', e); }
     if (!out || out.rejected.length) {
-      await files.remove(id, () => db.deleteBlob(id)).catch(() => {});
+      await dropBlob(id);
       ws.bytesChanged(id);
       throw new HttpError(403, out?.rejected[0]?.reason || 'This file couldn’t be saved', { code: 'request_refused' });
     }

@@ -7117,4 +7117,6 @@ export default {
   "Average of {field}": "Promedio de {field}",
   "Max of {field}": "Máx. de {field}",
   "Min of {field}": "Mín. de {field}",
+  "Task reassigned": "Tarea reasignada",
+  "Change your own password in Settings → Security": "Cambia tu propia contraseña en Configuración → Seguridad",
 };

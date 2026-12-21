@@ -7117,4 +7117,6 @@ export default {
   "Average of {field}": "Average ng {field}",
   "Max of {field}": "Max ng {field}",
   "Min of {field}": "Min ng {field}",
+  "Task reassigned": "Na-reassign ang task",
+  "Change your own password in Settings → Security": "Palitan ang sarili mong password sa Settings → Security",
 };

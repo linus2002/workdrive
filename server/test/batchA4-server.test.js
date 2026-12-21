@@ -126,7 +126,8 @@ describe('audit 4 (server)', () => {
       // A staged upload left a day is removed, and stops counting.
       const now = Date.now;
       Date.now = () => now() + 2 * 86400000;
-      try { s.app.cleanOrphanBlobs(); } finally { Date.now = now; }
+      let swept; try { swept = s.app.cleanOrphanBlobs(); } finally { Date.now = now; }
+      await swept;
       assert.ok(!s.app.db.blob('f_s4@v900001'));
       assert.equal((await bob.put('/api/files/f_s4@v900002', part)).status, 200);
     } finally { await adm.ops([orgPatch(s, { userQuota: 0 })]); }

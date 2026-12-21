@@ -107,7 +107,7 @@ describe('policies', () => {
   });
 
   test('a browser can add only a limited number of activity entries at once; nobody can remove them', async () => {
-    const ops = Array.from({ length: 1010 }, (_, i) => ({ c: 'audit', id: `a_p${i}`, op: 'put', v: { id: `a_p${i}`, action: 'x', at: Date.now(), ip: '10.0.1.24' } }));
+    const ops = Array.from({ length: 1010 }, (_, i) => ({ c: 'audit', id: `a_p${i}`, op: 'put', v: { id: `a_p${i}`, action: 'File downloaded', at: Date.now(), ip: '10.0.1.24' } }));
     const r = await a.ops(ops);
     assert.equal(r.status, 200);
     assert.equal(r.data.rejected.length, 10);
@@ -118,7 +118,7 @@ describe('policies', () => {
     assert.equal(del.status, 200);
     assert.ok(s.app.ws.lists.get('audit').map.has('a_p0'));
     assert.equal(del.data.changes.find((ch) => ch.id === 'a_p0').v.id, 'a_p0');
-    assert.equal(s.app.ws.lists.get('audit').map.get('a_p1').v.action, 'x');
+    assert.equal(s.app.ws.lists.get('audit').map.get('a_p1').v.action, 'File downloaded');
     // Big batches (moving a folder of thousands of files) are fine; there is still a limit.
     assert.equal((await a.ops(Array.from({ length: 5000 }, () => ({ c: 'prefs' })))).status, 200);
     assert.equal((await a.ops(Array.from({ length: 20001 }, () => ({ c: 'prefs' })))).status, 413);

@@ -244,7 +244,7 @@ describe('server housekeeping', () => {
     try {
       const put = (key, days) => s.app.db.putBlob({ key, itemId: key, size: 1, mime: 'x', etag: 'e', uploader: 'u', createdAt: Date.now() - days * 86400000 });
       put('f_twodays', 2); put('f_old', 16);
-      s.app.cleanOrphanBlobs();
+      await s.app.cleanOrphanBlobs();
       assert.ok(s.app.db.blob('f_twodays'), 'kept while the browser may still send the item');
       assert.equal(s.app.db.blob('f_old'), null);
     } finally { await s.close(); }

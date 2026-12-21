@@ -325,7 +325,7 @@ export function useItemActions() {
   const trash = useCallback((all) => {
     // A folder holding a file someone else has checked out can't be deleted either (the file would go with it).
     const locked = all.filter((i) => lockedInside(state, i.id));
-    const denied = all.filter((i) => !locked.includes(i) && !canEdit(accessOf(state, i)) && i.ownerId !== state.meId);
+    const denied = all.filter((i) => !locked.includes(i) && !canEdit(accessOf(state, i))); // the server's rule
     const items = all.filter((i) => !locked.includes(i) && !denied.includes(i));
     if (locked.length) {
       const one = locked[0];
@@ -489,7 +489,8 @@ export function useItemActions() {
       // Only owners and managers may delete permanently (the server refuses anyone else).
       const deletable = items.filter((i) => canDeleteTree(state, i.id));
       return [
-        { id: 'restore', label: t('Restore'), icon: RotateCcw, onClick: () => restore(items) },
+        // Restoring needs edit access (the server's rule): view-only items can't be restored.
+        { id: 'restore', label: t('Restore'), icon: RotateCcw, onClick: () => restore(items), disabled: !items.some((i) => canEdit(accessOf(state, i))), hint: items.some((i) => canEdit(accessOf(state, i))) ? undefined : t('You have view-only access') },
         items.some((i) => blocksPermanentDelete(state, i.id))
           ? { id: 'deleteForever', label: items.length === 1 ? t('On legal hold — can’t delete') : t('Some items are on legal hold'), icon: ShieldAlert, disabled: items.every((i) => blocksPermanentDelete(state, i.id)) || !deletable.length, onClick: () => deleteForever(deletable) }
           : { id: 'deleteForever', label: t('Delete permanently'), icon: XCircle, danger: true, onClick: () => deleteForever(deletable), disabled: !deletable.length, hint: deletable.length ? undefined : t('Only the owner can delete this permanently') },

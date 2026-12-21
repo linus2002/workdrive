@@ -252,7 +252,7 @@ function UsersTab() {
     ui.showMenu({ x: r.right - 200, y: r.bottom + 4 }, [
       { label: t('Edit user'), icon: PenLine, onClick: () => setEdit(u) },
       (u.status === 'invited' || (server && u.status === 'active')) && { label: server ? t('Copy sign-in details') : t('Copy invitation'), icon: Mail, onClick: () => copyInvite(u) },
-      server && { label: t('Reset password…'), icon: KeyRound, onClick: () => setResetFor(u) },
+      server && { label: t('Reset password…'), icon: KeyRound, disabled: self, hint: self ? t('Change your own password in Settings → Security') : undefined, onClick: () => setResetFor(u) },
       u.status === 'disabled'
         ? { label: t('Reactivate'), icon: CheckCircle2, onClick: () => { api.updateUser(u.id, { status: 'active' }); ui.toast(t('{name} reactivated', { name: u.name }), { type: 'success' }); } }
         : { label: t('Deactivate'), icon: Ban, disabled: self, hint: selfHint, onClick: () => ui.openDialog('confirm', {

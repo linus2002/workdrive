@@ -94,7 +94,9 @@ describe('batch C (server)', () => {
     const addToken = () => s.app.db.raw.prepare('INSERT INTO password_tokens (token_hash, user_id, kind, created_at, expires_at) VALUES (?, ?, ?, ?, ?)').run(sha(tok), admId, 'reset', Date.now(), Date.now() + 3600000);
     addToken();
     assert.equal((await client(s.base).post('/api/auth/reset/check', { token: tok })).status, 200);
-    const r = await adm.post(`/api/admin/users/${admId}/password`, { password: 'a-brand-new-password-9' });
+    // Their own password needs the current one (audit 5 S11).
+    assert.equal((await adm.post(`/api/admin/users/${admId}/password`, { password: 'a-brand-new-password-9' })).status, 400);
+    const r = await adm.post(`/api/admin/users/${admId}/password`, { password: 'a-brand-new-password-9', current: 'password123' });
     assert.equal(r.status, 200);
     assert.equal((await adm.get('/api/me')).status, 200, 'this session stays');
     assert.equal((await other.get('/api/me')).status, 401, 'the other one ends');
@@ -142,7 +144,7 @@ describe('batch C (server)', () => {
   });
 
   test('activity entries: one sent again (with or without what the server stamped) is accepted quietly, never rewritten', async () => {
-    const e = { id: 'a_c_retry', action: 'Uploaded', target: 'x.txt', details: '', at: Date.now() };
+    const e = { id: 'a_c_retry', action: 'File uploaded', target: 'x.txt', details: '', at: Date.now() };
     assert.deepEqual((await bob.ops([{ c: 'audit', id: e.id, op: 'put', v: e, pos: 'front' }])).data.rejected, []);
     const stored = s.app.ws.lists.get('audit').map.get(e.id).v;
     assert.equal(stored.actorId, bobId);
@@ -151,7 +153,7 @@ describe('batch C (server)', () => {
     assert.deepEqual(again.data.rejected, []);
     assert.equal(again.data.changes.find((ch) => ch.c === 'audit' && ch.id === e.id)?.v?.actorId, bobId);
     // What a browser then sends as a "change" (its copy without the stamped fields): no error, nothing rewritten.
-    const diff = await bob.ops([{ c: 'audit', id: e.id, op: 'patch', set: { action: 'Edited' }, unset: ['actorId', 'ip', 'client'], base: { action: hashValue('Uploaded'), actorId: hashValue(bobId), ip: hashValue(stored.ip), client: hashValue(true) } }]);
+    const diff = await bob.ops([{ c: 'audit', id: e.id, op: 'patch', set: { action: 'Edited' }, unset: ['actorId', 'ip', 'client'], base: { action: hashValue('File uploaded'), actorId: hashValue(bobId), ip: hashValue(stored.ip), client: hashValue(true) } }]);
     assert.deepEqual(diff.data.rejected, []);
     assert.deepEqual(s.app.ws.lists.get('audit').map.get(e.id).v, stored, 'the log is unchanged');
     // Someone else re-using the id changes nothing either.

@@ -19,7 +19,7 @@ describe('audit log flood', () => {
     const signIns = () => [...s.app.ws.lists.get('audit').map.values()].map((e) => e.v).filter((e) => !e.client).length;
     const before = signIns();
     assert.ok(before >= 1);
-    const ops = Array.from({ length: 30 }, (_, i) => ({ c: 'audit', id: `a_flood${i}`, op: 'put', pos: 'front', v: { id: `a_flood${i}`, action: 'File viewed', target: 'x', at: Date.now() } }));
+    const ops = Array.from({ length: 30 }, (_, i) => ({ c: 'audit', id: `a_flood${i}`, op: 'put', pos: 'front', v: { id: `a_flood${i}`, action: 'File downloaded', target: 'x', at: Date.now() } }));
     assert.equal((await bo.ops(ops)).status, 200);
     assert.equal([...s.app.ws.lists.get('audit').map.values()].map((e) => e.v).length, 10);
     assert.equal(signIns(), before, 'the sign-in record survived the flood');
