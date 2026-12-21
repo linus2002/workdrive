@@ -241,6 +241,9 @@ function MiniDialog({ title, fields, onOk, onCancel, okLabel, children }) {
   );
 }
 
+/** The Delete key's name as the keyboard shows it (Spanish keyboards say "Supr"). */
+const deleteKeyLabel = () => { const k = t('Delete (key)'); return k === 'Delete (key)' ? 'Delete' : k; };
+
 /**
  * Excel-style workbook editor. `book` is read once when it opens; changes are reported through onChange(book).
  * readOnly shows the same grid (selection, copy, find, sheet tabs) without editing; a workbook opened only in part
@@ -1940,6 +1943,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
       left: colX(c) - bx, top: rowY(r) - by, width: w + spill, height: h,
       fontWeight: f.b || cf?.b ? 700 : undefined, fontStyle: f.i || cf?.i ? 'italic' : undefined,
       textDecoration: f.u || f.s || link ? [(f.u || link) && 'underline', f.s && 'line-through'].filter(Boolean).join(' ') : undefined,
+      textDecorationStyle: typeof f.u === 'string' && f.u.startsWith('double') ? 'double' : undefined, // double underline from Excel
       color: safeColor(cf?.color || d.color || f.color) || (link ? '#0563C1' : undefined), // d.color: a format's [Red] etc.
       background: fill || (spill ? 'var(--sx-cell)' : undefined),
       fontFamily: f.font ? FONT_STACK(f.font) : undefined, fontSize: f.size ? `${f.size}pt` : undefined,
@@ -3461,7 +3465,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           <div className="sx-menu-head">{t('Data Bars')}</div>
           <div className="sx-swatches">{['#638EC6', '#63C384', '#FF555A', '#FFB628', '#008AEF', '#D6007B'].map((c) => <button key={c} type="button" className="sx-bar-swatch" style={{ '--bar': c }} onMouseDown={keep} onClick={() => addCf({ type: 'bars', color: c })} aria-label={t('Data bar {color}', { color: c })} />)}</div>
           <div className="sx-menu-head">{t('Color Scales')}</div>
-          <div className="sx-swatches">{Object.entries(SCALES).map(([k, v]) => <button key={k} type="button" className="sx-scale" style={{ background: `linear-gradient(90deg, ${v.stops.join(', ')})` }} onMouseDown={keep} onClick={() => addCf({ type: 'scale', scale: k })} aria-label={t(v.label)} data-tip={t(v.label)} />)}</div>
+          <div className="sx-swatches">{Object.entries(SCALES).map(([k, v]) => <button key={k} type="button" className="sx-scale" style={{ background: `linear-gradient(90deg, ${(v.stops.length === 3 ? [...v.stops].reverse() : v.stops).join(', ')})` }} onMouseDown={keep} onClick={() => addCf({ type: 'scale', scale: k })} aria-label={t(v.label)} data-tip={t(v.label)} />)}</div>
           <div className="wd-sep" />
           <MenuItem icon={Eraser} label={t('Clear Rules from Selected Cells')} onClick={() => { setMenu(null); mutate((sh) => { sh.cf = sh.cf.filter((r) => [r.range, ...(r.more || [])].every((g) => !g || g.r2 < sel.r1 || g.r1 > sel.r2 || g.c2 < sel.c1 || g.c1 > sel.c2)); }); }} />
           <MenuItem icon={Eraser} label={t('Clear Rules from Entire Sheet')} onClick={() => { setMenu(null); mutate((sh) => { sh.cf = []; }); }} />
@@ -3543,7 +3547,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
             <Drop id="clear" {...P} icon={Eraser} label={t('Clear')}>
               <MenuItem icon={Eraser} label={t('Clear All')} onClick={() => { setMenu(null); clearSel('all'); }} />
               <MenuItem icon={Paintbrush} label={t('Clear Formats')} onClick={() => { setMenu(null); clearSel('formats'); }} />
-              <MenuItem icon={Type} label={t('Clear Contents')} detail="Delete" onClick={() => { setMenu(null); clearSel('contents'); }} />
+              <MenuItem icon={Type} label={t('Clear Contents')} detail={deleteKeyLabel()} onClick={() => { setMenu(null); clearSel('contents'); }} />
             </Drop>
             <Drop id="findsel" {...P} icon={Search} label={t('Find & Select')} showLabel>
               <MenuItem icon={Search} label={t('Find…')} detail="Ctrl+F" onClick={() => { setMenu(null); openFind(false); }} />
@@ -4729,7 +4733,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
           {canGroup && <MenuItem icon={GroupIcon} label={t('Group')} onClick={() => { setCtxMenu(null); groupObjects(); }} />}
           {canUngroup && <MenuItem icon={Ungroup} label={t('Ungroup')} onClick={() => { setCtxMenu(null); ungroupObjects(); }} />}
           <div className="wd-sep" />
-          <MenuItem icon={Trash2} label={selIds.length > 1 ? t('{n, plural, one {Delete # object} other {Delete # objects}}', { n: selIds.length }) : t('Delete')} detail="Del" onClick={() => { setCtxMenu(null); deleteObjects(selIds.length ? selIds : [o.id]); }} />
+          <MenuItem icon={Trash2} label={selIds.length > 1 ? t('{n, plural, one {Delete # object} other {Delete # objects}}', { n: selIds.length }) : t('Delete')} detail={deleteKeyLabel()} onClick={() => { setCtxMenu(null); deleteObjects(selIds.length ? selIds : [o.id]); }} />
         </div>
       );
     }
@@ -5199,6 +5203,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
             // Roving tabindex: the active sheet's tab is the one Tab stops on; arrow keys / Home / End move between
             // sheets, F2 or Enter renames; double-click renames too.
             <button key={i} type="button" role="tab" data-si={i} aria-selected={i === si} tabIndex={i === si ? 0 : -1} className={`sx-tab ${i === si ? 'on' : ''}`}
+              style={/^#[0-9A-F]{6}$/i.test(sh.tabColor || '') ? { boxShadow: `inset 0 -3px 0 ${sh.tabColor}` } : undefined}
               onClick={(e) => { if (i !== si) switchSheet(i); else if (phone && !readOnly) { const r = e.currentTarget.getBoundingClientRect(); setTabMenu({ i, x: r.left, y: r.top }); } }}
               onDoubleClick={(e) => { e.preventDefault(); if (!readOnly && !book.protect) setRenaming(i); }}
               onKeyDown={(e) => onTabKey(e, i)}

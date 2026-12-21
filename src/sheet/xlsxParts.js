@@ -460,7 +460,7 @@ export function readConditional(doc, s, dxfs, notes = null) {
         const hit = Object.entries(SCALES).find(([, sc]) => sc.stops.join() === stops.join());
         r = hit ? { type: 'scale', scale: hit[0] } : { type: 'scale', scale: stops.length === 2 ? 'wg' : 'gyr', ...(stops.every((x) => /^#[0-9A-F]{6}$/.test(x)) && stops.length >= 2 ? { stops } : {}) };
       } else if (type === 'iconSet') skip('conditional formatting icon sets');
-      else skip(`conditional formatting rules of type “${type || 'unknown'}”`);
+      else skip('other kinds of conditional formatting rules');
       if (r) found.push({ pr: Number(attr(rule, 'priority')) || 0, rule: { ...base, ...r } });
     }
   }

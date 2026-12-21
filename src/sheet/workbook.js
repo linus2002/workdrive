@@ -565,10 +565,19 @@ export const CF_PERIOD_LABELS = [
   ['lastMonth', 'Last month'], ['thisMonth', 'This month'], ['nextMonth', 'Next month'],
 ];
 export const SCALES = {
-  gyr: { label: 'Green - Yellow - Red', stops: ['#63BE7B', '#FFEB84', '#F8696B'] },
-  ryg: { label: 'Red - Yellow - Green', stops: ['#F8696B', '#FFEB84', '#63BE7B'] },
+  // Stops run from the lowest value to the highest. Excel names a scale by its highest colour first, so
+  // "Green - Yellow - Red" colours the highest values green and the lowest red (and its file stores red at min).
+  gyr: { label: 'Green - Yellow - Red', stops: ['#F8696B', '#FFEB84', '#63BE7B'] },
+  ryg: { label: 'Red - Yellow - Green', stops: ['#63BE7B', '#FFEB84', '#F8696B'] },
   wr: { label: 'White - Red', stops: ['#FFFFFF', '#F8696B'] },
   wg: { label: 'White - Green', stops: ['#FFFFFF', '#63BE7B'] },
+};
+/** PERCENTILE.INC of numbers sorted from largest to smallest. */
+const percentileInc = (desc, p) => {
+  if (!desc.length) return 0;
+  const h = (desc.length - 1) * p; const lo = Math.floor(h); const hi = Math.ceil(h);
+  const at = (i) => desc[desc.length - 1 - i];
+  return at(lo) + (at(hi) - at(lo)) * (h - lo);
 };
 const mixHex = (a, b, t) => {
   const p = parseInt(a.slice(1), 16); const q = parseInt(b.slice(1), 16);
@@ -576,6 +585,16 @@ const mixHex = (a, b, t) => {
   return `#${((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0')}`;
 };
 
+/**
+ * A font's <u>: true for a single underline, or Excel's kind ('double', 'singleAccounting', 'doubleAccounting') so
+ * a round trip keeps it; false for none.
+ */
+function underlineOf(el) {
+  if (!el) return false;
+  const v = el.getAttribute('val');
+  if (v === 'none') return false;
+  return ['double', 'singleAccounting', 'doubleAccounting'].includes(v) ? v : true;
+}
 /** All the areas a conditional formatting / validation rule covers. */
 const cfAreas = (rule) => (rule?.range ? [rule.range, ...(rule.more || [])] : []);
 const inArea = (g, r, c) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2;
@@ -691,8 +710,17 @@ export function cfFor(s, engine, si, r, c, memo) {
       case 'below': hit = num && v < stats().avg; break;
       case 'bars': if (num) { const st = stats(); const lo = Math.min(0, st.min); const span = st.max - lo || 1; out = { ...out, bar: { pct: Math.max(0, Math.min(1, (v - lo) / span)), color: rule.color || '#638EC6' } }; } continue;
       case 'scale': if (num) {
-        const st = stats(); const stops = rule.stops?.length >= 2 ? rule.stops : (SCALES[rule.scale] || SCALES.gyr).stops; const t = st.max === st.min ? 0.5 : (v - st.min) / (st.max - st.min);
-        const fill = stops.length === 2 ? mixHex(stops[0], stops[1], t) : t < 0.5 ? mixHex(stops[0], stops[1], t * 2) : mixHex(stops[1], stops[2], (t - 0.5) * 2);
+        const st = stats(); const stops = rule.stops?.length >= 2 ? rule.stops : (SCALES[rule.scale] || SCALES.gyr).stops;
+        let fill;
+        if (stops.length === 2) fill = mixHex(stops[0], stops[1], st.max === st.min ? 0.5 : (v - st.min) / (st.max - st.min));
+        else {
+          // As in Excel (and the file we write), the middle colour sits at the 50th percentile, not halfway.
+          if (st.median === undefined) st.median = percentileInc(st.sorted, 0.5);
+          const mid = st.median;
+          if (st.max === st.min) fill = stops[1];
+          else if (v <= mid) fill = mid === st.min ? stops[1] : mixHex(stops[0], stops[1], Math.max(0, (v - st.min) / (mid - st.min)));
+          else fill = mid === st.max ? stops[1] : mixHex(stops[1], stops[2], Math.min(1, (v - mid) / (st.max - mid)));
+        }
         out = { ...out, fill };
       } continue;
       default: break;
@@ -804,7 +832,7 @@ export function bookToXlsx(bookIn) {
     if (!f || !Object.keys(f).length) return 0;
     const k = JSON.stringify(f);
     if (xfCache.has(k)) return xfCache.get(k);
-    const font = `<font>${f.b ? '<b/>' : ''}${f.i ? '<i/>' : ''}${f.s ? '<strike/>' : ''}${f.u ? '<u/>' : ''}<sz val="${f.size || DEFAULT_SIZE}"/>${f.color ? `<color rgb="${argb(f.color)}"/>` : '<color theme="1"/>'}<name val="${xmlEsc(f.font || DEFAULT_FONT)}"/><family val="2"/></font>`;
+    const font = `<font>${f.b ? '<b/>' : ''}${f.i ? '<i/>' : ''}${f.s ? '<strike/>' : ''}${f.u ? (typeof f.u === 'string' ? `<u val="${xmlEsc(f.u)}"/>` : '<u/>') : ''}<sz val="${f.size || DEFAULT_SIZE}"/>${f.color ? `<color rgb="${argb(f.color)}"/>` : '<color theme="1"/>'}<name val="${xmlEsc(f.font || DEFAULT_FONT)}"/><family val="2"/></font>`;
     const fontId = idx(fonts, font);
     const fillId = f.fill ? idx(fills, `<fill><patternFill patternType="solid"><fgColor rgb="${argb(f.fill)}"/><bgColor indexed="64"/></patternFill></fill>`) : 0;
     const side = (k2, v) => (v ? `<${k2} style="${BORDER_XLSX[v] || 'thin'}"><color auto="1"/></${k2}>` : `<${k2}/>`);
@@ -939,7 +967,10 @@ export function bookToXlsx(bookIn) {
     const sparks = sparklinesExt(s);
     if (rels.length) extra.push({ path: `xl/worksheets/_rels/sheet${n}.xml.rels`, data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join('')}</Relationships>` });
     // Child elements in the order the schema requires.
-    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${pr.sheetPr}${view}<sheetFormatPr defaultRowHeight="15"/>${cols}<sheetData>${rows.join('')}</sheetData>${sheetProtectionXml(s.protect)}${filter}${merges}${cf}${dv}${links}${pr.after}${drawing}${legacy}${sparks ? `<extLst>${sparks}</extLst>` : ''}</worksheet>`;
+    // The tab colour goes first in <sheetPr>, before the fit-to-page setting.
+    const tab = /^#[0-9A-F]{6}$/i.test(s.tabColor || '') ? `<tabColor rgb="${argb(s.tabColor)}"/>` : '';
+    const sheetPr = tab ? (pr.sheetPr ? pr.sheetPr.replace('<sheetPr>', `<sheetPr>${tab}`) : `<sheetPr>${tab}</sheetPr>`) : pr.sheetPr;
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${sheetPr}${view}<sheetFormatPr defaultRowHeight="15"/>${cols}<sheetData>${rows.join('')}</sheetData>${sheetProtectionXml(s.protect)}${filter}${merges}${cf}${dv}${links}${pr.after}${drawing}${legacy}${sparks ? `<extLst>${sparks}</extLst>` : ''}</worksheet>`;
   });
 
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${numFmts.length ? `<numFmts count="${numFmts.length}">${numFmts.map((n) => `<numFmt numFmtId="${n.id}" formatCode="${xmlEsc(n.code)}"/>`).join('')}</numFmts>` : ''}<fonts count="${fonts.length}">${fonts.join('')}</fonts><fills count="${fills.length}">${fills.join('')}</fills><borders count="${borders.length}">${borders.join('')}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>${dxfs.length ? `<dxfs count="${dxfs.length}">${dxfs.join('')}</dxfs>` : ''}</styleSheet>`;
@@ -1082,7 +1113,7 @@ export async function xlsxToBook(blob) {
     for (const n of st.getElementsByTagNameNS(S, 'numFmt')) codes[n.getAttribute('numFmtId')] = n.getAttribute('formatCode');
     const fonts = [...(kid(st.documentElement, 'fonts')?.children || [])].map((f) => ({
       b: !!kid(f, 'b') && kid(f, 'b').getAttribute('val') !== '0', i: !!kid(f, 'i') && kid(f, 'i').getAttribute('val') !== '0',
-      u: !!kid(f, 'u') && kid(f, 'u').getAttribute('val') !== 'none', s: !!kid(f, 'strike') && kid(f, 'strike').getAttribute('val') !== '0',
+      u: underlineOf(kid(f, 'u')), s: !!kid(f, 'strike') && kid(f, 'strike').getAttribute('val') !== '0',
       size: Number(kid(f, 'sz')?.getAttribute('val')) || null, font: kid(f, 'name')?.getAttribute('val') || null, color: colorOf(kid(f, 'color')),
     }));
     const fills = [...(kid(st.documentElement, 'fills')?.children || [])].map((f) => {
@@ -1098,7 +1129,7 @@ export async function xlsxToBook(blob) {
     for (const xf of kids(kid(st.documentElement, 'cellXfs'), 'xf')) {
       const f = {};
       const font = fonts[Number(xf.getAttribute('fontId') || 0)] || {};
-      if (font.b) f.b = true; if (font.i) f.i = true; if (font.u) f.u = true; if (font.s) f.s = true;
+      if (font.b) f.b = true; if (font.i) f.i = true; if (font.u) f.u = font.u; if (font.s) f.s = true;
       if (font.size && font.size !== firstFont.size) f.size = font.size;
       if (font.font && font.font !== firstFont.font) f.font = font.font;
       if (font.color && font.color !== '#000000' && font.color !== firstFont.color) f.color = font.color;
@@ -1280,6 +1311,8 @@ export async function xlsxToBook(blob) {
     if (pane && /frozen/.test(pane.getAttribute('state') || '')) s.freeze = { r: Number(pane.getAttribute('ySplit') || 0), c: Number(pane.getAttribute('xSplit') || 0) };
     const view = doc.getElementsByTagNameNS(S, 'sheetView')[0];
     if (view?.getAttribute('showGridLines') === '0') s.grid = false;
+    const tabColor = colorOf(kid(kid(doc?.documentElement, 'sheetPr'), 'tabColor'));
+    if (tabColor) s.tabColor = tabColor;
     const af = doc.getElementsByTagNameNS(S, 'autoFilter')[0];
     if (af) {
       const [a, b] = (af.getAttribute('ref') || '').split(':');
@@ -1374,6 +1407,7 @@ export function printSheet(bookIn, si, title = 'Sheet') {
     const css = [
       `width:${s.colW[c] ?? DEFAULT_COL_W}px`, `text-align:${/^[a-z]{1,20}$/i.test(f.ha || '') ? f.ha : d.align}`, (f.b || cf?.b) && 'font-weight:bold', (f.i || cf?.i) && 'font-style:italic',
       (f.u || f.s) && `text-decoration:${[f.u && 'underline', f.s && 'line-through'].filter(Boolean).join(' ')}`,
+      typeof f.u === 'string' && f.u.startsWith('double') && 'text-decoration-style:double',
       // Only checked colours / fonts go into the style (a cell's formatting comes from files and pastes).
       safeColor(cf?.color || f.color) && `color:${safeColor(cf?.color || f.color)}`, safeColor(cf?.fill || f.fill) && `background:${safeColor(cf?.fill || f.fill)}`,
       Number.isFinite(f.size) && `font-size:${f.size}pt`, f.font && !/['"\\;<>{}()]/.test(f.font) && `font-family:'${f.font}'`, f.wrap ? 'white-space:pre-wrap' : 'white-space:nowrap',
