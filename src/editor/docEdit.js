@@ -459,6 +459,17 @@ export function likeCase(like, word) {
 }
 
 /**
+ * Find and Replace with "Match case" off writes a lower-case replacement the way each match is written, as Word
+ * does: "Customer" → "Client", "CUSTOMER" → "CLIENT". With "Match case" on, or a replacement with capitals of its
+ * own ("acme" → "ACME Ltd"), the replacement goes in as typed.
+ */
+export function replacementFor(found, repl, matchCase = false) {
+  const w = String(repl || '');
+  if (matchCase || !w || w !== w.toLowerCase()) return w;
+  return likeCase(found, w);
+}
+
+/**
  * Spelling → Change All: the word picked for the misspelling found, written for each occurrence the way that
  * occurrence is ("Teh" → "The", "TEH" → "THE", "teh" → "the"), whichever of them was found first. Suggestions come
  * in the found word's capitals; a word with capitals of its own (a name) keeps them in lower-case occurrences.

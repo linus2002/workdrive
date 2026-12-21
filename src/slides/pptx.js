@@ -76,7 +76,7 @@ export async function openPackage(input) {
     const e = index.get(path);
     if (!e) return null;
     if (cache.has(path)) return cache.get(path);
-    if (e.encrypted) throw new Error('This presentation is password-protected. Remove the password in PowerPoint, then upload it again.');
+    if (e.encrypted) throw new Error(t('This presentation is password-protected. Remove the password in PowerPoint, then upload it again.'));
     const first = !counted.has(path);
     if (first && unpacked + e.size > MAX_PACKAGE_BYTES) throw new Error(t('This presentation is too large to open here. Download it to open it in PowerPoint.'));
     // Each part is held to its declared size, so a damaged or hostile file can't unpack into gigabytes.

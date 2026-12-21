@@ -1995,6 +1995,9 @@ export function docxParts(html, { title = '' } = {}) {
       else if (w) widths[c] = Math.round((totalTw * parseFloat(w)) / 100);
     }
     const unknown = widths.filter((w) => !w).length;
+    // A table with no width of its own whose every column has one is as wide as its columns (Word gives the table's
+    // preferred width priority, so writing the text width here would stretch it to the margins).
+    const tblTw = !pctW && !fixedW && !unknown ? widths.reduce((a, b) => a + b, 0) : totalTw;
     if (unknown) { const share = Math.max(360, Math.floor((totalTw - widths.reduce((a, b) => a + b, 0)) / unknown)); widths.forEach((w, i) => { if (!w) widths[i] = share; }); }
     const sumW = (c, n) => widths.slice(c, c + n).reduce((a, b) => a + b, 0);
     const pad = (s, side) => (s[`padding-${side}`] != null ? toPt(s[`padding-${side}`]) : null);
@@ -2025,7 +2028,7 @@ export function docxParts(html, { title = '' } = {}) {
     }).join('');
     const jc = ts['margin-left'] === 'auto' ? (ts['margin-right'] === 'auto' ? 'center' : 'right') : null;
     // Schema order in w:tblPr: tblStyle, tblW, jc, …, tblLook.
-    return `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="${pctW ? pctW * 50 : totalTw}" w:type="${pctW ? 'pct' : 'dxa'}"/>${jc ? `<w:jc w:val="${jc}"/>` : ''}<w:tblLook w:val="04A0"/></w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>${body2}</w:tbl>`;
+    return `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="${pctW ? pctW * 50 : tblTw}" w:type="${pctW ? 'pct' : 'dxa'}"/>${jc ? `<w:jc w:val="${jc}"/>` : ''}<w:tblLook w:val="04A0"/></w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>${body2}</w:tbl>`;
   };
 
   /** Block-level content of `node`; loose inline content is gathered into paragraphs. */

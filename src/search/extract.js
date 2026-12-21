@@ -86,6 +86,11 @@ async function zipEntries(blob, test) {
   return entries.filter((e) => !e.dir && test(e.path)).sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
 }
 const xmlOf = (e) => new TextDecoder().decode(e.data);
+/**
+ * A slide's XML without the elements that only hold an id (a table's style GUID in <a:tableStyleId>): they aren't
+ * words on the slide, so they stay out of its text and the search index. Table cells are kept apart.
+ */
+const slideXml = (e) => xmlOf(e).replace(/<a:tableStyleId>[^<]*<\/a:tableStyleId>/g, '').replace(/<\/a:tc>/g, ' </a:tc>');
 
 async function docxText(blob) {
   const [doc] = await zipEntries(blob, (p) => p === 'word/document.xml');
@@ -144,7 +149,7 @@ export async function xlsxGrid(blob, maxRows = 30, maxCols = 10) {
 export async function pptxFirstSlide(blob) {
   const [slide] = await zipEntries(blob, (p) => /^ppt\/slides\/slide1\.xml$/.test(p));
   if (!slide) return null;
-  const lines = xmlOf(slide).split('</a:p>').map((p) => stripXml(p).trim()).filter(Boolean);
+  const lines = slideXml(slide).split('</a:p>').map((p) => stripXml(p).trim()).filter(Boolean);
   return { title: lines[0] || '', body: lines.slice(1).join('\n') };
 }
 
@@ -152,7 +157,7 @@ export async function pptxFirstSlide(blob) {
 export async function pptxSlides(blob, max = 200) {
   const slides = await zipEntries(blob, (p) => /^ppt\/slides\/slide\d+\.xml$/.test(p));
   return slides.slice(0, max).map((e) => {
-    const lines = xmlOf(e).split('</a:p>').map((p) => stripXml(p).trim()).filter(Boolean);
+    const lines = slideXml(e).split('</a:p>').map((p) => stripXml(p).trim()).filter(Boolean);
     return { title: lines[0] || '', body: lines.slice(1).join('\n') };
   });
 }
@@ -161,9 +166,10 @@ async function xlsxText(blob) {
   const parts = await zipEntries(blob, (p) => p === 'xl/sharedStrings.xml' || /^xl\/worksheets\/sheet\d+\.xml$/.test(p));
   return parts.map((e) => stripXml(xmlOf(e).replace(/<\/(si|row|c)>/g, (m) => (m === '</c>' ? ' ' : '\n')))).join('\n');
 }
-async function pptxText(blob) {
+/** The words of a .pptx, slide after slide (a blank line between slides; no "Slide N" headings in any language). */
+export async function pptxText(blob) {
   const slides = await zipEntries(blob, (p) => /^ppt\/slides\/slide\d+\.xml$/.test(p));
-  return slides.map((e, i) => `Slide ${i + 1}\n${stripXml(xmlOf(e).replace(/<\/a:p>/g, '\n'))}`).join('\n\n');
+  return slides.map((e) => stripXml(slideXml(e).replace(/<\/a:p>/g, '\n')).trim()).filter(Boolean).join('\n\n');
 }
 
 /* ---------------- PDF ---------------- */

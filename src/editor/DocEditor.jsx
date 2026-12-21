@@ -29,7 +29,7 @@ import { CITE_STYLES, CAPTION_LABELS, TA_CATEGORIES, BIBLIO_TITLES, citeText, bi
 import { SourcesDialog } from './references';
 import { userKey } from './userData';
 import { MARKUP_VIEWS, PROTECT_MODES, LANGUAGES, allowEdit, revisionsIn, revEl, trackDelete, markInserted, trackedInsertBlocks, settle as settleRev, revText, BREAK_SEL, isBreak, breakNextTo, docAccessibility, grammarIn, compareTexts } from './docReview';
-import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, importNotes, fixDupIds, fixSplit, likeCase, spellingFor, localLinks, clipboardHtml, textPoint, textOffset as textOffsetIn, textChange } from './docEdit';
+import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, importNotes, fixDupIds, fixSplit, likeCase, replacementFor, spellingFor, localLinks, clipboardHtml, textPoint, textOffset as textOffsetIn, textChange } from './docEdit';
 import {
   SpellingPane, ThesaurusPane, AccessibilityPane, ReviewingPane, ReadAloudBar, WordCountDialog, LanguageDialog, RestrictDialog, LockTrackingDialog,
   CompareResultDialog,
@@ -3099,18 +3099,25 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       if (mode === 'cut') changed();
       return;
     }
+    const data = {};
+    const files = [];
     try {
       if (mode === 'text') { const t = await navigator.clipboard.readText(); insertText(t); return; }
+      // The clipboard's contents go in as Ctrl+V puts them (onPaste): web and Word pictures brought in or said to be
+      // lost, big pictures shrunk, links within this document made local again.
       const items = await navigator.clipboard.read();
       for (const it of items) {
-        const img = it.types.find((t) => t.startsWith('image/'));
-        if (img) { await insertPicture(new File([await it.getType(img)], 'Pasted picture', { type: img })); return; }
-        if (it.types.includes('text/html')) { insertHtmlInline(sanitizeHtml(clipboardHtml(await (await it.getType('text/html')).text()))); return; }
-        if (it.types.includes('text/plain')) { insertText(await (await it.getType('text/plain')).text()); return; }
+        for (const type of it.types) {
+          if (type.startsWith('image/')) files.push(new File([await it.getType(type)], 'Pasted picture', { type })); // eslint-disable-line no-await-in-loop
+          else if ((type === 'text/html' || type === 'text/plain') && data[type] == null) data[type] = await (await it.getType(type)).text(); // eslint-disable-line no-await-in-loop
+        }
       }
     } catch {
       toast(t('Your browser blocked access to the clipboard. Press Ctrl+V to paste.'), { type: 'info' });
+      return;
     }
+    if (!files.length && data['text/html'] == null && data['text/plain'] == null) return;
+    await onPaste({ clipboardData: { files, getData: (type) => data[type] || '' }, preventDefault: () => {} });
   };
   const insertText = (t) => {
     if (protectedNow()) return;
@@ -3253,7 +3260,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const r = list[i];
     if (!replaceable(r)) { toast(t('This match is in a field or in deleted text and can’t be replaced. Moving to the next one.'), { type: 'info' }); setFindIdx(i + 1); return; }
     pushHistory();
-    replaceRange(r, replText);
+    replaceRange(r, replacementFor(r.toString(), replText, matchCase));
     ed.current.normalize();
     changed();
     paintFind(setupRef.current.review.track ? i + 1 : i); // tracked: the old text is still there (marked deleted)
@@ -3267,7 +3274,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const skipped = list.length - ok.length;
     if (!ok.length) { toast(t('{n, plural, one {The match can’t be replaced (it’s in a field or in deleted text)} other {None of the # matches can be replaced (they’re in fields or in deleted text)}}', { n: list.length }), { type: 'info' }); return; }
     pushHistory();
-    [...ok].reverse().forEach((r) => replaceRange(r, replText));
+    [...ok].reverse().forEach((r) => replaceRange(r, replacementFor(r.toString(), replText, matchCase)));
     ed.current.normalize();
     changed();
     paintFind(0, false);

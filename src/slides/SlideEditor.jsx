@@ -25,7 +25,7 @@ import { checkPackage } from './pptxCheck';
 import { shiftListLevels } from './pptx';
 import { imageToDataUrl } from '../editor/images';
 import { sanitizeHtml, htmlToText } from '../editor/richText';
-import { t, subscribeLanguage, activeLanguage } from '../i18n/core';
+import { t, subscribeLanguage, activeLanguage, currentLocale } from '../i18n/core';
 import { saveBlob } from '../utils/exporters';
 import {
   SIZES, THEMES, LAYOUTS, PROMPT, GEOMS, TRANSITIONS, themeOf, themeDecor, textDefaults, geomPath, newSlide, applyLayout, layoutShapes, uid, freshShapes, copySlide, fileLayouts, FILE_LAYOUT,
@@ -84,6 +84,10 @@ const A11Y_WHY = {
   'Slide without speaker notes': 'Notes help you present, and help people who read the slides afterwards.',
 };
 const SHAPE_GALLERY = [['line', 'Line'], ['arrow', 'Line Arrow'], ['textbox', 'Text Box'], ...Object.entries(GEOMS)];
+/** An error for a toast, in the app's language: a ZipError's template, a message the catalog knows, or `fallback`. */
+const errText = (err, fallback) => (err?.template ? t(err.template, err.vars) : t(err?.message || fallback));
+/** Text for a slide's html (a translated string may hold &, < or >). */
+const escHtml = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 /** Video and audio files are kept as separate media files; this is the largest one accepted. */
 const MAX_MEDIA_FILE = 100 * 1024 * 1024; // per video / audio file (the whole deck is built in memory to save as .pptx)
 const COLOR_NAMES = { '#000000': 'Black', '#7F7F7F': 'Gray', '#FFFFFF': 'White', '#E00000': 'Red', '#FF8C00': 'Orange', '#FFF100': 'Yellow', '#0F8A3C': 'Green', '#00B0F0': 'Light Blue', '#1F4E99': 'Blue', '#7030A0': 'Purple', '#404040': 'Dark Gray', '#00FF00': 'Bright Green', '#00FFFF': 'Turquoise', '#FF00FF': 'Pink', '#7FBA00': 'Lime' };
@@ -159,10 +163,38 @@ function maskClip(s) {
 /** The presentation a slide belongs to (Slide Zoom shapes draw another slide of it). */
 const DeckCtx = createContext(null);
 
+/**
+ * The label of an object kept from an opened .pptx, in the app's language. The file keeps the English label it was
+ * read with ("Chart: Sales", "Picture (EMF)", "SmartArt graphic"), so decks opened before still translate.
+ */
+export function extLabel(label) {
+  const l = String(label || '');
+  if (!l) return t('Object');
+  const chart = /^Chart: ([^]*)$/.exec(l);
+  if (chart) return t('Chart: {title}', { title: chart[1] });
+  if (l === 'Picture (over 50 MB)') return t(l);
+  const pic = /^Picture \(([^)]+)\)$/.exec(l);
+  if (pic) return t('Picture ({type})', { type: pic[1] });
+  return t(l);
+}
+
+/** A table's rows and columns, from its html (null when the html holds no table). */
+export function tableSize(html) {
+  if (!/<table\b/i.test(html || '')) return null;
+  const rows = String(html).match(/<tr\b[^>]*>[^]*?<\/tr>/gi) || [];
+  const cols = Math.max(0, ...rows.map((r) => (r.match(/<t[dh]\b[^>]*>/gi) || []).reduce((n, c) => n + Math.max(1, Number(/colspan\s*=\s*["']?(\d+)/i.exec(c)?.[1]) || 1), 0)));
+  return { rows: rows.length, cols };
+}
+
 /** What a screen reader hears for an object on the slide: its kind and its text or alt text. */
 export function shapeAria(s) {
+  const tbl = s.kind === 'text' || s.kind === 'shape' ? tableSize(s.html) : null;
+  if (tbl) {
+    const size = t('{r} rows, {c} columns', { r: tbl.rows, c: tbl.cols });
+    return s.alt ? `${t('Table')}, ${size}: ${s.alt.slice(0, 160)}` : `${t('Table')}, ${size}`;
+  }
   const kind = s.kind === 'image' ? t('Picture') : s.kind === 'media' ? (s.media === 'audio' ? t('Audio') : t('Video')) : s.kind === 'chart' ? t('Chart') : s.kind === 'smartart' ? 'SmartArt'
-    : s.kind === 'line' ? t('Line') : s.kind === 'ink' ? t('Ink drawing') : s.kind === 'zoom' ? t('Slide Zoom') : s.kind === 'ext' ? (s.label || t('Object')) : s.ph === 'title' ? t('Title') : s.ph ? t('Placeholder') : s.kind === 'text' ? t('Text box') : t(GEOMS[s.geom] || 'Shape');
+    : s.kind === 'line' ? t('Line') : s.kind === 'ink' ? t('Ink drawing') : s.kind === 'zoom' ? t('Slide Zoom') : s.kind === 'ext' ? extLabel(s.label) : s.ph === 'title' ? t('Title') : s.ph ? t('Placeholder') : s.kind === 'text' ? t('Text box') : t(GEOMS[s.geom] || 'Shape');
   const words = (s.kind === 'text' || s.kind === 'shape' ? shapeText(s).replace(/\s+/g, ' ').trim() : '') || s.alt || s.title || (s.kind === 'chart' ? s.chart?.title : '') || '';
   return words ? `${kind}: ${words.slice(0, 160)}` : kind;
 }
@@ -202,7 +234,7 @@ function ShapeView({ shape: s, theme, prompts, editing, textRef, paras, live, fl
     return (
       <div className="pp-shape" style={style} data-id={s.id} {...aria}>
         {s.chart && s.data ? <ChartView s={s} theme={theme} />
-          : <div className="pp-ext">{mediaSrc && <img src={mediaSrc} alt="" draggable={false} />}{!mediaSrc && <><span>{s.label || t('Object')}</span><small>{t('Kept from the original file')}</small></>}</div>}
+          : <div className="pp-ext">{mediaSrc && <img src={mediaSrc} alt="" draggable={false} />}{!mediaSrc && <><span>{extLabel(s.label)}</span><small>{t('Kept from the original file')}</small></>}</div>}
       </div>
     );
   }
@@ -899,7 +931,7 @@ function SlideShow({ deck, start, here = false, onClose, mode = 'show', custom =
           <button type="button" onClick={() => setRh({ slide: 0, total: 0, paused: false })}>{t('Reset')}</button>
           <span className="grow" />
           <span className="pp-pv-where" role="status">{aud?.root ? t('The audience sees the slides in the other window (move it to the projector).') : t('Pop-ups are blocked: the audience view is not open, so this window shows the slides.')}</span>
-          <span>{new Date(clockNow).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</span>
+          <span>{new Date(clockNow).toLocaleTimeString(currentLocale(), { hour: 'numeric', minute: '2-digit' })}</span>
           <button type="button" onClick={finish}>{t('End Slide Show')}</button>
         </div>
         <div className="pp-pv-main">
@@ -1744,7 +1776,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const k = Math.min(1, (SW * 0.6) / natW, (SH * 0.6) / natH);
       const w = Math.round(natW * k); const h = Math.round(natH * k);
       addShapes([{ id: uid('sh'), kind: 'image', x: Math.round(at ? at.x - w / 2 : (SW - w) / 2), y: Math.round(at ? at.y - h / 2 : (SH - h) / 2), w, h, rot: 0, src, alt: file.name.replace(/\.[^.]+$/, '') }]);
-    } catch (err) { toast(err?.message || t('Could not insert the picture'), { type: 'error' }); }
+    } catch (err) { toast(errText(err, 'Could not insert the picture'), { type: 'error' }); }
   };
   const onPaste = (e) => {
     if (readOnly) return;
@@ -2159,7 +2191,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const blob = await deckToPptx(deckRef.current, pptxOpts());
       if (import.meta.env?.DEV) { const { readZip } = await import('../utils/zip'); const problems = checkPackage(await readZip(blob)); if (problems.length) console.warn('pptx structure problems', problems); } // eslint-disable-line no-console
       saveBlob(blob, `${name.replace(/\.[^.]+$/, '') || 'Presentation'}.pptx`);
-    } catch (err) { toast(err?.message || t('Could not create the PowerPoint file'), { type: 'error' }); }
+    } catch (err) { toast(errText(err, 'Could not create the PowerPoint file'), { type: 'error' }); }
   };
 
   /* ----- Ribbon ----- */
@@ -2240,11 +2272,11 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const k = Math.min(1, (SW * 0.7) / w, (SH * 0.7) / h);
       const ww = Math.round(w * k); const hh = Math.round(h * k);
       addShapes([{ id: uid('sh'), kind: 'image', x: Math.round((SW - ww) / 2), y: Math.round((SH - hh) / 2), w: ww, h: hh, rot: 0, src, alt: String(alt || '').slice(0, 200) }]);
-    } catch (err) { toast(err?.message || t('Could not insert it'), { type: 'error' }); }
+    } catch (err) { toast(errText(err, 'Could not insert it'), { type: 'error' }); }
   };
   const insertWordArt = (wa) => {
     setMenu(null);
-    addShapes([{ id: uid('sh'), kind: 'text', x: Math.round(SW / 2 - 360), y: Math.round(SH / 2 - 70), w: 720, h: 140, rot: 0, html: '<p>Your text here</p>', text: { size: 66, align: 'center', valign: 'middle', b: true, wa } }], { edit: true });
+    addShapes([{ id: uid('sh'), kind: 'text', x: Math.round(SW / 2 - 360), y: Math.round(SH / 2 - 70), w: 720, h: 140, rot: 0, html: `<p>${escHtml(t('Your text here'))}</p>`, text: { size: 66, align: 'center', valign: 'middle', b: true, wa } }], { edit: true });
   };
   const insertMedia = async (file, media) => {
     if (!file) return;
@@ -2363,7 +2395,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
   const bgInput = useRef(null);
   const onBgFile = async (file) => {
     if (!file || !/^image\//.test(file.type)) return;
-    try { const { src } = await imageToDataUrl(file, 1920); setBg({ type: 'image', src: await storeDataUrl(src) }); } catch (err) { toast(err?.message || t('Could not use that picture'), { type: 'error' }); }
+    try { const { src } = await imageToDataUrl(file, 1920); setBg({ type: 'image', src: await storeDataUrl(src) }); } catch (err) { toast(errText(err, 'Could not use that picture'), { type: 'error' }); }
   };
 
   /* ----- Review: spelling, thesaurus, accessibility, comments ----- */
@@ -2565,7 +2597,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const { src: data, natW, natH } = await imageToDataUrl(file, 1600);
       const src = await storeDataUrl(data);
       updShapes([one.id], (s) => { const n = { ...s, src, h: Math.round((s.w * natH) / natW), alt: file.name.replace(/\.[^.]+$/, '') }; delete n.crop; return n; });
-    } catch (err) { toast(err?.message || t('Could not use that picture'), { type: 'error' }); }
+    } catch (err) { toast(errText(err, 'Could not use that picture'), { type: 'error' }); }
   };
   const resetPicture = () => { setMenu(null); patchSel((s) => { const n = { ...s }; ['adj', 'alpha', 'fx', 'mask', 'shadow'].forEach((k) => delete n[k]); n.line = 'none'; return n; }); };
   const selMove = (id, d) => mutate((_, sl) => {
@@ -2649,7 +2681,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const k = Math.min(1, (SW * 0.8) / cv.width, (SH * 0.8) / cv.height);
       const w = Math.round(cv.width * k); const h = Math.round(cv.height * k);
       addShapes([{ id: uid('sh'), kind: 'image', x: Math.round((SW - w) / 2), y: Math.round((SH - h) / 2), w, h, rot: 0, src, alt: 'Screenshot' }]);
-    } catch (err) { if (err?.name !== 'NotAllowedError') toast(err?.message || t('Could not take the screenshot'), { type: 'error' }); }
+    } catch (err) { if (err?.name !== 'NotAllowedError') toast(errText(err, 'Could not take the screenshot'), { type: 'error' }); }
     finally { stream?.getTracks().forEach((t) => t.stop()); }
   };
   const screenRecording = async () => {
@@ -2664,13 +2696,13 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
         stream.getTracks().forEach((t) => t.stop());
         setRecording(null);
         const blob = new Blob(chunks, { type: 'video/webm' });
-        insertMedia(new File([blob], 'Screen Recording.webm', { type: 'video/webm' }), 'video').catch((err) => toast(err.message, { type: 'error' }));
+        insertMedia(new File([blob], 'Screen Recording.webm', { type: 'video/webm' }), 'video').catch((err) => toast(errText(err, 'Could not insert it'), { type: 'error' }));
       };
       stream.getVideoTracks()[0].addEventListener('ended', () => { if (rec.state === 'recording') rec.stop(); });
       rec.start(1000);
       setRecording({ stop: () => { if (rec.state === 'recording') rec.stop(); } });
       toast(t('Recording the screen. Choose Stop Recording (or stop sharing) when you’re done.'), { type: 'info' });
-    } catch (err) { if (err?.name !== 'NotAllowedError') toast(err?.message || t('Could not record the screen'), { type: 'error' }); }
+    } catch (err) { if (err?.name !== 'NotAllowedError') toast(errText(err, 'Could not record the screen'), { type: 'error' }); }
   };
   const insertAction = (action) => {
     setMenu(null);
@@ -2691,7 +2723,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     const gap = 24; const w = Math.floor((SW - 160 - gap * (cols - 1)) / cols); const th = Math.round((w * SH) / SW);
     const top = Math.max(170, Math.round((SH - rows * th - (rows - 1) * gap) / 2) + 40);
     mutate((d) => {
-      const sl = newSlide(d, 'titleOnly', ['<p>Summary</p>']);
+      const sl = newSlide(d, 'titleOnly', [`<p>${escHtml(t('Summary'))}</p>`]);
       targets.forEach((t, i) => sl.shapes.push(zoomShape(t.id, 80 + (i % cols) * (w + gap), top + Math.floor(i / cols) * (th + gap), w)));
       d.slides.splice(cur + 1, 0, sl);
     });
@@ -2707,7 +2739,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     try {
       const other = await pptxToDeck(file);
       setDlg({ kind: 'reuse', other, pick: other.slides.map((s) => s.id) });
-    } catch (err) { toast(err?.message || t('Could not read that presentation'), { type: 'error' }); }
+    } catch (err) { toast(errText(err, 'Could not read that presentation'), { type: 'error' }); }
   };
   const reuseSlides = (other, ids) => {
     setDlg(null);
@@ -2753,7 +2785,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     try {
       const other = await pptxToDeck(file, { keepPackage: false });
       setDlg({ kind: 'compare', name: file.name, diffs: compareDecks(deckToSlides(deckRef.current), deckToSlides(other)), other });
-    } catch (err) { toast(err?.message || t('Could not read that presentation'), { type: 'error' }); }
+    } catch (err) { toast(errText(err, 'Could not read that presentation'), { type: 'error' }); }
   };
   const lookupText = () => {
     const s2 = window.getSelection()?.toString().trim();
@@ -2811,7 +2843,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       const out = await r.recordVideo(deckRef.current, { signal: abort.signal, onProgress: (done, total) => setVideoJob((j) => (j ? { ...j, done, total } : j)) });
       saveBlob(out.blob, `${name.replace(/\.[^.]+$/, '') || 'Presentation'}.${out.ext}`);
       toast(out.ext === 'mp4' ? t('Video saved (MP4)') : t('Video saved as WebM — this browser can’t record MP4. WebM plays in Chrome, Edge, Firefox and VLC; convert it to MP4 for PowerPoint or older players.'), { type: 'success', duration: out.ext === 'mp4' ? 4000 : 9000 });
-    } catch (err) { if (err?.name !== 'AbortError') toast(err?.message || t('Could not export the video'), { type: 'error' }); }
+    } catch (err) { if (err?.name !== 'AbortError') toast(errText(err, 'Could not export the video'), { type: 'error' }); }
     finally { setVideoJob(null); }
   };
   const setFinal = (on) => { setMenu(null); deckRef.current.final = on || undefined; if (!on) delete deckRef.current.final; changed(); if (on) toast(t('Marked as final: this asks people not to edit (anyone can still choose Edit Anyway — it isn’t a security control)'), { type: 'info' }); };
