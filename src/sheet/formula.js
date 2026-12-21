@@ -978,6 +978,13 @@ export class Engine {
    * returning one, or a ':' between two of them) as a { t: 'ref' | 'range', sheet, … } node; an error if it
    * doesn't give a reference.
    */
+  /** INDEX's reference: the area_num-th area (1 by default) of a union (A1:A2,B1:B2); #REF! past the last one. */
+  indexArea(a, si) {
+    const has = (x) => x && x.t !== 'missing';
+    const k = has(a[3]) ? Math.trunc(toNum(scalar(this.eval(a[3], si)))) : 1;
+    if (a[0]?.t === 'union') return k >= 1 && k <= a[0].args.length ? a[0].args[k - 1] : ERR.ref;
+    return k === 1 ? a[0] : ERR.ref;
+  }
   evalRef(n, si) {
     if (!n) return ERR.value;
     const ev = (x) => this.eval(x, si);
@@ -1018,7 +1025,9 @@ export class Engine {
         const name = stripXlfn(n.name);
         const a = n.args;
         if (name === 'INDEX') {
-          const base = this.evalRef(a[0], si);
+          const area = this.indexArea(a, si);
+          if (isErr(area)) return area;
+          const base = this.evalRef(area, si);
           if (isErr(base)) return base;
           const g = box(base);
           const h = g.r2 - g.r1 + 1; const w = g.c2 - g.c1 + 1;
@@ -1156,7 +1165,12 @@ export class Engine {
         const asRange = REF_AS_RANGE.has(name);
         // SUMIF / AVERAGEIF with a sum range of another size (=SUMIF(A1:A4,">2",B1)): Excel uses the range of the
         // criteria range's size that starts at the sum range's top-left cell.
-        const argNodes = (name === 'SUMIF' || name === 'AVERAGEIF') && n.args.length >= 3 ? this.fitSumRange(n.args, si) : n.args;
+        let argNodes = (name === 'SUMIF' || name === 'AVERAGEIF') && n.args.length >= 3 ? this.fitSumRange(n.args, si) : n.args;
+        if (name === 'INDEX' && (n.args.length >= 4 || n.args[0]?.t === 'union')) { // INDEX((A1:A2,B1:B2), row, col, area_num): that area
+          const area = this.indexArea(n.args, si);
+          if (isErr(area)) return area;
+          argNodes = [area, ...n.args.slice(1, 3)];
+        }
         const args = argNodes.map((a, i) => (asRange && !lift?.includes(i) ? this.refArg(a, si) : this.eval(a, si)));
         // A range or array where the function takes one value: worked out item by item (=SUMPRODUCT(LEN(A1:A3))).
         if (lift) { const at = lift.filter((i) => isArr(args[i])); if (at.length) return liftCall(f.fn, args, at); }
@@ -2323,7 +2337,7 @@ const fns = {
     a.forEach((x, k) => { if (x instanceof ColView) t = viewSum(x, k === 0 ? 0 : t); else for (const n of nums([x])) t += n; });
     return t;
   },
-  PRODUCT: (...a) => nums(a).reduce((s, x) => s * x, 1),
+  PRODUCT: (...a) => { const n = nums(a); return n.length ? n.reduce((s, x) => s * x, 1) : 0; }, // no numbers at all: 0, as in Excel
   AVERAGE: (...a) => {
     if (a.length === 1 && a[0] instanceof ColView) { const k = viewCount(a[0]); return k ? viewSum(a[0]) / k : ERR.div0; }
     const n = nums(a); if (!n.length) return ERR.div0; return n.reduce((s, x) => s + x, 0) / n.length;
@@ -4090,6 +4104,372 @@ Object.assign(fns, {
   LINEST: (ky, kx, cst, stats) => linest(ky, kx, cst, stats),
 });
 
+/* ---------------- More finance, statistics, text and bit functions (audit 5 E18) ---------------- */
+
+/** DDB-style depreciation of one period, as Excel's VDB works it out (LibreOffice's ScGetGDA). */
+function vdbPeriod(cost, salvage, life, period, factor) {
+  let rate = factor / life; let before;
+  if (rate >= 1) { rate = 1; before = period === 1 ? cost : 0; } else before = cost * (1 - rate) ** (period - 1);
+  const after = cost * (1 - rate) ** period;
+  return Math.max(0, after < salvage ? before - salvage : before - after);
+}
+/** Depreciation from period 0 to `period`, switching to straight line when that is larger (ScInterVDB). */
+function vdbSpan(cost, salvage, life, life1, period, factor) {
+  let total = 0; const end = Math.ceil(period); let left = cost - salvage; let sln = 0; let straight = false;
+  for (let i = 1; i <= end; i++) {
+    let term;
+    if (!straight) {
+      const ddb = vdbPeriod(cost, salvage, life, i, factor);
+      sln = left / (life1 - (i - 1));
+      if (sln > ddb) { term = sln; straight = true; } else { term = ddb; left -= ddb; }
+    } else term = sln;
+    if (i === end) term *= period + 1 - end;
+    total += term;
+  }
+  return total;
+}
+const basisOf = (b) => { const k = b == null ? 0 : Math.trunc(toNum(scalar(b))); if (k < 0 || k > 4) throw ERR.num; return k; };
+const freqOf = (f) => { const k = Math.trunc(toNum(scalar(f))); if (![1, 2, 4].includes(k)) throw ERR.num; return k; };
+const dateArg = (v) => Math.floor(checkSerial(toNum(scalar(v))));
+const yearFrac = (a, b, basis) => fns.YEARFRAC(a, b, basis);
+/** Two dates: settlement before maturity, else #NUM!. */
+const settleMature = (s0, m0) => { const s = dateArg(s0); const m = dateArg(m0); if (s >= m) throw ERR.num; return [s, m]; };
+/** Days between two dates for a coupon day count (0 US 30/360, 4 European 30/360, otherwise actual days). */
+function days360(a, b, basis) {
+  const x = serialToDate(a); const y = serialToDate(b);
+  let d1 = x.d; let d2 = y.d;
+  if (basis === 4) { if (d1 === 31) d1 = 30; if (d2 === 31) d2 = 30; } else {
+    const lastFeb = (dt) => dt.m === 2 && dt.d === daysIn(dt.y, 2);
+    if (lastFeb(x)) { if (lastFeb(y)) d2 = 30; d1 = 30; }
+    if (d2 === 31 && d1 >= 30) d2 = 30;
+    if (d1 === 31) d1 = 30;
+  }
+  return (y.y - x.y) * 360 + (y.m - x.m) * 30 + (d2 - d1);
+}
+const dayCount = (a, b, basis) => (basis === 0 || basis === 4 ? days360(a, b, basis) : b - a);
+/** `serial` moved by `months`, kept on the month's last day when the maturity is one (Excel's coupon dates). */
+function couponMonths(serial, months, eom) {
+  const d = serialToDate(serial);
+  const last = daysIn(d.y, d.m + months);
+  return dateToSerial(d.y, d.m + months, eom ? last : Math.min(d.d, last));
+}
+/** The coupon dates around settlement: { pcd, ncd, n } (n coupons left, the next one included). */
+function coupons(s, m, freq) {
+  const step = 12 / freq; const md = serialToDate(m); const eom = md.d === daysIn(md.y, md.m);
+  let n = 0; let ncd = m; let pcd = m;
+  while (pcd > s) { ncd = pcd; n++; pcd = couponMonths(m, -step * n, eom); }
+  return { pcd, ncd, n };
+}
+function coupDays(s, m, freq, basis) {
+  if (basis === 1) { const c = coupons(s, m, freq); return c.ncd - c.pcd; }
+  return (basis === 3 ? 365 : 360) / freq;
+}
+const coupDaysBs = (s, m, freq, basis) => dayCount(coupons(s, m, freq).pcd, s, basis);
+function coupDaysNc(s, m, freq, basis) {
+  if (basis === 0) return coupDays(s, m, freq, basis) - coupDaysBs(s, m, freq, basis);
+  return dayCount(s, coupons(s, m, freq).ncd, basis);
+}
+/** Bond arguments read once: [settlement, maturity, frequency, basis] (Excel's #NUM! checks). */
+const bondArgs = (s0, m0, f0, b0) => { const [s, m] = settleMature(s0, m0); return [s, m, freqOf(f0), basisOf(b0)]; };
+/** PRICE for a yield (per 100 face value). */
+function bondPrice(s, m, rate, yld, red, freq, basis) {
+  const E = coupDays(s, m, freq, basis); const DSC = coupDaysNc(s, m, freq, basis); const A = coupDaysBs(s, m, freq, basis);
+  const N = coupons(s, m, freq).n; const c = (100 * rate) / freq; const y = yld / freq;
+  if (N === 1) return (red + c) / (1 + (DSC / E) * y) - (c * A) / E;
+  let p = red / (1 + y) ** (N - 1 + DSC / E);
+  for (let k = 1; k <= N; k++) p += c / (1 + y) ** (k - 1 + DSC / E);
+  return p - (c * A) / E;
+}
+/** Macaulay duration in years. */
+function bondDuration(s, m, coupon, yld, freq, basis) {
+  const E = coupDays(s, m, freq, basis); const DSC = coupDaysNc(s, m, freq, basis);
+  const N = coupons(s, m, freq).n; const c = (100 * coupon) / freq; const y = 1 + yld / freq;
+  let pv = 0; let tw = 0;
+  for (let k = 1; k <= N; k++) {
+    const t = k - 1 + DSC / E; const cf = c + (k === N ? 100 : 0); const v = cf / y ** t;
+    pv += v; tw += t * v;
+  }
+  return tw / pv / freq;
+}
+/** Numbers of the arguments, as VARA / STDEVA read them (text in ranges 0, TRUE 1). */
+/** An array or range as plain rows (a column view too). */
+const toRows = (a) => { if (!isArr(a)) return [[a]]; const { h, w } = dims(a); return Array.from({ length: h }, (_, i) => Array.from({ length: w }, (__, j) => itemAt(a, i, j) ?? null)); };
+const varA = (a, sample) => variance(numsA(a), sample);
+const sqrtOr = (v) => (isErr(v) ? v : Math.sqrt(v));
+const lnBeta = (a, b) => lnGamma(a) + lnGamma(b) - lnGamma(a + b);
+const fCdf = (x, d1, d2) => (x <= 0 ? 0 : betaI((d1 * x) / (d1 * x + d2), d1 / 2, d2 / 2));
+const fPdf = (x, d1, d2) => Math.exp((d1 / 2) * Math.log(d1 / d2) + (d1 / 2 - 1) * Math.log(x) - ((d1 + d2) / 2) * Math.log(1 + (d1 * x) / d2) - lnBeta(d1 / 2, d2 / 2));
+const fInv = (p, d1, d2) => (p === 0 ? 0 : solveUp((x) => fCdf(x, d1, d2), p, 0, 1));
+const posNum = (v) => { const x = toNum(v); if (!(x > 0)) throw ERR.num; return x; };
+/** A pattern for the REGEX functions (case_sensitivity 1 ignores case); #VALUE! when it isn't valid. */
+function regexOf(pattern, cs, flags = '') {
+  const ci = cs != null && Math.trunc(toNum(scalar(cs))) === 1;
+  try { return new RegExp(toStr(scalar(pattern)), `${flags}${ci ? 'i' : ''}u`); } catch { throw ERR.value; }
+}
+/** VALUETOTEXT / ARRAYTOTEXT's text for one value (strict format quotes text). */
+const valueText = (v, strict) => (isErr(v) ? v.code : typeof v === 'string' ? (strict ? `"${v.replace(/"/g, '""')}"` : v) : toStr(v));
+/** A whole number 0 ≤ n < 2^48 for the BIT functions. */
+const bitArg = (v) => { const x = toNum(scalar(v)); if (x < 0 || x >= 2 ** 48 || !Number.isInteger(x)) throw ERR.num; return BigInt(x); };
+const bitOut = (b) => { const n = Number(b); if (n >= 2 ** 48) throw ERR.num; return n; };
+function bitShift(n0, k0, left) {
+  const n = bitArg(n0); const k = Math.trunc(toNum(scalar(k0)));
+  if (Math.abs(k) > 53) throw ERR.num;
+  const by = left ? k : -k;
+  return bitOut(by >= 0 ? n << BigInt(by) : n >> BigInt(-by));
+}
+
+Object.assign(fns, {
+  // MIRR(values, finance_rate, reinvest_rate): payments at the finance rate, receipts reinvested at the other.
+  MIRR: (values, fr0, rr0) => {
+    const v = nums([values]); const fr = toNum(scalar(fr0)); const rr = toNum(scalar(rr0)); const n = v.length;
+    let pos = 0; let neg = 0;
+    v.forEach((x, i) => { if (x > 0) pos += x / (1 + rr) ** (i + 1); else neg += x / (1 + fr) ** (i + 1); });
+    if (!pos || !neg || n < 2) return ERR.div0;
+    return ((-pos * (1 + rr) ** n) / (neg * (1 + fr))) ** (1 / (n - 1)) - 1;
+  },
+  SYD: (cost, salvage, life, per) => {
+    const c = toNum(cost); const sv = toNum(salvage); const l = toNum(life); const p = toNum(per);
+    if (l <= 0 || p <= 0 || p > l) return ERR.num;
+    return ((c - sv) * (l - p + 1) * 2) / (l * (l + 1));
+  },
+  // VDB(cost, salvage, life, start, end, [factor 2], [no_switch FALSE]): Excel's algorithm, partial periods included.
+  VDB: (cost0, salvage0, life0, start0, end0, factor0, noSwitch0) => {
+    let cost = toNum(cost0); const salvage = toNum(salvage0); const life = toNum(life0); const start = toNum(start0); const end = toNum(end0);
+    const factor = factor0 == null ? 2 : toNum(factor0); const noSwitch = noSwitch0 != null && toBool(scalar(noSwitch0));
+    if (start < 0 || end < start || end > life || cost < 0 || salvage > cost || factor <= 0 || life <= 0) return ERR.num;
+    const iStart = Math.floor(start); const iEnd = Math.ceil(end);
+    if (noSwitch) {
+      let total = 0;
+      for (let i = iStart + 1; i <= iEnd; i++) {
+        let term = vdbPeriod(cost, salvage, life, i, factor);
+        if (i === iStart + 1) term *= Math.min(end, iStart + 1) - start;
+        else if (i === iEnd) term *= end + 1 - iEnd;
+        total += term;
+      }
+      return total;
+    }
+    let part = 0;
+    if (start > iStart) {
+      const left = cost - vdbSpan(cost, salvage, life, life, iStart, factor);
+      part += (start - iStart) * vdbSpan(left, salvage, life, life - iStart, 1, factor);
+    }
+    if (end < iEnd) {
+      const left = cost - vdbSpan(cost, salvage, life, life, iEnd - 1, factor);
+      part += (iEnd - end) * vdbSpan(left, salvage, life, life - (iEnd - 1), 1, factor);
+    }
+    cost -= vdbSpan(cost, salvage, life, life, iStart, factor);
+    return vdbSpan(cost, salvage, life, life - iStart, iEnd - iStart, factor) - part;
+  },
+  FVSCHEDULE: (p, schedule) => flat([schedule]).reduce((s, { v }) => { if (isErr(v)) throw v; return s * (1 + (v == null ? 0 : toNum(v))); }, toNum(scalar(p))),
+  PDURATION: (rate, pv, fv) => { const r = posNum(rate); return (Math.log(posNum(fv)) - Math.log(posNum(pv))) / Math.log(1 + r); },
+  RRI: (n0, pv0, fv0) => { const n = toNum(n0); const pv = toNum(pv0); const fv = toNum(fv0); if (n <= 0 || pv === 0) return ERR.num; return (fv / pv) ** (1 / n) - 1; },
+  ISPMT: (rate, per, n0, pv) => { const n = toNum(n0); if (n === 0) return ERR.div0; return toNum(pv) * toNum(rate) * (toNum(per) / n - 1); },
+  // Discounted securities and T-bills.
+  DISC: (s0, m0, pr0, red0, b) => { const [s, m] = settleMature(s0, m0); const pr = posNum(pr0); const red = posNum(red0); return (red - pr) / red / yearFrac(s, m, basisOf(b)); },
+  INTRATE: (s0, m0, inv0, red0, b) => { const [s, m] = settleMature(s0, m0); const inv = posNum(inv0); const red = posNum(red0); return (red - inv) / inv / yearFrac(s, m, basisOf(b)); },
+  RECEIVED: (s0, m0, inv0, d0, b) => {
+    const [s, m] = settleMature(s0, m0); const inv = posNum(inv0); const d = posNum(d0);
+    const x = 1 - d * yearFrac(s, m, basisOf(b)); return x <= 0 ? ERR.num : inv / x;
+  },
+  PRICEDISC: (s0, m0, d0, red0, b) => { const [s, m] = settleMature(s0, m0); const d = posNum(d0); const red = posNum(red0); return red - d * red * yearFrac(s, m, basisOf(b)); },
+  YIELDDISC: (s0, m0, pr0, red0, b) => { const [s, m] = settleMature(s0, m0); const pr = posNum(pr0); const red = posNum(red0); return (red / pr - 1) / yearFrac(s, m, basisOf(b)); },
+  TBILLPRICE: (s0, m0, d0) => {
+    const [s, m] = settleMature(s0, m0); const d = posNum(d0); const dsm = m - s;
+    if (dsm > 365) return ERR.num;
+    const p = 100 * (1 - (d * dsm) / 360); return p <= 0 ? ERR.num : p;
+  },
+  TBILLYIELD: (s0, m0, pr0) => { const [s, m] = settleMature(s0, m0); const pr = posNum(pr0); const dsm = m - s; if (dsm > 365) return ERR.num; return ((100 - pr) / pr) * (360 / dsm); },
+  TBILLEQ: (s0, m0, d0) => {
+    const [s, m] = settleMature(s0, m0); const d = posNum(d0); const dsm = m - s;
+    if (dsm > 365) return ERR.num;
+    if (dsm <= 182) return (365 * d) / (360 - d * dsm);
+    const price = 1 - (d * dsm) / 360; const t = dsm / 365;
+    return (-2 * t + 2 * Math.sqrt(t * t - (2 * t - 1) * (1 - 1 / price))) / (2 * t - 1);
+  },
+  DOLLARDE: (x0, f0) => {
+    const x = toNum(x0); const f = Math.trunc(toNum(f0)); if (f < 0) return ERR.num; if (f === 0) return ERR.div0;
+    const i = Math.trunc(x); return i + ((x - i) * 10 ** Math.ceil(Math.log10(f))) / f;
+  },
+  DOLLARFR: (x0, f0) => {
+    const x = toNum(x0); const f = Math.trunc(toNum(f0)); if (f < 0) return ERR.num; if (f === 0) return ERR.div0;
+    const i = Math.trunc(x); return i + ((x - i) * f) / 10 ** Math.ceil(Math.log10(f));
+  },
+  // Coupon bonds.
+  COUPPCD: (s, m, f, b) => { const a = bondArgs(s, m, f, b); return coupons(a[0], a[1], a[2]).pcd; },
+  COUPNCD: (s, m, f, b) => { const a = bondArgs(s, m, f, b); return coupons(a[0], a[1], a[2]).ncd; },
+  COUPNUM: (s, m, f, b) => { const a = bondArgs(s, m, f, b); return coupons(a[0], a[1], a[2]).n; },
+  COUPDAYS: (s, m, f, b) => coupDays(...bondArgs(s, m, f, b)),
+  COUPDAYBS: (s, m, f, b) => coupDaysBs(...bondArgs(s, m, f, b)),
+  COUPDAYSNC: (s, m, f, b) => coupDaysNc(...bondArgs(s, m, f, b)),
+  PRICE: (s0, m0, rate0, yld0, red0, f0, b0) => {
+    const [s, m, f, b] = bondArgs(s0, m0, f0, b0); const rate = toNum(rate0); const yld = toNum(yld0); const red = posNum(red0);
+    if (rate < 0 || yld < 0) return ERR.num;
+    return bondPrice(s, m, rate, yld, red, f, b);
+  },
+  YIELD: (s0, m0, rate0, pr0, red0, f0, b0) => {
+    const [s, m, f, b] = bondArgs(s0, m0, f0, b0); const rate = toNum(rate0); const pr = posNum(pr0); const red = posNum(red0);
+    if (rate < 0) return ERR.num;
+    // The price falls as the yield rises: bisection on a widening bracket.
+    let lo = 0; let hi = 1;
+    for (let i = 0; i < 60 && bondPrice(s, m, rate, hi, red, f, b) > pr; i++) hi *= 2;
+    if (bondPrice(s, m, rate, lo, red, f, b) < pr) { lo = -0.99 * f; if (bondPrice(s, m, rate, lo, red, f, b) < pr) return ERR.num; }
+    for (let i = 0; i < 200; i++) { const mid = (lo + hi) / 2; if (bondPrice(s, m, rate, mid, red, f, b) > pr) lo = mid; else hi = mid; }
+    return (lo + hi) / 2;
+  },
+  DURATION: (s0, m0, c0, y0, f0, b0) => {
+    const [s, m, f, b] = bondArgs(s0, m0, f0, b0); const c = toNum(c0); const y = toNum(y0);
+    if (c < 0 || y < 0) return ERR.num;
+    return bondDuration(s, m, c, y, f, b);
+  },
+  MDURATION: (s0, m0, c0, y0, f0, b0) => {
+    const [s, m, f, b] = bondArgs(s0, m0, f0, b0); const c = toNum(c0); const y = toNum(y0);
+    if (c < 0 || y < 0) return ERR.num;
+    return bondDuration(s, m, c, y, f, b) / (1 + y / f);
+  },
+  // ACCRINT(issue, first_interest, settlement, rate, [par 1000], frequency, [basis], [calc_method TRUE]): interest
+  // accrued from the issue (or, with calc_method FALSE, from the last coupon date) to settlement.
+  ACCRINT: (iss0, first0, s0, rate0, par0, f0, b0, calc0) => {
+    const iss = dateArg(iss0); const first = dateArg(first0); const s = dateArg(s0); const rate = toNum(rate0);
+    const par = par0 == null ? 1000 : toNum(par0); const f = freqOf(f0); const b = basisOf(b0);
+    if (rate <= 0 || par <= 0 || iss >= s) return ERR.num;
+    let from = iss;
+    if (calc0 != null && !toBool(scalar(calc0)) && s > first) {
+      const step = 12 / f; let k = 0; let d = first;
+      while (couponMonths(first, step * (k + 1), false) <= s) { k++; d = couponMonths(first, step * k, false); }
+      from = d;
+    }
+    return par * rate * yearFrac(from, s, b);
+  },
+  ACCRINTM: (iss0, s0, rate0, par0, b0) => {
+    const iss = dateArg(iss0); const s = dateArg(s0); const rate = toNum(rate0); const par = par0 == null ? 1000 : toNum(par0);
+    if (rate <= 0 || par <= 0 || iss >= s) return ERR.num;
+    return par * rate * yearFrac(iss, s, basisOf(b0));
+  },
+  PRICEMAT: (s0, m0, iss0, rate0, yld0, b0) => {
+    const [s, m] = settleMature(s0, m0); const iss = dateArg(iss0); const rate = toNum(rate0); const yld = toNum(yld0); const b = basisOf(b0);
+    if (rate < 0 || yld < 0) return ERR.num;
+    return (100 + yearFrac(iss, m, b) * rate * 100) / (1 + yearFrac(s, m, b) * yld) - yearFrac(iss, s, b) * rate * 100;
+  },
+  YIELDMAT: (s0, m0, iss0, rate0, pr0, b0) => {
+    const [s, m] = settleMature(s0, m0); const iss = dateArg(iss0); const rate = toNum(rate0); const pr = posNum(pr0); const b = basisOf(b0);
+    if (rate < 0) return ERR.num;
+    return ((1 + yearFrac(iss, m, b) * rate) / (pr / 100 + yearFrac(iss, s, b) * rate) - 1) / yearFrac(s, m, b);
+  },
+  // Statistics.
+  STEYX: (ky, kx) => {
+    const [ys, xs] = xyPairs(ky, kx); if (ys.length < 3) return ERR.div0;
+    const f = linFit(ys, xs); if (f.sxx === 0) return ERR.div0;
+    return Math.sqrt((f.syy - (f.sxy * f.sxy) / f.sxx) / (f.n - 2));
+  },
+  VARA: (...a) => varA(a, true),
+  VARPA: (...a) => varA(a, false),
+  STDEVA: (...a) => sqrtOr(varA(a, true)),
+  STDEVPA: (...a) => sqrtOr(varA(a, false)),
+  // GROWTH / LOGEST: TREND / LINEST on ln(y), turned back with exp (#NUM! for y ≤ 0).
+  GROWTH: (ky, kx, nx, cst) => {
+    const ln = mapItems({ rows: toRows(ky) }, (y) => { if (isErr(y)) throw y; if (typeof y !== 'number' || y <= 0) throw ERR.num; return Math.log(y); });
+    const t = fns.TREND(ln, kx, nx, cst);
+    return isErr(t) ? t : isArr(t) ? { rows: grid(t).map((row) => row.map((x) => (typeof x === 'number' ? Math.exp(x) : x))) } : Math.exp(t);
+  },
+  LOGEST: (ky, kx, cst, stats) => {
+    const ln = { rows: numGrid({ rows: toRows(ky) }).map((row) => row.map((y) => { if (y <= 0) throw ERR.num; return Math.log(y); })) };
+    const out = linest(ln, kx, cst, stats);
+    return { rows: out.rows.map((row, i) => (i === 0 ? row.map((x) => (typeof x === 'number' ? r15(Math.exp(x)) : x)) : row)) };
+  },
+  'F.DIST': (x0, a0, b0, cum) => {
+    const x = toNum(x0); const d1 = df1(a0); const d2 = df1(b0);
+    if (x < 0) return ERR.num;
+    if (toBool(scalar(cum))) return fCdf(x, d1, d2);
+    return x === 0 ? (d1 === 2 ? 1 : d1 > 2 ? 0 : ERR.num) : fPdf(x, d1, d2);
+  },
+  'F.DIST.RT': (x0, a0, b0) => { const x = toNum(x0); if (x < 0) return ERR.num; return 1 - fCdf(x, df1(a0), df1(b0)); },
+  FDIST: (x, a, b) => fns['F.DIST.RT'](x, a, b),
+  'F.INV': (p, a, b) => fInv(prob(p), df1(a), df1(b)),
+  'F.INV.RT': (p0, a, b) => { const p = prob(p0); if (p === 0) return ERR.num; return fInv(1 - p, df1(a), df1(b)); },
+  FINV: (p, a, b) => fns['F.INV.RT'](p, a, b),
+  'F.TEST': (a, b) => {
+    const x = nums([a]); const y = nums([b]);
+    const va = variance(x, true); const vb = variance(y, true);
+    if (isErr(va) || isErr(vb) || vb === 0 || va === 0) return ERR.div0;
+    const c = fCdf(va / vb, x.length - 1, y.length - 1);
+    return 2 * Math.min(c, 1 - c);
+  },
+  FTEST: (a, b) => fns['F.TEST'](a, b),
+  'GAMMA.DIST': (x0, a0, b0, cum) => {
+    const x = toNum(x0); const a = toNum(a0); const b = toNum(b0);
+    if (x < 0 || a <= 0 || b <= 0) return ERR.num;
+    if (toBool(scalar(cum))) return gammaP(a, x / b);
+    if (x === 0) return a === 1 ? 1 / b : a > 1 ? 0 : ERR.num;
+    return Math.exp((a - 1) * Math.log(x) - x / b - a * Math.log(b) - lnGamma(a));
+  },
+  GAMMADIST: (x, a, b, cum) => fns['GAMMA.DIST'](x, a, b, cum),
+  'GAMMA.INV': (p0, a0, b0) => {
+    const p = prob(p0); const a = toNum(a0); const b = toNum(b0);
+    if (a <= 0 || b <= 0 || p === 1) return ERR.num;
+    return p === 0 ? 0 : solveUp((x) => gammaP(a, x / b), p, 0, a * b + 10);
+  },
+  GAMMAINV: (p, a, b) => fns['GAMMA.INV'](p, a, b),
+  'LOGNORM.DIST': (x0, m0, s0, cum) => {
+    const x = toNum(x0); const s = toNum(s0); if (x <= 0 || s <= 0) return ERR.num;
+    const z = (Math.log(x) - toNum(m0)) / s;
+    return toBool(scalar(cum)) ? normCdf(z) : normPdf(z) / (x * s);
+  },
+  LOGNORMDIST: (x, m, s) => fns['LOGNORM.DIST'](x, m, s, true),
+  'LOGNORM.INV': (p0, m0, s0) => { const p = prob(p0, true); const s = toNum(s0); if (s <= 0) return ERR.num; return Math.exp(toNum(m0) + s * normInv(p)); },
+  LOGINV: (p, m, s) => fns['LOGNORM.INV'](p, m, s),
+  'WEIBULL.DIST': (x0, a0, b0, cum) => {
+    const x = toNum(x0); const a = toNum(a0); const b = toNum(b0);
+    if (x < 0 || a <= 0 || b <= 0) return ERR.num;
+    const e = Math.exp(-((x / b) ** a));
+    return toBool(scalar(cum)) ? 1 - e : (a / b ** a) * x ** (a - 1) * e;
+  },
+  WEIBULL: (x, a, b, cum) => fns['WEIBULL.DIST'](x, a, b, cum),
+  'Z.TEST': (arr, x0, sig0) => {
+    const v = nums([arr]); if (!v.length) return ERR.na;
+    const mean = v.reduce((s, x) => s + x, 0) / v.length;
+    let sd;
+    if (sig0 == null) { const vr = variance(v, true); if (isErr(vr)) return ERR.div0; sd = Math.sqrt(vr); } else sd = toNum(sig0);
+    if (sd === 0) return ERR.div0;
+    return 1 - normCdf((mean - toNum(x0)) / (sd / Math.sqrt(v.length)));
+  },
+  ZTEST: (arr, x, sig) => fns['Z.TEST'](arr, x, sig),
+  // Regular expressions (JavaScript's flavour, close to Excel's PCRE2 for everyday patterns).
+  REGEXTEST: (text, pattern, cs) => regexOf(pattern, cs).test(toStr(scalar(text))),
+  // REGEXEXTRACT(text, pattern, [return_mode 0 first / 1 all / 2 groups of the first], [case_sensitivity]).
+  REGEXEXTRACT: (text, pattern, mode0, cs) => {
+    const s = toStr(scalar(text)); const mode = mode0 == null ? 0 : Math.trunc(toNum(scalar(mode0)));
+    if (![0, 1, 2].includes(mode)) return ERR.value;
+    if (mode === 1) { const all = [...s.matchAll(regexOf(pattern, cs, 'g'))].map((x) => x[0]); return all.length ? { rows: all.map((x) => [x]) } : ERR.na; }
+    const hit = regexOf(pattern, cs).exec(s);
+    if (!hit) return ERR.na;
+    if (mode === 0) return hit[0];
+    return hit.length > 1 ? { rows: [hit.slice(1).map((x) => x ?? '')] } : ERR.na;
+  },
+  // REGEXREPLACE(text, pattern, replacement, [occurrence 0 all / n the nth / -n the nth from the end], [case_sensitivity]).
+  REGEXREPLACE: (text, pattern, repl, occ0, cs) => {
+    const s = toStr(scalar(text)); const r = toStr(scalar(repl)); const occ = occ0 == null ? 0 : Math.trunc(toNum(scalar(occ0)));
+    const re = regexOf(pattern, cs, 'g');
+    if (occ === 0) return s.replace(re, r);
+    const hits = [...s.matchAll(re)];
+    const h = hits[occ > 0 ? occ - 1 : hits.length + occ];
+    if (!h) return s;
+    return s.slice(0, h.index) + h[0].replace(regexOf(pattern, cs), r) + s.slice(h.index + h[0].length);
+  },
+  VALUETOTEXT: (v, f) => valueText(scalar(v), f != null && Math.trunc(toNum(scalar(f))) === 1),
+  ARRAYTOTEXT: (arr, f) => {
+    const strict = f != null && Math.trunc(toNum(scalar(f))) === 1;
+    const g = grid(arr);
+    if (!strict) return g.flat().map((v) => valueText(v ?? '', false)).join(', ');
+    return `{${g.map((row) => row.map((v) => valueText(v ?? '', true)).join(',')).join(';')}}`;
+  },
+  PERCENTOF: (part, total) => { const t = nums([total]).reduce((s, x) => s + x, 0); if (t === 0) return ERR.div0; return nums([part]).reduce((s, x) => s + x, 0) / t; },
+  BITAND: (a, b) => bitOut(bitArg(a) & bitArg(b)),
+  BITOR: (a, b) => bitOut(bitArg(a) | bitArg(b)),
+  BITXOR: (a, b) => bitOut(bitArg(a) ^ bitArg(b)),
+  BITLSHIFT: (n, k) => bitShift(n, k, true),
+  BITRSHIFT: (n, k) => bitShift(n, k, false),
+});
+
 /** Functions that read a single-cell reference as a range (text and logicals in it are skipped, not converted). */
 const REF_AS_RANGE = new Set(['SUM', 'PRODUCT', 'AVERAGE', 'MIN', 'MAX', 'MEDIAN', 'COUNT', 'SUMSQ', 'STDEV', 'STDEV.S', 'STDEVP', 'STDEV.P',
   'VAR', 'VAR.S', 'VARP', 'VAR.P', 'MODE', 'MODE.SNGL', 'LARGE', 'SMALL', 'PERCENTILE', 'PERCENTILE.INC', 'QUARTILE', 'QUARTILE.INC',
@@ -4123,6 +4503,17 @@ export const FUNCS = {
   ...Object.fromEntries(Object.entries(fns).map(([k, fn]) => [k, { fn: (...a) => { try { return fn(...a); } catch (e) { passDeep(e); if (isErr(e)) return e; return ERR.value; } } }])),
   ...Object.fromEntries(Object.entries(lazy).map(([k, fn]) => [k, { lazy: true, fn: (...a) => { try { return fn(...a); } catch (e) { passDeep(e); if (isErr(e)) return e; return ERR.value; } } }])),
 };
+/**
+ * Arrays these functions build from a range hold no blanks: a blank cell becomes 0, as Excel shows when they spill
+ * (=UNIQUE(A1:A3) over x, (blank), x gives x and 0), so COUNT / COUNTA count it too (=COUNTA(UNIQUE(A1:A3)) is 2).
+ */
+const blanksToZero = (v) => (v && typeof v === 'object' && !(v instanceof ColView) && Array.isArray(v.rows) && v.rows.some((row) => row.some((x) => x == null))
+  ? { ...v, rows: v.rows.map((row) => row.map((x) => x ?? 0)) } : v);
+for (const k of ['SORT', 'SORTBY', 'UNIQUE', 'FILTER', 'TAKE', 'DROP', 'CHOOSEROWS', 'CHOOSECOLS', 'VSTACK', 'HSTACK', 'TOCOL', 'TOROW',
+  'EXPAND', 'WRAPROWS', 'WRAPCOLS', 'TRANSPOSE']) {
+  const f = FUNCS[k];
+  if (f) FUNCS[k] = { ...f, fn: (...a) => blanksToZero(f.fn(...a)) };
+}
 
 /** Function names grouped like Excel's Formulas tab (also used for autocomplete hints). */
 export const FUNCTION_GROUPS = {

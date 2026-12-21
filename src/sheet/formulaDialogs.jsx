@@ -34,7 +34,9 @@ export function InsertFunctionDialog({ recent, onPick, onCancel }) {
   const list = useMemo(() => {
     const s = q.trim().toUpperCase();
     if (s) {
-      return FUNCTION_NAMES.filter((n) => n.includes(s) || (FUNCTION_INFO[n]?.[1] || '').toUpperCase().includes(s))
+      // The description matches in English and in the user's language.
+      const about = (n) => { const d = FUNCTION_INFO[n]?.[1] || ''; return `${d} ${d ? t(d) : ''}`.toUpperCase(); };
+      return FUNCTION_NAMES.filter((n) => n.includes(s) || about(n).includes(s))
         .sort((a, b) => (b.startsWith(s) - a.startsWith(s)) || a.localeCompare(b));
     }
     if (cat === 'Most Recently Used') return recent;
@@ -63,8 +65,8 @@ export function InsertFunctionDialog({ recent, onPick, onCancel }) {
       </div>
       {pick && (
         <div className="sx-fn-about">
-          <code>{info?.[0] || `${pick}(…)`}</code>
-          <p>{info?.[1] || ''}</p>
+          <code>{info?.[0] ? t(info[0]) : `${pick}(…)`}</code>
+          <p>{info?.[1] ? t(info[1]) : ''}</p>
         </div>
       )}
     </Shell>
