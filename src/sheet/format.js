@@ -249,10 +249,13 @@ function parseTyped(s, cur) {
   if (m) return { raw: String(Number(`${m[1]}${m[2].replace(/,/g, '')}${m[3] || ''}`)), fmt: cur.nf && cur.nf !== 'general' ? null : { nf: 'number', sep: true, dp: m[3] ? m[3].length - 1 : 0 } };
   if (/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(t)) return { raw: t.replace(/^\+/, '') };
   if (!/^\d+$/.test(t)) {
-    const d = parseDateText(t);
+    const info = {};
+    const d = parseDateText(t, info);
     if (d != null && !Number.isNaN(d)) {
-      const timeOnly = d < 1 && /:/.test(t);
-      return { raw: String(d), fmt: DATE_FORMATS.has(cur.nf) ? null : { nf: timeOnly ? 'time' : 'shortDate' } };
+      // The format Excel gives each kind of entry: 5-Mar → d-mmm, Mar-2024 → mmm-yy, 5 PM → h:mm AM/PM, 25:00 → [h]:mm:ss.
+      const KIND_FMT = { time: { nf: 'time' }, dm: { nf: 'custom', code: 'd-mmm' }, my: { nf: 'custom', code: 'mmm-yy' }, ampm: { nf: 'custom', code: 'h:mm AM/PM' }, elapsed: { nf: 'custom', code: '[h]:mm:ss' } };
+      const keep = DATE_FORMATS.has(cur.nf) || (cur.nf === 'custom' && isDateCode(cur.code));
+      return { raw: String(d), fmt: keep ? null : KIND_FMT[info.kind] || { nf: 'shortDate' } };
     }
   }
   if (/^(true|false)$/i.test(t)) return { raw: t.toUpperCase() };
@@ -268,6 +271,7 @@ export function editText(raw, f = {}) {
   const n = Number(s);
   if (s.trim() === '' || Number.isNaN(n)) return s;
   if (f.nf === 'percent') return `${Number((n * 100).toPrecision(12))}%`;
+  if (f.nf === 'custom' && isDateCode(f.code) && n >= 0 && n < 1 && !hasDatePart(f)) return display(n, { nf: 'time' }).text; // a time of day (h:mm AM/PM)
   if (f.nf === 'custom' && isDateCode(f.code)) { const d = serialToDate(n); return `${d.m}/${d.d}/${d.y}${n % 1 ? ` ${display(n, { nf: 'time' }).text}` : ''}`; }
   if (f.nf === 'shortDate' || f.nf === 'longDate') { const d = serialToDate(n); return `${d.m}/${d.d}/${d.y}${n % 1 ? ` ${display(n, { nf: 'time' }).text}` : ''}`; }
   if (f.nf === 'time') return display(n, { nf: 'time' }).text;

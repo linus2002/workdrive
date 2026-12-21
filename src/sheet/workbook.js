@@ -8,7 +8,7 @@
 //           notes: { "r,c": text }, links: { "r,c": url }, sparks: { "r,c": { kind, range } }, print: { header, footer } }
 // Fmt = { b, i, u, s, font, size, color, fill, ha, va, wrap, indent, rot, nf, dp, sep, bd: { t, r, b, l } }
 
-import { Engine, shiftFormula, colName, cellName, isErr, literal, dateToSerial, serialToDate, MAX_ROWS, MAX_COLS, setFilterHook, toFileFormula, fromFileFormula, parseDateText, maxOf, minOf, compare } from './formula';
+import { Engine, shiftFormula, colName, cellName, isErr, literal, dateToSerial, serialToDate, MAX_ROWS, MAX_COLS, setFilterHook, toFileFormula, fromFileFormula, parseDateText, maxOf, minOf, compare, compareOrder } from './formula';
 import { readSheetProtection, sheetProtectionXml, readWorkbookProtection, workbookProtectionXml } from './xlsxProtect';
 import { display, toExcelFormat, fromExcelFormat, csvValue, DATE_FORMATS, safeColor, hasDatePart } from './format';
 import { parseDelimited } from './dataTools';
@@ -372,12 +372,16 @@ export function sortRows(s, engine, si, g, col, desc) {
   for (let r = g.r1; r <= g.r2; r++) {
     rows.push({ r, vs: keys.map((k) => engine.value(si, r, k.c)) });
   }
-  const rank = (v) => (v === null || v === '' ? 3 : typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : 2);
+  // Excel's order: numbers < text < TRUE/FALSE < errors, reversed by a descending sort; empty cells always last.
+  // A formula's "" is text (the smallest), not an empty cell. Text is compared as =SORT() and < do (case ignored,
+  // character by character: a10 before a9), errors keep their order among themselves.
+  const rank = (v) => (v == null ? 4 : isErr(v) ? 3 : typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : typeof v === 'boolean' ? 2 : 3);
   const one = (av, bv, d) => {
     const ra = rank(av); const rb = rank(bv);
-    if (ra === 3 || rb === 3) return ra - rb; // blanks always last
+    if (ra === 4 || rb === 4) return ra - rb; // blanks always last
     if (ra !== rb) return (ra - rb) * (d ? -1 : 1);
-    const cmp = typeof av === 'string' ? SORT_TEXT.compare(av, bv) : av < bv ? -1 : av > bv ? 1 : 0;
+    if (ra === 3) return 0;
+    const cmp = compareOrder(av, bv);
     return d ? -cmp : cmp;
   };
   rows.sort((a, b) => { for (let i = 0; i < keys.length; i++) { const x = one(a.vs[i], b.vs[i], keys[i].desc); if (x) return x; } return a.r - b.r; });
