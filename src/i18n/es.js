@@ -7487,4 +7487,10 @@ export default {
   "{n, plural, one {# person + link} other {# people + link}}": "{n, plural, one {# persona + enlace} other {# personas + enlace}}",
   "Delete Shape": "Eliminar forma",
   "Turn off Track Changes to move pictures in the text: moves can’t be marked as tracked changes.": "Desactive Control de cambios para mover imágenes en el texto: los movimientos no se pueden marcar como cambios controlados.",
+  "Only text can go in a shape.": "En una forma solo se puede escribir texto.",
+  "Turn off Track Changes to type in shapes: text in shapes can’t be marked as tracked changes.": "Desactive Control de cambios para escribir en formas: el texto de las formas no se puede marcar como cambios controlados.",
+  "Type text in the shape (double-click it, or press Enter)": "Escribir texto en la forma (haga doble clic en ella o presione Entrar)",
+  "Align Text: Top": "Alinear texto: arriba",
+  "Align Text: Middle": "Alinear texto: en el medio",
+  "Align Text: Bottom": "Alinear texto: abajo",
 };

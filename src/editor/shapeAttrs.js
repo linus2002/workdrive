@@ -48,3 +48,41 @@ export const parseShapeDocName = (name) => {
   if (!m || !isShapeId(m[1])) return null;
   return { shape: m[1], fill: m[2] ? shapeColor(m[2]) : null, line: m[3] ? shapeColor(m[3]) : null, flip: shapeFlip(m[4]) };
 };
+
+/* ----- Text in shapes (Shape Format → Add Text) ----- */
+
+/** Lines can't hold text (as in Word). */
+export const holdsText = (id) => isShapeId(id) && !['line', 'arrowLine', 'lineUp'].includes(id);
+
+/** The text's vertical place in its shape (data-valign on the shape's box): "top" or "bottom"; null is the middle. */
+export const shapeVAlign = (v) => (v === 'top' || v === 'bottom' ? v : null);
+
+/** Word's text colour on a fill: white ("Light 1") on dark fills, black on light ones or none. */
+export const textColorFor = (fill) => {
+  const c = shapeColor(fill) || SHAPE_FILL;
+  if (c === 'none') return '#000000';
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+  return 0.299 * r + 0.587 * g + 0.114 * b < 150 ? '#ffffff' : '#000000';
+};
+
+/**
+ * Where a shape's text goes inside its box, as percentages of its height / width (top, right, bottom, left), roughly
+ * Word's text rectangle for each shape; Word's own insets (0.05" top and bottom, 0.1" left and right) come on top.
+ */
+export const SHAPE_TEXT_INSET = {
+  round: [5, 5, 5, 5], ellipse: [14.6, 14.6, 14.6, 14.6], triangle: [50, 25, 0, 25], rtriangle: [58, 42, 8, 8], diamond: [25, 25, 25, 25],
+  pentagon: [25, 19, 5, 19], hexagon: [8, 15, 8, 15], plus: [33, 0, 33, 0], rarrow: [25, 20, 25, 0], larrow: [25, 0, 25, 20],
+  uarrow: [20, 25, 0, 25], darrow: [0, 25, 20, 25], chevron: [0, 30, 0, 30], star5: [38, 31, 19, 31], star8: [21, 21, 21, 21], callout: [0, 0, 22, 0],
+};
+
+/** Word's preset geometry (a:prstGeom prst) for each shape. */
+export const SHAPE_PRST = {
+  line: 'line', arrowLine: 'straightConnector1', lineUp: 'line', rect: 'rect', round: 'roundRect', ellipse: 'ellipse', triangle: 'triangle',
+  rtriangle: 'rtTriangle', diamond: 'diamond', pentagon: 'pentagon', hexagon: 'hexagon', plus: 'plus', rarrow: 'rightArrow', larrow: 'leftArrow',
+  uarrow: 'upArrow', darrow: 'downArrow', chevron: 'chevron', star5: 'star5', star8: 'star8', callout: 'wedgeRectCallout',
+};
+const PRST_OF = { line: 'line', straightConnector1: 'line', rect: 'rect', roundRect: 'round', ellipse: 'ellipse', triangle: 'triangle', rtTriangle: 'rtriangle',
+  diamond: 'diamond', pentagon: 'pentagon', hexagon: 'hexagon', plus: 'plus', rightArrow: 'rarrow', leftArrow: 'larrow', upArrow: 'uarrow',
+  downArrow: 'darrow', chevron: 'chevron', star5: 'star5', star8: 'star8', wedgeRectCallout: 'callout' };
+/** The shape a Word preset geometry is drawn as here (null when there is none like it). */
+export const shapeOfPrst = (prst) => (Object.prototype.hasOwnProperty.call(PRST_OF, prst) ? PRST_OF[prst] : null);

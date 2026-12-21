@@ -16,6 +16,7 @@ import {
   FilePenLine, GitCompare, Lock, PenOff, Calculator, CircleCheck as CheckCircle, CircleX,
   Globe, Focus, Glasses, SquareSplitVertical, ArrowUp, ArrowDown, Plus, LetterText, ChevronsLeft, ChevronsRight, Rows3,
   TableCellsMerge, TableCellsSplit, Grid2x2, SquareDashed, TableProperties, MoveHorizontal, MoveVertical,
+  TextCursorInput, AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd,
 } from 'lucide-react';
 import { splitDoc, joinDoc, sanitizeHtml, docHtmlOf, PAGE_SIZES, MARGINS, pageInches, printDoc, htmlToDocx, PAGE_CSS, DEFAULT_FONT, DEFAULT_SIZE_PT, hfFill, docxToHtml, textToHtml, marginsOf, columnStyle, LINE_NUMBERS, htmlToText, DEFAULT_SETUP, commentThread, numberingCss, renumberLists } from './richText';
 import {
@@ -46,7 +47,7 @@ import {
   searchResults, zoomFor,
 } from './docView';
 import { shrinkPicture } from './images';
-import { offsetPx, rotationDeg, normDeg, isFree, shapeColor } from './shapeAttrs';
+import { offsetPx, rotationDeg, normDeg, isFree, shapeColor, holdsText, shapeVAlign, textColorFor } from './shapeAttrs';
 import { t, subscribeLanguage, activeLanguage } from '../i18n/core';
 import { useDocLive, peerCarets } from './docLive';
 import {
@@ -211,6 +212,8 @@ function isLocalFont(name) {
 
 const elOf = (node) => (node?.nodeType === 1 ? node : node?.parentElement) || null;
 /** The caret (or the selection's start) is in a footnote or endnote. */
+/** The page's HTML without what only marks a shape's text as being typed in (never saved, never an undo step). */
+const notEditing = (h) => h.replace(/<span\b[^>]*\bwd-shape-text\b[^>]*>/g, (m) => m.replace(' contenteditable="true"', ''));
 const caretInNote = () => !!elOf(document.getSelection()?.anchorNode)?.closest('.doc-notes .fn-note');
 const ptOfPx = (px) => Math.round(parseFloat(px) * 0.75 * 2) / 2;
 const firstFont = (ff) => (ff || '').split(',')[0].replace(/['"]/g, '').trim();
@@ -386,10 +389,15 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const restoreSel = () => {
     const el = ed.current;
     if (!el) return null;
-    if (document.activeElement !== el) el.focus({ preventScroll: true });
+    if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
     const sel = document.getSelection();
     const r = rangeRef.current && inEditor(rangeRef.current.commonAncestorContainer) ? rangeRef.current : null;
-    if (r) { sel.removeAllRanges(); sel.addRange(r); }
+    if (r) {
+      sel.removeAllRanges(); sel.addRange(r);
+      // In a shape's text (its own editing host while it is typed in): that text has the focus.
+      const host = elOf(r.startContainer)?.closest?.('.wd-shape-text[contenteditable="true"]');
+      if (host && document.activeElement !== host) { host.focus({ preventScroll: true }); sel.removeAllRanges(); sel.addRange(r); }
+    }
     return sel.rangeCount ? sel.getRangeAt(0) : null;
   };
   const textOffset = (node, off) => {
@@ -465,7 +473,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   // Mail merge's Preview Results shows a recipient's values in the merge fields: what is saved (and shared) always
   // holds the fields' names, never someone's data.
   const cleanMf = useCallback((h) => (mmRef.current.preview ? mergeFieldNames(h) : h), []);
-  const pageHtml = useCallback(() => joinDoc(setupRef.current, cleanMf(ed.current.innerHTML)), [cleanMf]);
+  const pageHtml = useCallback(() => joinDoc(setupRef.current, cleanMf(notEditing(ed.current.innerHTML))), [cleanMf]);
   const emit = useCallback(() => {
     emitTimer.current = 0;
     setPending(false);
@@ -500,7 +508,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     for (const x of stack) for (const m of x.html.matchAll(/wdimg:\d+/g)) used.add(m[0]);
     for (const [tok, data] of pool.byTok) if (!used.has(tok)) { pool.byTok.delete(tok); pool.byData.delete(data); }
   };
-  const snapOf = (sel = saveOffsets()) => ({ html: packImgs(ed.current.innerHTML), sel, setup: setupKey(setupRef.current), layout: pickUndo(setupRef.current) });
+  const snapOf = (sel = saveOffsets()) => ({ html: packImgs(notEditing(ed.current.innerHTML)), sel, setup: setupKey(setupRef.current), layout: pickUndo(setupRef.current) });
   // Each step is a copy of the page's text and layout (pictures are pooled, above), so the history is capped by size as
   // well as by count. Co-editing has its own undo (docLive), so no copies are kept then.
   const pushHistory = () => {
@@ -526,21 +534,54 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       setupRef.current = { ...setupRef.current, ...s.layout };
       setSetupState(setupRef.current);
     }
+    const was = shapeEditWas();
     ed.current.innerHTML = unpackImgs(s.html);
     ed.current.focus({ preventScroll: true });
     restoreOffsets(s.sel);
     setSelImg(null);
+    shapeEditResume(was);
     emit();
     refresh();
     syncHist();
   };
+  /*
+   * Undo / redo while typing in a shape: the typing goes on there (at the end of its text if the caret was put
+   * elsewhere). `shapeEditWas` notes which shape it was (by its place among the shapes with text) before the page
+   * changes, `shapeEditResume` picks it up again after.
+   */
+  const shapeEditWas = () => {
+    const boxes = [...(ed.current?.querySelectorAll('.wd-shape-box') || [])];
+    return { n: boxes.length, i: shapeEditRef.current ? boxes.indexOf(shapeEditRef.current) : -1 };
+  };
+  const shapeEditResume = (was) => {
+    const old = shapeEditRef.current;
+    shapeEditRef.current = null;
+    setShapeEdit(null);
+    old?.querySelector(':scope > .wd-shape-text')?.removeAttribute('contenteditable');
+    const sel = document.getSelection();
+    let ts = sel?.rangeCount ? shapeTextOf(sel.getRangeAt(0).startContainer) : null;
+    const boxes = ed.current.querySelectorAll('.wd-shape-box');
+    if (!ts && was.i >= 0 && boxes.length === was.n) {
+      ts = boxes[was.i]?.querySelector(':scope > .wd-shape-text') || null;
+      if (ts) { const end = document.createRange(); end.selectNodeContents(ts); end.collapse(false); sel.removeAllRanges(); sel.addRange(end); }
+    }
+    const img = ts?.parentElement?.querySelector(':scope > img');
+    if (!img || !objEditable(img) || setupRef.current.review.track) return;
+    const r = sel.getRangeAt(0).cloneRange();
+    ts.setAttribute('contenteditable', 'true');
+    shapeEditRef.current = ts.parentElement;
+    ts.focus({ preventScroll: true });
+    sel.removeAllRanges(); sel.addRange(r); rangeRef.current = r.cloneRange();
+    setShapeEdit(ts.parentElement);
+    setSelImg(img);
+  };
   // Co-editing: undo / redo reverse (or repeat) only this person's own changes.
   const liveStep = (r) => { if (r?.skipped) toast(t('Part of this couldn’t be undone: someone else has changed that paragraph since.'), { type: 'warning' }); };
-  const undo = () => { if (!canEdit('history')) return; if (collab) { clearTimeout(emitTimer.current); emit(); liveStep(liveRef.current?.undo()); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i > 0) { h.i -= 1; applySnap(h.stack[h.i]); } };
+  const undo = () => { if (!canEdit('history')) return; if (collab) { clearTimeout(emitTimer.current); emit(); const was = shapeEditWas(); liveStep(liveRef.current?.undo()); if (was.i >= 0) shapeEditResume(was); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i > 0) { h.i -= 1; applySnap(h.stack[h.i]); } };
   const undoRef = useRef(null);
   undoRef.current = undo;
   const altRef = useRef(null); // opens Alt Text for the picture last inserted
-  const redo = () => { if (!canEdit('history')) return; if (collab) { liveStep(liveRef.current?.redo()); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i < h.stack.length - 1) { h.i += 1; applySnap(h.stack[h.i]); } };
+  const redo = () => { if (!canEdit('history')) return; if (collab) { const was = shapeEditWas(); liveStep(liveRef.current?.redo()); if (was.i >= 0) shapeEditResume(was); return; } if (typingTimer.current) pushHistory(); const h = hist.current; if (h.i < h.stack.length - 1) { h.i += 1; applySnap(h.stack[h.i]); } };
   /** Call after any change made by a command. */
   const changed = () => { if (ed.current) renumberLists(ed.current); syncRefs(); pushHistory(); emit(); refresh(); };
 
@@ -573,7 +614,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         strike: upTo(el, (n) => n.tagName === 'S' || n.tagName === 'STRIKE' || (n.tagName === 'DEL' && !n.classList.contains('rev-del')) || /line-through/.test(n.style?.textDecoration || n.style?.textDecorationLine || '')),
         sub: upTo(el, (n) => n.tagName === 'SUB' || n.style?.verticalAlign === 'sub'), sup: upTo(el, (n) => n.tagName === 'SUP' || n.style?.verticalAlign === 'super'),
         ul: list?.tagName === 'UL', ol: list?.tagName === 'OL',
-        align: getComputedStyle(block || el).textAlign,
+        align: getComputedStyle(el.closest('.wd-shape-text') || block || el).textAlign,
         font: firstFont(cs.fontFamily) || DEFAULT_FONT, size: ptOfPx(cs.fontSize) || DEFAULT_SIZE_PT,
         style, inTable: !!el.closest('td,th'), link: el.closest('a'), level: levelOfTag(block?.tagName),
         lineHeight: (block && block.style.lineHeight) || '',
@@ -646,7 +687,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     for (let n = tw.nextNode(); n; n = tw.nextNode()) {
       const p = n.parentElement;
       if (p.closest('del.rev-del, .doc-xe, .doc-ta')) continue;
-      const b = p.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,div,blockquote,pre');
+      const b = p.closest('.wd-shape-text') || p.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,div,blockquote,pre'); // text in a shape: its own lines
       if (b !== lastBlock) { if (text) text += '\n'; lastBlock = b; }
       text += n.nodeValue.replace(/\u200B/g, '');
     }
@@ -784,12 +825,27 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- the document is loaded once per editing session
 
   useEffect(() => {
-    const onSel = () => { const before = rangeRef.current; saveRange(); if (rangeRef.current !== before) refresh(); };
+    const onSel = () => {
+      // Typing in a shape ends when the caret goes elsewhere in the page.
+      const box = shapeEditRef.current;
+      const sel = document.getSelection();
+      const n = sel?.rangeCount ? sel.getRangeAt(0).startContainer : null;
+      if (box && n && ed.current?.contains(n) && !box.querySelector(':scope > .wd-shape-text')?.contains(n)) exitShapeTextRef.current(false);
+      const before = rangeRef.current; saveRange(); if (rangeRef.current !== before) refresh();
+    };
     document.addEventListener('selectionchange', onSel);
     const el = ed.current;
     const onBefore = (e) => {
       if (e.inputType === 'historyUndo') { e.preventDefault(); undo(); return; }
       if (e.inputType === 'historyRedo') { e.preventDefault(); redo(); return; }
+      if (e.target?.classList?.contains('wd-shape-text')) {
+        // Text in a shape: not tracked (it can't be marked there), protected as the rest; Enter is a new line in it.
+        const rvw = setupRef.current.review;
+        if (!allowEdit(rvw, e.inputType?.startsWith('format') ? 'format' : 'text')) { e.preventDefault(); return; }
+        if (rvw.track && !e.inputType?.startsWith('format')) { e.preventDefault(); shapeTrackRefused(); return; }
+        if (e.inputType === 'insertParagraph') { e.preventDefault(); document.execCommand('insertLineBreak'); }
+        return;
+      }
       beforeInputRef.current?.(e); // Track Changes and Restrict Editing
       // A footnote or endnote is one paragraph: Enter there starts a new line (a second paragraph would be a second
       // note with the same id).
@@ -1001,6 +1057,13 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const exec = (cmd, val = null) => {
     if (!canEdit('format')) return;
     if (!restoreSel()) return;
+    const ts = inShapeText();
+    if (ts) {
+      // In a shape: alignment is the shape text's own; paragraph commands (lists, indents, styles) don't apply.
+      const al = { justifyLeft: 'left', justifyCenter: 'center', justifyRight: 'right', justifyFull: 'justify' }[cmd];
+      if (al) { pushHistory(); ts.style.textAlign = al; changed(); return; }
+      if (/^(insert(Un)?orderedList|indent|outdent|formatBlock|insertHorizontalRule|insertParagraph|insertHTML)$/.test(cmd)) return;
+    }
     pushHistory();
     document.execCommand('styleWithCSS', false, !['bold', 'italic', 'underline', 'strikeThrough'].includes(cmd));
     document.execCommand(cmd, false, val);
@@ -1025,7 +1088,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   /** The paragraphs (deepest block elements) the selection touches. */
   const selectedBlocks = () => {
     const r = restoreSel();
-    if (!r) return [];
+    if (!r || inShapeText()) return []; // text in a shape isn't a paragraph of the document
+
     ensureParagraphs();
     const r2 = document.getSelection().rangeCount ? document.getSelection().getRangeAt(0) : r;
     const start = elOf(r2.startContainer)?.closest(BLOCK_SEL);
@@ -1439,7 +1503,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   /** Returns the nodes put in (null when nothing was: protected, or no place for them). */
   const insertBlock = (html, focusSel) => {
-    if (protectedNow()) return null;
+    if (protectedNow() || shapeTextRefused()) return null;
     const r = restoreSel();
     if (!r) return null;
     pushHistory();
@@ -1467,7 +1531,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   const insertHtmlInline = (html) => {
-    if (protectedNow()) return;
+    if (protectedNow() || shapeTextRefused()) return;
     // Track Changes: placed as exactly given (insertHTML can't be marked), any selection struck through first.
     if (setupRef.current.review.track) { insertFragment(html); return; }
     // Inline content holding a fixed piece (a footnote reference on its own, say) goes in as given: insertHTML
@@ -1477,7 +1541,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const tpl = document.createElement('template');
       tpl.innerHTML = html;
       if (![...tpl.content.children].some((n) => BLOCK_TAGS.test(n.tagName))) {
-        tpl.content.querySelectorAll('[contenteditable="false"]').forEach((f) => [f, ...f.querySelectorAll('[style]')].forEach((n) => { if (n.tagName !== 'IMG') n.removeAttribute('style'); }));
+        tpl.content.querySelectorAll('[contenteditable="false"]').forEach((f) => { if (!f.closest('.wd-shape-box')) [f, ...f.querySelectorAll('[style]')].forEach((n) => { if (n.tagName !== 'IMG') n.removeAttribute('style'); }); });
         insertFragment(tpl.innerHTML);
         return;
       }
@@ -1498,7 +1562,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
    * current paragraph, inline content at the cursor, replacing any selection.
    */
   const insertFragment = (html) => {
-    if (protectedNow()) return;
+    if (protectedNow() || shapeTextRefused()) return;
     const tpl = document.createElement('template');
     tpl.innerHTML = html;
     if ([...tpl.content.children].some((n) => BLOCK_TAGS.test(n.tagName))) {
@@ -1810,13 +1874,15 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /* Arrange (the selected picture) */
   const WRAP = ['wrap-left', 'wrap-right', 'wrap-tb', 'wrap-behind', 'wrap-front'];
-  const wrapOf = (img) => WRAP.find((c) => img?.classList.contains(c))?.slice(5) || 'inline';
+  /** What carries a picture's place on the page: a shape with text sits in its box, which moves, turns and wraps. */
+  const objOf = (img) => (img?.parentElement?.classList.contains('wd-shape-box') ? img.parentElement : img);
+  const wrapOf = (img) => { const o = objOf(img); return WRAP.find((c) => o?.classList.contains(c))?.slice(5) || 'inline'; };
   const WRAP_LABEL = { inline: 'In line', left: 'Square, left', right: 'Square, right', tb: 'Top and bottom', behind: 'Behind text', front: 'In front of text' };
   const setWrap = (w) => {
     if (!canEdit('format')) return;
     setMenu(null);
-    const img = selImg;
-    if (!img?.isConnected) return;
+    if (!selImg?.isConnected) return;
+    const img = objOf(selImg); // a shape with text: its box
     pushHistory();
     const was = wrapOf(img);
     const z = pageZoom(pageRef.current, zoomRef.current);
@@ -1856,8 +1922,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       try {
         if (op === 'right' || op === 'left') {
           pushHistory();
-          const a = normDeg((rotationDeg(img.style.transform) || 0) + (op === 'right' ? 90 : -90));
-          if (a) img.style.transform = `rotate(${a}deg)`; else img.style.removeProperty('transform');
+          const o = objOf(img);
+          const a = normDeg((rotationDeg(o.style.transform) || 0) + (op === 'right' ? 90 : -90));
+          if (a) o.style.transform = `rotate(${a}deg)`; else o.style.removeProperty('transform');
+          if (!o.getAttribute('style')) o.removeAttribute('style');
         } else {
           const cur = shape.flip || '';
           const axis = op === 'flipH' ? 'h' : 'v';
@@ -1900,16 +1968,16 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       toast(t('Could not rotate this picture'), { type: 'error' });
     }
   };
-  const pictures = () => [...(ed.current?.querySelectorAll('img') || [])].map((el, i) => ({ el, i, name: el.getAttribute('alt') || `Picture ${i + 1}`, wrap: WRAP_LABEL[wrapOf(el)], hidden: el.classList.contains('obj-hidden') }));
+  const pictures = () => [...(ed.current?.querySelectorAll('img') || [])].map((el, i) => ({ el, i, name: el.getAttribute('alt') || `Picture ${i + 1}`, wrap: WRAP_LABEL[wrapOf(el)], hidden: objOf(el).classList.contains('obj-hidden') }));
   const selectPicture = (img) => {
     if (!img?.isConnected) return;
     ed.current.focus({ preventScroll: true });
-    const r = document.createRange(); r.selectNode(img);
+    const r = document.createRange(); r.selectNode(objOf(img));
     const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r); rangeRef.current = r.cloneRange();
     setSelImg(img);
     img.scrollIntoView({ block: 'center' });
   };
-  const togglePictureHidden = (img) => { if (!canEdit('format')) return; pushHistory(); img.classList.toggle('obj-hidden'); if (!img.getAttribute('class')) img.removeAttribute('class'); changed(); };
+  const togglePictureHidden = (img) => { if (!canEdit('format')) return; pushHistory(); const o = objOf(img); o.classList.toggle('obj-hidden'); if (!o.getAttribute('class')) o.removeAttribute('class'); changed(); };
 
   /* ----- The selected picture's frame: move, resize and turn it on the page, as in Word ----- */
   // The frame is drawn over the page (outside the editable text, so it is never saved) and follows the picture.
@@ -1920,9 +1988,9 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const objBoxRef = useRef(null);
   objBoxRef.current = objBox;
   const objEditable = (img = selImg) => !!img?.isConnected && !status?.readOnly && !blockedEdit() && allowEdit(setupRef.current.review, 'format')
-    && !img.closest('[contenteditable="false"]');
+    && !objOf(img).parentElement?.closest('[contenteditable="false"]');
   const selectImgNode = (img) => {
-    const r = document.createRange(); r.selectNode(img);
+    const r = document.createRange(); r.selectNode(objOf(img));
     const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r);
     rangeRef.current = r.cloneRange();
   };
@@ -1942,7 +2010,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const pr = page.getBoundingClientRect();
     const cx = (r.left + r.width / 2 - pr.left) / z;
     const cy = (r.top + r.height / 2 - pr.top) / z;
-    const next = { x: Math.round((cx - w / 2) * 10) / 10, y: Math.round((cy - h / 2) * 10) / 10, w, h, rot: rotationDeg(img.style.transform) || 0 };
+    const next = { x: Math.round((cx - w / 2) * 10) / 10, y: Math.round((cy - h / 2) * 10) / 10, w, h, rot: rotationDeg(objOf(img).style.transform) || 0 };
     setObjBox((cur) => (cur && cur.x === next.x && cur.y === next.y && cur.w === next.w && cur.h === next.h && cur.rot === next.rot ? cur : next));
   };
   const placeObjRef = useRef(placeObj);
@@ -1966,7 +2034,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
    * A picture in front of / behind the text moves with the paragraph it is anchored to: once dropped it is anchored
    * to the paragraph level with its top (as Word does), its offsets now counted from that paragraph.
    */
-  const reanchor = (img, z) => {
+  const reanchor = (pic, z) => {
+    const img = objOf(pic);
     const cb = img.offsetParent;
     if (!cb) return;
     const from = originOf(cb, z);
@@ -2005,11 +2074,11 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       pushHistory();
     }
     e.preventDefault?.();
-    const { img } = s;
+    const { img, o } = s; // o: what is placed (the shape's box, for a shape with text)
     if (s.kind === 'move') {
       if (isFree(s.wrap)) {
-        img.style.left = `${Math.round(s.left0 + dx)}px`;
-        img.style.top = `${Math.round(s.top0 + dy)}px`;
+        o.style.left = `${Math.round(s.left0 + dx)}px`;
+        o.style.top = `${Math.round(s.top0 + dy)}px`;
         placeObjRef.current();
       } else {
         // In line / wrapped: the frame follows the pointer; the picture goes where it is dropped.
@@ -2028,7 +2097,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       let a = (Math.atan2(e.clientY - s.cy, e.clientX - s.cx) * 180) / Math.PI + 90;
       if (e.shiftKey) a = Math.round(a / 15) * 15;
       a = Math.round(normDeg(a));
-      if (a % 360) img.style.transform = `rotate(${a % 360}deg)`; else img.style.removeProperty('transform');
+      if (a % 360) o.style.transform = `rotate(${a % 360}deg)`; else o.style.removeProperty('transform');
       placeObjRef.current();
       return;
     }
@@ -2055,8 +2124,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (isFree(s.wrap)) {
       const mx = (sx * (w - s.w0)) / 2;
       const my = (sy * (h - s.h0)) / 2;
-      img.style.left = `${Math.round(s.left0 + (mx * c - my * sn) - (w - s.w0) / 2)}px`;
-      img.style.top = `${Math.round(s.top0 + (mx * sn + my * c) - (h - s.h0) / 2)}px`;
+      o.style.left = `${Math.round(s.left0 + (mx * c - my * sn) - (w - s.w0) / 2)}px`;
+      o.style.top = `${Math.round(s.top0 + (mx * sn + my * c) - (h - s.h0) / 2)}px`;
     }
     placeObjRef.current();
   };
@@ -2072,8 +2141,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     objEnd();
     if (!s?.started) return;
     // Put it back as it was.
-    const { img } = s;
-    for (const [a, v] of [['style', s.style0], ['width', s.width0], ['height', s.height0]]) { if (v == null) img.removeAttribute(a); else img.setAttribute(a, v); }
+    const { img, o } = s;
+    for (const [el, a, v] of [[img, 'style', s.imgStyle0], [img, 'width', s.width0], [img, 'height', s.height0], [o, 'style', s.style0]]) { if (v == null) el.removeAttribute(a); else el.setAttribute(a, v); }
     placeObjRef.current();
   };
   /** After resizing: a shape is drawn again at its new size (sharp, its outline not stretched); a picture keeps its size. */
@@ -2098,33 +2167,35 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const pos = s.started && s.kind === 'move' && !isFree(s.wrap) ? document.caretRangeFromPoint?.(e.clientX, e.clientY) : null;
     objEnd();
     if (!s.started) return;
-    const { img } = s;
+    const { img, o } = s;
     if (s.kind === 'move') {
       if (isFree(s.wrap)) reanchor(img, s.z);
       else {
-        const at = pos && inEditor(pos.startContainer) && !img.contains(pos.startContainer) && !elOf(pos.startContainer)?.closest('[contenteditable="false"],.rev-gone') ? pos : null;
+        const at = pos && inEditor(pos.startContainer) && !o.contains(pos.startContainer) && !elOf(pos.startContainer)?.closest('[contenteditable="false"],.rev-gone') ? pos : null;
         if (at) {
-          const old = img.parentElement?.closest(BLOCK_SEL);
-          if (s.wrap === 'inline') at.insertNode(img);
+          const old = o.parentElement?.closest(BLOCK_SEL);
+          if (s.wrap === 'inline') at.insertNode(o);
           else {
             // Wrapped (square / top and bottom): it goes at the start of the paragraph it is dropped on, on the side dropped.
             const block = elOf(at.startContainer)?.closest(BLOCK_SEL);
             if (block && inEditor(block)) {
-              block.insertBefore(img, block.firstChild);
+              block.insertBefore(o, block.firstChild);
               if (s.wrap === 'left' || s.wrap === 'right') {
                 const br = block.getBoundingClientRect();
                 const side = e.clientX < br.left + br.width / 2 ? 'left' : 'right';
-                img.classList.remove('wrap-left', 'wrap-right');
-                img.classList.add(`wrap-${side}`);
+                o.classList.remove('wrap-left', 'wrap-right');
+                o.classList.add(`wrap-${side}`);
               }
             }
           }
-          if (old !== img.parentElement?.closest(BLOCK_SEL)) fillEmpty(old);
+          if (old !== o.parentElement?.closest(BLOCK_SEL)) fillEmpty(old);
         }
       }
     } else if (s.kind !== 'rot') await settleSize(img);
     if (!img.getAttribute('style')) img.removeAttribute('style');
+    if (!o.getAttribute('style')) o.removeAttribute('style');
     if (!img.isConnected) return;
+    if (s.editing) { changed(); placeObjRef.current(); return; } // resized or turned while typing in it: the typing goes on
     ed.current?.focus({ preventScroll: true });
     selectImgNode(img);
     setSelImg(img);
@@ -2142,13 +2213,14 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const z = pageZoom(page, zoomRef.current);
     const r = img.getBoundingClientRect();
     const overlay = e.currentTarget?.closest?.('.wd-objsel') || null;
+    const o = objOf(img);
     objDrag.current = {
-      kind, img, z, x0: e.clientX, y0: e.clientY, pointerId: e.pointerId, started: false, overlay,
+      kind, img, o, z, x0: e.clientX, y0: e.clientY, pointerId: e.pointerId, started: false, overlay, editing: !!shapeEditRef.current,
       w0: img.offsetWidth || Number(img.getAttribute('width')) || 1, h0: img.offsetHeight || Number(img.getAttribute('height')) || 1,
-      left0: offsetPx(img.style.left) ?? img.offsetLeft, top0: offsetPx(img.style.top) ?? img.offsetTop,
-      rot0: rotationDeg(img.style.transform) || 0, cx: r.left + r.width / 2, cy: r.top + r.height / 2,
+      left0: offsetPx(o.style.left) ?? o.offsetLeft, top0: offsetPx(o.style.top) ?? o.offsetTop,
+      rot0: rotationDeg(o.style.transform) || 0, cx: r.left + r.width / 2, cy: r.top + r.height / 2,
       wrap: wrapOf(img), shape: !!shapeOfImg(img), box0: objBox,
-      style0: img.getAttribute('style'), width0: img.getAttribute('width'), height0: img.getAttribute('height'),
+      style0: o.getAttribute('style'), imgStyle0: img.getAttribute('style'), width0: img.getAttribute('width'), height0: img.getAttribute('height'),
     };
     if (kind === 'move' && !isFree(wrapOf(img)) && overlay) overlay.style.pointerEvents = 'none'; // so the drop point can be found under it
     // The handlers of this render stay attached until the drag ends (they read the page only through refs).
@@ -2161,9 +2233,15 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   useEffect(() => () => objEnd(), []); // eslint-disable-line react-hooks/exhaustive-deps
   /** Pressing on a picture selects it; with the mouse, dragging it moves it straight away. */
   const onPagePointerDown = (e) => {
-    const img = e.target;
+    const editing = shapeEditRef.current;
+    if (editing && editing.contains(e.target) && e.target.closest?.('.wd-shape-text')) return; // placing the caret in the text being typed in
+    if (editing && !(e.pointerType === 'mouse' && e.button !== 0)) exitShapeText(false);
+    // A shape with text: pressing on its text or its picture selects the shape (double-click types in it).
+    const box = e.target?.closest?.('.wd-shape-box');
+    const img = e.target?.tagName === 'IMG' ? e.target : box && inEditor(box) ? box.querySelector(':scope > img') : null;
     if (img?.tagName !== 'IMG' || !inEditor(img) || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    if (img.closest('[contenteditable="false"]')) return;
+    if (objOf(img).parentElement?.closest('[contenteditable="false"]')) return;
+    if (box) e.preventDefault();
     if (document.activeElement !== ed.current) ed.current.focus({ preventScroll: true });
     selectImgNode(img);
     setSelImg(img);
@@ -2172,19 +2250,146 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   /** Arrow keys nudge a selected picture that floats over the text (Ctrl: a small nudge). */
   const imgSelectedNow = () => {
     const sel = document.getSelection();
-    if (!sel?.rangeCount || !selImg?.isConnected) return false;
+    if (!sel?.rangeCount || !selImg?.isConnected || shapeEditRef.current) return false;
     const r = sel.getRangeAt(0);
-    return r.startContainer === r.endContainer && r.endOffset - r.startOffset === 1 && r.startContainer.childNodes[r.startOffset] === selImg;
+    return r.startContainer === r.endContainer && r.endOffset - r.startOffset === 1 && r.startContainer.childNodes[r.startOffset] === objOf(selImg);
   };
   const nudgeImg = (key, small) => {
     if (!canEdit('format')) return;
-    const img = selImg;
+    const img = objOf(selImg);
     const step = small ? 1 : 8;
     const dx = key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0;
     const dy = key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0;
     pushHistory();
     img.style.left = `${Math.round((offsetPx(img.style.left) ?? img.offsetLeft) + dx)}px`;
     img.style.top = `${Math.round((offsetPx(img.style.top) ?? img.offsetTop) + dy)}px`;
+    changed();
+  };
+
+  /* ----- Text in shapes (double-click, Enter / F2, Shape Format → Add Text), as in Word ----- */
+  // The text lives in the document (saved, found, counted, spell-checked, co-edited): the shape's picture and its
+  // text sit in a box (<span class="wd-shape-box" contenteditable="false">) that carries the placement, so the text
+  // moves and turns with the shape. While it is typed in, the text is its own editing host: Enter, Backspace and
+  // Tab stay inside it and can't split or join the paragraph around it. A shape whose text is emptied is a plain
+  // shape picture again.
+  const [shapeEdit, setShapeEdit] = useState(null); // the box of the shape being typed in
+  const shapeEditRef = useRef(null);
+  const shapeTextOf = (node) => { const el = elOf(node)?.closest?.('.wd-shape-text'); return el && inEditor(el) ? el : null; };
+  /** The shape text the selection (or the last one in the page) is in, or null. */
+  const inShapeText = () => {
+    const sel = document.getSelection();
+    const n = sel?.rangeCount && inEditor(sel.getRangeAt(0).commonAncestorContainer) ? sel.getRangeAt(0).commonAncestorContainer : rangeRef.current?.commonAncestorContainer;
+    return n ? shapeTextOf(n) : null;
+  };
+  const shapeTextRefused = () => {
+    if (!inShapeText()) return false;
+    toast(t('Only text can go in a shape.'), { type: 'info' });
+    return true;
+  };
+  const shapeTrackRefused = () => toast(t('Turn off Track Changes to type in shapes: text in shapes can’t be marked as tracked changes.'), { type: 'info' });
+  const shapeTextEmpty = (ts) => !ts || !ts.textContent.replace(/[\s\u200B]/g, '');
+  /** A plain shape picture gets its box (placement moved onto it) and an empty text, in Word's text colour for its fill. */
+  const boxShape = (img) => {
+    if (objOf(img) !== img) return img.parentElement;
+    const box = document.createElement('span');
+    box.className = 'wd-shape-box';
+    for (const c of [...img.classList]) box.classList.add(c);
+    img.removeAttribute('class');
+    for (const p of ['left', 'top', 'transform']) { const v = img.style.getPropertyValue(p); if (v) { box.style.setProperty(p, v); img.style.removeProperty(p); } }
+    if (!img.getAttribute('style')) img.removeAttribute('style');
+    box.setAttribute('contenteditable', 'false');
+    img.replaceWith(box);
+    box.appendChild(img);
+    const ts = document.createElement('span');
+    ts.className = 'wd-shape-text';
+    ts.setAttribute('style', `color: ${textColorFor(img.getAttribute('data-fill'))}`);
+    box.appendChild(ts);
+    return box;
+  };
+  /** A shape box without text becomes the plain shape picture again (as shapes without text are kept). */
+  const unboxShape = (box) => {
+    const img = box.querySelector(':scope > img');
+    if (!img) return null;
+    for (const c of box.classList) if (c !== 'wd-shape-box') img.classList.add(c);
+    for (const p of ['left', 'top', 'transform']) { const v = box.style.getPropertyValue(p); if (v) img.style.setProperty(p, v); }
+    box.replaceWith(img);
+    return img;
+  };
+  /** Start typing in the shape (at the point pressed, else at the end of its text). */
+  const enterShapeText = (img, at = null) => {
+    if (!img?.isConnected || !holdsText(img.getAttribute('data-shape')) || !objEditable(img) || !canEdit('text')) return false;
+    if (setupRef.current.review.track) { shapeTrackRefused(); return false; }
+    pushHistory(); // what was typed before is its own undo step
+    const box = boxShape(img);
+    const ts = box.querySelector(':scope > .wd-shape-text');
+    ts.setAttribute('contenteditable', 'true');
+    shapeEditRef.current = box;
+    ts.focus({ preventScroll: true });
+    let r = null;
+    if (at) {
+      const frames = [...document.querySelectorAll('.wd-objsel')];
+      frames.forEach((f) => { f.style.pointerEvents = 'none'; });
+      const p = document.caretRangeFromPoint?.(at.x, at.y);
+      frames.forEach((f) => { f.style.removeProperty('pointer-events'); });
+      if (p && ts.contains(p.startContainer)) r = p;
+    }
+    if (!r) { r = document.createRange(); r.selectNodeContents(ts); r.collapse(false); }
+    const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    rangeRef.current = r.cloneRange();
+    setShapeEdit(box);
+    setSelImg(img);
+    refresh();
+    return true;
+  };
+  /** Stop typing in the shape: Esc selects the shape again; clicking elsewhere just leaves it. */
+  const exitShapeText = (reselect) => {
+    const box = shapeEditRef.current;
+    shapeEditRef.current = null;
+    setShapeEdit(null);
+    if (!box?.isConnected) return;
+    const ts = box.querySelector(':scope > .wd-shape-text');
+    ts?.removeAttribute('contenteditable');
+    let img = box.querySelector(':scope > img');
+    if (shapeTextEmpty(ts)) { img = unboxShape(box); changed(); } else pushHistory(); // the last of the typing
+    if (reselect && img?.isConnected) {
+      ed.current?.focus({ preventScroll: true });
+      selectImgNode(img);
+      setSelImg(img);
+    }
+  };
+  const exitShapeTextRef = useRef(exitShapeText);
+  exitShapeTextRef.current = exitShapeText;
+  /** Text pasted or dropped in a shape: as plain text, its lines as line breaks. */
+  const shapePlain = (text) => {
+    if (!text) return;
+    pushHistory();
+    text.replace(/\r\n?/g, '\n').split('\n').forEach((line, i) => {
+      if (i) document.execCommand('insertLineBreak');
+      if (line) document.execCommand('insertText', false, line);
+    });
+    changed();
+  };
+  /** Shape Format → Text Fill: the colour of the selected text in the shape, or of all its text when the shape is selected. */
+  const shapeTextColor = (c) => {
+    setMenu(null);
+    if (!canEdit('format')) return;
+    if (shapeEditRef.current && inShapeText()) { setFontColor(c); applyInline({ color: c }); return; }
+    const box = selImg?.isConnected ? objOf(selImg) : null;
+    const ts = box?.classList.contains('wd-shape-box') && box.querySelector(':scope > .wd-shape-text');
+    if (!ts) return;
+    pushHistory();
+    ts.style.color = c;
+    ts.querySelectorAll('[style]').forEach((n) => { n.style.removeProperty('color'); if (!n.getAttribute('style')) n.removeAttribute('style'); });
+    changed();
+  };
+  /** Shape Format → Align Text: the text at the top, middle or bottom of the shape. */
+  const shapeVAlignSet = (v) => {
+    setMenu(null);
+    if (!canEdit('format')) return;
+    const box = selImg?.isConnected ? objOf(selImg) : null;
+    if (!box?.classList.contains('wd-shape-box')) return;
+    pushHistory();
+    if (shapeVAlign(v)) box.setAttribute('data-valign', v); else box.removeAttribute('data-valign');
     changed();
   };
 
@@ -2734,7 +2939,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     for (let n = w.nextNode(); n; n = w.nextNode()) {
       if (n.nodeType === 1) { if (n.tagName === 'BR') text += '\n'; continue; } // a line break separates words
-      if (n.parentElement.closest('del.rev-del, [contenteditable="false"], .doc-xe, .doc-ta')) continue;
+      if (n.parentElement.closest('del.rev-del, .doc-xe, .doc-ta') || (n.parentElement.closest('[contenteditable="false"]') && !n.parentElement.closest('.wd-shape-text'))) continue;
       segs.push({ n, start: text.length }); text += n.nodeValue;
     }
     return { text, segs };
@@ -3445,7 +3650,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const block = selImg.closest(BLOCK_SEL) || selImg.parentElement;
       if (block && block !== ed.current) block.style.textAlign = val;
     } else if (op === 'delete') {
-      selImg.remove();
+      if (shapeEditRef.current) { shapeEditRef.current = null; setShapeEdit(null); }
+      objOf(selImg).remove();
       setSelImg(null);
     }
     changed();
@@ -3555,7 +3761,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     let text = '';
     let lastBlock = null;
     for (let n = w.nextNode(); n; n = w.nextNode()) {
-      const block = n.parentElement.closest(BLOCK_SEL);
+      const block = n.parentElement.closest('.wd-shape-text') || n.parentElement.closest(BLOCK_SEL);
       if (block !== lastBlock) { text += '\n'; lastBlock = block; }
       segs.push({ n, start: text.length });
       text += n.nodeValue;
@@ -3610,7 +3816,13 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
    * Matches that may be replaced: not in a locked field (table of contents, citation, merge field, index entry —
    * anything contenteditable="false"), and not in text already marked deleted. Restrict Editing blocks replacing.
    */
-  const lockedAt = (n) => { const el = elOf(n); const lock = el?.closest('[contenteditable="false"]'); return !!(lock && lock !== ed.current && ed.current?.contains(lock)) || !!el?.closest('del.rev-del'); };
+  // Text in a shape can be replaced (not with Track Changes on: it can't be marked there).
+  const lockedAt = (n) => {
+    const el = elOf(n);
+    const lock = el?.closest('[contenteditable="false"]');
+    if (lock?.classList.contains('wd-shape-box') && el.closest('.wd-shape-text') && !setupRef.current.review.track) return false;
+    return !!(lock && lock !== ed.current && ed.current?.contains(lock)) || !!el?.closest('del.rev-del');
+  };
   const replaceable = (r) => {
     if (lockedAt(r.startContainer) || lockedAt(r.endContainer)) return false;
     const frag = r.cloneContents();
@@ -3695,12 +3907,26 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const onKeyDown = (e) => {
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
+    if (shapeEditRef.current && shapeTextOf(e.target)?.parentElement === shapeEditRef.current) {
+      // Typing in a shape: Esc selects the shape again; Enter starts a new line in it; Tab is a tab in its text.
+      const comp = e.nativeEvent?.isComposing;
+      if (e.key === 'Escape' && !comp && !painter && !find.open) { e.preventDefault(); e.stopPropagation(); exitShapeText(true); return; }
+      if (e.key === 'Enter' && !e.altKey) { e.preventDefault(); if (!mod && !comp) document.execCommand('insertLineBreak'); return; }
+      if (e.key === 'Tab' && !mod && !e.altKey) { e.preventDefault(); if (!e.shiftKey) insertText('\t'); return; }
+    }
+    const shapeSel = selImg?.isConnected && imgSelectedNow() && holdsText(selImg.getAttribute('data-shape')) && objEditable();
+    if (shapeSel && !mod && !e.altKey && !e.nativeEvent?.isComposing && (e.key === 'Enter' || e.key === 'F2' || e.key.length === 1)) {
+      // A selected shape: Enter or F2 types in it; typing a character starts its text with that character (as in Word).
+      e.preventDefault();
+      if (enterShapeText(selImg) && e.key.length === 1) document.execCommand('insertText', false, e.key);
+      return;
+    }
     if (selImg?.isConnected && imgSelectedNow()) {
       // A selected picture: arrows nudge one that floats over the text (Ctrl: a small nudge), Esc lets go of it.
       if (e.key.startsWith('Arrow') && !e.altKey && !e.shiftKey && isFree(wrapOf(selImg)) && objEditable()) { e.preventDefault(); nudgeImg(e.key, mod); return; }
       if (e.key === 'Escape' && !painter && !find.open) {
         e.preventDefault();
-        const r = document.createRange(); r.setStartAfter(selImg); r.collapse(true);
+        const r = document.createRange(); r.setStartAfter(objOf(selImg)); r.collapse(true);
         const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r); rangeRef.current = r.cloneRange();
         setSelImg(null);
         return;
@@ -3783,6 +4009,12 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const dt = e.clipboardData;
     if (!dt) return;
     if (blockedEdit()) { e.preventDefault(); return; }
+    if (shapeEditRef.current && inShapeText()) { // in a shape: its text only
+      e.preventDefault();
+      if (setupRef.current.review.track) { shapeTrackRefused(); return; }
+      shapePlain(dt.getData('text/plain'));
+      return;
+    }
     const tracking = setupRef.current.review.track;
     const files = [...dt.files].filter((f) => f.type.startsWith('image/'));
     const file = files[0];
@@ -3839,6 +4071,17 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const dragInside = useRef(false); // a drag started in the page (moving its own text): the browser moves it
   const onDrop = async (e) => {
     if (blockedEdit()) { e.preventDefault(); return; }
+    const onShape = e.target?.closest?.('.wd-shape-box');
+    if (onShape) {
+      // Onto a shape: only text, into the shape being typed in.
+      e.preventDefault();
+      e.stopPropagation();
+      if (onShape !== shapeEditRef.current || setupRef.current.review.track) return;
+      const pos = document.caretRangeFromPoint?.(e.clientX, e.clientY);
+      if (pos && onShape.contains(pos.startContainer)) { const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(pos); }
+      shapePlain(e.dataTransfer?.getData('text/plain') || '');
+      return;
+    }
     const file = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith('image/'));
     if (!file) {
       // Content dragged in from another page or app goes in as a paste does: its pictures brought in (or said to be
@@ -3864,11 +4107,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   const onMouseUp = (e) => {
     saveRange();
-    if (e.target.tagName === 'IMG') {
-      const r = document.createRange(); r.selectNode(e.target);
-      const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r);
-      rangeRef.current = r.cloneRange();
-      setSelImg(e.target);
+    const box = e.target.closest?.('.wd-shape-box');
+    if (box && box === shapeEditRef.current && e.target.closest('.wd-shape-text')) { /* the text being typed in */ } else if (e.target.tagName === 'IMG' || (box && inEditor(box))) {
+      const img = e.target.tagName === 'IMG' ? e.target : box.querySelector(':scope > img');
+      if (img) { selectImgNode(img); setSelImg(img); }
     } else if (selImg) setSelImg(null);
     if (painter) {
       const sel = document.getSelection();
@@ -5234,8 +5476,15 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const sizeCm = (px) => Math.round((px / pxPerIn) * CM * 100) / 100;
   const objW = Number(selImg?.getAttribute('width')) || objBox?.w || 0;
   const objH = Number(selImg?.getAttribute('height')) || objBox?.h || 0;
+  const selBox = selImg && objOf(selImg)?.classList.contains('wd-shape-box') ? objOf(selImg) : null;
+  const selVAlign = shapeVAlign(selBox?.getAttribute('data-valign')) || 'middle';
+  const textOk = !!selShape && holdsText(selShape.shape.id) && objEditable() && !blockedEdit();
   const shapeTab = (
     <>
+      <Group label={t('Insert Shapes')}>
+        <Btn big icon={TextCursorInput} label={selBox ? t('Edit Text') : t('Add Text')} tip={t('Type text in the shape (double-click it, or press Enter)')} disabled={!textOk || !!shapeEdit}
+          onClick={() => enterShapeText(selImg)} />
+      </Group>
       <Group label={t('Shape Styles')}>
         <Drop id="sfill" {...P} big icon={PaintBucket} label={t('Shape Fill')} swatch={selShape?.fill !== 'none' ? selShape?.fill : undefined} disabled={selShape?.shape.line}>
           <Palette none noneLabel={t('No Fill')} onPick={(c) => shapeColorSet('fill', c)} />
@@ -5243,6 +5492,16 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         <Drop id="sline" {...P} big icon={PenLine} label={t('Shape Outline')} swatch={selShape?.line !== 'none' ? selShape?.line : undefined}>
           <Palette none noneLabel={t('No Outline')} onPick={(c) => shapeColorSet('line', c)} />
         </Drop>
+      </Group>
+      <Group label={t('Text')}>
+        <Drop id="stext" {...P} big icon={Baseline} label={t('Text Fill')} swatch={fontColor} disabled={!selBox}>
+          <Palette automatic="#000000" onPick={(c) => shapeTextColor(c)} />
+        </Drop>
+        <div className="wd-col">
+          <Btn icon={AlignVerticalJustifyStart} label={t('Top')} tip={t('Align Text: Top')} showLabel active={!!selBox && selVAlign === 'top'} disabled={!selBox} onClick={() => shapeVAlignSet('top')} />
+          <Btn icon={AlignVerticalJustifyCenter} label={t('Middle')} tip={t('Align Text: Middle')} showLabel active={!!selBox && selVAlign === 'middle'} disabled={!selBox} onClick={() => shapeVAlignSet('middle')} />
+          <Btn icon={AlignVerticalJustifyEnd} label={t('Bottom')} tip={t('Align Text: Bottom')} showLabel active={!!selBox && selVAlign === 'bottom'} disabled={!selBox} onClick={() => shapeVAlignSet('bottom')} />
+        </div>
       </Group>
       {arrange}
       <Group label={t('Size')}>
@@ -5416,8 +5675,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
             onCopy={() => { plainPaste.current = false; }}
             onKeyDownCapture={(e) => { if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'v') plainPaste.current = true; }} />
           {objBox && objEditable() && (
-            <div className={`wd-objsel${selShape ? ' shape' : ''}`} aria-hidden="true" style={{ left: objBox.x, top: objBox.y, width: objBox.w, height: objBox.h, transform: objBox.rot ? `rotate(${objBox.rot}deg)` : undefined, '--objz': pageZoom(pageRef.current, zoom) }}
-              onPointerDown={(e) => objStart(e, 'move')}>
+            <div className={`wd-objsel${selShape ? ' shape' : ''}${shapeEdit ? ' editing' : ''}`} aria-hidden="true" style={{ left: objBox.x, top: objBox.y, width: objBox.w, height: objBox.h, transform: objBox.rot ? `rotate(${objBox.rot}deg)` : undefined, '--objz': pageZoom(pageRef.current, zoom) }}
+              onPointerDown={(e) => objStart(e, 'move')} onDoubleClick={(e) => { if (selShape && holdsText(selShape.shape.id)) enterShapeText(selImg, { x: e.clientX, y: e.clientY }); }}>
               {Object.keys(HANDLE_DIR).map((hd) => <span key={hd} className={`wd-objh h-${hd}`} onPointerDown={(e) => objStart(e, hd)} />)}
               <span className="wd-objrot" onPointerDown={(e) => objStart(e, 'rot')} />
             </div>

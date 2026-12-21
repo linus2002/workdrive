@@ -12,7 +12,7 @@ import { DEFAULT_MERGE, validMerge, mfLabel } from './mail';
 import { DEFAULT_DESIGN, validDesign, isDefaultDesign, designVars, designClass, cssVarText, watermarkSize, COLOR_SETS, FONT_SETS, SPACING, BORDERS } from './design';
 import { shrinkPicture, dataUrlBytes } from './images';
 import { t } from '../i18n/core';
-import { isShapeId, shapeColor, shapeFlip, offsetPx, rotationDeg, parseShapeDocName, shapeDocName } from './shapeAttrs';
+import { isShapeId, shapeColor, shapeFlip, offsetPx, rotationDeg, parseShapeDocName, shapeDocName, holdsText, shapeVAlign, SHAPE_TEXT_INSET, SHAPE_PRST, shapeOfPrst, SHAPE_FILL, SHAPE_LINE } from './shapeAttrs';
 
 /* ---------------- Page setup ---------------- */
 
@@ -316,12 +316,96 @@ function cleanStyle(style, tag = '') {
   return out.join('; ');
 }
 
+/*
+ * A shape with text in it (Shape Format → Add Text): <span class="wd-shape-box"> holds the shape's picture and its
+ * text. The box carries the placement (wrapping class, left / top, turn) so the text moves and turns with the shape;
+ * the picture keeps its size and what it is drawn from. The text holds inline content only.
+ */
+const SHAPE_TEXT_PROPS = new Set(['color', 'background-color', 'font-family', 'font-size', 'font-weight', 'font-style', 'text-decoration', 'text-decoration-line', 'vertical-align']);
+const SHAPE_INLINE = new Set(['b', 'strong', 'i', 'em', 'u', 's', 'sub', 'sup', 'span']);
+const SHAPE_BLOCKS = new Set(['p', 'div', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'tr']);
+const SHAPE_SKIP = new Set(['img', 'table', 'hr', 'iframe', 'video', 'audio', 'svg', 'object', 'embed', 'del']);
+const textStyle = (style, align) => cleanStyle(style).split('; ').filter((d) => {
+  const prop = d.split(':')[0];
+  return SHAPE_TEXT_PROPS.has(prop) || (align && prop === 'text-align' && /^text-align: (left|center|right|justify)$/.test(d));
+}).join('; ');
+function cleanShapeText(src, doc, out) {
+  let after = null; // the line break put after a paragraph read in (taken out again if nothing follows)
+  for (const n of [...src.childNodes]) {
+    if (n.nodeType === 3) {
+      // Lines typed in the shape (the browser writes Enter there as a new-line character): line breaks.
+      n.nodeValue.replace(/\u200B/g, '').split('\n').forEach((x, i) => { if (i) out.appendChild(doc.createElement('br')); if (x) out.appendChild(doc.createTextNode(x)); });
+      continue;
+    }
+    if (n.nodeType !== 1) continue;
+    const tag = n.tagName.toLowerCase();
+    if (DROP.has(tag) || SHAPE_SKIP.has(tag) || /^(v|w|m):/.test(tag) || n.classList.contains('fn-ref') || n.classList.contains('en-ref')) continue;
+    if (tag === 'br') { out.appendChild(doc.createElement('br')); continue; }
+    if (SHAPE_BLOCKS.has(tag)) { // a paragraph pasted or read in: its own line
+      if (out.lastChild && out.lastChild.nodeName !== 'BR') out.appendChild(doc.createElement('br'));
+      cleanShapeText(n, doc, out);
+      if (out.lastChild && out.lastChild.nodeName !== 'BR') { after = doc.createElement('br'); out.appendChild(after); }
+      continue;
+    }
+    if (!SHAPE_INLINE.has(tag)) { cleanShapeText(n, doc, out); continue; } // unwrapped: its text stays
+    const el = doc.createElement(tag);
+    const css = textStyle(n.getAttribute('style'));
+    if (css) el.setAttribute('style', css);
+    cleanShapeText(n, doc, el);
+    if (el.firstChild || css) out.appendChild(el);
+  }
+  if (after && out.lastChild === after) after.remove();
+}
+function cleanShapeBox(n, doc, out) {
+  const img = [...n.children].find((c) => c.tagName === 'IMG');
+  const text = [...n.children].find((c) => c.tagName === 'SPAN' && c.classList.contains('wd-shape-text'));
+  const kept = (n.getAttribute('class') || '').split(/\s+/).filter((c) => /^(wrap-(left|right|tb|behind|front)|obj-hidden)$/.test(c));
+  const place = [];
+  for (const decl of (n.getAttribute('style') || '').split(';')) {
+    const i = decl.indexOf(':');
+    const prop = decl.slice(0, i).trim().toLowerCase();
+    if (i < 0 || !['left', 'top', 'transform'].includes(prop)) continue;
+    const v = imgPlacement(prop, decl.slice(i + 1).trim());
+    if (v) place.push(`${prop}: ${v}`);
+  }
+  // Not a shape (or no picture to draw it): its pieces are kept as ordinary content.
+  if (!img || !holdsText(img.getAttribute('data-shape')) || !SAFE_IMG.test(img.getAttribute('src') || '')) { cleanNode(n, doc, out); return; }
+  const pic = doc.createElement('span');
+  const bare = img.cloneNode(false);
+  bare.removeAttribute('class');
+  bare.removeAttribute('style');
+  cleanNode({ childNodes: [bare] }, doc, pic);
+  const im = pic.firstChild;
+  if (!im) return;
+  if (!text) { // no text: the plain shape picture, as shapes without text are kept
+    if (kept.length) im.setAttribute('class', kept.join(' '));
+    if (place.length) im.setAttribute('style', place.join('; '));
+    out.appendChild(im);
+    return;
+  }
+  const box = doc.createElement('span');
+  box.setAttribute('class', ['wd-shape-box', ...kept].join(' '));
+  if (place.length) box.setAttribute('style', place.join('; '));
+  const va = shapeVAlign(n.getAttribute('data-valign'));
+  if (va) box.setAttribute('data-valign', va);
+  box.setAttribute('contenteditable', 'false');
+  box.appendChild(im);
+  const ts = doc.createElement('span');
+  ts.setAttribute('class', 'wd-shape-text');
+  const css = textStyle(text.getAttribute('style'), true);
+  if (css) ts.setAttribute('style', css);
+  cleanShapeText(text, doc, ts);
+  box.appendChild(ts);
+  out.appendChild(box);
+}
+
 function cleanNode(src, doc, out) {
   for (const n of [...src.childNodes]) {
     if (n.nodeType === 3) { out.appendChild(doc.createTextNode(n.nodeValue.replace(/\u200B/g, ''))); continue; }
     if (n.nodeType !== 1) continue; // comments (Word's <!--[if …]>), processing instructions
     let tag = n.tagName.toLowerCase();
     if (DROP.has(tag) || /^(v|w|m):/.test(tag)) continue; // Word's VML shapes and field markup (o:p is just unwrapped)
+    if (tag === 'span' && n.classList.contains('wd-shape-box')) { cleanShapeBox(n, doc, out); continue; }
     if (tag === 'font') { // old-style <font> from execCommand / pasted pages: becomes a styled span
       const span = doc.createElement('span');
       const st = [];
@@ -460,6 +544,7 @@ export function htmlToText(html) {
       if (t === 'BR') { out += '\n'; continue; }
       if (t === 'IMG') { out += n.getAttribute('alt') ? `[${n.getAttribute('alt')}]` : ''; continue; }
       if (t === 'DEL' && n.classList.contains('rev-del')) continue;
+      if (t === 'SPAN' && n.classList.contains('wd-shape-text')) { nl(); out += htmlToText(n.innerHTML.replace(/\n/g, '<br>')).trim(); nl(); continue; } // text in a shape: its own lines
       if (t === 'TD' || t === 'TH') { if (n.previousElementSibling) out += '\t'; walk(n); continue; }
       if (BLOCKS.has(t)) nl();
       if (t === 'LI') {
@@ -560,6 +645,7 @@ const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
 const W15 = 'http://schemas.microsoft.com/office/word/2012/wordml';
 const A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 const WP_NS = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+const WPS_URI = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape';
 const wAttr = (el, name) => el?.getAttributeNS?.(W, name) ?? el?.getAttribute?.(`w:${name}`) ?? null;
 const kids = (el, local) => [...(el?.childNodes || [])].filter((n) => n.nodeType === 1 && n.localName === local);
 const kid = (el, local) => kids(el, local)[0] || null;
@@ -830,30 +916,85 @@ export async function docxToHtml(blob) {
   };
   let noteLead = false; // a note's text starts after the reference mark and one space
 
-  const drawingHtml = (c, pending) => {
+  // Word shapes (wps:wsp) drawn like one of the editor's shapes: drawn here once the text is read, when the file has no
+  // picture of them (wdshape:N placeholders until then).
+  const shapeJobs = [];
+  /**
+   * A Word shape (wps:wsp in a drawing) whose preset geometry is one of the editor's shapes: the shape, its colours
+   * and turn, and the text in it (with its vertical place). Null for anything else (it is read as before).
+   */
+  const wpsShape = (c, fallback) => {
+    const wsp = c.getElementsByTagNameNS(WPS_URI, 'wsp')[0];
+    if (!wsp) return null;
+    const spPr = kid(wsp, 'spPr');
+    const prst = spPr?.getElementsByTagNameNS(A_NS, 'prstGeom')[0]?.getAttribute('prst');
+    let id = shapeOfPrst(prst);
+    if (!id) return null;
+    const xfrm = kid(spPr, 'xfrm');
+    const on = (a) => /^(1|true)$/.test(xfrm?.getAttribute(a) || '');
+    const ln = kid(spPr, 'ln');
+    if (id === 'line') {
+      const end = (n) => { const e = kid(ln, n); return e && e.getAttribute('type') && e.getAttribute('type') !== 'none'; };
+      id = end('tailEnd') || end('headEnd') ? 'arrowLine' : on('flipH') !== on('flipV') ? 'lineUp' : 'line';
+    }
+    // A shape written here names itself exactly (its colours and flip as drawn); others are read from the drawing.
+    const named = parseShapeDocName(c.getElementsByTagNameNS(WP_NS, 'docPr')[0]?.getAttribute('name'));
+    if (named && SHAPE_PRST[named.shape] === SHAPE_PRST[id]) id = named.shape;
+    const colorOf = (el) => {
+      if (kid(el, 'noFill')) return 'none';
+      const v = kid(kid(el, 'solidFill'), 'srgbClr')?.getAttribute('val');
+      return v && HEX6.test(v) ? `#${v.toLowerCase()}` : null;
+    };
+    const flipOf = `${on('flipH') ? 'h' : ''}${on('flipV') ? 'v' : ''}`;
+    const shape = { shape: id, fill: named ? named.fill : colorOf(spPr), line: named ? named.line : ln ? colorOf(ln) : null, flip: named ? named.flip : shapeFlip(flipOf) };
+    if (id.toLowerCase().includes('line')) shape.flip = null;
+    // The fallback picture (written by this editor or by Word), else the shape is drawn here.
+    const blip = fallback?.getElementsByTagNameNS(A_NS, 'blip')[0];
+    const rid = blip?.getAttributeNS(R, 'embed') || blip?.getAttribute('r:embed');
+    const src = rid ? imgData(rid, cropOf(fallback)) : null;
+    // Its text: the text box's paragraphs as lines, with their formatting; the first paragraph's alignment.
+    let text = null;
+    const box = holdsText(id) ? descendants(wsp, 'txbxContent')[0] : null;
+    if (box) {
+      const blocks = parseHtml(renderBlocks(elKids(box)) || '').body;
+      const lines = [];
+      let align = '';
+      for (const b of blocks.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li')) {
+        if (b.querySelector('p,li')) continue;
+        if (!lines.length) align = /text-align:\s*(left|right|justify)/.exec(b.getAttribute('style') || '')?.[1] || '';
+        lines.push(b.innerHTML.replace(/<br>$/, ''));
+      }
+      const anchor = kid(wsp, 'bodyPr')?.getAttribute('anchor');
+      if (lines.some((l) => l.replace(/<[^>]*>/g, '').trim())) text = { html: lines.join('<br>'), align, valign: anchor === 't' ? 'top' : anchor === 'b' ? 'bottom' : null };
+    }
+    return { src, shape, text };
+  };
+
+  const drawingHtml = (c, pending, ws = null) => {
     // mc:AlternateContent: the Choice (DrawingML) when it has a picture or text box, else the VML fallback.
     const blip = c.getElementsByTagNameNS(A_NS, 'blip')[0];
     const vml = descendants(c, 'imagedata')[0];
     const rid = blip?.getAttributeNS(R, 'embed') || blip?.getAttribute('r:embed') || vml?.getAttributeNS(R, 'id') || vml?.getAttribute('r:id');
-    const boxes = descendants(c, 'txbxContent');
+    const boxes = ws ? [] : descendants(c, 'txbxContent');
     if (boxes.length) {
       // The DrawingML text box and its VML copy hold the same text: keep one.
       const first = boxes[0];
       pending.push(`<div class="doc-textbox">${renderBlocks(elKids(first)) || '<p><br></p>'}</div>`);
       lost.add('Text boxes and shapes (their text is kept below the paragraph they were in)');
     }
-    if (!rid) {
+    if (!rid && !ws) {
       if (!boxes.length) lost.add(descendants(c, 'chart').length ? 'Charts' : 'SmartArt, drawn shapes and other objects');
       return '';
     }
-    const src = imgData(rid, cropOf(c));
-    if (!src) return '';
     const ext = c.getElementsByTagNameNS(WP_NS, 'extent')[0];
     const w = ext ? Math.round(Number(ext.getAttribute('cx')) / 9525) : 0;
     const h = ext ? Math.round(Number(ext.getAttribute('cy')) / 9525) : 0;
+    let src = ws ? ws.src : imgData(rid, cropOf(c));
+    if (ws && !src && w > 0 && h > 0) { shapeJobs.push({ ...ws.shape, w: Math.min(w, 1600), h: Math.min(h, 4000) }); src = `wdshape:${shapeJobs.length - 1}`; }
+    if (!src) return '';
     const pr = c.getElementsByTagNameNS(WP_NS, 'docPr')[0];
     const alt = pr?.getAttribute('descr') || pr?.getAttribute('title') || '';
-    const shape = parseShapeDocName(pr?.getAttribute('name'));
+    const shape = ws ? ws.shape : parseShapeDocName(pr?.getAttribute('name'));
     const st = [];
     let cls = '';
     const xfrm = c.getElementsByTagNameNS(A_NS, 'xfrm')[0];
@@ -886,7 +1027,15 @@ export async function docxToHtml(blob) {
         st.unshift(`left: ${clamp(left)}px`, `top: ${clamp(top)}px`);
       }
     }
-    return `<img src="${src}" alt="${esc(alt.slice(0, 300))}"${w ? ` width="${Math.min(w, 1600)}"` : ''}${w && h && w <= 1600 ? ` height="${Math.min(h, 9999)}"` : ''}${cls ? ` class="${cls}"` : ''}${st.length ? ` style="${st.join('; ')}"` : ''}${shape ? ` data-shape="${shape.shape}"${shape.fill ? ` data-fill="${shape.fill}"` : ''}${shape.line ? ` data-line="${shape.line}"` : ''}${shape.flip ? ` data-flip="${shape.flip}"` : ''}` : ''}>`;
+    const shapeAttrs = shape ? ` data-shape="${shape.shape}"${shape.fill ? ` data-fill="${shape.fill}"` : ''}${shape.line ? ` data-line="${shape.line}"` : ''}${shape.flip ? ` data-flip="${shape.flip}"` : ''}` : '';
+    const size = `${w ? ` width="${Math.min(w, 1600)}"` : ''}${w && h && w <= 1600 ? ` height="${Math.min(h, 9999)}"` : ''}`;
+    const place = `${cls ? ` class="${cls}"` : ''}${st.length ? ` style="${st.join('; ')}"` : ''}`;
+    // A shape with text: its box takes the placement, so the text moves and turns with it.
+    if (ws?.text) {
+      const t = ws.text;
+      return `<span class="wd-shape-box${cls ? ` ${cls}` : ''}"${st.length ? ` style="${st.join('; ')}"` : ''}${t.valign ? ` data-valign="${t.valign}"` : ''}><img src="${src}" alt="${esc(alt.slice(0, 300))}"${size}${shapeAttrs}><span class="wd-shape-text"${t.align ? ` style="text-align: ${t.align}"` : ''}>${t.html}</span></span>`;
+    }
+    return `<img src="${src}" alt="${esc(alt.slice(0, 300))}"${size}${place}${shapeAttrs}>`;
   };
 
   const runHtml = (r, pending) => {
@@ -956,12 +1105,13 @@ export async function docxToHtml(blob) {
       } else if (ln === 'noBreakHyphen') cur += '‑';
       else if (ln === 'softHyphen') cur += '­';
       else if (ln === 'sym') { const ch = parseInt(wAttr(c, 'char') || '', 16); if (ch) { cur += esc(String.fromCharCode(ch >= 0xF000 ? ch - 0xF000 : ch)); if (ch >= 0xF000) lost.add('Symbol-font characters (shown in the regular font)'); } }
-      else if (ln === 'drawing' || ln === 'pict' || ln === 'object') { cur += drawingHtml(c, pending); if (ln === 'object') lost.add('Embedded objects (only their picture is kept)'); }
+      else if (ln === 'drawing' || ln === 'pict' || ln === 'object') { const ws = ln === 'drawing' ? wpsShape(c, null) : null; cur += drawingHtml(c, pending, ws); if (ln === 'object') lost.add('Embedded objects (only their picture is kept)'); }
       else if (ln === 'AlternateContent') {
         const choice = kid(c, 'Choice');
         const fallback = kid(c, 'Fallback');
-        const pick = choice && (choice.getElementsByTagNameNS(A_NS, 'blip').length || descendants(choice, 'txbxContent').length) ? choice : fallback || choice;
-        if (pick) cur += drawingHtml(pick, pending);
+        const ws = choice ? wpsShape(choice, fallback) : null;
+        const pick = ws ? choice : choice && (choice.getElementsByTagNameNS(A_NS, 'blip').length || descendants(choice, 'txbxContent').length) ? choice : fallback || choice;
+        if (pick) cur += drawingHtml(pick, pending, ws);
       } else if (ln === 'footnoteReference' || ln === 'endnoteReference') {
         const kind = ln === 'footnoteReference' ? 'fn' : 'en';
         const id = wAttr(c, 'id');
@@ -1451,6 +1601,18 @@ export async function docxToHtml(blob) {
     else if (job.crop && out.src === job.src) lost.add('Picture cropping (pictures show uncropped)');
     bodyHtml = bodyHtml.replace(new RegExp(`<img src="wdpic:${i}"[^>]*>`, 'g'), (m) => (out ? m.replace(`wdpic:${i}`, () => out.src) : ''));
   }
+  // Word shapes without a picture of them: drawn as the editor draws its shapes (or left out if that fails).
+  if (shapeJobs.length) {
+    let draw = null;
+    try { draw = (await import('./insertTools')).drawShapePng; } catch { /* can't draw here */ }
+    for (const [i, job] of shapeJobs.entries()) {
+      let src = null;
+      // eslint-disable-next-line no-await-in-loop -- one at a time, as the pictures above
+      try { src = draw ? await draw(job) : null; } catch { src = null; }
+      if (!src) lost.add('SmartArt, drawn shapes and other objects');
+      bodyHtml = bodyHtml.replace(new RegExp(`<img src="wdshape:${i}"[^>]*>`, 'g'), (m) => (src ? m.replace(`wdshape:${i}`, () => src) : ''));
+    }
+  }
   setup.comments = threads;
   setup.importNotes = [...lost];
   return joinDoc(setup, sanitizeHtml(bodyHtml) || '<p><br></p>');
@@ -1464,6 +1626,10 @@ const TA_CATS = ['Cases', 'Statutes', 'Other Authorities', 'Rules', 'Treatises',
 const XML_ILLEGAL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 export const xmlEsc = (s) => String(s).replace(XML_ILLEGAL, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const twip = (pt) => Math.round(pt * 20);
+// Namespaces a Word shape with text needs (declared only when there is one, so other files stay as they were).
+const WPS_NS = ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+  + ' xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
+  + ' xmlns:wp14="http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing" mc:Ignorable="w14 wp14"';
 
 const NUM_FORMATS = [
   { key: 'disc', fmt: 'bullet', text: '•', font: 'Arial' },
@@ -1779,11 +1945,15 @@ export function docxParts(html, { title = '' } = {}) {
       : `<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:endnoteReference w:id="${id}"/></w:r>`;
   };
 
-  const imageRun = (img) => {
+  /**
+   * A picture's drawing: `frame(graphic)` is its wp:inline / wp:anchor holding the given graphic (the same place, size
+   * and wrapping for any graphic), `graphic` the picture itself. Null when the picture can't go in a Word file.
+   */
+  const pictureParts = (img) => {
     const m = /^data:image\/(png|jpe?g|gif|bmp|webp);base64,(.*)$/i.exec(img.getAttribute('src') || '');
-    if (!m) return '';
+    if (!m) return null;
     const ext = m[1].toLowerCase() === 'jpg' ? 'jpeg' : m[1].toLowerCase();
-    if (ext === 'webp') return ''; // Word can't show WebP
+    if (ext === 'webp') return null; // Word can't show WebP
     const bin = atob(m[2].replace(/\s/g, ''));
     const data = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
@@ -1806,7 +1976,7 @@ export function docxParts(html, { title = '' } = {}) {
     const docPr = `<wp:docPr id="${id}" name="${docName}"${img.getAttribute('alt') ? ` descr="${xmlEsc(img.getAttribute('alt').slice(0, 300))}"` : ''}/>`;
     const graphic = `<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${id}" name="${name}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm${rot}><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>`;
     const wrap = ['left', 'right', 'tb', 'behind', 'front'].find((x) => img.classList.contains(`wrap-${x}`));
-    if (!wrap) return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/>${docPr}${graphic}</wp:inline></w:drawing></w:r>`;
+    if (!wrap) return { cx, cy, rot, shape, graphic, frame: (g) => `<wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/>${docPr}${g}</wp:inline>` };
     // Floating: anchored to its paragraph, as Word places a new shape. In front of / behind text: at its offset from
     // the paragraph (left from the column edge, top from the paragraph's top). Square / top and bottom: at the side.
     const free = wrap === 'front' || wrap === 'behind';
@@ -1816,7 +1986,45 @@ export function docxParts(html, { title = '' } = {}) {
     const posV = `<wp:positionV relativeFrom="paragraph"><wp:posOffset>${free ? emu(offsetPx(st.top)) : 0}</wp:posOffset></wp:positionV>`;
     const wrapXml = free ? '<wp:wrapNone/>' : wrap === 'tb' ? '<wp:wrapTopAndBottom/>' : `<wp:wrapSquare wrapText="${wrap === 'left' ? 'right' : 'left'}"/>`;
     const dist = free ? 'distT="0" distB="0" distL="114300" distR="114300"' : 'distT="25400" distB="76200" distL="127000" distR="127000"';
-    return `<w:r><w:drawing><wp:anchor ${dist} simplePos="0" relativeHeight="${251658240 + id}" behindDoc="${wrap === 'behind' ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>${posH}${posV}<wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>${wrapXml}${docPr}${graphic}</wp:anchor></w:drawing></w:r>`;
+    return { cx, cy, rot, shape, graphic, frame: (g) => `<wp:anchor ${dist} simplePos="0" relativeHeight="${251658240 + id}" behindDoc="${wrap === 'behind' ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>${posH}${posV}<wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>${wrapXml}${docPr}${g}</wp:anchor>` };
+  };
+  const imageRun = (img) => {
+    const p = pictureParts(img);
+    return p ? `<w:r><w:drawing>${p.frame(p.graphic)}</w:drawing></w:r>` : '';
+  };
+  /**
+   * A shape with text in it: a Word shape (wps:wsp) holding a text box, its preset geometry, fill, outline and turn,
+   * with the picture as the fallback older readers show (mc:AlternateContent). Without text: the picture, as before.
+   */
+  let usedWps = false;
+  const shapeBoxRun = (box) => {
+    const img = [...box.children].find((c) => c.tagName === 'IMG');
+    const ts = [...box.children].find((c) => c.classList.contains('wd-shape-text'));
+    if (!img) return '';
+    // The picture takes the box's placement (where the shape is, how it wraps and turns).
+    const pic = img.cloneNode(false);
+    for (const c of box.classList) if (c !== 'wd-shape-box') pic.classList.add(c);
+    if (box.getAttribute('style')) pic.setAttribute('style', box.getAttribute('style'));
+    const id = img.getAttribute('data-shape');
+    if (!ts || !holdsText(id) || !ts.textContent.replace(/[\s\u200B]/g, '')) return imageRun(pic);
+    const p = pictureParts(pic);
+    if (!p) return '';
+    usedWps = true;
+    const hex = (c) => c.slice(1).toUpperCase();
+    const paint = (c) => (c === 'none' ? '<a:noFill/>' : `<a:solidFill><a:srgbClr val="${hex(c)}"/></a:solidFill>`);
+    const flip = shapeFlip(img.getAttribute('data-flip')) || '';
+    const xf = `<a:xfrm${p.rot}${flip.includes('h') ? ' flipH="1"' : ''}${flip.includes('v') ? ' flipV="1"' : ''}><a:off x="0" y="0"/><a:ext cx="${p.cx}" cy="${p.cy}"/></a:xfrm>`;
+    const spPr = `<wps:spPr>${xf}<a:prstGeom prst="${SHAPE_PRST[id]}"><a:avLst/></a:prstGeom>${paint(shapeColor(img.getAttribute('data-fill')) || SHAPE_FILL)}<a:ln w="19050">${paint(shapeColor(img.getAttribute('data-line')) || SHAPE_LINE)}</a:ln></wps:spPr>`;
+    // The text: one paragraph (its lines are line breaks), centred unless set otherwise, with no space after.
+    const body = ts.cloneNode(true);
+    while (body.lastChild && (body.lastChild.nodeName === 'BR' || (body.lastChild.nodeType === 3 && !body.lastChild.nodeValue.trim()))) body.lastChild.remove();
+    const jc = { left: 'left', right: 'right', justify: 'both' }[styleMap(ts)['text-align']] || 'center';
+    const txt = `<w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="${jc}"/></w:pPr>${inline(body, fmtOf(ts, {}))}</w:p>`;
+    const anchor = { top: 't', bottom: 'b' }[shapeVAlign(box.getAttribute('data-valign'))] || 'ctr';
+    const wsp = `<wps:wsp><wps:cNvSpPr/>${spPr}<wps:txbx><w:txbxContent>${txt}</w:txbxContent></wps:txbx><wps:bodyPr rot="0" vert="horz" wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720" anchor="${anchor}" anchorCtr="0"><a:noAutofit/></wps:bodyPr></wps:wsp>`;
+    const shapeGraphic = `<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">${wsp}</a:graphicData></a:graphic>`;
+    // (Declared here too, so a shape in a footnote is well-formed in its own part.)
+    return `<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" Requires="wps"><w:drawing>${p.frame(shapeGraphic)}</w:drawing></mc:Choice><mc:Fallback><w:drawing>${p.frame(p.graphic)}</w:drawing></mc:Fallback></mc:AlternateContent></w:r>`;
   };
 
   /** The run formatting inside element `n` (its tag and inline style), on top of `fmt`. */
@@ -1857,6 +2065,7 @@ export function docxParts(html, { title = '' } = {}) {
       const t = n.tagName;
       if (t === 'BR') { if (!trailingBr(n)) out += '<w:r><w:br/></w:r>'; continue; } // a paragraph's last <br> only keeps it open
       if (t === 'IMG') { out += imageRun(n); continue; }
+      if (t === 'SPAN' && n.classList.contains('wd-shape-box')) { out += shapeBoxRun(n); continue; }
       if (t === 'SUP' && (n.classList.contains('fn-ref') || n.classList.contains('en-ref'))) { out += noteRef(n); continue; }
       if ((t === 'INS' || t === 'DEL') && n.classList.contains(t === 'INS' ? 'rev-ins' : 'rev-del')) {
         const who = revWho(n);
@@ -2155,7 +2364,7 @@ export function docxParts(html, { title = '' } = {}) {
   };
   const hfRefs = (setup.header || setup.design.watermark ? hfXml('header', setup.header, setup.headerAlign) : '') + (setup.footer ? hfXml('footer', setup.footer, setup.footerAlign) : '');
   const sect = `<w:sectPr>${hfRefs}<w:pgSz w:w="${pw}" w:h="${ph}"${setup.orient === 'landscape' ? ' w:orient="landscape"' : ''}/><w:pgMar w:top="${mt}" w:right="${mr}" w:bottom="${mb}" w:left="${ml}" w:header="720" w:footer="720" w:gutter="0"/>${pageBorders(setup.design)}${setup.lineNumbers !== 'none' ? `<w:lnNumType w:countBy="1" w:restart="${setup.lineNumbers === 'page' ? 'newPage' : 'continuous'}"/>` : ''}${setup.columns.n > 1 ? `<w:cols w:num="${setup.columns.n}" w:space="${Math.round(setup.columns.gap * 1440)}"${setup.columns.line ? ' w:sep="1"' : ''}/>` : ''}</w:sectPr>`;
-  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${W}" xmlns:r="${R}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">${setup.design.pageColor ? `<w:background w:color="${setup.design.pageColor.slice(1)}"/>` : ''}<w:body>${bodyXml}${sect}</w:body></w:document>`;
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${W}" xmlns:r="${R}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"${usedWps ? WPS_NS : ''}>${setup.design.pageColor ? `<w:background w:color="${setup.design.pageColor.slice(1)}"/>` : ''}<w:body>${bodyXml}${sect}</w:body></w:document>`;
 
   const noteXml = (kind) => {
     const tag = kind === 'fn' ? 'footnote' : 'endnote';
@@ -2373,13 +2582,21 @@ export const PAGE_CSS = `
 .wd-body table.label-sheet td{border:0;padding:.04in .12in;overflow:hidden;vertical-align:middle;}
 .wd-body table.label-sheet td>p{margin:0;}
 .wd-body .col-break{break-after:column;height:0;}
-.wd-body img.wrap-left{float:left;margin:2pt 10pt 6pt 0;}
-.wd-body img.wrap-right{float:right;margin:2pt 0 6pt 10pt;}
+.wd-body :is(img,.wd-shape-box).wrap-left{float:left;margin:2pt 10pt 6pt 0;}
+.wd-body :is(img,.wd-shape-box).wrap-right{float:right;margin:2pt 0 6pt 10pt;}
 .wd-body img.wrap-tb{display:block;margin:6pt auto;}
-.wd-body img.wrap-behind{position:absolute;z-index:-1;}
-.wd-body img.wrap-front{position:absolute;z-index:3;}
-.wd-body :is(p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,td,th):has(img.wrap-front,img.wrap-behind){position:relative;}
-.wd-body img.obj-hidden{visibility:hidden;}
+.wd-body .wd-shape-box.wrap-tb{display:block;width:fit-content;margin:6pt auto;}
+.wd-body :is(img,.wd-shape-box).wrap-behind{position:absolute;z-index:-1;}
+.wd-body :is(img,.wd-shape-box).wrap-front{position:absolute;z-index:3;}
+.wd-body :is(p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,td,th):has(img.wrap-front,img.wrap-behind,.wd-shape-box.wrap-front,.wd-shape-box.wrap-behind){position:relative;}
+.wd-body :is(img,.wd-shape-box).obj-hidden{visibility:hidden;}
+.wd-body .wd-shape-box{display:inline-block;position:relative;width:max-content;line-height:0;text-indent:0;vertical-align:bottom;}
+.wd-body .wd-shape-box>img{display:block;max-width:none;}
+.wd-body .wd-shape-box.wrap-front,.wd-body .wd-shape-box.wrap-behind{transform-origin:50% 50%;}
+.wd-body .wd-shape-text{position:absolute;inset:0;box-sizing:border-box;padding:.05in .1in;overflow:visible;align-content:center;text-align:center;white-space:pre-wrap;overflow-wrap:break-word;font:normal ${DEFAULT_SIZE_PT}pt/1.16 var(--doc-font,'${DEFAULT_FONT}',Calibri,'Segoe UI',Arial,sans-serif);color:#000;text-transform:none;letter-spacing:normal;}
+.wd-body .wd-shape-box[data-valign=top]>.wd-shape-text{align-content:start;}
+.wd-body .wd-shape-box[data-valign=bottom]>.wd-shape-text{align-content:end;}
+${Object.entries(SHAPE_TEXT_INSET).map(([id, [t, r, b, l]]) => `.wd-body .wd-shape-box>img[data-shape=${id}]+.wd-shape-text{inset:${t}% ${r}% ${b}% ${l}%;}`).join('\n')}
 .wd-body.ie-subtle img{box-shadow:0 3px 8px rgba(0,0,0,.3);}
 .wd-body.ie-soft img{border-radius:12px;box-shadow:0 0 10px rgba(0,0,0,.18);}
 .wd-body.ie-framed img{border:6px solid #fff;box-shadow:0 1px 6px rgba(0,0,0,.35);}

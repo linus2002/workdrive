@@ -695,3 +695,14 @@
 @media (pointer: coarse) { .wd-objsel { --objh: calc(16px / var(--objz, 1)); } }
 .wd-editable img:is(.wrap-front, .wrap-behind) { cursor: move; }
 .wd-editable img::selection { background-color: transparent; }
+
+/* Text in a shape: pressing on the shape selects it (double-click or Enter types in it); while it is typed in, the
+   frame is dashed and only its handles take the pointer, so the text under it can be clicked and selected. */
+.wd-editable .wd-shape-box { cursor: move; }
+.wd-editable .wd-shape-box.obj-hidden { visibility: visible; opacity: 0.25; outline: 1px dashed #9aa0a6; }
+.wd-editable .wd-shape-box:is(.wrap-behind, .wrap-front):hover { outline: 2px solid rgba(24, 90, 189, 0.35); }
+.wd-editable .wd-shape-box ::selection { background-color: transparent; }
+.wd-editable .wd-shape-text[contenteditable="true"] { cursor: text; outline: none; }
+.wd-editable .wd-shape-text[contenteditable="true"] ::selection, .wd-editable .wd-shape-text[contenteditable="true"]::selection { background-color: rgba(24, 90, 189, 0.35); }
+.wd-objsel.editing { outline-style: dashed; pointer-events: none; }
+.wd-objsel.editing > * { pointer-events: auto; }

@@ -87,6 +87,13 @@ export function redrawShape(img, w, h, colors) {
   const svg = shapeMarkupOf(img, w, h, colors);
   return svg ? svgToPng(svg, Math.round(w), Math.round(h)) : null;
 }
+/** A shape read from a Word file without a picture of it, drawn as a PNG data URL ({ shape, w, h, fill, line, flip }). */
+export function drawShapePng({ shape: id, w, h, fill, line, flip }) {
+  const shape = isShapeId(id) && SHAPES.find((s) => s.id === id);
+  if (!shape) return Promise.resolve(null);
+  const svg = renderToStaticMarkup(<ShapeSvg shape={shape} w={Math.round(w)} h={Math.round(h)} fill={shapeColor(fill) || SHAPE_FILL} line={shapeColor(line) || SHAPE_LINE} flip={shapeFlip(flip)} />);
+  return svgToPng(svg, Math.round(w), Math.round(h));
+}
 export const shapeSize = (shape) => (shape.line ? [200, 120] : /arrow|chevron/.test(shape.id) ? [200, 110] : ['rect', 'round', 'callout'].includes(shape.id) ? [200, 130] : [150, 150]);
 
 /* ---------------- Icons ---------------- */

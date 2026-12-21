@@ -411,7 +411,8 @@ export function docAccessibility(root) {
     if (!alt || /^(picture|image|img|screenshot|untitled)(\.\w+)?$/i.test(alt) || /\.(png|jpe?g|gif|webp|bmp)$/i.test(alt)) {
       out.push({ level: 'error', group: 'Missing alternative text', title: t('Picture {n}', { n: i + 1 }), why: t('Alternative text helps people who use screen readers understand what the picture shows.'), el: img, fix: 'alt' });
     }
-    if (img.matches('.wrap-left,.wrap-right,.wrap-behind,.wrap-front')) out.push({ level: 'warning', group: 'Object not inline', title: alt || t('Picture {n}', { n: i + 1 }), why: t('Objects that text wraps around are hard for screen readers to follow. Put the picture in line with text.'), el: img, fix: 'inline' });
+    const obj = img.parentElement?.classList.contains('wd-shape-box') ? img.parentElement : img; // a shape with text: its box is placed
+    if (obj.matches('.wrap-left,.wrap-right,.wrap-behind,.wrap-front')) out.push({ level: 'warning', group: 'Object not inline', title: alt || t('Picture {n}', { n: i + 1 }), why: t('Objects that text wraps around are hard for screen readers to follow. Put the picture in line with text.'), el: obj, fix: 'inline' });
   });
   root.querySelectorAll('table').forEach((tb, i) => {
     if (tb.classList.contains('label-sheet')) return;
