@@ -7485,4 +7485,6 @@ export default {
   "{n, plural, one {The item in Trash will go back to its original folder. If that folder no longer exists, it goes to the top level.} other {All # items in Trash will go back to their original folders. Items whose folder no longer exists go to the top level.}}": "{n, plural, one {El elemento de la papelera volverá a su carpeta original. Si esa carpeta ya no existe, irá al nivel superior.} other {Los # elementos de la papelera volverán a sus carpetas originales. Los que ya no tengan carpeta irán al nivel superior.}}",
   "{n, plural, one {Their session ends now. They'll need to sign in again.} other {All # of their sessions end now. They'll need to sign in again.}}": "{n, plural, one {Su sesión termina ahora. Tendrá que volver a iniciar sesión.} other {Sus # sesiones terminan ahora. Tendrá que volver a iniciar sesión.}}",
   "{n, plural, one {# person + link} other {# people + link}}": "{n, plural, one {# persona + enlace} other {# personas + enlace}}",
+  "Delete Shape": "Eliminar forma",
+  "Turn off Track Changes to move pictures in the text: moves can’t be marked as tracked changes.": "Desactive Control de cambios para mover imágenes en el texto: los movimientos no se pueden marcar como cambios controlados.",
 };

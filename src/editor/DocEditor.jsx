@@ -15,7 +15,7 @@ import {
   FileStack, MailPlus, SpellCheck, BookOpenText, Volume2, Accessibility as AccessibilityIcon, Languages, MessageSquareX, ListFilter, PanelRight,
   FilePenLine, GitCompare, Lock, PenOff, Calculator, CircleCheck as CheckCircle, CircleX,
   Globe, Focus, Glasses, SquareSplitVertical, ArrowUp, ArrowDown, Plus, LetterText, ChevronsLeft, ChevronsRight, Rows3,
-  TableCellsMerge, TableCellsSplit, Grid2x2, SquareDashed, TableProperties, MoveHorizontal,
+  TableCellsMerge, TableCellsSplit, Grid2x2, SquareDashed, TableProperties, MoveHorizontal, MoveVertical,
 } from 'lucide-react';
 import { splitDoc, joinDoc, sanitizeHtml, docHtmlOf, PAGE_SIZES, MARGINS, pageInches, printDoc, htmlToDocx, PAGE_CSS, DEFAULT_FONT, DEFAULT_SIZE_PT, hfFill, docxToHtml, textToHtml, marginsOf, columnStyle, LINE_NUMBERS, htmlToText, DEFAULT_SETUP, commentThread, numberingCss, renumberLists } from './richText';
 import {
@@ -46,10 +46,11 @@ import {
   searchResults, zoomFor,
 } from './docView';
 import { shrinkPicture } from './images';
+import { offsetPx, rotationDeg, normDeg, isFree, shapeColor } from './shapeAttrs';
 import { t, subscribeLanguage, activeLanguage } from '../i18n/core';
 import { useDocLive, peerCarets } from './docLive';
 import {
-  svgToPng, SHAPE_LIST, ShapeSvg, shapeSize, ICON_NAMES, IconSvg, MODELS, smartArt, COVERS, coverHtml, TEXT_BOXES, WORDART, ESIGN_FIELDS,
+  svgToPng, SHAPE_LIST, ShapeSvg, shapeSize, shapeOfImg, redrawShape, ICON_NAMES, IconSvg, MODELS, smartArt, COVERS, coverHtml, TEXT_BOXES, WORDART, ESIGN_FIELDS,
   EQUATIONS, eqToHtml, eqHtml, SmartArtDialog, ChartDialog, EquationDialog, FieldsDialog, BookmarkDialog, CrossRefDialog, HeaderFooterDialog, Shell,
 } from './insertTools';
 import { ChartSvg } from '../sheet/charts';
@@ -1817,9 +1818,22 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const img = selImg;
     if (!img?.isConnected) return;
     pushHistory();
+    const was = wrapOf(img);
+    const z = pageZoom(pageRef.current, zoomRef.current);
+    const r0 = img.getBoundingClientRect();
     img.classList.remove(...WRAP);
     if (w !== 'inline') img.classList.add(`wrap-${w}`);
     if (!img.getAttribute('class')) img.removeAttribute('class');
+    if (isFree(w) && !isFree(was)) {
+      // In front of / behind the text: it stays where it was on the page, now free to be moved.
+      const cb = img.offsetParent;
+      if (cb) {
+        const o = originOf(cb, z);
+        img.style.left = `${Math.round((r0.left + r0.width / 2 - o.x) / z - img.offsetWidth / 2)}px`;
+        img.style.top = `${Math.round((r0.top + r0.height / 2 - o.y) / z - img.offsetHeight / 2)}px`;
+      }
+    } else if (!isFree(w)) { img.style.removeProperty('left'); img.style.removeProperty('top'); }
+    if (!img.getAttribute('style')) img.removeAttribute('style');
     changed();
   };
   const sideWrap = () => (wrapOf(selImg) === 'right' ? 'right' : 'left');
@@ -1836,6 +1850,33 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     setMenu(null);
     const img = selImg;
     if (!img?.isConnected) return;
+    const shape = shapeOfImg(img);
+    if (shape) {
+      // A shape turns on the page (as with its round handle) and is drawn again mirrored, so it stays a shape.
+      try {
+        if (op === 'right' || op === 'left') {
+          pushHistory();
+          const a = normDeg((rotationDeg(img.style.transform) || 0) + (op === 'right' ? 90 : -90));
+          if (a) img.style.transform = `rotate(${a}deg)`; else img.style.removeProperty('transform');
+        } else {
+          const cur = shape.flip || '';
+          const axis = op === 'flipH' ? 'h' : 'v';
+          const next = ['h', 'v'].filter((x) => (x === axis ? !cur.includes(x) : cur.includes(x))).join('') || null;
+          const w = Number(img.getAttribute('width')) || img.offsetWidth;
+          const h = Number(img.getAttribute('height')) || img.offsetHeight;
+          const src = await redrawShape(img, w, h, { flip: next });
+          if (!src || !img.isConnected) return;
+          pushHistory();
+          img.setAttribute('src', src);
+          if (next) img.setAttribute('data-flip', next); else img.removeAttribute('data-flip');
+        }
+        if (!img.getAttribute('style')) img.removeAttribute('style');
+        changed();
+      } catch {
+        toast(t('Could not rotate this picture'), { type: 'error' });
+      }
+      return;
+    }
     try {
       const src = img.getAttribute('src');
       const im = new Image(); im.src = src; await im.decode();
@@ -1869,6 +1910,350 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     img.scrollIntoView({ block: 'center' });
   };
   const togglePictureHidden = (img) => { if (!canEdit('format')) return; pushHistory(); img.classList.toggle('obj-hidden'); if (!img.getAttribute('class')) img.removeAttribute('class'); changed(); };
+
+  /* ----- The selected picture's frame: move, resize and turn it on the page, as in Word ----- */
+  // The frame is drawn over the page (outside the editable text, so it is never saved) and follows the picture.
+  const [objBox, setObjBox] = useState(null); // { x, y, w, h, rot } in page px
+  const [dropCaret, setDropCaret] = useState(null); // where an in-line picture being dragged would go
+  const objDrag = useRef(null);
+  const objFrame = useRef(0);
+  const objBoxRef = useRef(null);
+  objBoxRef.current = objBox;
+  const objEditable = (img = selImg) => !!img?.isConnected && !status?.readOnly && !blockedEdit() && allowEdit(setupRef.current.review, 'format')
+    && !img.closest('[contenteditable="false"]');
+  const selectImgNode = (img) => {
+    const r = document.createRange(); r.selectNode(img);
+    const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    rangeRef.current = r.cloneRange();
+  };
+  const placeObj = () => {
+    const img = selImg;
+    const page = pageRef.current;
+    if (!img) { setObjBox(null); return; }
+    if (!img.isConnected) { setObjBox(null); setSelImg(null); return; }
+    const d = objDrag.current;
+    if (d?.started && d.kind === 'move' && !isFree(d.wrap)) return; // the frame follows the pointer until it is dropped
+    const w = img.offsetWidth;
+    const h = img.offsetHeight;
+    if (!page || (!w && !h) || getComputedStyle(img).display === 'none') { setObjBox(null); return; }
+    const z = pageZoom(page, zoomRef.current);
+    // Turning keeps the centre: the frame is the picture's own box, turned the same way about the same centre.
+    const r = img.getBoundingClientRect();
+    const pr = page.getBoundingClientRect();
+    const cx = (r.left + r.width / 2 - pr.left) / z;
+    const cy = (r.top + r.height / 2 - pr.top) / z;
+    const next = { x: Math.round((cx - w / 2) * 10) / 10, y: Math.round((cy - h / 2) * 10) / 10, w, h, rot: rotationDeg(img.style.transform) || 0 };
+    setObjBox((cur) => (cur && cur.x === next.x && cur.y === next.y && cur.w === next.w && cur.h === next.h && cur.rot === next.rot ? cur : next));
+  };
+  const placeObjRef = useRef(placeObj);
+  placeObjRef.current = placeObj;
+  useLayoutEffect(() => { placeObjRef.current(); }, [selImg, zoom, effMode, setup, counts.pages]);
+  useEffect(() => {
+    if (!selImg || !ed.current) return undefined;
+    const soon = () => { cancelAnimationFrame(objFrame.current); objFrame.current = requestAnimationFrame(() => placeObjRef.current()); };
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(soon);
+    ro?.observe(ed.current); ro?.observe(selImg);
+    const mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver(soon);
+    mo?.observe(ed.current, { subtree: true, childList: true, attributes: true, characterData: true });
+    window.addEventListener('resize', soon);
+    return () => { ro?.disconnect(); mo?.disconnect(); window.removeEventListener('resize', soon); cancelAnimationFrame(objFrame.current); };
+  }, [selImg]);
+
+  /** Where the picture's paragraph starts on screen (its padding box), for offsets kept from it. */
+  const originOf = (el, z) => { const r = el.getBoundingClientRect(); return { x: r.left + (el.clientLeft || 0) * z, y: r.top + (el.clientTop || 0) * z }; };
+  const fillEmpty = (block) => { if (block?.isConnected && block !== ed.current && !block.textContent.replace(/\u200B/g, '').trim() && !block.querySelector('img,br,table,hr,.page-break')) block.appendChild(document.createElement('br')); };
+  /**
+   * A picture in front of / behind the text moves with the paragraph it is anchored to: once dropped it is anchored
+   * to the paragraph level with its top (as Word does), its offsets now counted from that paragraph.
+   */
+  const reanchor = (img, z) => {
+    const cb = img.offsetParent;
+    if (!cb) return;
+    const from = originOf(cb, z);
+    const top = offsetPx(img.style.top) ?? img.offsetTop;
+    const left = offsetPx(img.style.left) ?? img.offsetLeft;
+    const objTop = from.y + top * z;
+    const paras = [...ed.current.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li')].filter((p) => !p.closest('table,[contenteditable="false"],.rev-gone,.doc-notes') && !p.querySelector('p,li'));
+    let target = null;
+    for (const p of paras) { if (p.getBoundingClientRect().top <= objTop + 1) target = p; else break; }
+    target ||= paras[0];
+    if (!target || target.contains(img)) return;
+    const old = img.parentElement?.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,pre,div');
+    target.insertBefore(img, target.firstChild);
+    fillEmpty(old);
+    const to = originOf(img.offsetParent || target, z);
+    img.style.left = `${Math.round((left + (from.x - to.x) / z) * 10) / 10}px`;
+    img.style.top = `${Math.round((top + (from.y - to.y) / z) * 10) / 10}px`;
+  };
+
+  const HANDLE_DIR = { nw: [-1, -1], n: [0, -1], ne: [1, -1], e: [1, 0], se: [1, 1], s: [0, 1], sw: [-1, 1], w: [-1, 0] };
+  const objMove = (e) => {
+    const s = objDrag.current;
+    if (!s || (s.pointerId != null && e.pointerId !== s.pointerId)) return;
+    const dx = (e.clientX - s.x0) / s.z;
+    const dy = (e.clientY - s.y0) / s.z;
+    if (!s.started) {
+      if (Math.hypot(e.clientX - s.x0, e.clientY - s.y0) < 3) return;
+      // An in-line picture moved in the text can't be marked as a tracked change: it waits until Track Changes is off.
+      if (s.kind === 'move' && s.wrap === 'inline' && setupRef.current.review.track) {
+        toast(t('Turn off Track Changes to move pictures in the text: moves can’t be marked as tracked changes.'), { type: 'info' });
+        objEnd();
+        return;
+      }
+      s.started = true;
+      s.box0 ||= objBoxRef.current;
+      pushHistory();
+    }
+    e.preventDefault?.();
+    const { img } = s;
+    if (s.kind === 'move') {
+      if (isFree(s.wrap)) {
+        img.style.left = `${Math.round(s.left0 + dx)}px`;
+        img.style.top = `${Math.round(s.top0 + dy)}px`;
+        placeObjRef.current();
+      } else {
+        // In line / wrapped: the frame follows the pointer; the picture goes where it is dropped.
+        if (s.box0) setObjBox({ ...s.box0, x: s.box0.x + dx, y: s.box0.y + dy });
+        const pos = document.caretRangeFromPoint?.(e.clientX, e.clientY);
+        const page = pageRef.current;
+        if (pos && inEditor(pos.startContainer) && page) {
+          const rr = pos.getClientRects()[0] || elOf(pos.startContainer)?.getBoundingClientRect();
+          const pr = page.getBoundingClientRect();
+          if (rr) setDropCaret({ x: (rr.left - pr.left) / s.z, y: (rr.top - pr.top) / s.z, h: Math.max(12, rr.height / s.z) });
+        } else setDropCaret(null);
+      }
+      return;
+    }
+    if (s.kind === 'rot') {
+      let a = (Math.atan2(e.clientY - s.cy, e.clientX - s.cx) * 180) / Math.PI + 90;
+      if (e.shiftKey) a = Math.round(a / 15) * 15;
+      a = Math.round(normDeg(a));
+      if (a % 360) img.style.transform = `rotate(${a % 360}deg)`; else img.style.removeProperty('transform');
+      placeObjRef.current();
+      return;
+    }
+    // Resizing: the pointer's move is read along the picture's own (turned) sides; the opposite side stays put.
+    const [sx, sy] = HANDLE_DIR[s.kind];
+    const th = (s.rot0 * Math.PI) / 180;
+    const c = Math.cos(th);
+    const sn = Math.sin(th);
+    const lx = dx * c + dy * sn;
+    const ly = -dx * sn + dy * c;
+    let w = sx ? s.w0 + sx * lx : s.w0;
+    let h = sy ? s.h0 + sy * ly : s.h0;
+    // Pictures keep their shape from a corner; shapes stretch freely (Shift keeps their shape).
+    if (sx && sy && (s.shape ? e.shiftKey : !e.shiftKey)) {
+      const k = Math.abs(w / s.w0 - 1) >= Math.abs(h / s.h0 - 1) ? w / s.w0 : h / s.h0;
+      w = s.w0 * k; h = s.h0 * k;
+    }
+    const maxW = contentWidth();
+    w = Math.round(Math.min(maxW, Math.max(8, w)));
+    h = Math.round(Math.min(4000, Math.max(8, h)));
+    img.setAttribute('width', String(w));
+    img.setAttribute('height', String(h));
+    img.style.height = `${h}px`;
+    if (isFree(s.wrap)) {
+      const mx = (sx * (w - s.w0)) / 2;
+      const my = (sy * (h - s.h0)) / 2;
+      img.style.left = `${Math.round(s.left0 + (mx * c - my * sn) - (w - s.w0) / 2)}px`;
+      img.style.top = `${Math.round(s.top0 + (mx * sn + my * c) - (h - s.h0) / 2)}px`;
+    }
+    placeObjRef.current();
+  };
+  const objEnd = () => {
+    objDrag.current?.overlay?.style.removeProperty('pointer-events');
+    const h = objDrag.current?.h;
+    objDrag.current = null;
+    if (h) { window.removeEventListener('pointermove', h.move); window.removeEventListener('pointerup', h.up); window.removeEventListener('pointercancel', h.cancel); }
+    setDropCaret(null);
+  };
+  const objCancel = () => {
+    const s = objDrag.current;
+    objEnd();
+    if (!s?.started) return;
+    // Put it back as it was.
+    const { img } = s;
+    for (const [a, v] of [['style', s.style0], ['width', s.width0], ['height', s.height0]]) { if (v == null) img.removeAttribute(a); else img.setAttribute(a, v); }
+    placeObjRef.current();
+  };
+  /** After resizing: a shape is drawn again at its new size (sharp, its outline not stretched); a picture keeps its size. */
+  const settleSize = async (img) => {
+    const w = Number(img.getAttribute('width')) || img.offsetWidth;
+    const h = Number(img.getAttribute('height')) || img.offsetHeight;
+    if (shapeOfImg(img)) {
+      try {
+        const src = await redrawShape(img, w, h);
+        if (src && img.isConnected) { img.setAttribute('src', src); img.style.removeProperty('height'); }
+      } catch { /* the stretched picture stays */ }
+      return;
+    }
+    const ratio = img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 0;
+    // Its own proportions: the height follows the width again. Stretched: the height is kept as set.
+    if (ratio && Math.abs(w / h - ratio) / ratio < 0.015) { img.style.removeProperty('height'); img.setAttribute('height', String(Math.round(w / ratio))); }
+  };
+  const objUp = async (e) => {
+    const s = objDrag.current;
+    if (!s || (s.pointerId != null && e.pointerId !== s.pointerId)) return;
+    // The drop point is found before the frame (moved under the pointer) can be hit again.
+    const pos = s.started && s.kind === 'move' && !isFree(s.wrap) ? document.caretRangeFromPoint?.(e.clientX, e.clientY) : null;
+    objEnd();
+    if (!s.started) return;
+    const { img } = s;
+    if (s.kind === 'move') {
+      if (isFree(s.wrap)) reanchor(img, s.z);
+      else {
+        const at = pos && inEditor(pos.startContainer) && !img.contains(pos.startContainer) && !elOf(pos.startContainer)?.closest('[contenteditable="false"],.rev-gone') ? pos : null;
+        if (at) {
+          const old = img.parentElement?.closest(BLOCK_SEL);
+          if (s.wrap === 'inline') at.insertNode(img);
+          else {
+            // Wrapped (square / top and bottom): it goes at the start of the paragraph it is dropped on, on the side dropped.
+            const block = elOf(at.startContainer)?.closest(BLOCK_SEL);
+            if (block && inEditor(block)) {
+              block.insertBefore(img, block.firstChild);
+              if (s.wrap === 'left' || s.wrap === 'right') {
+                const br = block.getBoundingClientRect();
+                const side = e.clientX < br.left + br.width / 2 ? 'left' : 'right';
+                img.classList.remove('wrap-left', 'wrap-right');
+                img.classList.add(`wrap-${side}`);
+              }
+            }
+          }
+          if (old !== img.parentElement?.closest(BLOCK_SEL)) fillEmpty(old);
+        }
+      }
+    } else if (s.kind !== 'rot') await settleSize(img);
+    if (!img.getAttribute('style')) img.removeAttribute('style');
+    if (!img.isConnected) return;
+    ed.current?.focus({ preventScroll: true });
+    selectImgNode(img);
+    setSelImg(img);
+    changed();
+    placeObjRef.current();
+  };
+  /** Start moving (kind 'move'), resizing (a handle: 'nw' … 'w') or turning ('rot') the picture. */
+  const objStart = (e, kind, img = selImg) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!objEditable(img)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (objDrag.current) objEnd();
+    const page = pageRef.current;
+    const z = pageZoom(page, zoomRef.current);
+    const r = img.getBoundingClientRect();
+    const overlay = e.currentTarget?.closest?.('.wd-objsel') || null;
+    objDrag.current = {
+      kind, img, z, x0: e.clientX, y0: e.clientY, pointerId: e.pointerId, started: false, overlay,
+      w0: img.offsetWidth || Number(img.getAttribute('width')) || 1, h0: img.offsetHeight || Number(img.getAttribute('height')) || 1,
+      left0: offsetPx(img.style.left) ?? img.offsetLeft, top0: offsetPx(img.style.top) ?? img.offsetTop,
+      rot0: rotationDeg(img.style.transform) || 0, cx: r.left + r.width / 2, cy: r.top + r.height / 2,
+      wrap: wrapOf(img), shape: !!shapeOfImg(img), box0: objBox,
+      style0: img.getAttribute('style'), width0: img.getAttribute('width'), height0: img.getAttribute('height'),
+    };
+    if (kind === 'move' && !isFree(wrapOf(img)) && overlay) overlay.style.pointerEvents = 'none'; // so the drop point can be found under it
+    // The handlers of this render stay attached until the drag ends (they read the page only through refs).
+    const h = { move: (ev) => objMove(ev), up: (ev) => objUp(ev), cancel: () => objCancel() };
+    objDrag.current.h = h;
+    window.addEventListener('pointermove', h.move);
+    window.addEventListener('pointerup', h.up);
+    window.addEventListener('pointercancel', h.cancel);
+  };
+  useEffect(() => () => objEnd(), []); // eslint-disable-line react-hooks/exhaustive-deps
+  /** Pressing on a picture selects it; with the mouse, dragging it moves it straight away. */
+  const onPagePointerDown = (e) => {
+    const img = e.target;
+    if (img?.tagName !== 'IMG' || !inEditor(img) || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (img.closest('[contenteditable="false"]')) return;
+    if (document.activeElement !== ed.current) ed.current.focus({ preventScroll: true });
+    selectImgNode(img);
+    setSelImg(img);
+    if (e.pointerType === 'mouse') objStart(e, 'move', img);
+  };
+  /** Arrow keys nudge a selected picture that floats over the text (Ctrl: a small nudge). */
+  const imgSelectedNow = () => {
+    const sel = document.getSelection();
+    if (!sel?.rangeCount || !selImg?.isConnected) return false;
+    const r = sel.getRangeAt(0);
+    return r.startContainer === r.endContainer && r.endOffset - r.startOffset === 1 && r.startContainer.childNodes[r.startOffset] === selImg;
+  };
+  const nudgeImg = (key, small) => {
+    if (!canEdit('format')) return;
+    const img = selImg;
+    const step = small ? 1 : 8;
+    const dx = key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0;
+    const dy = key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0;
+    pushHistory();
+    img.style.left = `${Math.round((offsetPx(img.style.left) ?? img.offsetLeft) + dx)}px`;
+    img.style.top = `${Math.round((offsetPx(img.style.top) ?? img.offsetTop) + dy)}px`;
+    changed();
+  };
+
+  /* ----- Shape Format: fill, outline and exact size of the selected shape ----- */
+  const selShape = selImg ? shapeOfImg(selImg) : null;
+  const shapeColorSet = async (which, c) => {
+    setMenu(null);
+    if (!canEdit('format')) return;
+    const img = selImg;
+    if (!img?.isConnected || !shapeOfImg(img)) return;
+    const val = shapeColor(c || 'none') || 'none';
+    const w = Number(img.getAttribute('width')) || img.offsetWidth;
+    const h = Number(img.getAttribute('height')) || img.offsetHeight;
+    try {
+      const src = await redrawShape(img, w, h, { [which]: val });
+      if (!src || !img.isConnected) return;
+      pushHistory();
+      img.setAttribute(`data-${which}`, val);
+      img.setAttribute('src', src);
+      img.setAttribute('width', String(Math.round(w)));
+      img.setAttribute('height', String(Math.round(h)));
+      img.style.removeProperty('height');
+      if (!img.getAttribute('style')) img.removeAttribute('style');
+      changed();
+    } catch {
+      toast(t('The picture couldn’t be drawn.'), { type: 'error' });
+    }
+  };
+  /** Shape Format / Picture → Height and Width (cm). */
+  const setObjSize = async (dim, cm) => {
+    if (!canEdit('format')) return;
+    const img = selImg;
+    if (!img?.isConnected) return;
+    const px = Math.round((cm / CM) * pxPerIn);
+    let w = Number(img.getAttribute('width')) || img.offsetWidth;
+    let h = Number(img.getAttribute('height')) || img.offsetHeight;
+    const shape = !!shapeOfImg(img);
+    if (dim === 'w') { if (!shape) h = Math.round((h * px) / w); w = px; } else { if (!shape) w = Math.round((w * px) / h); h = px; }
+    w = Math.round(Math.min(contentWidth(), Math.max(8, w)));
+    h = Math.round(Math.min(4000, Math.max(8, h)));
+    pushHistory();
+    img.setAttribute('width', String(w));
+    img.setAttribute('height', String(h));
+    if (shape) img.style.height = `${h}px`;
+    await settleSize(img);
+    if (!img.getAttribute('style')) img.removeAttribute('style');
+    changed();
+  };
+  /** Insert → Shapes: a shape floats in front of the text where the cursor is, at Word's default size. */
+  const insertShape = async (s) => {
+    setMenu(null);
+    if (!canEdit('format')) return;
+    const [w, h] = shapeSize(s);
+    let src;
+    try { src = await svgToPng(<ShapeSvg shape={s} w={w} h={h} />, w, h); } catch (err) { toast(err?.message || t('Could not insert the picture'), { type: 'error' }); return; }
+    insertFragment(`<img src="${src}" alt="${escHtml(t(s.label)).slice(0, 200)}" width="${w}" height="${h}" class="wrap-front" data-shape="${s.id}" data-wd-new="1">`);
+    const img = ed.current?.querySelector('img[data-wd-new]');
+    if (!img) return;
+    img.removeAttribute('data-wd-new');
+    // Where the cursor was: its place in the line, kept within the page's width.
+    const room = (img.offsetParent && img.offsetParent !== pageRef.current ? img.offsetParent.clientWidth : contentWidth()) - w;
+    img.style.left = `${Math.round(Math.max(0, Math.min(img.offsetLeft, room)))}px`;
+    img.style.top = `${Math.round(img.offsetTop)}px`;
+    if (!collab) { const hs = hist.current; hs.stack[hs.i] = snapOf(); }
+    emit();
+    ed.current.focus({ preventScroll: true });
+    selectImgNode(img);
+    setSelImg(img);
+  };
 
   /* References */
   const GEN = '.doc-toc,.doc-tof,.doc-index,.doc-toa,.doc-biblio,.doc-notes';
@@ -2526,7 +2911,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       [...first.cells].forEach((c) => { const n = document.createElement('th'); n.append(...c.childNodes); if (c.colSpan > 1) n.colSpan = c.colSpan; if (c.getAttribute('style')) n.setAttribute('style', c.getAttribute('style')); c.replaceWith(n); });
       changed(); runA11y(false); return;
     }
-    if (x.fix === 'inline') { restoreSel(); pushHistory(); x.el.classList.remove('wrap-left', 'wrap-right', 'wrap-tb', 'wrap-behind', 'wrap-front'); if (!x.el.getAttribute('class')) x.el.removeAttribute('class'); changed(); runA11y(false); return; }
+    if (x.fix === 'inline') { restoreSel(); pushHistory(); x.el.classList.remove('wrap-left', 'wrap-right', 'wrap-tb', 'wrap-behind', 'wrap-front'); if (!x.el.getAttribute('class')) x.el.removeAttribute('class'); x.el.style.removeProperty('left'); x.el.style.removeProperty('top'); if (!x.el.getAttribute('style')) x.el.removeAttribute('style'); changed(); runA11y(false); return; }
     if (x.fix === 'link') { selectNode(x.el.firstChild || x.el); openLink(); }
   };
 
@@ -3310,6 +3695,17 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const onKeyDown = (e) => {
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
+    if (selImg?.isConnected && imgSelectedNow()) {
+      // A selected picture: arrows nudge one that floats over the text (Ctrl: a small nudge), Esc lets go of it.
+      if (e.key.startsWith('Arrow') && !e.altKey && !e.shiftKey && isFree(wrapOf(selImg)) && objEditable()) { e.preventDefault(); nudgeImg(e.key, mod); return; }
+      if (e.key === 'Escape' && !painter && !find.open) {
+        e.preventDefault();
+        const r = document.createRange(); r.setStartAfter(selImg); r.collapse(true);
+        const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r); rangeRef.current = r.cloneRange();
+        setSelImg(null);
+        return;
+      }
+    }
     if (e.key === 'Escape') {
       if (painter) { e.preventDefault(); e.stopPropagation(); setPainter(null); return; }
       if (find.open) { e.preventDefault(); e.stopPropagation(); closeFind(); return; }
@@ -4034,7 +4430,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
                 <div className="wd-shape-grid">
                   {SHAPE_LIST.filter((s) => s.group === g).map((s) => (
                     <button key={s.id} type="button" className="wd-shape" onMouseDown={keep} aria-label={t(s.label)} data-tip={t(s.label)}
-                      onClick={() => { const [w, h] = shapeSize(s); insertDrawn(<ShapeSvg shape={s} w={w} h={h} />, w, h, s.label); }}>
+                      onClick={() => insertShape(s)}>
                       <ShapeSvg shape={s} w={26} h={22} preview />
                     </button>
                   ))}
@@ -4835,6 +5231,32 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     </>
   );
 
+  const sizeCm = (px) => Math.round((px / pxPerIn) * CM * 100) / 100;
+  const objW = Number(selImg?.getAttribute('width')) || objBox?.w || 0;
+  const objH = Number(selImg?.getAttribute('height')) || objBox?.h || 0;
+  const shapeTab = (
+    <>
+      <Group label={t('Shape Styles')}>
+        <Drop id="sfill" {...P} big icon={PaintBucket} label={t('Shape Fill')} swatch={selShape?.fill !== 'none' ? selShape?.fill : undefined} disabled={selShape?.shape.line}>
+          <Palette none noneLabel={t('No Fill')} onPick={(c) => shapeColorSet('fill', c)} />
+        </Drop>
+        <Drop id="sline" {...P} big icon={PenLine} label={t('Shape Outline')} swatch={selShape?.line !== 'none' ? selShape?.line : undefined}>
+          <Palette none noneLabel={t('No Outline')} onPick={(c) => shapeColorSet('line', c)} />
+        </Drop>
+      </Group>
+      {arrange}
+      <Group label={t('Size')}>
+        <div className="wd-col wide">
+          <Spin label={t('Height:')} icon={MoveVertical} unit="cm" step={0.1} min={0.21} max={100} value={sizeCm(objH)} onCommit={(v) => setObjSize('h', v)} width={76} />
+          <Spin label={t('Width:')} icon={MoveHorizontal} unit="cm" step={0.1} min={0.21} max={sizeCm(contentWidth())} value={sizeCm(objW)} onCommit={(v) => setObjSize('w', v)} width={76} />
+        </div>
+      </Group>
+      <Group label={t('Delete')}>
+        <Btn big icon={Trash2} label={t('Delete Shape')} onClick={() => imgOp('delete')} />
+      </Group>
+    </>
+  );
+
   const pictureTab = (
     <>
       <Group label={t('Size')}>
@@ -4858,7 +5280,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   const tabs = [['home', 'Home'], ['insert', 'Insert'], ['design', 'Design'], ['layout', 'Layout'], ['references', 'References'], ['mailings', 'Mailings'], ['review', 'Review'], ['view', 'View']];
   const ctx = [...(vw.mode === 'outline' ? [['outline', 'Outlining']] : []), ...(immersive ? [['immersive', 'Immersive Reader']] : []),
-    ...(fmt.inTable ? [['table', 'Table']] : []), ...(selImg ? [['picture', 'Picture']] : [])];
+    ...(fmt.inTable ? [['table', 'Table']] : []), ...(selImg ? [['picture', selShape ? 'Shape Format' : 'Picture']] : [])];
   const activeTab = (tab === 'table' && !fmt.inTable) || (tab === 'picture' && !selImg) || (tab === 'outline' && vw.mode !== 'outline') || (tab === 'immersive' && !immersive) ? 'home' : tab;
   const printLike = effMode === 'print' && !immersive; // page chrome: headers, footers, line numbers, borders, rulers
   const imColor = immersive ? PAGE_COLORS[immersive.color] : null;
@@ -4922,7 +5344,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         {activeTab === 'outline' && outlineTab}
         {activeTab === 'immersive' && immersiveTab}
         {activeTab === 'table' && tableTab}
-        {activeTab === 'picture' && pictureTab}
+        {activeTab === 'picture' && (selShape ? shapeTab : pictureTab)}
       </div>
       <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) insertPicture(f); }} />
       <input ref={cmpInput} type="file" accept=".docx,.html,.htm,.txt,.md" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; compareFile(f); }} />
@@ -4990,9 +5412,17 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           {printLike && <PageHF setup={setup} mar={mar} pages={counts.pages} pin={pin} title={docTitle} onEdit={openHF} />}
           <div ref={ed} className={`wd-body wd-editable ${designClass(design)}${setup.hyphenate ? ' hyph' : ''} mk-${markup.insdel ? markup.view : 'none'}${markup.comments ? '' : ' mk-nocomments'}`} lang={rv.lang} spellCheck={!rv.noProof} style={columnStyle(setup)} contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" tabIndex={0}
             aria-label={t('Document body of {name}', { name })} onInput={onInput} onKeyDown={onKeyDown} onKeyUp={onKeyUp} onMouseUp={onMouseUp} onClick={onClickPage}
-            onPaste={onPaste} onDrop={onDrop} onDragStart={() => { dragInside.current = true; }} onDragEnd={() => { dragInside.current = false; }}
+            onPaste={onPaste} onDrop={onDrop} onPointerDown={onPagePointerDown} onDragStart={(e) => { if (e.target?.tagName === 'IMG') { e.preventDefault(); return; } dragInside.current = true; }} onDragEnd={() => { dragInside.current = false; }}
             onCopy={() => { plainPaste.current = false; }}
             onKeyDownCapture={(e) => { if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'v') plainPaste.current = true; }} />
+          {objBox && objEditable() && (
+            <div className={`wd-objsel${selShape ? ' shape' : ''}`} aria-hidden="true" style={{ left: objBox.x, top: objBox.y, width: objBox.w, height: objBox.h, transform: objBox.rot ? `rotate(${objBox.rot}deg)` : undefined, '--objz': pageZoom(pageRef.current, zoom) }}
+              onPointerDown={(e) => objStart(e, 'move')}>
+              {Object.keys(HANDLE_DIR).map((hd) => <span key={hd} className={`wd-objh h-${hd}`} onPointerDown={(e) => objStart(e, hd)} />)}
+              <span className="wd-objrot" onPointerDown={(e) => objStart(e, 'rot')} />
+            </div>
+          )}
+          {dropCaret && <div className="wd-dropcaret" aria-hidden="true" style={{ left: dropCaret.x, top: dropCaret.y, height: dropCaret.h }} />}
           {carets.map((c) => (
             <div key={c.key} className="wd-peer-caret" style={{ left: c.x, top: c.y, height: c.h, '--peer': c.color }} aria-hidden="true"><span className="wd-peer-flag">{c.name}</span></div>
           ))}

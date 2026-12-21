@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { SHAPES, ICONS } from '../sheet/objects';
 import { ChartSvg, CHART_KINDS, CHART_COLORS } from '../sheet/charts';
 import { t } from '../i18n/core';
+import { isShapeId, shapeColor, shapeFlip, SHAPE_FILL, SHAPE_LINE } from './shapeAttrs';
 
 export { SHAPES, ICONS };
 
@@ -46,17 +47,45 @@ export function svgToPng(svg, w, h, scale = 2) {
 
 export const SHAPE_LIST = SHAPES.filter((s) => !s.hidden);
 
-/** A shape as Word draws a new one: blue fill with a darker outline (lines are just the outline). */
-export function ShapeSvg({ shape, w, h, preview }) {
+/**
+ * A shape as Word draws a new one: blue fill with a darker outline (lines are just the outline). `fill` / `line`
+ * (#rrggbb or "none") change those colours (Shape Format → Shape Fill / Shape Outline).
+ */
+export function ShapeSvg({ shape, w, h, preview, fill, line, flip }) {
   const p = preview ? 2 : 3;
-  const d = shape.d(w - p * 2, h - p * 2);
+  const d = shape.d(Math.max(1, w - p * 2), Math.max(1, h - p * 2));
+  const stroke = shapeColor(line) || ACCENT_DARK;
+  const paint = shape.line ? 'none' : shapeColor(fill) || ACCENT;
+  const f = shapeFlip(flip) || '';
+  const path = (
+    <path transform={`translate(${p} ${p})`} d={d} fill={paint} stroke={stroke} strokeWidth={preview ? 1.4 : 2} strokeLinejoin="round"
+      markerEnd={shape.arrow && stroke !== 'none' ? 'url(#ah)' : undefined} />
+  );
   return (
     <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`}>
-      {shape.arrow && <defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill={ACCENT_DARK} /></marker></defs>}
-      <path transform={`translate(${p} ${p})`} d={d} fill={shape.line ? 'none' : ACCENT} stroke={ACCENT_DARK} strokeWidth={preview ? 1.4 : 2} strokeLinejoin="round"
-        markerEnd={shape.arrow ? 'url(#ah)' : undefined} />
+      {shape.arrow && stroke !== 'none' && <defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill={stroke} /></marker></defs>}
+      {f ? <g transform={`translate(${f.includes('h') ? w : 0} ${f.includes('v') ? h : 0}) scale(${f.includes('h') ? -1 : 1} ${f.includes('v') ? -1 : 1})`}>{path}</g> : path}
     </svg>
   );
+}
+
+/** What a shape picture in a document is drawn from (data-shape, data-fill, data-line), or null for other pictures. */
+export function shapeOfImg(img) {
+  const id = img?.getAttribute?.('data-shape');
+  const shape = isShapeId(id) && SHAPES.find((s) => s.id === id);
+  if (!shape) return null;
+  return { shape, fill: shapeColor(img.getAttribute('data-fill')) || SHAPE_FILL, line: shapeColor(img.getAttribute('data-line')) || SHAPE_LINE, flip: shapeFlip(img.getAttribute('data-flip')) };
+}
+/** The SVG markup a shape picture is drawn from, at w × h (null for other pictures). */
+export function shapeMarkupOf(img, w, h, colors = {}) {
+  const s = shapeOfImg(img);
+  if (!s) return null;
+  return renderToStaticMarkup(<ShapeSvg shape={s.shape} w={Math.round(w)} h={Math.round(h)} fill={colors.fill || s.fill} line={colors.line || s.line} flip={'flip' in colors ? colors.flip : s.flip} />);
+}
+/** Draw a shape picture again at w × h (sharp, its outline not stretched): a PNG data URL, or null for other pictures. */
+export function redrawShape(img, w, h, colors) {
+  const svg = shapeMarkupOf(img, w, h, colors);
+  return svg ? svgToPng(svg, Math.round(w), Math.round(h)) : null;
 }
 export const shapeSize = (shape) => (shape.line ? [200, 120] : /arrow|chevron/.test(shape.id) ? [200, 110] : ['rect', 'round', 'callout'].includes(shape.id) ? [200, 130] : [150, 150]);
 

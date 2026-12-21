@@ -12,6 +12,7 @@ import { DEFAULT_MERGE, validMerge, mfLabel } from './mail';
 import { DEFAULT_DESIGN, validDesign, isDefaultDesign, designVars, designClass, cssVarText, watermarkSize, COLOR_SETS, FONT_SETS, SPACING, BORDERS } from './design';
 import { shrinkPicture, dataUrlBytes } from './images';
 import { t } from '../i18n/core';
+import { isShapeId, shapeColor, shapeFlip, offsetPx, rotationDeg, parseShapeDocName, shapeDocName } from './shapeAttrs';
 
 /* ---------------- Page setup ---------------- */
 
@@ -291,7 +292,14 @@ function expandShorthands(style) {
   return decls.join(';');
 }
 
-function cleanStyle(style) {
+/** A picture's own placement (floating pictures and shapes): left / top in px, a turn in degrees. Nothing else. */
+function imgPlacement(prop, value) {
+  if (prop === 'left' || prop === 'top') { const n = offsetPx(value); return n == null ? null : `${n}px`; }
+  if (prop === 'transform') { const n = rotationDeg(value); return n == null ? null : `rotate(${n}deg)`; }
+  return null;
+}
+
+function cleanStyle(style, tag = '') {
   if (!style) return '';
   if (/(^|;)\s*(padding|border(-(width|style|color))?|border-(top|right|bottom|left)(-(width|style|color))?)\s*:/i.test(style)) style = expandShorthands(style);
   const out = [];
@@ -300,6 +308,7 @@ function cleanStyle(style) {
     if (i < 0) continue;
     const prop = decl.slice(0, i).trim().toLowerCase();
     const value = decl.slice(i + 1).trim().replace(/\s*!important$/i, '');
+    if (tag === 'img' && (prop === 'left' || prop === 'top' || prop === 'transform')) { const v = imgPlacement(prop, value); if (v) out.push(`${prop}: ${v}`); continue; }
     if (!STYLE_PROPS.has(prop) || !value || !SAFE_VALUE.test(value) || UNSAFE_VALUE.test(value)) continue;
     if (prop === 'background-color' && /^(transparent|initial|inherit|rgba\(0,\s*0,\s*0,\s*0\))$/i.test(value)) continue;
     out.push(`${prop}: ${value}`);
@@ -332,7 +341,7 @@ function cleanNode(src, doc, out) {
     const tracked = (tag === 'ins' || tag === 'del') && /(^| )rev-(ins|del)( |$)/.test(n.getAttribute('class') || '');
     if (tag === 'strike' || (tag === 'del' && !tracked)) tag = 's';
     const el = doc.createElement(tag);
-    const css = cleanStyle(n.getAttribute('style'));
+    const css = cleanStyle(n.getAttribute('style'), tag);
     if (css) el.setAttribute('style', css);
     const cls = (n.getAttribute('class') || '').split(/\s+/).filter((c) => CLASSES.has(c));
     if (cls.length) el.setAttribute('class', cls.join(' '));
@@ -391,6 +400,14 @@ function cleanNode(src, doc, out) {
       el.setAttribute('src', n.getAttribute('src'));
       el.setAttribute('alt', (n.getAttribute('alt') || '').slice(0, 300));
       for (const a of ['width', 'height']) { const v = n.getAttribute(a); if (/^\d{1,4}$/.test(v || '')) el.setAttribute(a, v); }
+      // A shape keeps what it is drawn from (Insert → Shapes), so it can be drawn again at a new size or colour.
+      const shape = n.getAttribute('data-shape');
+      if (isShapeId(shape)) {
+        el.setAttribute('data-shape', shape);
+        for (const a of ['data-fill', 'data-line']) { const c = shapeColor(n.getAttribute(a)); if (c) el.setAttribute(a, c); }
+        const flip = shapeFlip(n.getAttribute('data-flip'));
+        if (flip) el.setAttribute('data-flip', flip);
+      }
     }
     if (tag === 'td' || tag === 'th') for (const a of ['colspan', 'rowspan']) { const v = n.getAttribute(a); if (/^\d{1,2}$/.test(v || '')) el.setAttribute(a, v); }
     if (tag === 'ol') { const v = n.getAttribute('start'); if (/^\d{1,5}$/.test(v || '')) el.setAttribute('start', v); }
@@ -836,8 +853,40 @@ export async function docxToHtml(blob) {
     const h = ext ? Math.round(Number(ext.getAttribute('cy')) / 9525) : 0;
     const pr = c.getElementsByTagNameNS(WP_NS, 'docPr')[0];
     const alt = pr?.getAttribute('descr') || pr?.getAttribute('title') || '';
-    if (c.getElementsByTagNameNS(WP_NS, 'anchor').length) lost.add('Floating picture positions (pictures are placed in line with the text)');
-    return `<img src="${src}" alt="${esc(alt.slice(0, 300))}"${w ? ` width="${Math.min(w, 1600)}"` : ''}${w && h && w <= 1600 ? ` height="${Math.min(h, 9999)}"` : ''}>`;
+    const shape = parseShapeDocName(pr?.getAttribute('name'));
+    const st = [];
+    let cls = '';
+    const xfrm = c.getElementsByTagNameNS(A_NS, 'xfrm')[0];
+    const rot = Number(xfrm?.getAttribute('rot')) / 60000;
+    if (rot && Number.isFinite(rot)) { const d = Math.round((((rot % 360) + 360) % 360) * 10) / 10; if (d && d < 360) st.push(`transform: rotate(${d}deg)`); }
+    const anchor = c.getElementsByTagNameNS(WP_NS, 'anchor')[0];
+    if (anchor) {
+      // A floating picture: its text wrapping, and for one in front of or behind the text its place (from its paragraph).
+      const has = (n) => anchor.getElementsByTagNameNS(WP_NS, n).length > 0;
+      const pos = (n) => {
+        const p = anchor.getElementsByTagNameNS(WP_NS, n)[0];
+        const off = p?.getElementsByTagNameNS(WP_NS, 'posOffset')[0];
+        return { from: p?.getAttribute('relativeFrom') || '', off: off ? Number(off.textContent) / 9525 : null, align: p?.getElementsByTagNameNS(WP_NS, 'align')[0]?.textContent || '' };
+      };
+      const ph = pos('positionH');
+      const pv = pos('positionV');
+      const behind = /^(1|true|on)$/i.test(anchor.getAttribute('behindDoc') || '');
+      const pgMar = [...doc.getElementsByTagNameNS(W, 'pgMar')].pop();
+      const marPx = (side) => (Math.abs(Number(wAttr(pgMar, side)) || 1440) / 1440) * 96;
+      let wrap;
+      if (has('wrapNone')) wrap = behind ? 'behind' : 'front';
+      else if (has('wrapTopAndBottom')) wrap = 'tb';
+      else if (has('wrapSquare') || has('wrapTight') || has('wrapThrough')) wrap = ph.align === 'right' || ph.align === 'outside' || (ph.off != null && ph.off > 300) ? 'right' : 'left';
+      else wrap = 'front';
+      cls = `wrap-${wrap}`;
+      if (wrap === 'front' || wrap === 'behind') {
+        const left = ph.off == null ? 0 : ph.off - (/^(page|leftMargin|insideMargin)$/.test(ph.from) ? marPx('left') : 0);
+        const top = pv.off == null ? 0 : pv.off - (/^(page|topMargin)$/.test(pv.from) ? marPx('top') : 0);
+        const clamp = (v) => Math.round(Math.max(-5000, Math.min(5000, v)) * 10) / 10;
+        st.unshift(`left: ${clamp(left)}px`, `top: ${clamp(top)}px`);
+      }
+    }
+    return `<img src="${src}" alt="${esc(alt.slice(0, 300))}"${w ? ` width="${Math.min(w, 1600)}"` : ''}${w && h && w <= 1600 ? ` height="${Math.min(h, 9999)}"` : ''}${cls ? ` class="${cls}"` : ''}${st.length ? ` style="${st.join('; ')}"` : ''}${shape ? ` data-shape="${shape.shape}"${shape.fill ? ` data-fill="${shape.fill}"` : ''}${shape.line ? ` data-line="${shape.line}"` : ''}${shape.flip ? ` data-flip="${shape.flip}"` : ''}` : ''}>`;
   };
 
   const runHtml = (r, pending) => {
@@ -1748,7 +1797,26 @@ export function docxParts(html, { title = '' } = {}) {
     const cx = w * 9525;
     const cy = h * 9525;
     const id = drawingId++;
-    return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${id}" name="Picture ${id}"${img.getAttribute('alt') ? ` descr="${xmlEsc(img.getAttribute('alt').slice(0, 300))}"` : ''}/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${id}" name="${name}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+    const st = styleMap(img);
+    const deg = rotationDeg(st.transform) || 0;
+    const rot = deg ? ` rot="${Math.round(((deg % 360) + 360) % 360 * 60000)}"` : '';
+    // A shape keeps what it is drawn from in its name, so it can be drawn again when the file is opened here.
+    const shape = isShapeId(img.getAttribute('data-shape')) ? img.getAttribute('data-shape') : '';
+    const docName = shape ? xmlEsc(shapeDocName(shape, img.getAttribute('data-fill'), img.getAttribute('data-line'), img.getAttribute('data-flip'))) : `Picture ${id}`;
+    const docPr = `<wp:docPr id="${id}" name="${docName}"${img.getAttribute('alt') ? ` descr="${xmlEsc(img.getAttribute('alt').slice(0, 300))}"` : ''}/>`;
+    const graphic = `<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${id}" name="${name}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm${rot}><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>`;
+    const wrap = ['left', 'right', 'tb', 'behind', 'front'].find((x) => img.classList.contains(`wrap-${x}`));
+    if (!wrap) return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/>${docPr}${graphic}</wp:inline></w:drawing></w:r>`;
+    // Floating: anchored to its paragraph, as Word places a new shape. In front of / behind text: at its offset from
+    // the paragraph (left from the column edge, top from the paragraph's top). Square / top and bottom: at the side.
+    const free = wrap === 'front' || wrap === 'behind';
+    const emu = (px) => Math.round((px || 0) * 9525);
+    const posH = free ? `<wp:positionH relativeFrom="column"><wp:posOffset>${emu(offsetPx(st.left))}</wp:posOffset></wp:positionH>`
+      : `<wp:positionH relativeFrom="column"><wp:align>${wrap === 'right' ? 'right' : wrap === 'tb' ? 'center' : 'left'}</wp:align></wp:positionH>`;
+    const posV = `<wp:positionV relativeFrom="paragraph"><wp:posOffset>${free ? emu(offsetPx(st.top)) : 0}</wp:posOffset></wp:positionV>`;
+    const wrapXml = free ? '<wp:wrapNone/>' : wrap === 'tb' ? '<wp:wrapTopAndBottom/>' : `<wp:wrapSquare wrapText="${wrap === 'left' ? 'right' : 'left'}"/>`;
+    const dist = free ? 'distT="0" distB="0" distL="114300" distR="114300"' : 'distT="25400" distB="76200" distL="127000" distR="127000"';
+    return `<w:r><w:drawing><wp:anchor ${dist} simplePos="0" relativeHeight="${251658240 + id}" behindDoc="${wrap === 'behind' ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>${posH}${posV}<wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>${wrapXml}${docPr}${graphic}</wp:anchor></w:drawing></w:r>`;
   };
 
   /** The run formatting inside element `n` (its tag and inline style), on top of `fmt`. */
@@ -2310,6 +2378,7 @@ export const PAGE_CSS = `
 .wd-body img.wrap-tb{display:block;margin:6pt auto;}
 .wd-body img.wrap-behind{position:absolute;z-index:-1;}
 .wd-body img.wrap-front{position:absolute;z-index:3;}
+.wd-body :is(p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,td,th):has(img.wrap-front,img.wrap-behind){position:relative;}
 .wd-body img.obj-hidden{visibility:hidden;}
 .wd-body.ie-subtle img{box-shadow:0 3px 8px rgba(0,0,0,.3);}
 .wd-body.ie-soft img{border-radius:12px;box-shadow:0 0 10px rgba(0,0,0,.18);}
