@@ -166,8 +166,8 @@ describe('U3: the audit log in the reader’s language, with names for moves and
     expect(auditDetails(tr, 'Chrome · Kept signed in')).toBe('Chrome · Sesión mantenida');
     await setLanguage('en');
     const code = source('views/AdminView.jsx');
-    expect(code).toMatch(/audit-action">\{t\(a\.action\)\}/);
-    expect(code).toMatch(/<option key=\{a\} value=\{a\}>\{t\(a\)\}<\/option>/);
+    expect(code).toMatch(/audit-action">\{auditAction\(t, a\.action\)\}/); // t() with a clearer label for a few (audit 5 U10)
+    expect(code).toMatch(/<option key=\{a\} value=\{a\}>\{auditAction\(t, a\)\}<\/option>/);
   });
   it('every action the app and the server log has a label in both catalogs', () => {
     const actions = ['Moved', 'Copied', 'Files uploaded', 'File created', 'Folder created', 'File uploaded', 'Created from template', 'Access expiration changed', 'Guest access updated',

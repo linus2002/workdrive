@@ -20,7 +20,7 @@ import { useUI } from '../store/UIContext';
 import { teamUsage, itemList } from '../store/selectors';
 import { formatSize, formatDate, formatDateTime, fromDateInput } from '../utils/format';
 import { softBreaks } from '../utils/softBreaks';
-import { auditTarget, auditDetails } from '../utils/productivity';
+import { auditTarget, auditDetails, auditAction } from '../utils/productivity';
 import PageHeader from '../components/layout/PageHeader';
 import { Avatar, AvatarStack, Modal, Switch, ProgressBar, EmptyState, FolderGlyph } from '../components/common';
 import { Section, SettingRow, scrollActiveTab } from './SettingsView';
@@ -236,12 +236,18 @@ function UsersTab() {
     if (ask) ui.openDialog('confirm', { ...ask, onConfirm: apply }); else apply();
   };
   // There's no mail server yet, so the admin sends the invitation themselves: copy a ready-to-paste message.
+  // Someone who already signs in gets their sign-in details, not "You've been invited" (the menu item says so too).
   const copyInvite = (u) => {
-    const text = t('Hi {name},\n\nYou\'ve been invited to {org} WorkDrive.\nSign in at {url} with {email}.\n\nIf you have any trouble, reply to this message.', {
-      name: u.name.split(' ')[0], org: state.org.name, url: `${window.location.origin}/login`, email: u.email,
-    });
+    const details = server && u.status === 'active';
+    const vars = { name: u.name.split(' ')[0], org: state.org.name, url: `${window.location.origin}/login`, email: u.email };
+    const text = details
+      ? t('Hi {name},\n\nHere are your sign-in details for {org} WorkDrive.\nSign in at {url} with {email}.\n\nIf you have any trouble, reply to this message.', vars)
+      : t('Hi {name},\n\nYou\'ve been invited to {org} WorkDrive.\nSign in at {url} with {email}.\n\nIf you have any trouble, reply to this message.', vars);
     navigator.clipboard?.writeText(text).then(
-      () => { ui.toast(t('Invitation for {email} copied. Paste it into an email or chat to send it.', { email: u.email }), { type: 'success', duration: 6000 }); api.logEvent('Invitation copied', u.email); },
+      () => {
+        ui.toast(details ? t('Sign-in details for {email} copied. Paste them into an email or chat to send them.', { email: u.email }) : t('Invitation for {email} copied. Paste it into an email or chat to send it.', { email: u.email }), { type: 'success', duration: 6000 });
+        api.logEvent(details ? 'Sign-in details copied' : 'Invitation copied', u.email);
+      },
       () => ui.toast(t('Couldn’t copy. Your browser blocked clipboard access.'), { type: 'error' }),
     );
   };
@@ -650,7 +656,7 @@ function AuditTab() {
       <div className="table-tools">
         <div className="input-icon"><Search size={15} /><input className="input" aria-label={t('Search the audit log')} placeholder={t('Search target or details')} value={q} onChange={(e) => setQ(e.target.value)} /></div>
         <select className="select" value={actor} onChange={(e) => setActor(e.target.value)} aria-label={t('Filter by user')}><option value="all">{t('All users')}</option>{state.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
-        <select className="select" value={action} onChange={(e) => setAction(e.target.value)} aria-label={t('Filter by action')}><option value="all">{t('All actions')}</option>{actions.map((a) => <option key={a} value={a}>{t(a)}</option>)}</select>
+        <select className="select" value={action} onChange={(e) => setAction(e.target.value)} aria-label={t('Filter by action')}><option value="all">{t('All actions')}</option>{actions.map((a) => <option key={a} value={a}>{auditAction(t, a)}</option>)}</select>
         <input className="input" type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} aria-label={t('From date')} />
         <input className="input" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label={t('To date')} />
       </div>
@@ -666,7 +672,7 @@ function AuditTab() {
                 <tr key={a.id}>
                   <td className="muted audit-time">{formatDateTime(a.at)}</td>
                   <td className="audit-user"><span className="cell-owner"><Avatar user={u} size={28} /><span className="min0"><span className="truncate block">{u?.name || (a.actorId ? t('Removed user') : t('Someone'))}</span>{a.ip && <span className="hide-sm block small muted mono truncate">{a.ip}</span>}</span></span></td>
-                  <td><span className="pill pill-gray audit-action">{t(a.action)}</span></td>
+                  <td><span className="pill pill-gray audit-action">{auditAction(t, a.action)}</span></td>
                   <td className="audit-text" title={auditTarget(t, a.target)}><div className="audit-clamp">{softBreaks(auditTarget(t, a.target))}</div></td>
                   <td className="hide-sm muted audit-text" title={auditDetails(t, a.details) || undefined}><div className="audit-clamp">{softBreaks(auditDetails(t, a.details))}</div></td>
                 </tr>

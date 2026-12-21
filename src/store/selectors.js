@@ -627,3 +627,12 @@ export function zipPlan(items, list) {
   }
   return { files, empty };
 }
+
+/**
+ * A ?preview=<id> link to a file this person can't reach at all: not sent to them (on a server, a file you can't
+ * open isn't in your state) or not shared with them. A file of yours that is in Trash doesn't count (that's "deleted").
+ */
+export const unreachableFile = (state, id) => !!id && (!state.items[id] || accessOf(state, state.items[id]) === 'none');
+
+/** Pages that show the "doesn't exist or isn't shared with you" page for such a link instead of a toast. */
+export const showsFileGate = (pathname) => /^\/(folders|team-folders)(\/|$)/.test(pathname || '');

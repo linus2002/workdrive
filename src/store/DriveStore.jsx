@@ -2712,7 +2712,7 @@ export function DriveStoreProvider({ children }) {
             approvers: approverIds.map((userId) => ({ userId, decision: 'pending', at: null, comment: '' })),
           };
           const names = approverIds.map((uid2) => s.users.find((u) => u.id === uid2)?.name).filter(Boolean).join(', ');
-          return log({ ...s, approvals: [a, ...(s.approvals || [])] }, 'Approval requested', it?.name || '', `From ${names} (${mode === 'all' ? 'everyone must approve' : 'any one approver'})`, { itemId, teamId: it?.space?.startsWith('t') ? it.space : undefined });
+          return log({ ...s, approvals: [a, ...(s.approvals || [])] }, 'Approval requested', it?.name || '', `Sent to ${names} (${mode === 'all' ? 'everyone must approve' : 'any one approver'})`, { itemId, teamId: it?.space?.startsWith('t') ? it.space : undefined });
         });
         return id;
       },

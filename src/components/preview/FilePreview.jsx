@@ -5,7 +5,7 @@ import { t as tr, useT } from '../../i18n';
 import { useDrive, needsContent } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { useItemActions, fileBlob } from '../../store/useItemActions';
-import { accessOf, canEdit, canCommentAccess, locationOf, isTrashedDeep, lockedByOther, openCommentCount, versionNo } from '../../store/selectors';
+import { accessOf, canEdit, canCommentAccess, locationOf, isTrashedDeep, lockedByOther, openCommentCount, versionNo, unreachableFile, showsFileGate } from '../../store/selectors';
 import { PresenceStack } from '../files/Collaboration';
 import { getFileType } from '../../utils/fileTypes';
 import { formatSize, formatDate } from '../../utils/format';
@@ -555,7 +555,10 @@ function FilePreviewInner() {
   // Say why it closed (a link to a deleted file, or one you can't open, would otherwise just do nothing).
   // Said once: only by the call that actually closes it (the effect can run again before the URL changes, e.g. a
   // remount, and a second toast with the same words used to appear).
-  useEffect(() => { if (gone && closePreview()) ui.toast(t("This file was deleted or you don't have access."), { type: 'error' }); }, [gone, closePreview]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A link to a file you can't reach at all, opened on a folder page, is left in the URL: the page shows "This file
+  // doesn't exist or isn't shared with you" with a way to ask for access (FolderView), as a folder link does.
+  const gated = gone && unreachableFile(state, preview?.id) && showsFileGate(window.location.pathname);
+  useEffect(() => { if (gone && !gated && closePreview()) ui.toast(t("This file was deleted or you don't have access."), { type: 'error' }); }, [gone, gated, closePreview]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Markup saved on a different version may not line up with this one.
   const annots = item?.annotations || [];

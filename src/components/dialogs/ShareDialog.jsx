@@ -448,7 +448,10 @@ export default function ShareDialog({ id, onClose }) {
               <Avatar user={u} size={32} />
               <div className="grow min0">
                 <div className="strong truncate">{u.name}{u.id === state.meId && ` ${t('(you)')}`} {guest && <span className="pill pill-blue">{t('Guest')}</span>} {u.status === 'invited' && <span className="pill pill-amber">{t('Invited')}</span>}</div>
-                <div className="muted small truncate">{s.inheritedFrom ? t('Inherited from “{name}”', { name: s.inheritedFrom }) : `${u.email}${s.sharedAt ? ' · ' + t('shared {date}', { date: formatDate(s.sharedAt) }) : ''}`}</div>
+                {/* The share date wraps under the address on a narrow screen instead of being cut off. */}
+                {s.inheritedFrom
+                  ? <div className="muted small truncate">{t('Inherited from “{name}”', { name: s.inheritedFrom })}</div>
+                  : <div className="muted small access-sub"><span className="truncate">{u.email}</span>{s.sharedAt && <span className="access-sub-date">· {t('shared {date}', { date: formatDate(s.sharedAt) })}</span>}</div>}
                 {(s.expires || (guest && direct && manage)) && (
                   <div className={`access-expiry ex-${ex}`}>
                     <Hourglass size={12} />

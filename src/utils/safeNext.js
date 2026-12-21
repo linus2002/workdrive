@@ -12,9 +12,26 @@ export function safeNext(next) {
 // Signing out on purpose sends you to a plain sign-in page: the next person to sign in on this computer must not
 // land on the page the last one was on. A session that ended by itself (idle timeout, ended from another device,
 // expired) keeps the page in ?next= so signing back in returns there. Set by signOut(''); kept (also in this tab's
-// sessionStorage, so Back or a reload can't bring the old page back into ?next=) until the next successful sign-in.
+// sessionStorage, so Back or a reload can't bring the old page back into ?next=) until the next successful sign-in
+// or until the tab loads a new address (see freshNavigation).
 const SIGNED_OUT_KEY = 'wd-user-signed-out';
-const readFlag = () => { try { return globalThis.sessionStorage?.getItem(SIGNED_OUT_KEY) === '1'; } catch { return false; } };
+// The flag only covers the pages this tab had open before signing out (Back, Forward, reload). A new page opened
+// later in the same tab (typed address, bookmark, link from another app) loads fresh with navigation type
+// "navigate": that visit keeps its ?next=, so a deep link still reaches its page after signing in.
+const freshNavigation = () => {
+  try {
+    const nav = globalThis.performance?.getEntriesByType?.('navigation')?.[0];
+    const path = globalThis.location?.pathname || '';
+    return nav?.type === 'navigate' && !/^\/login\/?$/.test(path);
+  } catch { return false; }
+};
+const readFlag = () => {
+  try {
+    if (globalThis.sessionStorage?.getItem(SIGNED_OUT_KEY) !== '1') return false;
+    if (freshNavigation()) { globalThis.sessionStorage.removeItem(SIGNED_OUT_KEY); return false; }
+    return true;
+  } catch { return false; }
+};
 let userSignedOut = readFlag();
 export const markUserSignOut = () => {
   userSignedOut = true;

@@ -11,6 +11,8 @@ import { isGuest, defaultGuestExpiry, sharingPolicyBlock } from '../../sharing/g
 import { checkShare, isExternalUser } from '../../dlp/dlp';
 
 // Date-only fields: read and written in the Settings time zone (same as the dates shown in lists), so saving doesn't shift the day.
+const ACTIVE_ROW = { background: 'var(--bg-hover)' }; // the row picked with the arrow keys looks hovered (as in the Share dialog)
+
 export const endOfDay = (dateStr) => fromDateInput(dateStr);
 
 /** The due date a task dialog starts with: an existing task keeps its date, or no date; a new one defaults to two days out. */
@@ -156,6 +158,7 @@ export function ApprovalDialog({ itemId, onClose }) {
   const [message, setMessage] = useState('');
   const [applyLabel, setApplyLabel] = useState(true);
   const [q, setQ] = useState('');
+  const [active, setActive] = useState(-1); // the row picked with the arrow keys (-1: none)
   const [shareToo, setShareToo] = useState(true);
   if (!item) return null;
   const pending = (state.approvals || []).find((a) => a.itemId === itemId && a.status === 'pending');
@@ -163,6 +166,9 @@ export function ApprovalDialog({ itemId, onClose }) {
   // refuses it otherwise).
   const canLabel = canEdit(accessOf(state, item)) || state.users.find((u) => u.id === state.meId)?.role === 'Admin';
   const shown = people.filter((p) => !picked.includes(p.id) && (!q || p.name.toLowerCase().includes(q.toLowerCase()) || p.email.toLowerCase().includes(q.toLowerCase())));
+  const rows = shown.slice(0, 6);
+  const listId = `approvers-${item.id}`;
+  const pick = (id) => { setPicked([...picked, id]); setQ(''); setActive(-1); };
   const noAccess = picked.map((id) => people.find((p) => p.id === id)).filter((p) => p && !p.hasAccess);
   // An approver who can't open the file can't act on the request (it would wait forever): share it with them as
   // Viewer as part of sending, or don't send. Sharing follows the same rules as the Share dialog.
@@ -199,10 +205,30 @@ export function ApprovalDialog({ itemId, onClose }) {
               })}
             </div>
           )}
-          <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('Search people')} aria-label={t('Search approvers')} data-autofocus />
-          <div className="pick-people">
-            {shown.slice(0, 6).map((p) => (
-              <button type="button" key={p.id} className="suggest-row" onClick={() => { setPicked([...picked, p.id]); setQ(''); }}>
+          <input className="input" value={q} onChange={(e) => { setQ(e.target.value); setActive(-1); }} placeholder={t('Search people')} aria-label={t('Search approvers')} data-autofocus
+            role="combobox" aria-autocomplete="list" aria-expanded={rows.length > 0} aria-controls={listId}
+            aria-activedescendant={active >= 0 && active < rows.length ? `${listId}-${active}` : undefined}
+            onKeyDown={(e) => {
+              // The same keys as the Share dialog's people field: arrows move through the matches, Enter picks the
+              // highlighted one (or the first match once something is typed), Backspace in an empty field drops the last pick.
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (!rows.length) return;
+                const cur = active < rows.length ? active : -1;
+                setActive(e.key === 'ArrowDown' ? Math.min(rows.length - 1, cur + 1) : Math.max(0, cur - 1));
+                return;
+              }
+              if (e.key === 'Enter') {
+                const row = active >= 0 && active < rows.length ? rows[active] : q.trim() ? rows[0] : null;
+                if (row) { e.preventDefault(); pick(row.id); }
+                return;
+              }
+              if (e.key === 'Backspace' && !q && picked.length) setPicked(picked.slice(0, -1));
+            }} />
+          <div className="pick-people" role="listbox" id={listId} aria-label={t('Suggestions')}>
+            {rows.map((p, i) => (
+              <button type="button" key={p.id} id={`${listId}-${i}`} role="option" aria-selected={active === i} tabIndex={-1} style={active === i ? ACTIVE_ROW : undefined}
+                className="suggest-row" onMouseDown={(e) => e.preventDefault()} onClick={() => pick(p.id)}>
                 <Avatar user={p} size={26} />
                 <span className="min0 grow"><span className="strong truncate block">{p.name}</span><span className="muted small truncate block">{p.title || p.email}</span></span>
                 {!p.hasAccess && <span className="pill pill-gray">{t('No access')}</span>}

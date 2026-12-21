@@ -576,7 +576,9 @@ function ServerFileRequestView() {
     </Gate></PublicShell>;
   }
   if (info.status !== 'active' && info.status !== 'expired') {
-    return <PublicShell brand={brand} org={reqOrg}><Gate icon={Inbox} title={t('This request is closed')} text={t('The person who asked for files is no longer accepting uploads.')} /></PublicShell>;
+    // The server answers the same for a closed request and a link that never existed (so nobody can sweep for
+    // ids): word it for both, starting with the likelier one, a wrong link.
+    return <PublicShell brand={brand} org={reqOrg}><Gate icon={Inbox} title={t('This request link isn’t available')} text={t('Check that the link is complete and correct. If it is, the person who asked for files is no longer accepting uploads.')} /></PublicShell>;
   }
   const requesterName = info.requester?.name || '';
   if (info.status === 'expired') {
@@ -741,7 +743,10 @@ function LocalFileRequestView() {
   const [failed, setFailed] = useState([]); // the files (File objects, not names) that couldn't be sent in the last attempt
   const inputRef = useRef(null);
 
-  if (st === 'missing' || st === 'closed') {
+  if (st === 'missing') {
+    return <PublicShell><Gate icon={Inbox} title={t('This request link isn’t available')} text={t('Check that the link is complete and correct. If it is, the person who asked for files is no longer accepting uploads.')} /></PublicShell>;
+  }
+  if (st === 'closed') {
     return <PublicShell><Gate icon={Inbox} title={t('This request is closed')} text={t('The person who asked for files is no longer accepting uploads.')} /></PublicShell>;
   }
   if (st === 'expired') {

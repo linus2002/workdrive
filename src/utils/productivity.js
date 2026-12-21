@@ -195,6 +195,8 @@ function auditPart(t, p, whole) {
   if ((m = p.match(/^Version (\d+)$/))) return t('Version {n}', { n: m[1] });
   if ((m = p.match(/^Restored (?:from )?version (\d+)$/))) return t('Restored from version {n}', { n: m[1] });
   if ((m = p.match(/^Uploaded (.+)$/))) return t('Uploaded {name}', { name: m[1] });
+  // An approval request names who it was sent to ("From …" in entries recorded before that was fixed).
+  if ((m = p.match(/^(?:Sent to|From) (.+) \((everyone must approve|any one approver)\)$/))) return t('Sent to {names} ({rule})', { names: m[1], rule: t(m[2]) });
   if ((m = p.match(/^Role: (Admin|Member|Guest)$/))) return t('Role: {role}', { role: t(m[1]) });
   if ((m = p.match(/^(\d+) kept for legal hold$/))) return t('{n} kept for legal hold', { n: m[1] });
   if (DEVICE_RE.test(p) || p === 'Browser') return deviceLabel(t, p);
@@ -209,6 +211,11 @@ function auditPart(t, p, whole) {
   }
   return AUDIT_WORDS.has(p) ? t(p) : p;
 }
+// Recorded action names whose plain label would mislead (the record keeps the old name, so filters, exports and
+// older entries keep working). "File deleted" is only ever recorded for a move to Trash.
+const AUDIT_ACTION_LABELS = { 'File deleted': 'Moved to Trash' };
+/** An audit entry's action label in the reader's language. */
+export const auditAction = (t, action) => t(AUDIT_ACTION_LABELS[action] || action);
 /** An audit entry's details in the reader's language (t: a translator). */
 export const auditDetails = (t, text) => (text ? String(text).split(' · ').map((p) => auditPart(t, p, false)).join(' · ') : '');
 /** An audit entry's target: counts ("3 items", "Report.pdf and 2 more") translated; names as they are. */
