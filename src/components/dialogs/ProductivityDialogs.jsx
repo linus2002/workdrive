@@ -268,14 +268,15 @@ export const SHORTCUT_GROUPS = [
   ['General', [['?', 'Show keyboard shortcuts'], ['/', 'Focus search'], ['N', 'New folder here'], ['U', 'Upload files here'], ['Esc', 'Close dialog / preview, clear selection']]],
   ['Go to', [['G then M', 'My Folders'], ['G then T', 'Team Folders'], ['G then S', 'Shared with Me'], ['G then R', 'Recent Files'], ['G then F', 'Favorites'], ['G then A', 'Activity'], ['G then K', 'Tasks'], ['G then P', 'Approvals'], ['G then X', 'Trash']]],
   ['Files & folders', [['Enter', 'Open selected item'], ['Space', 'Preview selected file'], ['F2', 'Rename (several selected: bulk rename)'], ['Delete', 'Move to Trash'], ['I', 'Show details']]],
-  ['Selection', [['↑ ↓ ← →', 'Move focus'], ['Shift + ↑ / ↓', 'Extend selection'], ['Ctrl + A', 'Select all'], ['Shift + Click', 'Select a range'], ['Ctrl + Click', 'Add to selection']]],
+  ['Selection', [['↑ ↓ ← →', 'Move focus'], ['Shift + ↑ / ↓', 'Extend selection'], ['Ctrl + ↑ ↓ ← →', 'Move focus without selecting'], ['Ctrl + Space', 'Select or deselect the focused item'], ['Ctrl + A', 'Select all'], ['Shift + Click', 'Select a range'], ['Ctrl + Click', 'Add to selection']]],
   ['Preview', [['← / →', 'Previous / next file'], ['+ / −', 'Zoom in / out'], ['Ctrl + S', 'Save while editing'], ['Esc', 'Close preview']]],
   ['Comments', [['@', 'Mention someone'], ['Enter', 'Send'], ['Shift + Enter', 'New line']]],
 ];
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 /** The keys as pressed on this computer: ⌘ for Ctrl on a Mac, and ⌘⌫ for Delete (Macs have no Delete key; plain ⌫ goes back). */
-export const keyLabel = (k, mac = isMac) => (!mac ? k : k === 'Delete' ? '⌘ + ⌫' : k.replace(/Ctrl/g, '⌘'));
+// Ctrl + Space stays Control (⌃) on a Mac: ⌘ + Space opens Spotlight and never reaches the page.
+export const keyLabel = (k, mac = isMac) => (!mac ? k : k === 'Delete' ? '⌘ + ⌫' : k === 'Ctrl + Space' ? '⌃ + Space' : k.replace(/Ctrl/g, '⌘'));
 // Key names that read differently in other languages (the rest: letters, symbols, Ctrl, Shift, Esc… stay as printed).
 const KEY_NAMES = new Set(['Space', 'Delete']);
 /**

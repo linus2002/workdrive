@@ -7,7 +7,7 @@ import { SHORTCUT_GROUPS, KeyCombo } from './ProductivityDialogs';
 import { useT } from '../../i18n';
 
 // The most useful ones; the full list lives in the shortcuts sheet (press ?).
-const SHORTCUTS = SHORTCUT_GROUPS.flatMap(([, rows]) => rows).filter(([k]) => ['?', '/', 'N', 'U', 'G then M', 'Enter', 'Space', 'F2', 'Delete', 'I', 'Ctrl + A', 'Esc'].includes(k)).slice(0, 12);
+const SHORTCUTS = SHORTCUT_GROUPS.flatMap(([, rows]) => rows).filter(([k]) => ['?', '/', 'N', 'U', 'G then M', 'Enter', 'Space', 'F2', 'Delete', 'I', 'Ctrl + ↑ ↓ ← →', 'Ctrl + Space', 'Ctrl + A', 'Esc'].includes(k)).slice(0, 14);
 const FAQ = [
   ['How do I share a folder with my team?', 'Right-click the folder (or use its ⋮ menu) and choose Share, or use a team folder so everyone on the team gets access automatically.'],
   ['What happens to deleted files?', 'They move to Trash and can be restored until they are removed permanently or the retention period ends.'],

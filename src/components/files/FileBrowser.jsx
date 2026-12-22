@@ -161,6 +161,21 @@ export function keyboardMenuTarget(activeEl, root, processed, focusId, selectedI
   return byId(rowId) || byId(focusId) || selectedItems[0] || null;
 }
 
+/** Ctrl/⌘ with an arrow, Home or End (no Shift): move the focus without changing the selection. */
+export const keyMovesFocusOnly = (e) => (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey
+  && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key);
+/** Ctrl+Space (⌘+Space where the system leaves it to the page): select or deselect the focused item. */
+export const isToggleKey = (e) => (e.key === ' ' || e.code === 'Space') && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey;
+/**
+ * What Enter opens: the focused item when the keys moved focus off the selection (Ctrl+arrows), else the single
+ * selected item, else (nothing selected) the focused one.
+ */
+export function enterTarget(focused, selected, selectedItems, kbNav) {
+  if (focused && kbNav && !selected.has(focused.id)) return focused;
+  if (selectedItems.length === 1) return selectedItems[0];
+  return !selectedItems.length ? focused || null : null;
+}
+
 /**
  * The sort a list starts with: its default, or the sort last chosen for this kind of list (when it remembers one and
  * that sort still applies to its columns). Relevance (search with a term) always starts fresh.
@@ -260,6 +275,10 @@ export default function FileBrowser({
   const [selected, setSelected] = useState(() => new Set());
   const [anchor, setAnchor] = useState(null);
   const [focusId, setFocusId] = useState(null);
+  // Moving through the list with the keys (not the mouse): the focused row gets a visible ring even when it isn't
+  // selected (Ctrl+arrows move it without selecting). A pointer press in the list turns it off again.
+  const [kbNav, setKbNav] = useState(false);
+  const [liveMsg, setLiveMsg] = useState(''); // what Ctrl+Space did, for screen readers
   const [visible, setVisible] = useState(PAGE);
   // The list is already in memory (the workspace state), so there's nothing to wait for: no skeleton on a folder change.
   const loading = false;
@@ -483,6 +502,9 @@ export default function FileBrowser({
       const ae = document.activeElement;
       if (e.key !== 'Escape' && ae && ae !== document.body && !mainRef.current?.contains(ae)) return;
       const idx = processed.findIndex((i) => i.id === focusId);
+      // Ctrl (⌘ on a Mac) with an arrow, Home or End moves the focus only, as in Google Drive: the selection stays,
+      // so items that aren't next to each other can be picked with Ctrl+Space.
+      const focusOnly = keyMovesFocusOnly(e);
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault(); setSelected(new Set(processed.map((i) => i.id)));
       } else if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
@@ -500,6 +522,17 @@ export default function FileBrowser({
       } else if (e.key === 'Escape') {
         if (detailsOpen && isPhone()) { closeDetails(); return; }
         setSelected(new Set());
+      } else if (isToggleKey(e)) {
+        // Ctrl+Space: select or deselect the focused item, keeping the rest of the selection.
+        if (['BUTTON', 'A', 'INPUT'].includes(document.activeElement?.tagName)) return;
+        const item = processed[idx];
+        if (!item) return;
+        e.preventDefault();
+        const n = selected.size + (selected.has(item.id) ? -1 : 1);
+        toggleSelect(item);
+        setKbNav(true);
+        setLiveMsg(t('{n} selected', { n }));
+        reveal(item.id);
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && view === 'grid')) {
         e.preventDefault();
         const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
@@ -518,13 +551,14 @@ export default function FileBrowser({
         }
         if (!next) return;
         setFocusId(next.id);
+        setKbNav(true);
         if (e.shiftKey) {
           // The range from the anchor to the new row, like Shift+click and Shift+Home/End: stepping back shrinks it.
           // With no anchor on screen, the row the move started from becomes the anchor.
           const r = rangeFrom(order.map((i) => i.id), anchor, next.id, oi >= 0 ? order[oi].id : next.id);
           setSelected(new Set(r.ids));
           setAnchor(r.anchor);
-        } else { setSelected(new Set([next.id])); setAnchor(next.id); }
+        } else if (!focusOnly) { setSelected(new Set([next.id])); setAnchor(next.id); }
         reveal(next.id);
         // Arrowing from a column header (or from nowhere): hand focus to the list, which tracks the current row.
         const ae = document.activeElement;
@@ -540,16 +574,17 @@ export default function FileBrowser({
         const next = order[ni];
         if (!next) return;
         setFocusId(next.id);
+        setKbNav(true);
         if (e.shiftKey && anchor) {
           const r = rangeFrom(order.map((i) => i.id), anchor, next.id);
           setSelected(new Set(r.ids));
           setAnchor(r.anchor);
-        } else { setSelected(new Set([next.id])); setAnchor(next.id); }
+        } else if (!focusOnly) { setSelected(new Set([next.id])); setAnchor(next.id); }
         reveal(next.id);
-      } else if (e.key === 'Enter' && (selectedItems.length === 1 || (!selectedItems.length && idx >= 0))) {
+      } else if (e.key === 'Enter' && enterTarget(processed[idx], selected, selectedItems, kbNav)) {
         if (['BUTTON', 'A', 'INPUT'].includes(document.activeElement?.tagName)) return; // let buttons, links and checkboxes handle it
-        onOpen(selectedItems[0] || processed[idx]);
-      } else if (e.key === ' ' && selectedItems.length === 1 && selectedItems[0].type === 'file') {
+        onOpen(enterTarget(processed[idx], selected, selectedItems, kbNav));
+      } else if (e.key === ' ' && !e.ctrlKey && !e.metaKey && selectedItems.length === 1 && selectedItems[0].type === 'file') {
         if (['BUTTON', 'A', 'INPUT'].includes(document.activeElement?.tagName)) return; // let buttons, links and checkboxes handle it
         e.preventDefault(); onOpen(selectedItems[0]);
       } else if ((e.key === 'Delete' || (e.key === 'Backspace' && e.metaKey)) && selectedItems.length) {
@@ -618,11 +653,12 @@ export default function FileBrowser({
           totalCount={processed.length} onSelectAll={() => setSelected(new Set(processed.map((i) => i.id)))} showFilters={showFilters}
         />
         <div
-          className={`browser-body ${drop.over ? 'drop-over' : ''} ${virtual ? 'virtualized' : ''}`}
+          className={`browser-body ${drop.over ? 'drop-over' : ''} ${virtual ? 'virtualized' : ''} ${kbNav ? 'kbd-nav' : ''}`}
           ref={rootRef}
           tabIndex={0}
           role="group"
-          aria-label={t('Files. Use arrow keys to move, Enter to open, Shift+F10 for actions.')}
+          aria-label={t('Files. Use arrow keys to move, Ctrl+arrow keys to move without selecting, Ctrl+Space to select or deselect, Enter to open, Shift+F10 for actions.')}
+          onPointerDown={() => { if (kbNav) setKbNav(false); }}
           // Screen readers announce the item the arrow keys moved to (focus stays on this container).
           aria-activedescendant={focusId && processed.some((i) => i.id === focusId) ? `fi-${focusId}` : undefined}
           onFocus={(e) => { if (e.target === e.currentTarget && !focusId && processed[0]) setFocusId(processed[0].id); }}
@@ -674,6 +710,7 @@ export default function FileBrowser({
           {!loading && !virtual && visible < processed.length && (
             <div className="load-more" ref={sentinel}><Loader2 size={16} className="spin" /> {t('Loading more… ({shown} of {total})', { shown: visible, total: processed.length })}</div>
           )}
+          <div className="sr-only" aria-live="polite" aria-atomic="true">{liveMsg}</div>
           {drop.over && <div className="drop-hint">{dropTarget?.label ? t('Drop to add to "{name}"', { name: dropTarget.label }) : t('Drop to upload here')}</div>}
         </div>
       </div>
