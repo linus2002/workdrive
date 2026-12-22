@@ -49,6 +49,17 @@ function textOffset(block, node, offset) {
   try { r.setEnd(node, offset); } catch { return 0; }
   return r.toString().length;
 }
+/**
+ * The editing host inside `block` that `node` is in (the text of a shape, contenteditable="true" inside a
+ * contenteditable="false" box): { el, sel, i } — its class selector and its place among those in the block.
+ */
+function hostOf(block, node) {
+  let n = node && node.nodeType === 3 ? node.parentNode : node;
+  while (n && n !== block && !(n.nodeType === 1 && n.getAttribute('contenteditable') === 'true')) n = n.parentNode;
+  if (!n || n === block || !n.classList?.length) return null;
+  const sel = `.${[...n.classList].map((c) => CSS.escape(c)).join('.')}`;
+  return { el: n, sel, i: [...block.querySelectorAll(sel)].indexOf(n) };
+}
 /** The (text node, offset) at character `n` of block (end of block if past it). */
 function pointAt(block, n) {
   const w = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
@@ -124,8 +135,8 @@ function likeness(a, b) {
 }
 
 /**
- * ed: the editable page; setupRef / setSetup: the page setup; collab: the room (see coedit.js); onApplied: called
- * after others' changes are shown; startHtml: the document the page was opened from; clean(html): a block's HTML
+ * ed: the editable page; setupRef / setSetup: the page setup; collab: the room (see coedit.js); onApplied({ others }):
+ * called after changes are shown (others: someone else's); startHtml: the document the page was opened from; clean(html): a block's HTML
  * as it is stored (e.g. mail-merge fields back to their «Name» while results are previewed).
  */
 export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied, startHtml = null, clean = null }) {
@@ -232,6 +243,9 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
     const sel = document.getSelection();
     const caretBlock = sel?.rangeCount ? blockOf(root, sel.anchorNode) : null;
     const caretAt = caretBlock ? textOffset(caretBlock, sel.anchorNode, sel.anchorOffset) : null;
+    // Typing in an editing host inside the block (the text of a shape): which one, and where in it.
+    const host = caretBlock ? hostOf(caretBlock, sel.anchorNode) : null;
+    const hostAt = host ? { ...host, at: textOffset(host.el, sel.anchorNode, sel.anchorOffset), focused: host.el.contains(document.activeElement) } : null;
     const byId = new Map([...root.children].map((el) => [el.getAttribute('data-bid'), el]));
     let prev = null; let caretMoved = null;
     for (const b of content.blocks) {
@@ -255,6 +269,16 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
     if (caretMoved && caretAt != null && document.activeElement === root) {
       const [n, o] = pointAt(caretMoved, caretAt);
       try { const r = document.createRange(); r.setStart(n, o); r.collapse(true); sel.removeAllRanges(); sel.addRange(r); } catch { /* leave it */ }
+    } else if (caretMoved && hostAt?.focused) {
+      // Someone else changed the paragraph holding the shape being typed in (its text is merged, this person's
+      // typing included): typing goes on in the shape's new text, at the same character.
+      const el = caretMoved.querySelectorAll(hostAt.sel)[hostAt.i];
+      if (el) {
+        el.setAttribute('contenteditable', 'true');
+        el.focus({ preventScroll: true });
+        const [n, o] = pointAt(el, hostAt.at);
+        try { const r = document.createRange(); r.setStart(n, o); r.collapse(true); sel.removeAllRanges(); sel.addRange(r); } catch { /* leave it */ }
+      } else root.focus({ preventScroll: true }); // the shape is gone: keys go to the page, not nowhere
     }
     if (content.head && content.head !== joinDoc(setupRef.current, '').slice(0, -'</div>'.length)) {
       const { setup } = splitDoc(`${content.head}</div>`);
@@ -265,7 +289,7 @@ export function useDocLive({ ed, setupRef, setSetup, collab, readOnly, onApplied
     if (content.head) viewHead.current = content.head;
     last.current = read();
     setTick((t) => t + 1);
-    onApplied?.();
+    onApplied?.({ others: !!onlyChanged }); // others: someone else's changes (not this person's undo / redo)
   }, [ed, read, setupRef, setSetup, onApplied]);
 
   // Start: the page is brought up to the room's current view — changes (even someone else giving the document

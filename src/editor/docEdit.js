@@ -480,3 +480,15 @@ export function spellingFor(found, picked) {
   const base = likeCase(found, lower) === word ? lower : word;
   return (occurrence) => likeCase(occurrence, base);
 }
+
+/* ----- Generated tables ----- */
+
+/** What a heading or caption is called in a table of contents / figures: its own text, without the text in shape
+ *  boxes and text boxes anchored in it, deleted tracked text, footnote / endnote marks and hidden field marks (Word
+ *  leaves all of these out of TOC entries). */
+export function entryText(el) {
+  if (!el) return '';
+  const c = el.cloneNode(true);
+  c.querySelectorAll('.wd-shape-box, .wd-shape-text, del.rev-del, .rev-del, sup.fn-ref, sup.en-ref, .doc-xe, .doc-ta').forEach((x) => x.remove());
+  return c.textContent.replace(/\u200B/g, '').replace(/\s+/g, ' ').trim();
+}
