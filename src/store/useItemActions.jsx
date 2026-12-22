@@ -12,7 +12,8 @@ import { prepareServerZip } from './serverZip';
 import { formatSize } from '../utils/format';
 import { linkPath } from '../utils/sharing';
 import { useUI } from './UIContext';
-import { accessOf, ancestors, canEdit, folderRoute, parentRoute, isTrashedDeep, lockedByOther, lockedInside, canForceUnlock, openCommentCount, isPinned, shortcutTarget, uniqueName, canCommentAccess, blocksPermanentDelete, canManage, canDownload, quotaError, shareActive, zipPlan } from './selectors';
+import { accessOf, ancestors, canEdit, folderRoute, parentRoute, isTrashedDeep, lockedByOther, lockedInside, canForceUnlock, openCommentCount, isPinned, shortcutTarget, uniqueName, canCommentAccess, blocksPermanentDelete, canManage, canDownload, quotaError, shareActive, zipPlan, isGuestMe, inMyOwnFolders } from './selectors';
+import { canUnshareItem } from '../sharing/canShare';
 import { getFileType, MIME, genThumb } from '../utils/fileTypes';
 import { makeZip, makePdf, makeXlsx, svgToRaster, svgToRasterNatural, dataUrlToBlob, saveBlob } from '../utils/exporters';
 import { sampleSheet, sampleText, sampleSlides, sampleArchive } from '../utils/sampleContent';
@@ -525,6 +526,7 @@ export function useItemActions() {
     const why = !editable ? t('You have view-only access') : lockedItem ? t('Locked by {user}', { user: lockHolder(lockedItem) }) : undefined;
     const allFav = items.every((i) => i.favorite);
     const isFolder = single?.type === 'folder';
+    const guest = isGuestMe(state);
     const singleFile = single?.type === 'file' ? single : null;
     const parentEditable = single && canEdit(accessOf(state, single.parentId ? state.items[single.parentId] : single));
     const lockEntry = singleFile && (singleFile.lock
@@ -539,11 +541,13 @@ export function useItemActions() {
       single && { label: isFolder ? t('Open folder') : t('Open'), icon: ExternalLink, onClick: () => open(single, extra.siblings), shortcut: 'Enter' },
       single && !isFolder && { label: t('Preview'), icon: Eye, onClick: () => open(single, extra.siblings), shortcut: 'Space' },
       single && !extra.inFolder && { label: t('Show in folder'), icon: FolderOpen, onClick: () => showInFolder(single) },
-      isFolder && editable && { label: t('Create subfolder'), icon: FolderPlus, onClick: () => openDialog('createFolder', { parentId: single.id, space: single.space }) },
+      isFolder && editable && !(guest && inMyOwnFolders(state, single)) && { label: t('Create subfolder'), icon: FolderPlus, onClick: () => openDialog('createFolder', { parentId: single.id, space: single.space }) },
       isFolder && editable && state.org.policies.fileRequests && featureAvailable('fileRequests') && { label: t('Request files'), icon: Inbox, onClick: () => openDialog('fileRequest', { folderId: single.id }) },
       isFolder && (canManage(accesses[0]) || state.users.find((u) => u.id === state.meId)?.role === 'Admin') && { label: t('Restore to a date…'), icon: History, onClick: () => openDialog('restoreFolder', { folderId: single.id }) },
       { divider: true },
-      { id: 'share', label: t('Share'), icon: Share2, onClick: () => openDialog('share', { id: items[0].id }), disabled: !single || !canShareItem(state, single), hint: !single ? t('Select one item to share') : !canShareItem(state, single) ? t('Only the owner or a manager can share this') : undefined },
+      // Outside guests don't share: the entry shows only to take away sharing they set up before (canUnshareItem).
+      guest ? (single && canUnshareItem(state, single) && (single.sharedWith?.length || single.link?.enabled) && { id: 'share', label: t('Sharing'), icon: Share2, onClick: () => openDialog('share', { id: single.id }) })
+        : { id: 'share', label: t('Share'), icon: Share2, onClick: () => openDialog('share', { id: items[0].id }), disabled: !single || !canShareItem(state, single), hint: !single ? t('Select one item to share') : !canShareItem(state, single) ? t('Only the owner or a manager can share this') : undefined },
       { label: t('Copy link'), icon: Link2, onClick: () => copyLink(items[0]), disabled: !single, hint: !single ? t('Select one item') : undefined },
       { id: 'download', label: t('Download'), icon: Download, onClick: () => download(items), disabled: !items.some((i) => canDownload(state, i)) },
       singleFile?.ext === 'zip' && { label: t('Extract here'), icon: FileArchive, onClick: () => extractZip(singleFile), disabled: !parentEditable },

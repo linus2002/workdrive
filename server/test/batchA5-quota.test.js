@@ -34,16 +34,19 @@ describe('audit 5: storage quotas and memory', () => {
 
   test('S1: a file’s contents count toward My Folders, for members and guests alike', async () => {
     quota(1 * MB);
+    // Guests have no My Folders of their own (audit 6 D4): what they add to a folder shared with them counts for them.
+    assert.equal(reason(await put(ann, newItem({ id: 'd_s1g', type: 'folder', sharedWith: [{ userId: gusId, role: 'editor' }] }))), undefined);
     try {
       for (const [c, id, who] of [[bob, bobId, 'b'], [gus, gusId, 'g']]) {
+        const at = who === 'g' ? { parentId: 'd_s1g' } : {};
         const before = used(id);
-        assert.equal(reason(await put(c, newItem({ id: `f_s1${who}1`, content: 'a'.repeat(600 * KB) }))), undefined);
+        assert.equal(reason(await put(c, newItem({ ...at, id: `f_s1${who}1`, content: 'a'.repeat(600 * KB) }))), undefined);
         assert.ok(used(id) - before >= 600 * KB, 'the contents are counted');
-        assert.match(reason(await put(c, newItem({ id: `f_s1${who}2`, content: 'b'.repeat(600 * KB) }))), /Not enough storage space in My Folders/);
+        assert.match(reason(await put(c, newItem({ ...at, id: `f_s1${who}2`, content: 'b'.repeat(600 * KB) }))), /Not enough storage space in My Folders/);
         assert.equal(s.app.ws.items[`f_s1${who}2`], undefined);
         // Other contents (a document's HTML, a workbook) count the same.
-        assert.match(reason(await put(c, { ...newItem({ id: `f_s1${who}3` }), ext: 'docx', html: `<p>${'c'.repeat(600 * KB)}</p>` })), /Not enough storage space/);
-        assert.match(reason(await put(c, { ...newItem({ id: `f_s1${who}4` }), ext: 'xlsx', book: { sheets: [{ cells: { A1: 'd'.repeat(600 * KB) } }] } })), /Not enough storage space/);
+        assert.match(reason(await put(c, { ...newItem({ ...at, id: `f_s1${who}3` }), ext: 'docx', html: `<p>${'c'.repeat(600 * KB)}</p>` })), /Not enough storage space/);
+        assert.match(reason(await put(c, { ...newItem({ ...at, id: `f_s1${who}4` }), ext: 'xlsx', book: { sheets: [{ cells: { A1: 'd'.repeat(600 * KB) } }] } })), /Not enough storage space/);
         // Growing a file's contents is checked too; shrinking always works, and frees the space.
         assert.match(reason(await c.ops([patchOf(s, `f_s1${who}1`, { content: 'e'.repeat(1100 * KB) })])), /Not enough storage space/);
         assert.equal(reason(await c.ops([patchOf(s, `f_s1${who}1`, { content: 'small' })])), undefined);
@@ -80,16 +83,16 @@ describe('audit 5: storage quotas and memory', () => {
     const was = ws.contentBudget;
     ws.contentBudget = total + 100 * KB;
     try {
-      const r = await put(gus, newItem({ id: 'f_mem1', content: 'z'.repeat(200 * KB) }));
+      const r = await put(bob, newItem({ id: 'f_mem1', content: 'z'.repeat(200 * KB) }));
       assert.match(reason(r), /no room for more file contents/);
       assert.equal(r.data.rejected[0].code, 'content_full');
       assert.equal(ws.contentTotal, total, 'nothing was added');
       // Small contents and other changes still go through, and deleting gives room back.
-      assert.equal(reason(await put(gus, newItem({ id: 'f_mem2', content: 'z'.repeat(50 * KB) }))), undefined);
+      assert.equal(reason(await put(bob, newItem({ id: 'f_mem2', content: 'z'.repeat(50 * KB) }))), undefined);
       assert.equal(ws.contentTotal, total + 50 * KB);
-      assert.equal(reason(await gus.ops([{ c: 'items', id: 'f_mem2', op: 'del' }])), undefined);
+      assert.equal(reason(await bob.ops([{ c: 'items', id: 'f_mem2', op: 'del' }])), undefined);
       assert.equal(ws.contentTotal, total);
-      assert.equal(reason(await put(gus, newItem({ id: 'f_mem3', content: 'z'.repeat(90 * KB) }))), undefined);
+      assert.equal(reason(await put(bob, newItem({ id: 'f_mem3', content: 'z'.repeat(90 * KB) }))), undefined);
     } finally { ws.contentBudget = was; }
   });
 

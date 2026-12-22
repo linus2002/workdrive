@@ -5,7 +5,7 @@ import { t as tr, useT } from '../../i18n';
 import { useDrive, needsContent } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { useItemActions, fileBlob } from '../../store/useItemActions';
-import { accessOf, canEdit, canCommentAccess, locationOf, isTrashedDeep, lockedByOther, openCommentCount, versionNo, unreachableFile, showsFileGate } from '../../store/selectors';
+import { accessOf, canEdit, canCommentAccess, locationOf, isTrashedDeep, lockedByOther, openCommentCount, versionNo, unreachableFile, showsFileGate, isGuestMe } from '../../store/selectors';
 import { PresenceStack } from '../files/Collaboration';
 import { getFileType } from '../../utils/fileTypes';
 import { formatSize, formatDate } from '../../utils/format';
@@ -752,7 +752,7 @@ function FilePreviewInner() {
     // `key` (English) lets more() drop the same commands from the file menu.
     if (!item.trashed && !m.active) out.push({ key: 'File comments', label: t('File comments'), icon: MessageSquare, onClick: () => openInfoTab('comments') });
     if (!m.active) out.push({ key: 'File information', label: t('Details'), icon: Info, onClick: () => openInfoTab('details') });
-    if (!item.trashed) out.push({ key: 'Share', label: t('Share'), icon: Share2, onClick: () => ui.openDialog('share', { id: item.id }), disabled: !canShareItem(state, item), hint: canShareItem(state, item) ? undefined : t('Only the owner or a manager can share this') });
+    if (!item.trashed && !isGuestMe(state)) out.push({ key: 'Share', label: t('Share'), icon: Share2, onClick: () => ui.openDialog('share', { id: item.id }), disabled: !canShareItem(state, item), hint: canShareItem(state, item) ? undefined : t('Only the owner or a manager can share this') });
     out.push({ label: t('Keyboard shortcuts'), icon: Keyboard, onClick: () => setKeysOpen(true) });
     if (out.length) out.push({ divider: true });
     return out;

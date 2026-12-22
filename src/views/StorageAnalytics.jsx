@@ -318,7 +318,8 @@ function FileTable({ files, state, actions, extra }) {
 
 /** Room in everyone's My Folders together: the per-person quota times the accounts that can still add files
  * (deactivated and offboarded ones can't). */
-export const personalQuota = (state) => state.org.userQuota * state.users.filter((u) => u.status !== 'disabled').length;
+// Outside guests have no My Folders (isGuestMe): no personal space of theirs is counted.
+export const personalQuota = (state) => state.org.userQuota * state.users.filter((u) => u.status !== 'disabled' && u.role !== 'Guest').length;
 
 export default function StorageAnalytics({ stats: given = null }) {
   const { state } = useDrive();

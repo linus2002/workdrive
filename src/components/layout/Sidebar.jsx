@@ -10,7 +10,7 @@ import { requestStatus } from '../../utils/sharing';
 import { productivityCounts, newActivityCount } from '../../utils/productivity';
 import { useDrive, isHiddenShared } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
-import { childIds, ancestors, myUsage, myQuota, accessOf, canEdit, trashedForMe, isTrashedDeep, canSee, folderRoute, parentRoute, locationOf, resolveItem, teamRoleOf, shareActive } from '../../store/selectors';
+import { childIds, ancestors, myUsage, myQuota, accessOf, canEdit, trashedForMe, isTrashedDeep, canSee, folderRoute, parentRoute, locationOf, resolveItem, teamRoleOf, shareActive, isGuestMe, inMyOwnFolders, guestKeepsMyFolders } from '../../store/selectors';
 import { formatSize } from '../../utils/format';
 import { FolderGlyph, FileIcon, ProgressBar } from '../common';
 import { useDropTarget } from '../files/dnd';
@@ -36,7 +36,7 @@ function TreeNode({ folder, depth, activeChain, onNavigate }) {
   const to = folder.space.startsWith('t') ? `/team-folders/${folder.space}/${folder.id}` : `/folders/${folder.id}`;
   // Also highlight a collapsed ancestor of the current folder, so you never lose your place.
   const active = location.pathname === to || (!open && activeChain.has(folder.id));
-  const drop = useDropTarget(folder.id, folder.space, canEdit(accessOf(state, folder)));
+  const drop = useDropTarget(folder.id, folder.space, canEdit(accessOf(state, folder)) && !(isGuestMe(state) && inMyOwnFolders(state, folder)));
   return (
     <li>
       <div className={`tree-row ${active ? 'active' : ''} ${drop.over ? 'drop-over' : ''}`} style={{ paddingLeft: 10 + depth * 14 }} {...drop.props}>
@@ -213,8 +213,13 @@ export default function Sidebar() {
   const hasQuota = Number(quota) > 0;
   const pct = hasQuota ? Math.min(100, (used / quota) * 100) : 0;
   const usedText = hasQuota ? t('{used} of {quota} used', { used: formatSize(used), quota: formatSize(quota) }) : t('{used} used', { used: formatSize(used) });
-  const rootDrop = useDropTarget(null, 'my', true);
+  // Outside guests have no My Folders (isGuestMe): shown only while they still keep things there from before, and
+  // nothing can be dropped into it.
+  const guest = isGuestMe(state);
+  const showMy = !guest || guestKeepsMyFolders(state);
+  const rootDrop = useDropTarget(null, 'my', !guest);
   const me = state.users.find((u) => u.id === state.meId);
+  const home = guest ? '/shared-with-me' : '/folders';
 
   const [openLabels, setOpenLabels] = useState(true);
   const work = useMemo(() => ({ ...productivityCounts(state), signatures: signCount(state) }), [state]);
@@ -240,7 +245,7 @@ export default function Sidebar() {
       <aside ref={asideRef} className={`sidebar ${collapsed ? 'collapsed' : ''} ${mobileNav ? 'mobile-open' : ''}`} aria-label={t('Primary')}
         role={mobileNav ? 'dialog' : undefined} aria-modal={mobileNav || undefined}>
         <div className="sidebar-brand">
-          <button className="brand" onClick={() => { navigate('/folders'); onNavigate(); }} aria-label={t('{name} home', { name: appName(state.org) })}>
+          <button className="brand" onClick={() => { navigate(home); onNavigate(); }} aria-label={t('{name} home', { name: appName(state.org) })}>
             <img className="brand-logo" src="/logo.png" alt="" />
             {!collapsed && <span className="brand-name">{orgName(state.org) && <><span title={orgName(state.org)}>{orgName(state.org)}</span>{' '}</>}<span>WorkDrive</span></span>}
           </button>
@@ -294,9 +299,9 @@ export default function Sidebar() {
               <div className="nav-sep" />
             </div>
           )}
-          <NavItem to="/folders" icon={FolderClosed} label={t('My Folders')} collapsed={collapsed} expandable expanded={openMy} onToggle={() => setOpenMy(!openMy)} end onNavigate={onNavigate} dropProps={rootDrop.props} dropOver={rootDrop.over}
-            forceActive={inMySub && (collapsed || !openMy)} />
-          {openMy && !collapsed && rootFolders.length > 0 && (
+          {showMy && <NavItem to="/folders" icon={FolderClosed} label={t('My Folders')} collapsed={collapsed} expandable expanded={openMy} onToggle={() => setOpenMy(!openMy)} end onNavigate={onNavigate} dropProps={rootDrop.props} dropOver={rootDrop.over}
+            forceActive={inMySub && (collapsed || !openMy)} />}
+          {showMy && openMy && !collapsed && rootFolders.length > 0 && (
             <ul className="tree">
               {rootFolders.map((f) => <TreeNode key={f.id} folder={f} depth={1} activeChain={activeChain} onNavigate={onNavigate} />)}
             </ul>

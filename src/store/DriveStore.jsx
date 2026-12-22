@@ -8,10 +8,10 @@ import { clearIndex } from '../search/searchIndex';
 import { clearEditorData } from '../editor/userData';
 import { nextBatch, exitBodies, MAX_BATCH_OPS } from './opBatches';
 import { withAudit, withNotification, withJournal } from './listLimits';
-import { descendantIds, childIds, lockedInside, isTrashedDeep, uniqueName, ancestors, lockedByOther, canForceUnlock, canManage, holdOn, blocksPermanentDelete, accessOf, canEdit, teamRoleOf, quotaError, activeHolds, canDownload, ownsToManage, requestTarget } from './selectors';
+import { descendantIds, childIds, lockedInside, isTrashedDeep, uniqueName, ancestors, lockedByOther, canForceUnlock, canManage, holdOn, blocksPermanentDelete, accessOf, canEdit, teamRoleOf, quotaError, activeHolds, canDownload, ownsToManage, requestTarget, teamDeleteBlock, isGuestMe, inMyOwnFolders } from './selectors';
 import { deviceLabel, browserVisitorId, newLinkToken } from '../utils/sharing';
 import { DEFAULT_OFFBOARD } from '../offboard/offboard';
-import { canShareItem } from '../sharing/canShare';
+import { canShareItem, canUnshareItem, onlyRemovesShares } from '../sharing/canShare';
 import { markUserSignOut, clearUserSignOut } from '../utils/safeNext';
 
 // ---- This browser's sign-in session id (localStorage when "keep me signed in", else this tab session) ----
@@ -1527,8 +1527,9 @@ export function DriveStoreProvider({ children }) {
 
     /** Can the current user add or move things into this folder (or space root)? */
     const canWriteTo = (s, parentId, space) => {
-      if (parentId) { const p = s.items[parentId]; return !!p && !isTrashedDeep(s.items, parentId) && canEdit(accessOf(s, p)); }
-      if (space === 'my') return true;
+      // Guests have no My Folders to add to (isGuestMe), also not into folders they kept there from before.
+      if (parentId) { const p = s.items[parentId]; return !!p && !isTrashedDeep(s.items, parentId) && canEdit(accessOf(s, p)) && !(isGuestMe(s) && inMyOwnFolders(s, p)); }
+      if (space === 'my') return !isGuestMe(s);
       if (space && space.startsWith('t')) return ['admin', 'organizer', 'editor'].includes(teamRoleOf(s, space));
       return false;
     };
@@ -2131,7 +2132,9 @@ export function DriveStoreProvider({ children }) {
 
       /** Returns false when the signed-in person can't change this item's sharing (the server would refuse it). */
       setShares(id, sharedWith) {
-        if (isServerMode() && !canShareItem(get(), get().items[id])) return false;
+        const it0 = get().items[id];
+        // Guests only take people away (canUnshareItem); in the browser-only demo too.
+        if (isGuestMe(get()) ? !(canUnshareItem(get(), it0) && onlyRemovesShares(it0?.sharedWith, sharedWith)) : isServerMode() && !canShareItem(get(), it0)) return false;
         update((s) => {
           const prev = s.items[id]?.sharedWith || [];
           const added = sharedWith.filter((x) => !prev.find((p) => p.userId === x.userId));
@@ -2143,7 +2146,8 @@ export function DriveStoreProvider({ children }) {
 
       /** Returns false when the signed-in person can't change this item's sharing (the server would refuse it). */
       setLink(id, rawLink) {
-        if (isServerMode() && !canShareItem(get(), get().items[id])) return false;
+        // Guests may only turn a link off (canUnshareItem).
+        if (isGuestMe(get()) ? !(canUnshareItem(get(), get().items[id]) && !rawLink?.enabled) : isServerMode() && !canShareItem(get(), get().items[id])) return false;
         // Links are addressed by a random token, never the item id (which can be guessed).
         const normalized = rawLink ? normalizeLink({ ...rawLink, token: rawLink.token || get().items[id]?.link?.token || newLinkToken() }) : normalizeLink(rawLink);
         update((s) => {
@@ -2935,21 +2939,38 @@ export function DriveStoreProvider({ children }) {
           return ns;
         });
       },
-      /** Returns { deleted: true } or { deleted: false, held: n } when a legal hold covers files in the team folder. */
+      /**
+       * Delete a team folder with everything in it. Refused up front: { ok: false, held } (a legal hold) or { ok: false,
+       * locked, lockedBy } (files someone else has checked out; nothing is deleted). Otherwise { ok: true, saved }:
+       * `saved` resolves to { ok: true } once it is gone, or { ok: false, reason, offline } when the server refused it
+       * or couldn't be reached. On a server nothing changes here before it answers: the server deletes the team folder
+       * and its files together, all or nothing (withItems), so a refused file never leaves the others deleted.
+       */
       deleteTeam(id) {
         const snap = get();
+        const block = teamDeleteBlock(snap, id);
+        if (block.held) return { ok: false, held: block.held };
+        if (block.locked) return { ok: false, locked: block.locked, lockedBy: block.lockedBy };
         const inTeam = Object.values(snap.items).filter((v) => v.space === id);
-        const held = inTeam.filter((v) => holdOn(snap, v.id)).length + (activeHolds(snap).some((h) => h.spaces?.includes(id)) ? 1 : 0);
-        if (held) return { deleted: false, held };
-        // Server mode: the server deletes the bytes of the items it deletes (unregisterBlob only lets go of the copy here).
-        for (const v of inTeam) { unregisterBlob(v.id); (v.versions || []).forEach((x) => unregisterBlob(versionKey(v.id, x.no))); }
-        update((s) => {
-          const items = Object.fromEntries(Object.entries(s.items).filter(([, v]) => v.space !== id));
-          const t = s.teams.find((x) => x.id === id);
-          const ns = cancelRequestsFor({ ...s, items, teams: s.teams.filter((x) => x.id !== id) }, inTeam.map((v) => v.id), 'The team folder was deleted');
-          return log(ns, 'Team folder deleted', t?.name || id);
-        });
-        return { deleted: true };
+        const finish = () => {
+          // Server mode: the server deleted the bytes (unregisterBlob only lets go of the copy here).
+          for (const v of inTeam) { unregisterBlob(v.id); (v.versions || []).forEach((x) => unregisterBlob(versionKey(v.id, x.no))); }
+          update((s) => {
+            const items = Object.fromEntries(Object.entries(s.items).filter(([, v]) => v.space !== id));
+            const name = s.teams.find((x) => x.id === id)?.name || snap.teams.find((x) => x.id === id)?.name || id;
+            const ns = cancelRequestsFor({ ...s, items, teams: s.teams.filter((x) => x.id !== id) }, inTeam.map((v) => v.id), 'The team folder was deleted');
+            return log(ns, 'Team folder deleted', name);
+          });
+        };
+        if (!isServerMode()) { finish(); return { ok: true, saved: Promise.resolve({ ok: true }) }; }
+        const saved = serverApi.ops([{ c: 'teams', id, op: 'del', withItems: true }]).then((r) => {
+          takeChanges(normalizeChanges(r.changes)); // gone (accepted), or as it is (refused)
+          const no = (r.rejected || [])[0];
+          if (no) return { ok: false, reason: String(no.reason || '') };
+          finish();
+          return { ok: true };
+        }, (e) => ({ ok: false, reason: e.serverMessage || e.message || '', offline: !e.status }));
+        return { ok: true, saved };
       },
       addTeamMembers(id, members) {
         update((s) => {
@@ -3251,7 +3272,7 @@ export function DriveStoreProvider({ children }) {
     };
     contentLoader.load = (id) => o.ensureContent(id); // for withContent() outside components
     return o;
-  }, [update, endLocal]); // eslint-disable-line react-hooks/exhaustive-deps -- log/notify only use constants of this provider
+  }, [update, endLocal, takeChanges]); // eslint-disable-line react-hooks/exhaustive-deps -- log/notify only use constants of this provider
 
   // Trash retention runs on start-up and every 30 minutes while the app is open.
   useEffect(() => {

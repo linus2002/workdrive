@@ -2,6 +2,7 @@ import { useEffect, useState, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Link, useLocation } from 'react-router-dom';
 import { Compass } from 'lucide-react';
 import { DriveStoreProvider, useDrive } from './store/DriveStore';
+import { isGuestMe } from './store/selectors';
 import { takeDemoEntry } from './data/storage';
 import { UIProvider } from './store/UIContext';
 import { UploadProvider } from './store/UploadContext';
@@ -123,7 +124,8 @@ function Shell() {
     <Routes>
       <Route path="login" element={<LoginView />} />
       <Route element={<AppLayout />}>
-        <Route index element={<Navigate to="/folders" replace />} />
+        {/* Outside guests have no My Folders: they start where their shared files are. */}
+        <Route index element={<Navigate to={isGuestMe(state) ? '/shared-with-me' : '/folders'} replace />} />
         <Route path="folders" element={<FolderView mode="my" />} />
         <Route path="folders/:folderId" element={<FolderView mode="my" />} />
         <Route path="team-folders" element={<TeamFoldersView />} />

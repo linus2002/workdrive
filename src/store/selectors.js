@@ -293,6 +293,18 @@ export function audienceOf(state, item, now = Date.now()) {
   return out;
 }
 
+/**
+ * The signed-in person is an outside guest (role Guest). Guests have no My Folders of their own and can't share
+ * (people or links); in what is shared with them they work at their role. The server has the same rules
+ * (lib/workspace.js canWriteTo, guestShareProblem).
+ */
+export const isGuestMe = (state) => state.users?.find((u) => u.id === state.meId)?.role === 'Guest';
+/** In the current user's own My Folders (at the top or further down). */
+export const inMyOwnFolders = (state, item) => !!item && item.space === 'my'
+  && ((item.parentId ? ancestors(state.items, item.id)[0]?.ownerId : item.ownerId) ?? state.meId) === state.meId;
+/** A guest who still has things in My Folders from before guests lost it (they can open and delete them, not add). */
+export const guestKeepsMyFolders = (state) => isGuestMe(state) && Object.values(state.items).some((i) => i.space === 'my' && !i.parentId && !i.trashed && i.ownerId === state.meId);
+
 export const canEdit = (access) => ['owner', 'admin', 'organizer', 'editor'].includes(access);
 export const canManage = (access) => ['owner', 'admin', 'organizer'].includes(access);
 export const canCommentAccess = (access) => canEdit(access) || access === 'commenter';
@@ -317,6 +329,19 @@ export const lockedInside = (state, id) => {
   for (const d of descendantIds(state.items, id)) if (lockedByOther(state, state.items[d])) return state.items[d];
   return null;
 };
+
+/**
+ * What stops the current user from deleting a team folder with everything in it: { held, locked, lockedBy }. held:
+ * items under a legal hold (one more when a hold covers the whole team folder); locked: files someone else has
+ * checked out, lockedBy: their names. The server applies the same rules (lib/workspace.js teamDeleteProblem).
+ */
+export function teamDeleteBlock(state, teamId) {
+  const inTeam = Object.values(state.items).filter((v) => v.space === teamId);
+  const held = inTeam.filter((v) => holdOn(state, v.id)).length + (activeHolds(state).some((h) => h.spaces?.includes(teamId)) ? 1 : 0);
+  const locked = inTeam.filter((v) => lockedByOther(state, v));
+  const lockedBy = [...new Set(locked.map((v) => state.users.find((u) => u.id === v.lock.by)?.name || ''))].filter(Boolean);
+  return { held, locked: locked.length, lockedBy };
+}
 
 /** Can the current user change this item (edit access and not locked by someone else)? */
 export const canModify = (state, item) => canEdit(accessOf(state, item)) && !lockedByOther(state, item);
@@ -519,8 +544,12 @@ export function writableFolders(state) {
     }
   };
   // My Folders: the top-level folders that are this person's own (others' shared folders are listed further down).
-  res.push({ id: null, space: 'my', name: 'My Folders', depth: 0, path: 'My Folders', root: true });
-  walk(folderKids(null).filter((i) => i.space === 'my' && (!i.ownerId || i.ownerId === state.meId)), 'my', 1, 'My Folders');
+  // Guests have none to add to (isGuestMe): what they kept there from before is skipped, not offered further down.
+  const mine = folderKids(null).filter((i) => i.space === 'my' && (!i.ownerId || i.ownerId === state.meId));
+  if (isGuestMe(state)) { for (const f of mine) { seen.add(f.id); for (const d of descendantIds(items, f.id)) seen.add(d); } } else {
+    res.push({ id: null, space: 'my', name: 'My Folders', depth: 0, path: 'My Folders', root: true });
+    walk(mine, 'my', 1, 'My Folders');
+  }
   for (const t of state.teams) {
     const role = teamRoleOf(state, t.id);
     if (!role || role === 'viewer') continue;

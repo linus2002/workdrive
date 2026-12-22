@@ -9,6 +9,7 @@ import PageHeader from '../components/layout/PageHeader';
 import { AvatarStack, Avatar, FolderGlyph, ProgressBar, EmptyState, RadioGroup } from '../components/common';
 import { useT } from '../i18n';
 import { useListView } from '../utils/listView';
+import { deleteTeamFolder } from './teamDelete';
 
 export default function TeamFoldersView() {
   const t = useT();
@@ -45,7 +46,7 @@ export default function TeamFoldersView() {
       { label: t('Delete'), icon: Trash2, danger: true, disabled: role !== 'admin', hint: role !== 'admin' ? t('Only team admins can delete a team folder') : undefined, onClick: () => ui.openDialog('confirm', {
         title: t('Delete "{name}"?', { name: tm.name }), message: t("{n, plural, one {All files in this team folder will be permanently deleted for all # members. This can't be undone.} other {All files in this team folder will be permanently deleted for all # members. This can't be undone.}}", { n: tm.members.length }), confirmLabel: t('Delete team folder'), danger: true,
         confirmText: tm.name, confirmPrompt: (() => { const [pre, post] = t('Type the team folder name {name} to confirm', { name: '\u0000' }).split('\u0000'); return <>{pre}<strong>{tm.name}</strong>{post}</>; })(),
-        onConfirm: () => { const r = api.deleteTeam(tm.id); if (!r.deleted) { ui.toast(t("{n, plural, one {Can't delete: # item is on legal hold. Release the hold first.} other {Can't delete: # items are on legal hold. Release the hold first.}}", { n: r.held }), { type: 'error', duration: 7000 }); return; } ui.toast(t('Team folder deleted'), { type: 'success' }); },
+        onConfirm: () => { deleteTeamFolder({ api, ui, t, team: tm }); },
       }) },
     ]);
   };

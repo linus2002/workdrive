@@ -8,7 +8,7 @@ import {
 import { useDrive, useMe } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
 import { useUploads, useUploadActions } from '../../store/UploadContext';
-import { myUsage, myQuota } from '../../store/selectors';
+import { myUsage, myQuota, isGuestMe, writableFolders } from '../../store/selectors';
 import { formatDate, formatDateTime, formatSize } from '../../utils/format';
 import { Avatar, MenuList, usePopover, ProgressBar, EmptyState, FileGlyph, Switch } from '../common';
 import { isDemoView, setDemoView } from '../../data/storage';
@@ -31,6 +31,18 @@ export function CreateNewMenu({ label: labelProp, className = '' }) {
   // Uploads never dead-end on a view-only folder: the Upload dialog lets you pick a writable destination
   // (it defaults to My Folders when the current folder isn't writable).
   const direct = cwd.inFolder && cwd.writable;
+  // An outside guest has no My Folders: with nothing shared with them to add to, there is nowhere to create or upload.
+  const { state } = useDrive();
+  const nowhere = isGuestMe(state) && !direct && !writableFolders(state).length;
+  if (nowhere) {
+    return (
+      <div className={`popover-anchor ${className}`}>
+        <button className="btn btn-primary new-btn" disabled aria-label={label} data-tip={t('Nothing is shared with you to add files to yet')}>
+          <Plus size={17} strokeWidth={2.4} /><span className="btn-text">{label}</span><ChevronDown size={14} className="btn-caret" />
+        </button>
+      </div>
+    );
+  }
   const items = [
     { label: t('New folder'), icon: FolderPlus, onClick: guard(() => openDialog('createFolder', cwd.writable ? { parentId: cwd.parentId, space: cwd.space } : { parentId: null, space: 'my' })) },
     { divider: true },
