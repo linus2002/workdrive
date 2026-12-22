@@ -31,6 +31,7 @@ import { SourcesDialog } from './references';
 import { userKey } from './userData';
 import { MARKUP_VIEWS, PROTECT_MODES, LANGUAGES, allowEdit, revisionsIn, revEl, trackDelete, markInserted, trackedInsertBlocks, settle as settleRev, revText, BREAK_SEL, isBreak, breakNextTo, docAccessibility, grammarIn, compareTexts } from './docReview';
 import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, importNotes, fixDupIds, fixSplit, likeCase, replacementFor, spellingFor, localLinks, clipboardHtml, textPoint, textOffset as textOffsetIn, textChange } from './docEdit';
+import { joinAtFloats, joinBlocks, pastFloats, objectAt, alignBlock, objectClip, floatsOnly, settlePasted, intoBlock, FLOAT_SEL } from './floatEdit';
 import {
   SpellingPane, ThesaurusPane, AccessibilityPane, ReviewingPane, ReadAloudBar, WordCountDialog, LanguageDialog, RestrictDialog, LockTrackingDialog,
   CompareResultDialog,
@@ -1058,12 +1059,15 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!canEdit('format')) return;
     if (!restoreSel()) return;
     const ts = inShapeText();
+    const al = { justifyLeft: 'left', justifyCenter: 'center', justifyRight: 'right', justifyFull: 'justify' }[cmd];
     if (ts) {
       // In a shape: alignment is the shape text's own; paragraph commands (lists, indents, styles) don't apply.
-      const al = { justifyLeft: 'left', justifyCenter: 'center', justifyRight: 'right', justifyFull: 'justify' }[cmd];
       if (al) { pushHistory(); ts.style.textAlign = al; changed(); return; }
       if (/^(insert(Un)?orderedList|indent|outdent|formatBlock|insertHorizontalRule|insertParagraph|insertHTML)$/.test(cmd)) return;
     }
+    // Paragraph alignment is set on the selected paragraphs themselves: the browser's justify commands split, nest
+    // or reorder paragraphs that hold a shape (and put the alignment on a floating picture instead).
+    if (al) { alignParagraphs(al); return; }
     pushHistory();
     document.execCommand('styleWithCSS', false, !['bold', 'italic', 'underline', 'strikeThrough'].includes(cmd));
     document.execCommand(cmd, false, val);
@@ -1106,6 +1110,20 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const blocks = selectedBlocks();
     if (!blocks.length) return;
     blocks.forEach(fn);
+    restoreOffsets(off);
+    changed();
+  };
+  /** Align Left / Center / Right / Justify: the selected paragraphs, and table cells whose text isn't in a paragraph. */
+  const alignParagraphs = (al) => {
+    const off = saveOffsets();
+    pushHistory();
+    const blocks = selectedBlocks();
+    const sel = document.getSelection();
+    const r = sel.rangeCount && inEditor(sel.getRangeAt(0).startContainer) ? sel.getRangeAt(0) : rangeRef.current;
+    const cells = r ? [...ed.current.querySelectorAll('td,th')].filter((c) => r.intersectsNode(c) && !c.querySelector(BLOCK_SEL)) : [];
+    const all = [...blocks, ...cells].filter((b) => !b.closest('[contenteditable="false"]')); // not generated tables (contents…)
+    if (!all.length) return;
+    all.forEach((b) => alignBlock(b, al));
     restoreOffsets(off);
     changed();
   };
@@ -1559,9 +1577,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
 
   /**
    * Insert prepared HTML exactly as given (insertHTML would turn classes into inline styles): blocks go in after the
-   * current paragraph, inline content at the cursor, replacing any selection.
+   * current paragraph, inline content at the cursor, replacing any selection. `placed` (inline content) puts the new
+   * nodes right before the change is reported, so it is one undo step.
    */
-  const insertFragment = (html) => {
+  const insertFragment = (html, placed = null) => {
     if (protectedNow() || shapeTextRefused()) return;
     const tpl = document.createElement('template');
     tpl.innerHTML = html;
@@ -1602,6 +1621,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     nr.collapse(true);
     const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(nr);
     rangeRef.current = nr.cloneRange();
+    placed?.(fresh);
     changed();
   };
 
@@ -1618,6 +1638,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const { src, natW } = await shrinkPicture(file);
       const pageW = (pageInches(setupRef.current).w - marginsOf(setupRef.current)[1] - marginsOf(setupRef.current)[3]) * pxPerIn;
       // A file name ("IMG_2041.jpg") isn't a description: no alt text until someone writes one.
+      afterSelectedObj(true); // a floating shape or picture selected is kept
       insertHtmlInline(`<img src="${src}" alt="" width="${Math.round(Math.min(natW || 600, 600, pageW))}">`);
       // The picture just added: the last one without alt text before the cursor.
       const r = rangeRef.current;
@@ -2438,6 +2459,16 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (!img.getAttribute('style')) img.removeAttribute('style');
     changed();
   };
+  /** A shape or picture selected: the caret goes just after it, so what is inserted next is added and it is kept (as in Word). */
+  const afterSelectedObj = (floatingOnly = false) => {
+    if (shapeEditRef.current) return;
+    const r = restoreSel();
+    const obj = objectAt(r);
+    if (!obj || !inEditor(obj) || (floatingOnly && !obj.matches(FLOAT_SEL))) return;
+    const nr = document.createRange(); nr.setStartAfter(obj); nr.collapse(true);
+    const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(nr);
+    rangeRef.current = nr.cloneRange();
+  };
   /** Insert → Shapes: a shape floats in front of the text where the cursor is, at Word's default size. */
   const insertShape = async (s) => {
     setMenu(null);
@@ -2445,16 +2476,19 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     const [w, h] = shapeSize(s);
     let src;
     try { src = await svgToPng(<ShapeSvg shape={s} w={w} h={h} />, w, h); } catch (err) { toast(err?.message || t('Could not insert the picture'), { type: 'error' }); return; }
-    insertFragment(`<img src="${src}" alt="${escHtml(t(s.label)).slice(0, 200)}" width="${w}" height="${h}" class="wrap-front" data-shape="${s.id}" data-wd-new="1">`);
-    const img = ed.current?.querySelector('img[data-wd-new]');
-    if (!img) return;
-    img.removeAttribute('data-wd-new');
-    // Where the cursor was: its place in the line, kept within the page's width.
-    const room = (img.offsetParent && img.offsetParent !== pageRef.current ? img.offsetParent.clientWidth : contentWidth()) - w;
-    img.style.left = `${Math.round(Math.max(0, Math.min(img.offsetLeft, room)))}px`;
-    img.style.top = `${Math.round(img.offsetTop)}px`;
-    if (!collab) { const hs = hist.current; hs.stack[hs.i] = snapOf(); }
-    emit();
+    afterSelectedObj(); // a shape selected: the new one goes in after it, and it is kept
+    let img = null;
+    insertFragment(`<img src="${src}" alt="${escHtml(t(s.label)).slice(0, 200)}" width="${w}" height="${h}" class="wrap-front" data-shape="${s.id}" data-wd-new="1">`, () => {
+      img = ed.current?.querySelector('img[data-wd-new]');
+      if (!img) return;
+      img.removeAttribute('data-wd-new');
+      intoBlock(img, ed.current); // the caret between paragraphs: in the paragraph next to it, never loose in the page
+      // Where the cursor was: its place in the line, kept within the page's width (placed in the same undo step).
+      const room = (img.offsetParent && img.offsetParent !== pageRef.current ? img.offsetParent.clientWidth : contentWidth()) - w;
+      img.style.left = `${Math.round(Math.max(0, Math.min(img.offsetLeft, room)))}px`;
+      img.style.top = `${Math.round(img.offsetTop)}px`;
+    });
+    if (!img?.isConnected) return;
     ed.current.focus({ preventScroll: true });
     selectImgNode(img);
     setSelImg(img);
@@ -3636,7 +3670,29 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
 
   /* Pictures */
+  /** Delete the selected picture or shape (with its text): one undo step; with Track Changes on, marked deleted. */
+  const deleteSelectedObj = () => {
+    const obj = selImg?.isConnected ? objOf(selImg) : null;
+    if (!obj || !inEditor(obj) || obj.parentElement?.closest('[contenteditable="false"]') || status?.readOnly || !canEdit('text')) return;
+    pushHistory();
+    if (shapeEditRef.current) { shapeEditRef.current = null; setShapeEdit(null); }
+    const r = document.createRange();
+    if (setupRef.current.review.track) {
+      const sr = document.createRange(); sr.selectNode(obj);
+      const res = trackDelete(sr, author, ed.current);
+      if (res?.last?.isConnected) r.setStartAfter(res.last); else if (obj.isConnected) r.setStartAfter(obj); else r.setStart(sr.startContainer, sr.startOffset);
+    } else {
+      r.setStartBefore(obj);
+      obj.remove();
+    }
+    r.collapse(true);
+    const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    rangeRef.current = r.cloneRange();
+    setSelImg(null);
+    changed();
+  };
   const imgOp = (op, val) => {
+    if (op === 'delete') { deleteSelectedObj(); return; }
     if (!canEdit('format')) return;
     if (!selImg?.isConnected) { setSelImg(null); return; }
     pushHistory();
@@ -3649,10 +3705,6 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     } else if (op === 'align') {
       const block = selImg.closest(BLOCK_SEL) || selImg.parentElement;
       if (block && block !== ed.current) block.style.textAlign = val;
-    } else if (op === 'delete') {
-      if (shapeEditRef.current) { shapeEditRef.current = null; setShapeEdit(null); }
-      objOf(selImg).remove();
-      setSelImg(null);
     }
     changed();
   };
@@ -3922,8 +3974,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       return;
     }
     if (selImg?.isConnected && imgSelectedNow()) {
-      // A selected picture: arrows nudge one that floats over the text (Ctrl: a small nudge), Esc lets go of it.
+      // A selected picture: arrows nudge one that floats over the text (Ctrl: a small nudge), Esc lets go of it,
+      // Delete or Backspace removes it (a shape with its text; marked deleted with Track Changes on).
       if (e.key.startsWith('Arrow') && !e.altKey && !e.shiftKey && isFree(wrapOf(selImg)) && objEditable()) { e.preventDefault(); nudgeImg(e.key, mod); return; }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !e.altKey && !e.nativeEvent?.isComposing) { e.preventDefault(); deleteSelectedObj(); return; }
       if (e.key === 'Escape' && !painter && !find.open) {
         e.preventDefault();
         const r = document.createRange(); r.setStartAfter(objOf(selImg)); r.collapse(true);
@@ -3931,6 +3985,26 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
         setSelImg(null);
         return;
       }
+    }
+    if ((e.key === 'Backspace' || (e.key === 'Delete' && !e.shiftKey)) && !e.altKey && !e.nativeEvent?.isComposing && !shapeEditRef.current && !status?.readOnly
+      && allowEdit(setupRef.current.review, 'text')) {
+      // Joining two paragraphs with a shape or floating picture at the join: the browser would delete the object as
+      // the character next to the caret (or refuse to join). They are joined here, keeping every object (as Word does).
+      const sel = document.getSelection();
+      const j = sel?.rangeCount ? joinAtFloats(ed.current, sel.getRangeAt(0), e.key === 'Backspace') : null;
+      if (j) {
+        e.preventDefault();
+        pushHistory();
+        const caret = joinBlocks(j.first, j.second);
+        sel.removeAllRanges(); sel.addRange(caret);
+        rangeRef.current = caret.cloneRange();
+        setSelImg(null);
+        changed();
+        return;
+      }
+      // Next to a floating object in the line: the key deletes the character beyond it, not the object.
+      const past = sel?.rangeCount ? pastFloats(ed.current, sel.getRangeAt(0), e.key === 'Backspace') : null;
+      if (past) { sel.removeAllRanges(); sel.addRange(past); }
     }
     if (e.key === 'Escape') {
       if (painter) { e.preventDefault(); e.stopPropagation(); setPainter(null); return; }
@@ -4052,10 +4126,47 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       // Links within this document come off the clipboard as whole addresses: make them "#id" again.
       html = localLinks(html, window.location, (id) => noteOrphans.current.has(id) || !!ed.current && [...ed.current.querySelectorAll('[id]')].some((n) => n.id === id));
       // Word adds a lot of its own markup; only the formatting the editor understands is kept.
-      insertHtmlInline(sanitizeHtml(clipboardHtml(html)));
+      const clean = sanitizeHtml(clipboardHtml(html));
+      if (floatsOnly(clean)) pasteFloats(clean); else insertHtmlInline(clean);
       if (web.failed) toast(t('{n, plural, one {# picture from the web couldn’t be pasted (the website doesn’t allow copying it). Save it to your computer, then use Insert → Pictures.} other {# pictures from the web couldn’t be pasted (the website doesn’t allow copying them). Save them to your computer, then use Insert → Pictures.}}', { n: web.failed }), { type: 'warning', duration: 8000 });
     } else if (tracking) { if (text) replaceSelection(text); } else insertText(text);
     plainPaste.current = false;
+  };
+  /**
+   * A copied shape or floating picture pasted: whole, inside the caret's paragraph (never loose in the page body),
+   * where it was in its paragraph (a little off a copy already there), selected, as one undo step. A selected shape
+   * is kept: the pasted one goes in after it.
+   */
+  const pasteFloats = (html) => {
+    if (protectedNow()) return;
+    afterSelectedObj();
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    [...tpl.content.children].forEach((n) => n.setAttribute('data-wd-new', '1'));
+    let objs = [];
+    insertFragment(tpl.innerHTML, () => {
+      objs = [...ed.current.querySelectorAll('[data-wd-new]')];
+      objs.forEach((o) => o.removeAttribute('data-wd-new'));
+      settlePasted(objs, ed.current);
+    });
+    if (!objs.length) return;
+    const last = objs[objs.length - 1];
+    const img = last.tagName === 'IMG' ? last : last.querySelector(':scope > img');
+    if (img?.isConnected) {
+      ed.current.focus({ preventScroll: true });
+      selectImgNode(img);
+      setSelImg(img);
+    }
+  };
+  /** Ctrl+C / Ctrl+X (and the ribbon's Copy / Cut) on a selected shape or picture: the object whole, and its text. */
+  const copyObj = (e, cut) => {
+    plainPaste.current = false;
+    if (!selImg?.isConnected || !imgSelectedNow() || !e.clipboardData) return;
+    const { html, text } = objectClip(objOf(selImg));
+    e.preventDefault();
+    e.clipboardData.setData('text/html', html);
+    e.clipboardData.setData('text/plain', text);
+    if (cut) deleteSelectedObj();
   };
   /** Pasted pictures held in the HTML (data: URLs) downscaled and recompressed like inserted ones. */
   const shrinkHtmlPictures = async (h) => {
@@ -5672,7 +5783,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
           <div ref={ed} className={`wd-body wd-editable ${designClass(design)}${setup.hyphenate ? ' hyph' : ''} mk-${markup.insdel ? markup.view : 'none'}${markup.comments ? '' : ' mk-nocomments'}`} lang={rv.lang} spellCheck={!rv.noProof} style={columnStyle(setup)} contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" tabIndex={0}
             aria-label={t('Document body of {name}', { name })} onInput={onInput} onKeyDown={onKeyDown} onKeyUp={onKeyUp} onMouseUp={onMouseUp} onClick={onClickPage}
             onPaste={onPaste} onDrop={onDrop} onPointerDown={onPagePointerDown} onDragStart={(e) => { if (e.target?.tagName === 'IMG') { e.preventDefault(); return; } dragInside.current = true; }} onDragEnd={() => { dragInside.current = false; }}
-            onCopy={() => { plainPaste.current = false; }}
+            onCopy={(e) => copyObj(e, false)} onCut={(e) => copyObj(e, true)}
             onKeyDownCapture={(e) => { if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'v') plainPaste.current = true; }} />
           {objBox && objEditable() && (
             <div className={`wd-objsel${selShape ? ' shape' : ''}${shapeEdit ? ' editing' : ''}`} aria-hidden="true" style={{ left: objBox.x, top: objBox.y, width: objBox.w, height: objBox.h, transform: objBox.rot ? `rotate(${objBox.rot}deg)` : undefined, '--objz': pageZoom(pageRef.current, zoom) }}
