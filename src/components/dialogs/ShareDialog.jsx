@@ -3,13 +3,13 @@ import { Share2, Link2, Globe2, Building2, Lock, X, Copy, Mail, CalendarClock, K
 import { isGuest, defaultGuestExpiry, accessState, sharingPolicyBlock } from '../../sharing/guests';
 import { useDrive } from '../../store/DriveStore';
 import { useUI } from '../../store/UIContext';
-import { effectiveShares, accessOf, canManage } from '../../store/selectors';
+import { effectiveShares, accessOf, canManage, isGuestMe } from '../../store/selectors';
 import { formatDate, formatDateTime } from '../../utils/format';
 import { LINK_EVENTS, linkStatus, linkPath, withLinkToken, shownIp } from '../../utils/sharing';
 import { hashSecret, hasSecret } from '../../data/storage/secrets';
 import { checkShare, summarize, isExternalUser } from '../../dlp/dlp';
 import { isServerMode } from '../../data/storage/mode';
-import { canShareItem } from '../../sharing/canShare';
+import { canShareItem, canUnshareItem } from '../../sharing/canShare';
 import { featureAvailable } from '../common/availability';
 import { Modal, Avatar, RoleSelect, Switch, FileIcon, CommitDateInput } from '../common';
 import { useT } from '../../i18n';
@@ -69,6 +69,9 @@ export default function ShareDialog({ id, onClose }) {
   const access = accessOf(state, item);
   // Changing sharing needs manage rights (owner, team admin/organizer), as the server enforces.
   const manage = canShareItem(state, item);
+  // Outside guests never share (isGuestMe); one who set sharing up before may still take it away.
+  const guestMe = isGuestMe(state);
+  const unshare = !manage && guestMe && canUnshareItem(state, item);
   const policies = state.org.policies;
 
   // Include expired grants so owners can see (and renew) access that has run out.
@@ -310,7 +313,8 @@ export default function ShareDialog({ id, onClose }) {
           </>
         ) : <button className="btn btn-primary" onClick={requestClose}>{t('Done')}</button>}
       </>}>
-      {!manage && <div className="banner warning">{(team ? t('You have {access} access. Only the team’s admins and organizers can change sharing.', { access: access ? t(access.charAt(0).toUpperCase() + access.slice(1)).toLowerCase() : access }) : t('You have {access} access. Only the owner can change sharing.', { access: access ? t(access.charAt(0).toUpperCase() + access.slice(1)).toLowerCase() : access }))}</div>}
+      {!manage && guestMe && <div className="banner warning">{t('Guests can’t share items or create share links. Ask someone at {org} to share it.', { org: state.org.name })}</div>}
+      {!manage && !guestMe && <div className="banner warning">{(team ? t('You have {access} access. Only the team’s admins and organizers can change sharing.', { access: access ? t(access.charAt(0).toUpperCase() + access.slice(1)).toLowerCase() : access }) : t('You have {access} access. Only the owner can change sharing.', { access: access ? t(access.charAt(0).toUpperCase() + access.slice(1)).toLowerCase() : access }))}</div>}
       {dlpPrompt && (
         <div className="dlp-prompt" role="alertdialog" aria-label={t('Sensitive data warning')}>
           <div className="dlp-prompt-head"><ShieldAlert size={18} /> <strong>{dlpPrompt.kind === 'public' ? t('Make this public?') : t('Share outside {org}?', { org: state.org.name })}</strong></div>
@@ -473,7 +477,12 @@ export default function ShareDialog({ id, onClose }) {
                 </>
               ) : manage && s.inheritedFrom && ex !== 'expired' ? (
                 <RoleSelect value={s.role} onChange={(r) => overrideRole(s, r)} small label={t('Access level for {name} on this item', { name: u.name })} />
-              ) : <span className="muted small cap">{t(s.role.charAt(0).toUpperCase() + s.role.slice(1))}</span>}
+              ) : (
+                <>
+                  <span className="muted small cap">{t(s.role.charAt(0).toUpperCase() + s.role.slice(1))}</span>
+                  {unshare && direct && <button className="icon-btn sm" onClick={() => remove(s.userId)} data-tip={t('Remove access')} aria-label={t('Remove access for {name}', { name: u.name })}><X size={15} /></button>}
+                </>
+              )}
             </div>
           );
         })}
@@ -496,7 +505,12 @@ export default function ShareDialog({ id, onClose }) {
               </div>
             );
           })()}
-          {link.enabled && <div className="muted small">{t('Only people who can share this item can change the link.')}</div>}
+          {link.enabled && !unshare && <div className="muted small">{t('Only people who can share this item can change the link.')}</div>}
+          {link.enabled && unshare && (
+            <div className="btn-row">
+              <button className="btn btn-secondary btn-sm" onClick={() => { setLink({ enabled: false }); toast(t('Link sharing turned off'), { type: 'success' }); }}>{t('Turn off link sharing')}</button>
+            </div>
+          )}
         </div>
       ) : (
       <div className="share-section link-section">

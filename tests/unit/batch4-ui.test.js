@@ -115,7 +115,9 @@ describe('a folder that may not exist (U12)', () => {
   it('is worded neutrally, with My Folders first and a softer ask for access', () => {
     const code = src('views/FolderView.jsx');
     expect(code).toContain('This folder doesn’t exist or isn’t shared with you');
-    expect(code).toMatch(/<Link className="btn btn-primary" to="\/folders">\{t\('Go to My Folders'\)\}<\/Link>\{askable && <RequestAccess id=\{folderId\} secondary \/>\}/);
+    // My Folders for members; outside guests have none (audit 6 D4) and go to Shared with Me.
+    expect(code).toMatch(/<Link className="btn btn-primary" to=\{home\.to\}>\{home\.label\}<\/Link>\{askable && <RequestAccess id=\{folderId\} secondary \/>\}/);
+    expect(code).toContain("{ to: '/folders', label: t('Go to My Folders') }");
     expect(code).toContain("t('Ask the owner for access')");
   });
 });

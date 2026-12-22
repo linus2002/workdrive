@@ -5,13 +5,14 @@ import { useDrive } from '../store/DriveStore';
 import { useT } from '../i18n';
 import { useUI } from '../store/UIContext';
 import { useItemActions } from '../store/useItemActions';
-import { accessOf, ancestors, canEdit, canManage, childrenOf, folderRoute, isTrashedDeep, teamUsage, teamRoleOf, unreachableFile } from '../store/selectors';
+import { accessOf, ancestors, canEdit, canManage, childrenOf, folderRoute, isTrashedDeep, teamUsage, teamRoleOf, unreachableFile, isGuestMe, inMyOwnFolders, guestKeepsMyFolders } from '../store/selectors';
 import { formatSize } from '../utils/format';
 import FileBrowser from '../components/files/FileBrowser';
 import PageHeader from '../components/layout/PageHeader';
 import { AvatarStack, EmptyState, FolderGlyph, usePopover, MenuList, ProgressBar } from '../components/common';
 import { canShareItem } from '../sharing/canShare';
 import { isServerMode, serverApi } from '../data/storage';
+import { deleteTeamFolder } from './teamDelete';
 
 export default function FolderView({ mode }) {
   const t = useT();
@@ -34,7 +35,11 @@ export default function FolderView({ mode }) {
 
   const access = folder ? accessOf(state, folder) : team ? (myTeamRole || 'none') : 'owner';
   const noAccess = !missing && access === 'none';
-  const writable = canEdit(access);
+  // Outside guests have no My Folders: what they kept there from before can be opened and deleted, nothing added.
+  const guest = isGuestMe(state);
+  const guestMy = guest && (folder ? inMyOwnFolders(state, folder) : space === 'my');
+  const writable = canEdit(access) && !guestMy;
+  const home = guest ? { to: '/shared-with-me', label: t('Go to Shared with Me') } : { to: '/folders', label: t('Go to My Folders') };
   // Folder opened under the wrong section's URL (e.g. a team folder via /folders/:id) → canonical URL.
   const canonical = folder && !missing ? folderRoute(folder) : null;
   const wrongUrl = canonical && location.pathname.replace(/\/$/, '') !== canonical;
@@ -81,8 +86,17 @@ export default function FolderView({ mode }) {
         {/* The browser can't tell a folder that doesn't exist from one not shared with you: going back to My Folders
             comes first, and asking for access is worded so it fits either case. */}
         {missing
-          ? <EmptyState heading="h1" icon={FolderX} title={t('This folder doesn’t exist or isn’t shared with you')} text={t('It may have been moved or deleted, the link may be wrong, or you may not have access.')} action={<><Link className="btn btn-primary" to="/folders">{t('Go to My Folders')}</Link>{askable && <RequestAccess id={folderId} secondary />}</>} />
-          : <EmptyState heading="h1" icon={Lock} title={t("You don't have access")} text={team && !folder ? (membershipExpired ? t('Your access to "{name}" has expired. Ask a team admin to extend it.', { name: team.name }) : t('You\'re not a member of "{name}". Ask a team admin to add you.', { name: team.name })) : t('Ask the owner to share this folder with you.')} action={<>{askAction}<Link className={`btn ${askable ? 'btn-secondary' : 'btn-primary'}`} to="/folders">{t('Go to My Folders')}</Link></>} />}
+          ? <EmptyState heading="h1" icon={FolderX} title={t('This folder doesn’t exist or isn’t shared with you')} text={t('It may have been moved or deleted, the link may be wrong, or you may not have access.')} action={<><Link className="btn btn-primary" to={home.to}>{home.label}</Link>{askable && <RequestAccess id={folderId} secondary />}</>} />
+          : <EmptyState heading="h1" icon={Lock} title={t("You don't have access")} text={team && !folder ? (membershipExpired ? t('Your access to "{name}" has expired. Ask a team admin to extend it.', { name: team.name }) : t('You\'re not a member of "{name}". Ask a team admin to add you.', { name: team.name })) : t('Ask the owner to share this folder with you.')} action={<>{askAction}<Link className={`btn ${askable ? 'btn-secondary' : 'btn-primary'}`} to={home.to}>{home.label}</Link></>} />}
+      </div>
+    );
+  }
+  // A guest with nothing kept in My Folders from before: there is no My Folders to show.
+  if (mode === 'my' && !folderId && guest && !guestKeepsMyFolders(state)) {
+    return (
+      <div className="page">
+        <EmptyState heading="h1" icon={FolderOpen} title={t('Guests don’t have My Folders')} text={t('As a guest of {org}, you work in the files and folders people share with you. You’ll find them in Shared with Me.', { org: state.org.name })}
+          action={<Link className="btn btn-primary" to="/shared-with-me">{t('Go to Shared with Me')}</Link>} />
       </div>
     );
   }
@@ -103,13 +117,13 @@ export default function FolderView({ mode }) {
   const fullChain = folder ? [...ancestors(state.items, folder.id), folder] : [];
   const firstVisible = fullChain.findIndex((f) => accessOf(state, f) !== 'none');
   const chain = firstVisible < 0 ? [] : fullChain.slice(firstVisible);
-  const rootCrumb = space === 'my' ? { label: t('My Folders'), to: '/folders', folderId: null, space: 'my', droppable: true }
+  const rootCrumb = space === 'my' ? { label: t('My Folders'), to: '/folders', folderId: null, space: 'my', droppable: !guest }
     : space === 'user' ? { label: t('Shared with Me'), to: '/shared-with-me' }
       : { label: team?.name || state.teams.find((t) => t.id === space)?.name, to: `/team-folders/${space}`, folderId: null, space, droppable: writable };
   const crumbs = [
     ...(space.startsWith('t') ? [{ label: t('Team Folders'), to: '/team-folders' }] : []),
     rootCrumb,
-    ...chain.map((f) => ({ label: f.name, to: space.startsWith('t') ? `/team-folders/${space}/${f.id}` : `/folders/${f.id}`, folderId: f.id, space, droppable: canEdit(accessOf(state, f)) })),
+    ...chain.map((f) => ({ label: f.name, to: space.startsWith('t') ? `/team-folders/${space}/${f.id}` : `/folders/${f.id}`, folderId: f.id, space, droppable: canEdit(accessOf(state, f)) && !(guest && inMyOwnFolders(state, f)) })),
   ];
   const activeTeam = space.startsWith('t') ? state.teams.find((t) => t.id === space) : null;
   // Inside a team subfolder `team` is null, so read the role for the folder's team.
@@ -133,7 +147,7 @@ export default function FolderView({ mode }) {
     teamRole === 'admin' && { label: t('Delete team folder'), icon: Trash2, danger: true, onClick: () => ui.openDialog('confirm', {
       title: t('Delete "{name}"?', { name: activeTeam.name }), message: t("{n, plural, one {All files in this team folder will be permanently deleted for all # members. This can't be undone.} other {All files in this team folder will be permanently deleted for all # members. This can't be undone.}}", { n: activeTeam.members.length }), confirmLabel: t('Delete team folder'), danger: true,
       confirmText: activeTeam.name, confirmPrompt: (() => { const [pre, post] = t('Type the team folder name {name} to confirm', { name: '\u0000' }).split('\u0000'); return <>{pre}<strong>{activeTeam.name}</strong>{post}</>; })(),
-      onConfirm: () => { const r = api.deleteTeam(activeTeam.id); if (!r.deleted) { ui.toast(t("{n, plural, one {Can't delete: # item is on legal hold. Release the hold first.} other {Can't delete: # items are on legal hold. Release the hold first.}}", { n: r.held }), { type: 'error', duration: 7000 }); return; } navigate('/team-folders'); ui.toast(t('Team folder deleted'), { type: 'success' }); },
+      onConfirm: () => { deleteTeamFolder({ api, ui, t, team: activeTeam, onDeleted: () => navigate('/team-folders') }); },
     }) },
   ].filter(Boolean);
 
@@ -148,12 +162,12 @@ export default function FolderView({ mode }) {
           <AvatarStack users={memberUsers} max={4} size={26} />
         </button>
       )}
-      {folder && (
+      {folder && !guest && (
         <button className="btn btn-secondary" onClick={() => ui.openDialog('share', { id: folder.id })} disabled={!canShareItem(state, folder)} title={!canShareItem(state, folder) ? (activeTeam ? t('Only the team’s admins and organizers can share this folder') : t('Only the owner can share this folder')) : undefined}>
           <Share2 size={15} /><span className="btn-text">{t('Share')}</span>
         </button>
       )}
-      {!activeTeam && !folder && (
+      {!activeTeam && !folder && writable && (
         <button className="btn btn-secondary" onClick={newFolder} aria-label={t('New folder')}><FolderPlus size={15} /><span className="btn-text">{t('New folder')}</span></button>
       )}
       {activeTeam && !folder && (
@@ -181,7 +195,7 @@ export default function FolderView({ mode }) {
             <span className="truncate">{activeTeam.description}</span>
             <span className="team-storage"><ProgressBar value={(used / activeTeam.quota) * 100} /> {t('{used} of {quota}', { used: formatSize(used), quota: formatSize(activeTeam.quota) })}</span>
           </span>
-        ) : null}
+        ) : guestMy ? t('Guests don’t have My Folders: you can open, download and delete what you keep here, but not add to it.') : null}
         actions={headerActions}
       />
       <FileBrowser

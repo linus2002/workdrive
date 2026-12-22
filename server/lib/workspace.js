@@ -38,6 +38,9 @@ const READER_FIELDS = new Set(['lastOpened', 'favorite']);
 const COMMENT_FIELDS = new Set(['comments', 'annotations']);
 // linkLog: written by the server only (share-link visits); the owner may clear it.
 const MANAGE_FIELDS = new Set(['sharedWith', 'link', 'ownerId', 'linkLog']);
+/** Outside guests: no My Folders of their own, and no sharing (see canWriteTo, guestShareProblem). */
+const GUEST_NO_MY = 'Guests don’t have My Folders. Add files to a folder that is shared with you.';
+const GUEST_NO_SHARING = 'Guests can’t share items or create share links';
 /** An item's contents: frozen while a legal hold covers it (held data can't be rewritten or emptied). */
 const HELD_FIELDS = new Set(['content', 'html', 'book', 'deck', 'sheet', 'slides', 'dataUrl', 'versions']);
 const SERVER_FIELDS = new Set(['favoriteBy', 'openedBy']);
@@ -1110,6 +1113,8 @@ export class Workspace {
     const before = { lists: new Map([...this.lists].map(([c, l]) => [c, l.map])) };
     const ctx = { userId, admin: actor.role === 'Admin', ip, dirty: new Set(), moved: new Set(), removedBlobs: [], superseded: [], droppedBlobs: [], usersChanged: false, prefs: null, sessionsChanged: false, notes: [], prev: new Map(), versionData: [] };
     this.batch = ctx.prev;
+    // Team folders this request deletes (see teamDelRefusal).
+    ctx.teamDels = new Set((Array.isArray(ops) ? ops : []).filter((o) => o && o.c === 'teams' && o.op === 'del' && o.id != null && typeof o.id !== 'object').map((o) => String(o.id).slice(0, 200)));
     const touched = [];
     const rejected = [];
     const perEntity = new Map(); // entity key -> operations on it in this request
@@ -1355,14 +1360,71 @@ export class Workspace {
     this.dlpScan([...(this.bySpace.get(teamId) || EMPTY)].map((id) => this.items[id]), p);
   }
 
+  /**
+   * Outside guests (role Guest) have no My Folders of their own: nothing new goes there, at the top or into a folder
+   * they kept there from before (they can still open, download, rename and delete what they have). In folders and
+   * team folders shared with them they work at the role they were given.
+   */
   canWriteTo(S, parentId, space, userId) {
     if (parentId) {
       const p = this.items[parentId];
-      return !!p && p.type === 'folder' && !isTrashedDeep(this.items, parentId) && canEdit(accessOf(S, p));
+      if (!p || p.type !== 'folder' || isTrashedDeep(this.items, parentId) || !canEdit(accessOf(S, p))) return false;
+      return !(this.isGuest(userId) && !isTeamSpace(p.space) && this.driveOwner(p) === userId);
     }
-    if (space === 'my') return true;
+    if (space === 'my') return !this.isGuest(userId);
     if (typeof space === 'string' && space.startsWith('t')) return ['admin', 'organizer', 'editor'].includes(teamRoleOf(S, space, userId));
     return false;
+  }
+  /**
+   * Why userId can't delete team folder teamId together with everything in it (a Reject), or null: the rules for
+   * deleting each item for good (legal holds, permission, files someone else has checked out).
+   */
+  teamDeleteProblem(S, userId, teamId) {
+    if (activeHolds({ org: this.org }).some((h) => Array.isArray(h.spaces) && h.spaces.includes(teamId))) return new Reject('This team folder is under a legal hold', 403);
+    const role = teamRoleOf(S, teamId, userId);
+    let locked = false;
+    for (const id of this.bySpace.get(teamId) || []) {
+      const it = this.items[id];
+      if (!it) continue;
+      if (blocksPermanentDelete(S, id)) return new Reject('This item is under a legal hold', 403);
+      if (!(canManage(accessOf(S, it)) || ownsToManage(S, it, userId) || ['admin', 'organizer'].includes(role))) return new Reject('This team folder holds items you can’t delete', 403);
+      if (it.lock && it.lock.by !== userId) locked = true;
+    }
+    return locked ? new Reject('Someone else has checked out a file in this team folder', 409, { code: 'locked' }) : null;
+  }
+  /**
+   * A request that deletes a team folder and (first) the files in it, as browsers did before withItems: each of
+   * those files is refused when the team folder's delete would be, so a refusal never leaves the files deleted and
+   * the team folder still there. Null when the delete may go ahead. Worked out once per team and request.
+   */
+  teamDelRefusal(ctx, S, teamId) {
+    if (!ctx.teamDels?.has(teamId)) return null;
+    ctx.teamDelNo ||= new Map();
+    if (!ctx.teamDelNo.has(teamId)) {
+      const team = this.lists.get('teams')?.map.get(teamId)?.v;
+      const no = !team ? null : !this.listAllowed(ctx, 'teams', team, S, 'del') ? new Reject('You can’t change this', 403) : this.teamDeleteProblem(S, ctx.userId, teamId);
+      ctx.teamDelNo.set(teamId, no);
+    }
+    return ctx.teamDelNo.get(teamId);
+  }
+  /** The place is a guest's own My Folders (see canWriteTo): refusals say why. */
+  guestOwnSpace(parentId, space, userId) {
+    if (!this.isGuest(userId)) return false;
+    const p = parentId ? this.items[parentId] : null;
+    return parentId ? !!p && !isTeamSpace(p.space) && this.driveOwner(p) === userId : space === 'my';
+  }
+  /**
+   * Guests can't share: no new people, no new or wider share links. They may still take sharing they set up before
+   * away (remove people, turn a link off). Returns why a change of `f` (sharedWith or link) is refused, or null.
+   */
+  guestShareProblem(userId, f, prev, next) {
+    if (!this.isGuest(userId)) return null;
+    if (f === 'link') return next == null || (isObj(next) && !next.enabled) ? null : GUEST_NO_SHARING;
+    if (f === 'sharedWith') {
+      const had = new Set(arr(prev).map((x) => hashValue(x)));
+      return arr(next).every((x) => had.has(hashValue(x))) ? null : GUEST_NO_SHARING;
+    }
+    return null;
   }
 
   applyItem(ctx, op) {
@@ -1403,7 +1465,9 @@ export class Workspace {
       if (badId) throw new Reject(badId, 400);
       const parentId = v.parentId || null;
       const space = parentId ? this.items[parentId]?.space : (v.space === 'user' || !v.space ? 'my' : v.space);
-      if (!this.canWriteTo(S, parentId, space, userId)) throw new Reject('You can’t add items here', 403);
+      if (!this.canWriteTo(S, parentId, space, userId)) throw new Reject(this.guestOwnSpace(parentId, space, userId) ? GUEST_NO_MY : 'You can’t add items here', 403);
+      // A guest's new item starts unshared (guestShareProblem).
+      if (this.guestShareProblem(userId, 'sharedWith', [], v.sharedWith) || this.guestShareProblem(userId, 'link', null, v.link)) throw new Reject(GUEST_NO_SHARING, 403);
       // A new item starts with the creator's own comments and markup only, and no visit log (the server keeps that).
       if (arr(v.comments).some((c) => c.userId !== userId) || arr(v.annotations).some((a) => a.by != null && a.by !== userId)) throw new Reject('A new item can’t carry other people’s comments', 400);
       const it = { ...v, parentId, space, ownerId: userId, linkLog: [], favoriteBy: v.favorite ? { [userId]: true } : {}, openedBy: v.lastOpened ? { [userId]: v.lastOpened } : {} };
@@ -1451,6 +1515,8 @@ export class Workspace {
         throw new Reject('Someone else changed this at the same time', 409, { code: 'conflict', fields: ['trashed'] });
       }
       if (blocksPermanentDelete(S, op.id)) throw new Reject('This item is under a legal hold', 403);
+      const teamNo = isTeamSpace(cur.space) ? this.teamDelRefusal(ctx, S, cur.space) : null;
+      if (teamNo) throw teamNo;
       // A folder goes with everything inside it: each of those must be the deleter's to delete, and not checked out.
       const ids = [op.id, ...(cur.type === 'folder' ? descendantIds(this.items, op.id) : [])];
       for (const id of ids) {
@@ -1510,6 +1576,8 @@ export class Workspace {
       }
       if (MANAGE_FIELDS.has(f)) {
         if (!manager) throw new Reject('Only the owner can change sharing', 403);
+        const guestNo = this.guestShareProblem(userId, f, cur[f], f in set ? set[f] : null);
+        if (guestNo) throw new Reject(guestNo, 403);
         if (f === 'sharedWith') this.checkSharePolicy(cur.sharedWith, set.sharedWith);
         // The owner may clear the visit log (or drop entries), never add to it.
         if (f === 'linkLog') {
@@ -1594,13 +1662,13 @@ export class Workspace {
       let owner; // whose files it is among after the move: a team folder, or someone's My Folders
       if (target) {
         if (target === cur.id || descendantIds(this.items, cur.id).includes(target)) throw new Reject('Can’t move a folder into itself', 400);
-        if (!this.canWriteTo(S, target, null, userId)) throw new Reject('You can’t move items into that folder', 403);
+        if (!this.canWriteTo(S, target, null, userId)) throw new Reject(this.guestOwnSpace(target, null, userId) ? GUEST_NO_MY : 'You can’t move items into that folder', 403);
         next.parentId = target; next.space = this.items[target].space;
         owner = isTeamSpace(next.space) ? next.space : `my:${this.driveOwner(this.items[target])}`;
       } else {
         const space = viewSpace === 'user' ? 'my' : viewSpace;
         if (space === 'my' && cur.ownerId !== userId) throw new Reject('Only the owner can move this to their own folders', 403);
-        if (!this.canWriteTo(S, null, space, userId)) throw new Reject('You can’t move items there', 403);
+        if (!this.canWriteTo(S, null, space, userId)) throw new Reject(this.guestOwnSpace(null, space, userId) ? GUEST_NO_MY : 'You can’t move items there', 403);
         next.parentId = null; next.space = space;
         owner = isTeamSpace(space) ? space : `my:${cur.ownerId}`;
       }
@@ -2362,10 +2430,24 @@ export class Workspace {
     if (!this.listVisible(c, cur.v, userId, ctx.admin, sees, S)) throw new Reject('Not found', 404);
     if (!this.listAllowed(ctx, c, cur.v, S, op.op === 'del' ? 'del' : 'patch')) throw new Reject('You can’t change this', 403);
     if (c === 'teams' && op.op === 'del') {
-      // A team folder goes only once it is empty (its files deleted first, which holds and permissions decide):
-      // otherwise they would stay behind where nobody could see them, and never be cleaned up.
-      if (activeHolds({ org: this.org }).some((h) => Array.isArray(h.spaces) && h.spaces.includes(op.id))) throw new Reject('This team folder is under a legal hold', 403);
-      if (this.bySpace.get(op.id)?.size) throw new Reject('Delete the files in this team folder first', 409);
+      // A team folder goes only once it is empty: otherwise its files would stay behind where nobody could see them,
+      // and never be cleaned up. Asked to (withItems), it goes together with everything in it, all or nothing:
+      // nothing is deleted when any of it can't be (a legal hold, a file someone else has checked out).
+      const inside = [...(this.bySpace.get(op.id) || [])];
+      if (!inside.length || op.withItems !== true) {
+        if (activeHolds({ org: this.org }).some((h) => Array.isArray(h.spaces) && h.spaces.includes(op.id))) throw new Reject('This team folder is under a legal hold', 403);
+        if (inside.length) throw new Reject('Delete the files in this team folder first', 409);
+      } else {
+        const no = this.teamDeleteProblem(S, userId, op.id);
+        if (no) throw no;
+        for (const id of inside) {
+          if (!this.items[id]) continue;
+          this.removeItem(id);
+          ctx.dirty.add(entityKey('items', id));
+          ctx.removedBlobs.push(id);
+          (ctx.alsoTouched ||= []).push(['items', id]); // the answer tells the browser they are gone
+        }
+      }
     }
     if (c === 'teams' && op.op !== 'del' && !ctx.admin && ((isObj(op.set) && 'quota' in op.set) || (Array.isArray(op.unset) && op.unset.includes('quota')))) {
       throw new Reject('Only admins can change a team folder’s storage limit', 403);
