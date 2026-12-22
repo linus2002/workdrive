@@ -135,6 +135,11 @@ describe('audit 6 drive (server)', () => {
     const move = { c: 'items', id: 'f_from_guest', op: 'patch', set: { parentId: null, space: 'my' }, base: { parentId: hashValue('d_guestf'), space: hashValue('user') } };
     assert.deepEqual(reasons(await gus.ops([move])), [GUEST_NO_MY]);
     assert.equal(s.app.ws.items.f_from_guest.parentId, 'd_guestf');
+    // A file request (a public upload link) into the folder they can edit: refused too; members can.
+    const req = (id) => ({ c: 'fileRequests', id, op: 'put', v: { id, title: 't', folderId: 'd_guestf', enabled: true, uploads: [] } });
+    assert.deepEqual(reasons(await gus.ops([req('fr_guest_0123456789abcdefghij')])), [GUEST_NO_SHARING]);
+    assert.equal(s.app.ws.lists.get('fileRequests').map.has('fr_guest_0123456789abcdefghij'), false);
+    assert.deepEqual(reasons(await ann.ops([req('fr_member_0123456789abcdefghij')])), []);
     // Members share as before.
     assert.deepEqual(reasons(await ann.ops([patchOf(s, 'd_guestf', { link: { enabled: true, access: 'org', role: 'viewer', token: 'tok_d4_member_aaaaaaaaaaa' } })])), []);
   });

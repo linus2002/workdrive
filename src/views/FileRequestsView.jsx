@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Inbox, Plus, Copy, QrCode, ExternalLink, Trash2, ChevronDown, ChevronRight, KeyRound, CalendarClock, UserRound } from 'lucide-react';
 import { useDrive } from '../store/DriveStore';
 import { useUI } from '../store/UIContext';
-import { locationOf, requestTarget } from '../store/selectors';
+import { locationOf, requestTarget, isGuestMe } from '../store/selectors';
 import { formatDate, formatDateTime, toDateInput, fromDateInput } from '../utils/format';
 import { requestStatus, requestUrl } from '../utils/sharing';
 import PageHeader from '../components/layout/PageHeader';
@@ -38,7 +38,8 @@ export default function FileRequestsView() {
     setDateEdit(null);
   };
   const requests = (state.fileRequests || []).filter((r) => r.createdBy === state.meId).sort((a, b) => b.createdAt - a.createdAt);
-  const disabled = !state.org.policies.fileRequests;
+  const guest = isGuestMe(state);
+  const disabled = !state.org.policies.fileRequests || guest;
 
   const copy = async (r) => {
     try { await navigator.clipboard.writeText(requestUrl(r.id)); ui.toast(t('Upload link copied'), { type: 'success' }); } catch { ui.toast(requestUrl(r.id), { type: 'info', duration: 8000 }); }
@@ -53,7 +54,8 @@ export default function FileRequestsView() {
       <PageHeader title={t('File Requests')} subtitle={t('Upload-only links that let anyone send files into your folders.')}
         actions={<button className="btn btn-primary" onClick={() => ui.openDialog('fileRequest', {})} disabled={disabled}><Plus size={16} /> {t('New request')}</button>} />
       <div className="page-scroll">
-        {disabled && <div className="banner warning">{t('Your administrator has turned off file requests. Existing links no longer accept uploads.')}</div>}
+        {guest ? <div className="banner info">{t('Guests can’t create file requests.')}</div>
+          : disabled && <div className="banner warning">{t('Your administrator has turned off file requests. Existing links no longer accept uploads.')}</div>}
         {!requests.length ? (
           <EmptyState icon={Inbox} title={t('No file requests yet')} text={t('Create a request, share the link, and uploads land straight in the folder you choose.')}
             action={<button className="btn btn-primary" onClick={() => ui.openDialog('fileRequest', {})} disabled={disabled}><Plus size={16} /> {t('New request')}</button>} />

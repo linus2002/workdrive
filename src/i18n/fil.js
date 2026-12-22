@@ -7513,4 +7513,5 @@ export default {
   "Nothing is shared with you to add files to yet": "Wala pang ibinahaging folder sa iyo na maaari mong dagdagan ng mga file",
   "Guests can’t share items or create share links. Ask someone at {org} to share it.": "Hindi maaaring magbahagi ng mga item o gumawa ng share link ang mga guest. Hilingin sa isang tao sa {org} na ibahagi ito.",
   "Turn off link sharing": "I-off ang link sharing",
+  "Guests can’t create file requests.": "Hindi maaaring gumawa ng file request ang mga guest.",
 };

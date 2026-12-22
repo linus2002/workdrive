@@ -7513,4 +7513,5 @@ export default {
   "Nothing is shared with you to add files to yet": "Todavía no se ha compartido contigo ninguna carpeta en la que puedas agregar archivos",
   "Guests can’t share items or create share links. Ask someone at {org} to share it.": "Los invitados no pueden compartir elementos ni crear enlaces para compartir. Pide a alguien de {org} que lo comparta.",
   "Turn off link sharing": "Desactivar el uso compartido por enlace",
+  "Guests can’t create file requests.": "Los invitados no pueden crear solicitudes de archivos.",
 };

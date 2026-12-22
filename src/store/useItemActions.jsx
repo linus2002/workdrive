@@ -542,7 +542,7 @@ export function useItemActions() {
       single && !isFolder && { label: t('Preview'), icon: Eye, onClick: () => open(single, extra.siblings), shortcut: 'Space' },
       single && !extra.inFolder && { label: t('Show in folder'), icon: FolderOpen, onClick: () => showInFolder(single) },
       isFolder && editable && !(guest && inMyOwnFolders(state, single)) && { label: t('Create subfolder'), icon: FolderPlus, onClick: () => openDialog('createFolder', { parentId: single.id, space: single.space }) },
-      isFolder && editable && state.org.policies.fileRequests && featureAvailable('fileRequests') && { label: t('Request files'), icon: Inbox, onClick: () => openDialog('fileRequest', { folderId: single.id }) },
+      isFolder && editable && !guest && state.org.policies.fileRequests && featureAvailable('fileRequests') && { label: t('Request files'), icon: Inbox, onClick: () => openDialog('fileRequest', { folderId: single.id }) },
       isFolder && (canManage(accesses[0]) || state.users.find((u) => u.id === state.meId)?.role === 'Admin') && { label: t('Restore to a date…'), icon: History, onClick: () => openDialog('restoreFolder', { folderId: single.id }) },
       { divider: true },
       // Outside guests don't share: the entry shows only to take away sharing they set up before (canUnshareItem).

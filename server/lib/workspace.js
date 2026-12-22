@@ -2456,6 +2456,8 @@ export class Workspace {
         this.checkTeamMembers(op.id, [], v.members);
       }
       if (c === 'fileRequests' && this.org?.policies?.fileRequests === false && !ctx.admin) throw new Reject('File requests are turned off by your administrator', 403);
+      // A file request is a public upload link: outside guests can't make share links, so they can't make these either.
+      if (c === 'fileRequests' && this.isGuest(userId)) throw new Reject(GUEST_NO_SHARING, 403);
       if (c === 'fileRequests') {
         // Its id is the request's address (/request/<id>), and all an outsider needs to send files: a new one must be
         // as hard to guess as a share link's token. Requests made before keep their ids.
