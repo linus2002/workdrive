@@ -7490,6 +7490,7 @@ export default {
   "{n, plural, one {# person + link} other {# people + link}}": "{n, plural, other {# tao + link}}",
   "Delete Shape": "Burahin ang Hugis",
   "Turn off Track Changes to move pictures in the text: moves can’t be marked as tracked changes.": "I-off ang Track Changes para ilipat ang mga larawan sa teksto: hindi maaaring markahan bilang tracked changes ang paglipat.",
+  "Someone else changed the paragraph with the shape you were typing in, and the shape is no longer there.": "May ibang nagbago sa talatang may hugis na sinusulatan mo, at wala na roon ang hugis.",
   "Only text can go in a shape.": "Teksto lang ang maaaring ilagay sa isang hugis.",
   "Turn off Track Changes to type in shapes: text in shapes can’t be marked as tracked changes.": "I-off ang Track Changes para mag-type sa mga hugis: hindi maaaring markahan bilang tracked changes ang teksto sa mga hugis.",
   "Type text in the shape (double-click it, or press Enter)": "Mag-type ng teksto sa hugis (i-double-click ito, o pindutin ang Enter)",

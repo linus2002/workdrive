@@ -30,7 +30,7 @@ import { CITE_STYLES, CAPTION_LABELS, TA_CATEGORIES, BIBLIO_TITLES, citeText, bi
 import { SourcesDialog } from './references';
 import { userKey } from './userData';
 import { MARKUP_VIEWS, PROTECT_MODES, LANGUAGES, allowEdit, revisionsIn, revEl, trackDelete, markInserted, trackedInsertBlocks, settle as settleRev, revText, BREAK_SEL, isBreak, breakNextTo, docAccessibility, grammarIn, compareTexts } from './docReview';
-import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, importNotes, fixDupIds, fixSplit, likeCase, replacementFor, spellingFor, localLinks, clipboardHtml, textPoint, textOffset as textOffsetIn, textChange } from './docEdit';
+import { tableModel, writeTable, gridRowCol, retagEl, syncNotes, importNotes, fixDupIds, fixSplit, likeCase, replacementFor, spellingFor, localLinks, clipboardHtml, textPoint, textOffset as textOffsetIn, textChange, entryText } from './docEdit';
 import {
   SpellingPane, ThesaurusPane, AccessibilityPane, ReviewingPane, ReadAloudBar, WordCountDialog, LanguageDialog, RestrictDialog, LockTrackingDialog,
   CompareResultDialog,
@@ -761,8 +761,8 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   // being typed in; their carets are drawn in their colour with their name.
   // Others' changes re-measure the word and page counts (and the rest of the status bar) like typing does.
   const appliedRef = useRef(null);
-  appliedRef.current = () => { scheduleCounts(); refresh(); };
-  const onApplied = useCallback(() => appliedRef.current?.(), []);
+  appliedRef.current = (info) => { if (info?.others) liveShapeResume(); scheduleCounts(); refresh(); };
+  const onApplied = useCallback((info) => appliedRef.current?.(info), []);
   const live = useDocLive({ ed, setupRef, setSetup: setSetupState, collab, readOnly: false, onApplied, startHtml: html, clean: cleanMf });
   liveRef.current = collab ? live : null;
   useEffect(() => { if (collab) setHistState(live.hist); }, [collab, live.hist]);
@@ -1762,10 +1762,10 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   };
   const deleteBookmark = (nm) => { if (!canEdit('format')) return; pushHistory(); ed.current.querySelector(`.doc-bookmark[id="${CSS.escape(nm)}"]`)?.remove(); changed(); setDlg({ kind: 'bookmark' }); };
   const crossRefTargets = () => ({
-    headings: [...ed.current.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter((h) => h.textContent.trim()).map((h) => ({ el: h, label: h.textContent.trim().slice(0, 80), level: Number(h.tagName[1]) })),
+    headings: [...ed.current.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter((h) => entryText(h)).map((h) => ({ el: h, label: entryText(h).slice(0, 80), level: Number(h.tagName[1]) })),
     bookmarks: bookmarkNames().map((n) => ({ id: n, label: n })),
     captions: Object.fromEntries(CAPTION_LABELS.map((L) => [L, [...ed.current.querySelectorAll(`p.doc-caption.cap-${L.toLowerCase()}`)].map((el) => ({
-      el, label: el.textContent.trim().slice(0, 80), ref: `${L} ${el.querySelector('.cap-num')?.textContent || ''}`.trim(),
+      el, label: entryText(el).slice(0, 80), ref: `${L} ${el.querySelector('.cap-num')?.textContent || ''}`.trim(),
     }))])),
   });
   const insertCrossRef = (type, target, asLink) => {
@@ -1777,7 +1777,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       if (!target.el.isConnected) return;
       if (!target.el.id) target.el.id = `Ref${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
       id = target.el.id;
-      text = type === 'heading' ? target.el.textContent.trim() : target.ref;
+      text = type === 'heading' ? entryText(target.el) : target.ref;
     }
     if (asLink) insertFragment(`<a href="#${id}">${escHtml(text)}</a>`); else insertText(text);
   };
@@ -2357,6 +2357,28 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       setSelImg(img);
     }
   };
+  /**
+   * Co-editing: someone else's change redrew the paragraph holding the shape being typed in. The page has put the
+   * caret back in the shape's new text (docLive): typing goes on there. If the shape is gone, say so.
+   */
+  const liveShapeResume = () => {
+    const old = shapeEditRef.current;
+    if (!old || old.isConnected) return;
+    const a = document.activeElement;
+    const ts = a?.classList?.contains('wd-shape-text') && inEditor(a) && a.getAttribute('contenteditable') === 'true' ? a : null;
+    const img = ts?.parentElement?.querySelector(':scope > img');
+    if (!ts || !img) {
+      shapeEditRef.current = null;
+      setShapeEdit(null);
+      toast(t('Someone else changed the paragraph with the shape you were typing in, and the shape is no longer there.'), { type: 'warning' });
+      return;
+    }
+    shapeEditRef.current = ts.parentElement;
+    setShapeEdit(ts.parentElement);
+    setSelImg(img);
+    const sel = document.getSelection();
+    if (sel?.rangeCount) rangeRef.current = sel.getRangeAt(0).cloneRange();
+  };
   const exitShapeTextRef = useRef(exitShapeText);
   exitShapeTextRef.current = exitShapeText;
   /** Text pasted or dropped in a shape: as plain text, its lines as line breaks. */
@@ -2478,15 +2500,15 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
   const tocInner = (box, opt = {}) => {
     const levels = opt.levels || Number(/lv-(\d)/.exec(box?.className || '')?.[1] || 3);
     const pages = opt.pages ?? !box?.classList.contains('toc-nopg');
-    const hs = [...ed.current.querySelectorAll(['h1', 'h2', 'h3'].slice(0, levels).join(','))].filter((h) => !h.closest(GEN) && h.textContent.trim());
-    const body = hs.length ? hs.map((h) => entry(`toc-${h.tagName[1]}`, h.textContent.trim(), ensureId(h), pageOf(h), pages)).join('')
+    const hs = [...ed.current.querySelectorAll(['h1', 'h2', 'h3'].slice(0, levels).join(','))].filter((h) => !h.closest(GEN) && entryText(h));
+    const body = hs.length ? hs.map((h) => entry(`toc-${h.tagName[1]}`, entryText(h), ensureId(h), pageOf(h), pages)).join('')
       : '<p>No table of contents entries found. Use the Heading styles (Home tab) for the titles you want listed.</p>';
     return `<p class="toc-title">${opt.title ? escHtml(opt.title) : titleIn(box, '.toc-title', 'Contents')}</p>${body}`;
   };
   const tofInner = (box, label) => {
     const L = label || CAPTION_LABELS.find((x) => box?.classList.contains(`cap-${x.toLowerCase()}`)) || 'Figure';
     const caps = [...ed.current.querySelectorAll(`p.doc-caption.cap-${L.toLowerCase()}`)];
-    return caps.length ? caps.map((c) => entry('tof-entry', c.textContent.trim(), ensureId(c, 'Cap'), pageOf(c))).join('') : `<p>No table of figures entries found (no “${L}” captions yet).</p>`;
+    return caps.length ? caps.map((c) => entry('tof-entry', entryText(c), ensureId(c, 'Cap'), pageOf(c))).join('') : `<p>No table of figures entries found (no “${L}” captions yet).</p>`;
   };
   const indexInner = () => {
     const map = new Map();
@@ -4143,7 +4165,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
     if (v.mode === 'outline') setOlCss(outlineCssOf());
     if (v.split && mirrorDirty.current) { mirrorDirty.current = false; setMirror(el.innerHTML); } // only after a change
     if (!v.nav) return;
-    const hs = [...el.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter((h) => h.textContent.trim());
+    const hs = [...el.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter((h) => entryText(h));
     navEls.current = hs;
     const r = rangeRef.current;
     const at = r && inEditor(r.startContainer) ? r.startContainer : null;
@@ -4164,7 +4186,7 @@ export default function DocEditor({ html, onChange, name = 'Document', onSave, t
       const p = Math.min(n - 1, Math.max(0, Math.floor((b.getBoundingClientRect().top - top0) / z / ph)));
       if (list[p].lines.length < 9) list[p].lines.push({ t: t.slice(0, 48), h: /^H[1-6]$/.test(b.tagName) });
     }
-    setNav({ headings: hs.map((h) => ({ level: Number(h.tagName[1]), text: h.textContent.trim().slice(0, 120) })), current: cur, pages: list });
+    setNav({ headings: hs.map((h) => ({ level: Number(h.tagName[1]), text: entryText(h).slice(0, 120) })), current: cur, pages: list });
   };
   // Split: the lower pane is copied again only when the document changed (not after every click or pause: long
   // documents with pictures were copied whole each time).

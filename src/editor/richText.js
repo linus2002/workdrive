@@ -12,7 +12,8 @@ import { DEFAULT_MERGE, validMerge, mfLabel } from './mail';
 import { DEFAULT_DESIGN, validDesign, isDefaultDesign, designVars, designClass, cssVarText, watermarkSize, COLOR_SETS, FONT_SETS, SPACING, BORDERS } from './design';
 import { shrinkPicture, dataUrlBytes } from './images';
 import { t } from '../i18n/core';
-import { isShapeId, shapeColor, shapeFlip, offsetPx, rotationDeg, parseShapeDocName, shapeDocName, holdsText, shapeVAlign, SHAPE_TEXT_INSET, SHAPE_PRST, shapeOfPrst, SHAPE_FILL, SHAPE_LINE } from './shapeAttrs';
+import { isShapeId, shapeColor, shapeFlip, offsetPx, rotationDeg, parseShapeDocName, shapeDocName, holdsText, shapeVAlign, SHAPE_TEXT_INSET, SHAPE_PRST, shapeOfPrst, SHAPE_FILL, SHAPE_LINE, textColorFor } from './shapeAttrs';
+import { shapeColors } from './drawingColor';
 
 /* ---------------- Page setup ---------------- */
 
@@ -940,13 +941,10 @@ export async function docxToHtml(blob) {
     // A shape written here names itself exactly (its colours and flip as drawn); others are read from the drawing.
     const named = parseShapeDocName(c.getElementsByTagNameNS(WP_NS, 'docPr')[0]?.getAttribute('name'));
     if (named && SHAPE_PRST[named.shape] === SHAPE_PRST[id]) id = named.shape;
-    const colorOf = (el) => {
-      if (kid(el, 'noFill')) return 'none';
-      const v = kid(kid(el, 'solidFill'), 'srgbClr')?.getAttribute('val');
-      return v && HEX6.test(v) ? `#${v.toLowerCase()}` : null;
-    };
+    // Its colours: its own fill / outline (any colour kind, theme colours from the file's theme), else its style's.
+    const col = shapeColors(wsp, themeDoc);
     const flipOf = `${on('flipH') ? 'h' : ''}${on('flipV') ? 'v' : ''}`;
-    const shape = { shape: id, fill: named ? named.fill : colorOf(spPr), line: named ? named.line : ln ? colorOf(ln) : null, flip: named ? named.flip : shapeFlip(flipOf) };
+    const shape = { shape: id, fill: named ? named.fill : col.fill, line: named ? named.line : col.line, flip: named ? named.flip : shapeFlip(flipOf) };
     if (id.toLowerCase().includes('line')) shape.flip = null;
     // The fallback picture (written by this editor or by Word), else the shape is drawn here.
     const blip = fallback?.getElementsByTagNameNS(A_NS, 'blip')[0];
@@ -965,7 +963,9 @@ export async function docxToHtml(blob) {
         lines.push(b.innerHTML.replace(/<br>$/, ''));
       }
       const anchor = kid(wsp, 'bodyPr')?.getAttribute('anchor');
-      if (lines.some((l) => l.replace(/<[^>]*>/g, '').trim())) text = { html: lines.join('<br>'), align, valign: anchor === 't' ? 'top' : anchor === 'b' ? 'bottom' : null };
+      // Text with no colour of its own: the style's font colour, else Word's colour for the fill (white on dark).
+      const color = named ? null : col.text || textColorFor(shape.fill);
+      if (lines.some((l) => l.replace(/<[^>]*>/g, '').trim())) text = { html: lines.join('<br>'), align, color, valign: anchor === 't' ? 'top' : anchor === 'b' ? 'bottom' : null };
     }
     return { src, shape, text };
   };
@@ -1033,7 +1033,7 @@ export async function docxToHtml(blob) {
     // A shape with text: its box takes the placement, so the text moves and turns with it.
     if (ws?.text) {
       const t = ws.text;
-      return `<span class="wd-shape-box${cls ? ` ${cls}` : ''}"${st.length ? ` style="${st.join('; ')}"` : ''}${t.valign ? ` data-valign="${t.valign}"` : ''}><img src="${src}" alt="${esc(alt.slice(0, 300))}"${size}${shapeAttrs}><span class="wd-shape-text"${t.align ? ` style="text-align: ${t.align}"` : ''}>${t.html}</span></span>`;
+      return `<span class="wd-shape-box${cls ? ` ${cls}` : ''}"${st.length ? ` style="${st.join('; ')}"` : ''}${t.valign ? ` data-valign="${t.valign}"` : ''}><img src="${src}" alt="${esc(alt.slice(0, 300))}"${size}${shapeAttrs}><span class="wd-shape-text"${t.align || t.color ? ` style="${[t.align && `text-align: ${t.align}`, t.color && `color: ${t.color}`].filter(Boolean).join('; ')}"` : ''}>${t.html}</span></span>`;
     }
     return `<img src="${src}" alt="${esc(alt.slice(0, 300))}"${size}${place}${shapeAttrs}>`;
   };
