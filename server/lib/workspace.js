@@ -72,8 +72,12 @@ const AUDIT_ENTRY_BYTES = 8 * 1024;
  * patches to one large item would make the server compare it over and over.
  */
 const OPS_PER_ENTITY = 50;
-/** A new team folder's storage limit (as the app sets it): only admins choose another. */
-const TEAM_QUOTA = 50 * 1024 ** 3;
+/**
+ * A new team folder's storage limit when someone who isn't an admin makes it (admins choose their own, 50 GB in the
+ * app); an admin can raise it in Admin Console. Larger, a member could escape their My Folders limit by making team
+ * folders.
+ */
+export const MEMBER_TEAM_QUOTA = 5 * 1024 ** 3;
 /**
  * Item ids: they are also the keys of the item's stored bytes, so the same characters as blob keys, and never a
  * key of the server's own (presentation media are stored as media_<hash>, versions as <id>@v<no>).
@@ -279,8 +283,18 @@ const takeFrom = (map, key, id) => { const s = map.get(key); if (s) { s.delete(i
  * What changed since live updates were last sent (see drain()). items: id -> the item before the first change
  * (undefined when it didn't exist); lists: key -> { c, id, prev }.
  */
+/** Where a version's stored contents are counted (Workspace.vsize). */
+const versionKey = (itemId, versionId) => `${itemId}\n${versionId}`;
+/** Bytes a version's contents take stored (as JSON, see db.putVersionData). */
+const storedVersionBytes = (heavy) => Buffer.byteLength(JSON.stringify(heavy));
+/** A version's contents still carried inline (VERSION_HEAVY fields), or null when it has none. */
+const heavyOfVersion = (v) => {
+  let heavy = null;
+  for (const f of VERSION_HEAVY) if (v[f] !== undefined && v[f] !== null) (heavy ||= {})[f] = v[f];
+  return heavy;
+};
 /** Where an item's bytes count against a quota: its owner's My Folders, or its team folder. */
-const usageKey = (it) => (it.space === 'my' || !it.space ? `my:${it.ownerId}` : String(it.space));
+export const usageKey = (it) => (it.space === 'my' || !it.space ? `my:${it.ownerId}` : String(it.space));
 /** The text the server has for a file, for the data protection check (it never parses uploaded bytes). */
 const itemText = (it) => {
   const parts = [it.name];
@@ -403,6 +417,8 @@ export class Workspace {
     this.bySpace = new Map(); // space -> Set(ids)
     this.ownedBy = new Map(); // userId -> Set(ids)
     this.sharedTo = new Map(); // userId -> Set(ids shared with them directly)
+    this.vsize = new Map(); // versionKey(item, version) -> bytes of that version's stored contents (see sizeOf)
+    this.vpend = null; // the same for version contents a request is about to store (see apply)
     // Items saved before version contents were kept apart carry them inline: move them out once.
     this.db.tx(() => {
       for (const [id, it] of Object.entries(this.items)) {
@@ -410,6 +426,7 @@ export class Workspace {
         if (x !== it) { this.items[id] = x; this.db.putEntity('items', id, 0, x); }
       }
     });
+    for (const r of this.db.versionDataSizes?.() || []) this.vsize.set(versionKey(r.item_id, r.version_id), Number(r.n) || 0);
     this.bytes = new Map(); // itemId -> { blobKey: etag }
     for (const b of this.db.allBlobs()) this.bytes.set(b.item_id, { ...(this.bytes.get(b.item_id) || {}), [b.key]: b.etag });
     this.usage = new Map(); // usageKey -> bytes of files stored there (each person's My Folders, each team folder)
@@ -489,9 +506,18 @@ export class Workspace {
     const adding = now - contentBytes(prev);
     if (!(adding > 0)) return;
     if (now > MAX_CONTENT_TOTAL) throw new Reject('This file is too large to save. Its contents can be at most 40 MB.', 413, { code: 'too_large' });
+    // Edits made live and not saved yet are held in memory too (lib/rooms.js); this item's own are what's being saved.
+    this.checkContentRoom(adding, this.liveContent?.(next?.id ?? prev?.id) || 0);
+  }
+  /**
+   * Refuses `adding` more bytes of contents when all contents together (stored, plus `live`: edits made live and not
+   * saved yet, see lib/rooms.js) would be more than the server keeps in memory (contentBudget).
+   */
+  checkContentRoom(adding, live = this.liveContent?.() || 0) {
+    if (!(adding > 0)) return;
     const budget = this.contentBudget ?? defaultContentBudget();
-    if (budget > 0 && this.contentTotal + adding > budget) {
-      console.warn(`[workspace] Refused ${adding} more bytes of file contents: the server holds ${this.contentTotal} of ${budget} (CONTENT_MEMORY_MB)`);
+    if (budget > 0 && this.contentTotal + live + adding > budget) {
+      console.warn(`[workspace] Refused ${adding} more bytes of file contents: the server holds ${this.contentTotal} (+${live} unsaved live edits) of ${budget} (CONTENT_MEMORY_MB)`);
       throw new Reject('The server has no room for more file contents. Ask your admin to free up space.', 507, { code: 'content_full' });
     }
   }
@@ -524,17 +550,34 @@ export class Workspace {
     { const n = this.sizeOf(it); this.counted.set(it.id, n); if (n > 0) { const k = usageKey(it); this.usage.set(k, (this.usage.get(k) || 0) + n); } }
   }
   /**
-   * The bytes an item counts for against a quota: what is really stored for it — its contents (contentBytes) and
-   * its stored bytes, versions' and staged uploads' (id@v9xxxxx) included. Never the size it says: anyone who can
-   * edit a file can set that, so it can't use up (or reserve) anyone's storage. With key and size: as if `size`
-   * bytes were stored under key.
+   * The bytes an item counts for against a quota: what is really stored for it — its contents (contentBytes), its
+   * earlier versions' contents (stored apart, see externalize; only versions still on its list count, so deleting
+   * or trimming versions gives the space back) and its stored bytes, versions' and staged uploads' (id@v9xxxxx)
+   * included. Never the size it says: anyone who can edit a file can set that, so it can't use up (or reserve)
+   * anyone's storage. With key and size: as if `size` bytes were stored under key.
    */
   sizeOf(it, key = null, size = 0) {
     const sz = (k) => (k === key ? Number(size) || 0 : Number(this.db.blob(k)?.size) || 0);
-    let n = contentBytes(it);
+    let n = contentBytes(it) + this.versionBytes(it);
     const keys = new Set(Object.keys(this.bytes?.get(it?.id) || {}));
     if (key) keys.add(key);
     for (const k of keys) n += sz(k);
+    return n;
+  }
+  /**
+   * Bytes of an item's version contents: stored ones as stored (or about to be, by the request being applied),
+   * ones still inline (a version a live room is adding, before it's stored apart) as they would be stored.
+   */
+  versionBytes(it) {
+    if (!it || !Array.isArray(it.versions) || !it.versions.length) return 0;
+    let n = 0;
+    for (const v of it.versions) {
+      if (!v || typeof v !== 'object' || typeof v.id !== 'string') continue;
+      const heavy = heavyOfVersion(v);
+      if (heavy) { n += storedVersionBytes(heavy); continue; }
+      const k = versionKey(it.id, v.id);
+      n += this.vpend?.get(k) ?? this.vsize?.get(k) ?? 0;
+    }
     return n;
   }
   unindex(it) {
@@ -560,6 +603,16 @@ export class Workspace {
     else { const team = this.lists.get('teams')?.map.get(item.space)?.v; quota = Number(team?.quota) || 0; where = team?.name || 'this team folder'; }
     const used = (this.usage.get(k) || 0) + (k.startsWith('my:') ? this.mediaUse?.get(k.slice(3)) || 0 : 0); // + their media
     if (quota > 0 && used + adding > quota) throw new Reject(`Not enough storage space in ${where}`, 413);
+    // The organization's total (Admin Console → Storage): everyone's My Folders, every team folder, all media.
+    const total = Number(this.org?.quota) || 0;
+    if (total > 0 && this.usedTotal() + adding > total) throw new Reject('Not enough storage space in your organization', 413);
+  }
+  /** Everything stored, as counted against quotas: every My Folders and team folder, and all presentation media. */
+  usedTotal() {
+    let n = 0;
+    for (const v of this.usage.values()) n += v;
+    for (const v of this.mediaUse?.values() || []) n += v;
+    return n;
   }
   /** Remember an item's value before its first change (for live updates, and for the request being applied). */
   noteItem(id, prev) {
@@ -1110,6 +1163,7 @@ export class Workspace {
     const before = { lists: new Map([...this.lists].map(([c, l]) => [c, l.map])) };
     const ctx = { userId, admin: actor.role === 'Admin', ip, dirty: new Set(), moved: new Set(), removedBlobs: [], superseded: [], droppedBlobs: [], usersChanged: false, prefs: null, sessionsChanged: false, notes: [], prev: new Map(), versionData: [] };
     this.batch = ctx.prev;
+    this.vpend = new Map(); // sizes of the version contents in ctx.versionData (counted before they're stored)
     const touched = [];
     const rejected = [];
     const perEntity = new Map(); // entity key -> operations on it in this request
@@ -1132,6 +1186,7 @@ export class Workspace {
           try {
             this.db.tx(() => this.applyOne(ctx, { ...op, id }));
           } catch (e) {
+            for (const [itemId, vid] of ctx.versionData.slice(vdBefore)) this.vpend.delete(versionKey(itemId, vid));
             ctx.versionData.length = vdBefore; // version contents of a refused change are never stored
             if (!(e instanceof Reject)) {
               // Malformed input that got past the checks (a bug): refuse this operation only, never take the whole
@@ -1150,10 +1205,12 @@ export class Workspace {
       });
     } catch (e) {
       this.batch = null;
+      this.vpend = null;
       this.load(); // memory goes back to what the database has (the transaction was undone)
       throw e;
     } finally {
       this.batch = null;
+      this.vpend = null;
     }
     if (ctx.prefs) this.pend.prefs.add(userId);
     if (ctx.sessionsChanged) this.pend.sessions = true;
@@ -2326,8 +2383,8 @@ export class Workspace {
         const why = teamProblem(v); if (why) throw new Reject(why, 400);
         // A team folder id that still has files (e.g. a deleted team's) can't be taken by a new team.
         if (this.bySpace.get(op.id)?.size) throw new Reject('This team folder id is already in use', 409);
-        // Storage limits are the organization's admins' to set: a new team folder gets the usual one.
-        if (!ctx.admin) v.quota = TEAM_QUOTA;
+        // Storage limits are the organization's admins' to set: a team folder a member makes starts small.
+        if (!ctx.admin) v.quota = MEMBER_TEAM_QUOTA;
         this.checkTeamMembers(op.id, [], v.members);
       }
       if (c === 'fileRequests' && this.org?.policies?.fileRequests === false && !ctx.admin) throw new Reject('File requests are turned off by your administrator', 403);
@@ -2524,7 +2581,14 @@ export class Workspace {
     // Items deleted for good (and ids used again for a new item) take their stored version contents along.
     const gone = [...ctx.dirty].filter((k) => k.startsWith('items|')).map((k) => k.slice(6)).filter((id) => !this.items[id]);
     this.dropVersionData([...gone, ...(ctx.fresh || [])]);
-    for (const [itemId, vid, heavy] of ctx.versionData || []) if (this.items[itemId] && !this.db.versionData(itemId, vid)) this.db.putVersionData(itemId, vid, heavy);
+    for (const [itemId, vid, heavy] of ctx.versionData || []) {
+      if (!this.items[itemId] || this.db.versionData(itemId, vid)) continue;
+      this.db.putVersionData(itemId, vid, heavy);
+      const k = versionKey(itemId, vid);
+      this.vsize.set(k, this.vpend?.get(k) ?? storedVersionBytes(heavy));
+    }
+    // A new item under an id used before: counted again now that the old item's version contents are gone.
+    for (const id of ctx.fresh || []) { const it = this.items[id]; if (it) { this.unindexUsage(it); this.indexUsage(it); } }
     if (!ctx.dirty.size && !ctx.prefs) return;
     this.db.tx(() => {
       for (const k of ctx.dirty) {
@@ -2590,8 +2654,14 @@ export class Workspace {
       if (!any) return v;
       // A version's contents are written once: what's stored for an existing version is never replaced.
       if (sink) {
-        if ((fresh || !this.db.versionData(it.id, v.id)) && !sink.some((x) => x[0] === it.id && x[1] === v.id)) sink.push([it.id, v.id, heavy]);
-      } else if (!this.db.versionData(it.id, v.id)) this.db.putVersionData(it.id, v.id, heavy);
+        if ((fresh || !this.db.versionData(it.id, v.id)) && !sink.some((x) => x[0] === it.id && x[1] === v.id)) {
+          sink.push([it.id, v.id, heavy]);
+          this.vpend?.set(versionKey(it.id, v.id), storedVersionBytes(heavy)); // counted from now (see sizeOf)
+        }
+      } else if (!this.db.versionData(it.id, v.id)) {
+        this.db.putVersionData(it.id, v.id, heavy);
+        this.vsize?.set(versionKey(it.id, v.id), storedVersionBytes(heavy));
+      }
       changed = true;
       const light = { ...v, stored: true };
       for (const f of VERSION_HEAVY) delete light[f];
@@ -2605,7 +2675,7 @@ export class Workspace {
   dropVersionData(ids) {
     const set = new Set(ids);
     if (!set.size) return;
-    for (const { item_id: id, version_id: vid } of this.db.versionDataKeys()) if (set.has(id)) this.db.deleteVersionData(id, vid);
+    for (const { item_id: id, version_id: vid } of this.db.versionDataKeys()) if (set.has(id)) { this.db.deleteVersionData(id, vid); this.vsize?.delete(versionKey(id, vid)); }
   }
   /** Drop stored version contents whose item or version is gone (run with the other periodic clean-ups). */
   cleanVersionData() {
@@ -2613,7 +2683,7 @@ export class Workspace {
     for (const { item_id: id, version_id: vid } of this.db.versionDataKeys()) {
       const it = this.items[id];
       if (it && arr(it.versions).some((v) => v?.id === vid)) continue;
-      this.db.deleteVersionData(id, vid); n++;
+      this.db.deleteVersionData(id, vid); this.vsize?.delete(versionKey(id, vid)); n++;
     }
     return n;
   }

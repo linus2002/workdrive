@@ -72,6 +72,8 @@ export function authStep(e) {
 }
 const PAUSE_RETRY_MS = 10000;
 const TOO_LARGE_RETRY_MS = 30000;
+/** Refused for want of storage space (the quota, or the server's memory for contents), not for being too large. */
+const noSpace = (e) => e?.data?.code === 'quota' || e?.data?.code === 'content_full';
 // What one batch may hold: below the server's limits (server/lib/rooms.js MAX_OPS, 16 MB a request), with room to spare.
 export const CHUNK_OPS = 4000;
 export const CHUNK_BYTES = 3 * 1024 * 1024;
@@ -153,7 +155,8 @@ const savePending = (itemId, rec) => qtx('readwrite', (s) => (rec ? s.put(rec, i
  *                sent again with the next change or in a while — "This document is too large to save. Remove some
  *                pictures."
  *   saveError    the server took the changes but couldn't write the file ('disk' | 'quota' | 'too_large'); it
- *                keeps trying — "Couldn't save. Retrying…"
+ *                keeps trying — "Couldn't save. Retrying…". Also 'quota' while the server refuses changes that
+ *                don't fit the storage quota (or its memory for contents): they stay here and go again later.
  *   paused       'signin' | 'needs2fa' | 'password': sending waits until this person signs in again, sets up
  *                two-factor sign-in or chooses a new password; nothing is lost meanwhile
  * }
@@ -178,7 +181,7 @@ export class RoomClient {
     this.derived = null;
     this.pendingSeed = null; // content converted here, given to the server with the first change
     this.rev = null; // the file's revision this browser's copy was made from (given back with a seed)
-    this.blocked = null; // 'too_large' | 'refused': changes are held back (see status)
+    this.blocked = null; // 'too_large' | 'no_space' | 'refused': changes are held back (see status)
     this.paused = null; // see authStep
     this.saveError = null;
     this.readOnlyReason = null;
@@ -220,7 +223,7 @@ export class RoomClient {
     const held = !!(this.blocked || this.paused);
     this.l.onStatus?.({
       saving: this.busy() && !held, unsent: this.busy(), offline: this.offline, error: this.error, readOnly: !this.canEdit,
-      readOnlyReason: this.canEdit ? null : this.readOnlyReason || 'access', tooLarge: this.blocked === 'too_large', saveError: this.saveError, paused: this.paused,
+      readOnlyReason: this.canEdit ? null : this.readOnlyReason || 'access', tooLarge: this.blocked === 'too_large', saveError: this.blocked === 'no_space' ? 'quota' : this.saveError, paused: this.paused,
     });
   }
   pending() { return [...(this.inflight?.ops || []), ...this.queued]; }
@@ -430,7 +433,7 @@ export class RoomClient {
     for (const op of ops) this.queued.push(op);
     if (derived) this.derived = derived;
     // Held back because the file was too large: a new change may make it smaller, so try again with it.
-    if (this.blocked === 'too_large') { this.blocked = null; clearTimeout(this.retryTimer); }
+    if (this.blocked === 'too_large' || this.blocked === 'no_space') { this.blocked = null; clearTimeout(this.retryTimer); }
     this.flush();
     // Once the edits settle, send the preview / search text of the final state (it isn't worked out per key).
     this.needDerive = true;
@@ -470,7 +473,7 @@ export class RoomClient {
           if (e.data?.code === 'stale') { this.reloadStale(); return; }
           // Too large to save (or not accepted at all): this person's work stays here and in this browser; say so
           // instead of "Saving…" for ever.
-          if (e.status === 413) { this.holdBack('too_large', TOO_LARGE_RETRY_MS); return; }
+          if (e.status === 413 || e.status === 507) { this.holdBack(noSpace(e) ? 'no_space' : 'too_large', TOO_LARGE_RETRY_MS); return; }
           if (e.status === 400) { this.holdBack('refused', 0); this.status({ error: e.message || 'refused' }); return; }
           this.status({ offline: !e.status, error: e.status === 403 ? 'access' : null });
           if (!e.status && !this.closed) setTimeout(() => this.flush(), 3000);
@@ -524,13 +527,13 @@ export class RoomClient {
           this.status({ offline: true }); this.rejoin(); return;
         }
         if (e.status === 409 && e.data?.rejoin) { this.sending = null; this.status({ offline: true }); this.rejoin(); return; }
-        if (e.status === 413 || e.data?.code === 'too_large') {
+        if (e.status === 413 || e.status === 507 || e.data?.code === 'too_large') {
           // The file would be too large to save: these changes are kept (shown, and kept in this browser), not
           // undone, and go again with the next change (removing a picture makes room) or in a while.
           this.sending = null;
           this.queued = [...this.inflight.ops, ...this.queued];
           this.inflight = null;
-          this.holdBack('too_large', TOO_LARGE_RETRY_MS);
+          this.holdBack(noSpace(e) ? 'no_space' : 'too_large', TOO_LARGE_RETRY_MS);
           return;
         }
         if (e.status === 403 || e.status === 400) {

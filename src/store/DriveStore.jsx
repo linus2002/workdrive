@@ -2919,7 +2919,9 @@ export function DriveStoreProvider({ children }) {
       createTeam({ name, description, members, color }) {
         const id = uid('t');
         update((s) => {
-          const team = { id, name, description, color: color || '#1686D9', ownerId: s.meId, createdAt: Date.now(), quota: 50 * 1024 ** 3,
+          const team = { id, name, description, color: color || '#1686D9', ownerId: s.meId, createdAt: Date.now(),
+            // An admin's team folder gets 50 GB; one a member makes starts at 5 GB, as the server sets (an admin can raise it).
+            quota: (isOrgAdmin(s) ? 50 : 5) * 1024 ** 3,
             members: [{ userId: s.meId, role: 'Admin' }, ...members.filter((m) => m.userId !== s.meId)] };
           return log({ ...s, teams: [...s.teams, team] }, 'Team folder created', name, `${team.members.length} members`, { teamId: id });
         });

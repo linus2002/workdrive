@@ -19,6 +19,7 @@ import { accessOf, canEdit, blocksPermanentDelete } from '../../src/store/select
 import { trimVersions } from '../../src/data/versionTrim.js';
 import { itemSizeProblem, MAX_FIELD_BYTES } from './validate.js';
 import { hashValue } from '../../src/data/sync/core.js';
+import { usageKey } from './workspace.js';
 
 const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 const RAW_TAGS = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'noscript']);
@@ -175,6 +176,12 @@ const MEDIA_RE = /wdmedia:([\w-]+)/g;
 export const MEMBERS_PER_CONN = 20;
 export const MEMBERS_PER_ROOM = 200;
 export const JOINS_PER_MINUTE = 30;
+// Failed saves after which a room nobody has open any more is let go (its unsaved edits are lost, and logged):
+// content that doesn't fit the storage quota, the server's memory for contents or the size limit can't be saved
+// by trying again, and must not stay in memory for ever. Other failures (disk full, database busy) usually pass:
+// those are tried for about an hour.
+export const IDLE_FAILED_SAVES = 5;
+export const IDLE_FAILED_SAVES_DISK = 60;
 
 export class RoomError extends Error {
   constructor(msg, status = 400, extra = {}) { super(msg); this.status = status; this.extra = extra; }
@@ -199,8 +206,9 @@ let epochN = 0;
  * ws: the Workspace; send(connId, data): deliver a 'room' event to one live connection; changed(): items changed
  * (broadcast them); bytesSuperseded(itemId, oldNo, droppedKeys): the file's stored bytes became version oldNo
  * (null: unchanged) and these version keys left the history. Members are keyed by connection and the browser's own id for that open file (`cid`).
+ * closeMs: how long a room nobody has open is kept (a reload rejoins), and how often its unsaved edits are retried then.
  */
-export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log = console }) {
+export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log = console, closeMs = 30000 }) {
   const rooms = new Map(); // itemId -> room
   const joins = new Map(); // connection -> times of its recent joins (see JOINS_PER_MINUTE)
 
@@ -256,6 +264,8 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
       media: new Set(), // presentation media the content refers to (see usesMedia)
       block: lockState(it),
       loads: ws.loads, // which load of the workspace savedRef is from (see recheck)
+      stored: storedSize(want, it), // size of the content as stored in the file now (see unsaved)
+      unsaved: 0, // how much larger the content is than what's stored: memory beyond the stored contents
     };
     if (content && want === 'deck') mediaIn(JSON.stringify(content), room.media);
     rooms.set(itemId, room);
@@ -278,6 +288,33 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
     if (room.k.size) return room.k.size(room.content);
     if (room.bytes == null) { room.bytes = JSON.stringify(room.content).length; room.growth = 0; }
     return room.bytes + room.growth;
+  };
+  /** Edits held here beyond what is stored: counted with the server's contents (see Workspace.checkContent). */
+  const setUnsaved = (room, size) => { room.unsaved = room.content ? Math.max(0, size - room.stored) : 0; };
+  ws.liveContent = (exceptItemId = null) => {
+    let n = 0;
+    for (const r of rooms.values()) if (r.itemId !== exceptItemId) n += r.unsaved || 0;
+    return n;
+  };
+  /**
+   * Refuse a change that makes the content `before` -> `after` (a RoomError) when saving it would take the file's
+   * place over its storage quota (with the other unsaved live edits there), or the server's contents over what it
+   * keeps in memory: as for changes sent any other way, refused when sent, not found out when saving. Changes that
+   * don't make it larger always go through. quota false: only the memory (a first copy, never saved by itself).
+   */
+  const mustFit = (room, before, after, quota = true) => {
+    if (!(after > before)) return;
+    const it = ws.items[room.itemId];
+    if (!it) return;
+    const grows = after - room.stored;
+    if (quota && grows > 0) {
+      const key = usageKey(it);
+      let others = 0;
+      for (const r of rooms.values()) if (r !== room && r.unsaved && ws.items[r.itemId] && usageKey(ws.items[r.itemId]) === key) others += r.unsaved;
+      try { ws.checkQuota(it, grows + others); } catch (e) { throw new RoomError(e.message, 413, { code: 'quota' }); }
+    }
+    const adding = Math.max(0, after - room.stored) - Math.max(0, before - room.stored);
+    try { ws.checkContentRoom?.(adding); } catch (e) { throw new RoomError(e.message, e.status || 507, { code: 'content_full' }); }
   };
   const measure = (room) => { room.bytes = JSON.stringify(room.content).length; room.growth = 0; room.measuredAt = Date.now(); return room.bytes; };
 
@@ -386,7 +423,7 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
       });
     } catch (e) { room.dirty = true; throw e; }
     room.editors.clear();
-    if (next) { room.savedRef = next[field]; room.loads = ws.loads; }
+    if (next) { room.savedRef = next[field]; room.loads = ws.loads; room.stored = bytes; room.unsaved = 0; }
     if (supersededNo != null || droppedKeys.length) bytesSuperseded(room.itemId, supersededNo, droppedKeys);
     changed();
   }
@@ -410,14 +447,20 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
     relay(room, key, { type: 'leave', conn, cid });
     if (!room.members.size) {
       persist(room);
-      // Keep it a moment (a reload rejoins), then let it go.
-      // Never let go of edits that couldn't be saved yet: try again until they are.
+      // Keep it a moment (a reload rejoins), then let it go. Edits that couldn't be saved yet are tried again, but
+      // not for ever (see IDLE_FAILED_SAVES): nobody has the file open to keep them.
       const close = () => {
         if (room.members.size || rooms.get(itemId) !== room) return;
-        if (persist(room) && !room.dirty) rooms.delete(itemId);
-        else { room.closeTimer = setTimeout(close, 30000); room.closeTimer.unref?.(); }
+        if (persist(room) && !room.dirty) { rooms.delete(itemId); return; }
+        const most = room.saveError === 'disk' ? IDLE_FAILED_SAVES_DISK : IDLE_FAILED_SAVES;
+        if ((room.failures || 0) >= most) {
+          log.error?.(`Gave up saving live edits to ${room.itemId} after ${room.failures} attempts (${room.saveError}): nobody has it open. ${room.unsaved || 0} bytes of unsaved changes were dropped; the file keeps what was saved last.`);
+          discard(room, 'closed');
+          return;
+        }
+        room.closeTimer = setTimeout(close, closeMs); room.closeTimer.unref?.();
       };
-      room.closeTimer = setTimeout(close, 30000);
+      room.closeTimer = setTimeout(close, closeMs);
       room.closeTimer.unref?.();
     }
   }
@@ -482,12 +525,15 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
       }
       const size = room.k.size ? room.k.size(prepared) : JSON.stringify(prepared).length;
       if (size > MAX_CONTENT_BYTES) throw new RoomError('This file is too large to save', 413, { code: 'too_large' });
+      // Held in memory from now on (the storage quota is checked with the first change: see ops).
+      mustFit(room, room.stored, size, false);
       // The data protection policy applies to the first live copy as to every change after it (see ops): while the
       // file is public or shared outside, a copy with sensitive data in it is refused.
       const dlp = ws.dlpLiveProblem?.(itemId, prepared);
       if (dlp) throw new RoomError(dlp, 400, { code: 'dlp' });
       room.content = prepared;
       room.bytes = room.k.size ? null : size; room.growth = 0;
+      setUnsaved(room, size);
       if (room.kind === 'deck') mediaIn(JSON.stringify(prepared), room.media);
       room.seq += 1;
       room.log.push({ seq: room.seq, ops: [], reset: true });
@@ -548,6 +594,19 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
         if (!room.k.size) room.growth = Math.max(0, room.growth - text.length);
         throw new RoomError('This file is too large to save. Remove some pictures or other content.', 413, { code: 'too_large' });
       }
+      // The storage quota and the server's memory for contents (taken back out when it doesn't fit, as above).
+      try {
+        try { mustFit(room, before, after); } catch (e) {
+          // Estimated sizes run ahead of the real one (see sizeNow): measured once before refusing.
+          if (room.k.size || Date.now() - (room.measuredAt || 0) <= 1000) throw e;
+          after = measure(room);
+          mustFit(room, before, after);
+        }
+      } catch (e) {
+        room.content = back;
+        if (!room.k.size) room.bytes = null; // measured again when next needed (it may have been measured with these)
+        throw e;
+      }
       // The data protection policy: while the file is public or shared outside, sensitive data can't be written into
       // it (as with any other change to it). Only this batch is refused (taken back out; others' changes stay); the
       // browser takes it back too and says why.
@@ -566,6 +625,7 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
       room.logBytes = bytes;
       room.lastBy = userId;
       room.editors.add(userId);
+      setUnsaved(room, after);
       if (derived && typeof derived === 'object') room.derived = pickDerived(derived);
       relay(room, keyOf(conn, cid), { type: 'ops', seq: room.seq, ops: moved, conn, cid, userId, bid: bid || null });
       room.seedOnly = false;
@@ -649,6 +709,13 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
     /** For tests. */
     _rooms: rooms,
   };
+}
+
+/** The size of a file's live content as stored now (the field a room saves to; see sizeNow). */
+function storedSize(kind, it) {
+  const v = it?.[KINDS[kind].field];
+  if (v == null) return 0;
+  return typeof v === 'string' ? v.length : JSON.stringify(v).length;
 }
 
 /** Values computed by the browser that the server can't (formula results for previews and search). */

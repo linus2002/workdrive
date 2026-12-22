@@ -383,6 +383,7 @@ export function createApp(config = {}) {
     changed: () => broadcast(),
     // Live edits saved over an uploaded file: its bytes become the old version (see settleBytes).
     bytesSuperseded: (id, oldNo, dropped) => settleBytes(oldNo != null ? [{ id, oldNo }] : [], dropped),
+    ...(config.roomCloseMs ? { closeMs: config.roomCloseMs } : {}), // (tests)
   });
   const writeRaw = (res, event, json) => { try { res.write(`event: ${event}\ndata: ${json}\n\n`); } catch { /* closed */ } };
   const writeEvent = (res, event, data) => { try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* closed */ } };

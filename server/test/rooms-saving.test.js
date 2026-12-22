@@ -184,11 +184,12 @@ describe('live rooms and the saved file', () => {
     await newDoc(id, { html: `${HEAD}<p data-bid="a">x</p></div>` });
     const j = await r(ann, annLive, id, 'join', { kind: 'doc' });
     const before = s.app.ws.org;
-    s.app.ws.org = { ...before, userQuota: (s.app.ws.usage.get(`my:${s.app.ws.items[id].ownerId}`) || 0) + 50000 };
     const errors = console.error; console.error = () => {};
     try {
       const big = `<p data-bid="a">${'y'.repeat(200000)}</p>`;
       assert.equal((await r(ann, annLive, id, 'ops', { base: j.data.seq, ops: [{ t: 'put', id: 'a', html: big, base: '<p data-bid="a">x</p>' }], derived: { size: 1 } })).status, 200);
+      // The quota goes down before the change is saved (one sent over the quota is refused at once: batchA6-server).
+      s.app.ws.org = { ...before, userQuota: (s.app.ws.usage.get(`my:${s.app.ws.items[id].ownerId}`) || 0) + 50000 };
       s.app.rooms.flushAll();
       await until(() => annLive.events.some((e) => e.ev === 'room' && e.d.itemId === id && e.d.type === 'status' && e.d.saveError === 'quota'));
       assert.doesNotMatch(s.app.ws.items[id].html, /yyyy/, 'not saved over the quota');

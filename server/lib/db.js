@@ -145,6 +145,7 @@ export function openDb(file, { checkpoints = true } = {}) {
     vdPut: q('INSERT INTO version_data (item_id, version_id, data) VALUES (?, ?, ?) ON CONFLICT(item_id, version_id) DO UPDATE SET data = excluded.data'),
     vdGet: q('SELECT data FROM version_data WHERE item_id = ? AND version_id = ?'),
     vdKeys: q('SELECT item_id, version_id FROM version_data'),
+    vdSizes: q('SELECT item_id, version_id, octet_length(data) AS n FROM version_data'), // (sizes without reading the contents)
     vdDelete: q('DELETE FROM version_data WHERE item_id = ? AND version_id = ?'),
     vdMedia: q("SELECT data FROM version_data WHERE data LIKE '%wdmedia:%'"),
     vdMediaRows: q("SELECT item_id, data FROM version_data WHERE data LIKE '%wdmedia:%'"),
@@ -232,6 +233,8 @@ export function openDb(file, { checkpoints = true } = {}) {
     putVersionData: (itemId, versionId, data) => st.vdPut.run(itemId, versionId, JSON.stringify(data)),
     versionData: (itemId, versionId) => json(st.vdGet.get(itemId, versionId)?.data, null),
     versionDataKeys: () => st.vdKeys.all(),
+    /** How large each version's stored contents are (bytes of its JSON): [{ item_id, version_id, n }]. */
+    versionDataSizes: () => st.vdSizes.all(),
     deleteVersionData: (itemId, versionId) => st.vdDelete.run(itemId, versionId),
     /** Version contents that use presentation media (for the unused-media sweep). */
     versionDataWithMedia: () => st.vdMedia.all().map((r) => r.data),
