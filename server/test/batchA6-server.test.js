@@ -14,14 +14,13 @@ const reason = (r) => r.data.rejected?.[0]?.reason;
 const put = (c, v) => c.ops([{ c: 'items', id: v.id, op: 'put', v }]);
 
 describe('audit 6: server storage', () => {
-  let s; let ann; let bob; let gus; let annId; let bobId; let gusId; let live; let annLive;
+  let s; let ann; let bob; let annId; let bobId; let live; let annLive;
   before(async () => {
     s = await startServer(undefined, { roomCloseMs: 30 });
     annId = await addUser(s.app, { name: 'Ann', email: 'ann@example.com', role: 'Admin' });
     bobId = await addUser(s.app, { name: 'Bob', email: 'bob@example.com' });
-    gusId = await addUser(s.app, { name: 'Gus', email: 'gus@partner.example', role: 'Guest' });
-    ann = client(s.base); bob = client(s.base); gus = client(s.base);
-    await ann.login('ann@example.com'); await bob.login('bob@example.com'); await gus.login('gus@partner.example');
+    ann = client(s.base); bob = client(s.base);
+    await ann.login('ann@example.com'); await bob.login('bob@example.com');
     [live, annLive] = await Promise.all([liveStream(s.base, bob), liveStream(s.base, ann)]);
   });
   after(() => { live.close(); annLive.close(); return s.close(); });
@@ -129,10 +128,11 @@ describe('audit 6: server storage', () => {
     } finally { console.error = logErr; quota(0); }
   });
 
-  test('S2: new versions’ contents count toward the quota, and a version that doesn’t fit is refused (guests too)', async () => {
+  test('S2: new versions’ contents count toward the quota, and a version that doesn’t fit is refused', async () => {
     quota(1 * MB);
     try {
-      for (const [c, uid, who] of [[bob, bobId, 'b'], [gus, gusId, 'g']]) {
+      // (Guests have no My Folders since audit 6 D4; their writes go into folders shared with them.)
+      for (const [c, uid, who] of [[bob, bobId, 'b']]) {
         const id = `f_s2${who}`;
         assert.equal(reason(await put(c, newItem({ id, name: 'v.txt', content: 'small' }))), undefined);
         const base = used(uid);
