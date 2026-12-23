@@ -11,6 +11,7 @@ import { withAudit, withNotification, withJournal } from './listLimits';
 import { descendantIds, childIds, lockedInside, isTrashedDeep, uniqueName, ancestors, lockedByOther, canForceUnlock, canManage, holdOn, blocksPermanentDelete, accessOf, canEdit, teamRoleOf, quotaError, activeHolds, canDownload, ownsToManage, requestTarget, teamDeleteBlock, isGuestMe, inMyOwnFolders } from './selectors';
 import { deviceLabel, browserVisitorId, newLinkToken } from '../utils/sharing';
 import { DEFAULT_OFFBOARD } from '../offboard/offboard';
+import { SERVER_AUDIT_ACTIONS } from '../data/serverAudit';
 import { canShareItem, canUnshareItem, onlyRemovesShares } from '../sharing/canShare';
 import { markUserSignOut, clearUserSignOut } from '../utils/safeNext';
 
@@ -1451,7 +1452,9 @@ export function DriveStoreProvider({ children }) {
   // (cutting the list here would delete older entries on the server, see listLimits.js).
   /** Activity entry ids: the details panel shows an item's history by id (names can repeat). */
   const idsOf = (ids) => (ids.length === 1 ? { itemId: ids[0] } : { itemIds: ids });
-  const log = (s, action, target, details = '', extra = {}) => ({
+  // On a server, shares, links, permanent deletes, team and account changes, legal holds and organization settings
+  // are recorded by the server itself from what it applied (SERVER_AUDIT_ACTIONS): not logged here as well.
+  const log = (s, action, target, details = '', extra = {}) => (server && SERVER_AUDIT_ACTIONS.has(action) ? s : {
     ...s,
     audit: withAudit(s.audit, { id: uid('a'), actorId: s.meId, action, target, details, at: Date.now(), ...(server ? {} : { ip: '10.0.1.24' }), ...extra }, server),
   });
@@ -3026,7 +3029,8 @@ export function DriveStoreProvider({ children }) {
         const s0 = get();
         const leaver = s0.users.find((u) => u.id === userId);
         const to = o.newOwnerId;
-        if (!leaver || userId === s0.meId || (o.transferFiles && !to) || to === userId) return null;
+        // Never to an outside guest (audit 7 D1): they'd own the organization's files and become a team folder's Admin.
+        if (!leaver || userId === s0.meId || (o.transferFiles && !to) || to === userId || (to && s0.users.find((u) => u.id === to)?.role === 'Guest')) return null;
         const folderId = uid('d'); // decided outside the reducer (StrictMode runs it twice)
         const now = Date.now();
         const run = (s) => {

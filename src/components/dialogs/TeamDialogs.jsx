@@ -14,6 +14,16 @@ import { isServerMode } from '../../data/storage';
 
 const TEAM_ROLES = ['Admin', 'Organizer', 'Editor', 'Viewer'];
 const ROLE_DESC = { Admin: 'Full control, manage members & settings', Organizer: 'Manage files and members', Editor: 'Add and edit files', Viewer: 'View and download only' };
+/**
+ * Outside guests (role Guest) can be team Editors or Viewers only: Organizers and Admins add people, which would share
+ * the whole team folder outside the organization (the server refuses it too). A higher role they already have is still
+ * listed, so the select shows it.
+ */
+const GUEST_TEAM_ROLES = ['Editor', 'Viewer'];
+export const teamRolesFor = (u, current = null) => (u?.role !== 'Guest' ? TEAM_ROLES
+  : TEAM_ROLES.filter((r) => GUEST_TEAM_ROLES.includes(r) || r === current));
+/** The role a person is added with: a guest picked with Admin or Organizer gets Editor. */
+export const teamRoleToAdd = (u, role) => (u?.role === 'Guest' && !GUEST_TEAM_ROLES.includes(role) ? 'Editor' : role);
 const COLORS = ['#1686D9', '#D946EF', '#0EA5A4', '#16A34A', '#EA7A1A', '#6366F1', '#E5484D', '#A16207'];
 
 function MemberPicker({ exclude, onAdd }) {
@@ -27,13 +37,13 @@ function MemberPicker({ exclude, onAdd }) {
       <div className="member-picker-row">
         {/* Enter picks the first person listed: the picker sits inside the Create form, which Enter would submit. */}
         <div className="input-icon grow"><Search size={15} /><input className="input" placeholder={t('Search people in your organization')} aria-label={t('Search people in your organization')} value={q} onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => { if (e.key !== 'Enter') return; e.preventDefault(); if (q.trim() && options[0]) { onAdd(options[0].id, role); setQ(''); } }} /></div>
+          onKeyDown={(e) => { if (e.key !== 'Enter') return; e.preventDefault(); if (q.trim() && options[0]) { onAdd(options[0].id, teamRoleToAdd(options[0], role)); setQ(''); } }} /></div>
         <RoleSelect value={role} onChange={setRole} roles={TEAM_ROLES} />
       </div>
       <div className="member-options">
         {options.length === 0 && <div className="muted small pad">{t('No more people to add.')}</div>}
         {options.map((u) => (
-          <button key={u.id} type="button" className="suggest-row" onClick={() => onAdd(u.id, role)}>
+          <button key={u.id} type="button" className="suggest-row" onClick={() => onAdd(u.id, teamRoleToAdd(u, role))}>
             <Avatar user={u} size={28} />
             <span className="min0 grow"><span className="strong">{u.name}</span><span className="muted small block truncate">{u.email}</span></span>
             <UserPlus size={16} className="muted" />
@@ -96,7 +106,7 @@ export function TeamCreateDialog({ onClose }) {
               return (
                 <div key={m.userId} className="access-row">
                   <Avatar user={u} size={26} /><span className="grow truncate">{u.name}</span>
-                  <RoleSelect small value={m.role} roles={TEAM_ROLES} onChange={(r) => setMembers(members.map((x) => (x.userId === m.userId ? { ...x, role: r } : x)))} />
+                  <RoleSelect small value={m.role} roles={teamRolesFor(u, m.role)} onChange={(r) => setMembers(members.map((x) => (x.userId === m.userId ? { ...x, role: r } : x)))} />
                   <button type="button" className="icon-btn sm" onClick={() => setMembers(members.filter((x) => x.userId !== m.userId))} aria-label={t('Remove {name}', { name: u.name })}><X size={15} /></button>
                 </div>
               );
@@ -213,7 +223,7 @@ export function TeamMembersDialog({ teamId, onClose }) {
               {canManage && !lastAdmin ? (
                 <>
                   <select className="select select-sm" value={m.role} onChange={(e) => changeRole(m, u, e.target.value)} title={t(ROLE_DESC[m.role])} aria-label={t('Role for {name}', { name: u.name })}>
-                    {TEAM_ROLES.map((r) => <option key={r} value={r}>{t(r)}</option>)}
+                    {teamRolesFor(u, m.role).map((r) => <option key={r} value={r}>{t(r)}</option>)}
                   </select>
                   <button className="icon-btn sm" onClick={() => openDialog('confirm', {
                     title: t('Remove {name}?', { name: u.name }), message: t('{name} will lose access to all files in "{team}".', { name: u.name, team: team.name }), confirmLabel: t('Remove'), danger: true,

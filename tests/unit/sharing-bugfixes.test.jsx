@@ -132,7 +132,7 @@ describe('team member picker inside the Create form (D4)', () => {
 
   it('Enter in the people search picks a person instead of submitting', () => {
     const src = readFileSync(join(SRC, 'components/dialogs/TeamDialogs.jsx'), 'utf8');
-    expect(src).toMatch(/if \(e\.key !== 'Enter'\) return; e\.preventDefault\(\); if \(q\.trim\(\) && options\[0\]\) \{ onAdd\(options\[0\]\.id, role\)/);
+    expect(src).toMatch(/if \(e\.key !== 'Enter'\) return; e\.preventDefault\(\); if \(q\.trim\(\) && options\[0\]\) \{ onAdd\(options\[0\]\.id, teamRoleToAdd\(options\[0\], role\)\)/);
   });
 });
 

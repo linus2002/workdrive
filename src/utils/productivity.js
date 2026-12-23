@@ -170,7 +170,10 @@ export const AUDIT_WORDS = new Set(['Team folder', 'Organization', 'Anyone with 
   'First admin account created', 'Run manually', 'Automatic', 'Moved to trash', 'Checked in', 'Checked out for editing', 'All markup removed',
   'Wrong current password', 'Wrong two-factor code', 'Email on', 'Email off', 'A link to choose a password was emailed', 'A reset link was emailed',
   'With an emailed link', 'signed out everywhere', 'signed out on other devices', 'Limited to organization from Data protection',
-  'Wrong password']);
+  'Wrong password',
+  // Recorded by the server for share links and shares (Workspace.auditChanges).
+  'Includes outside guests', 'Password set', 'Password removed', 'Expiry changed', 'New link address', 'Role changed', 'Downloads allowed',
+  'Downloads blocked']);
 // Targets recorded as a fixed word (the rest are names, addresses and titles, shown as they are).
 const AUDIT_TARGET_WORDS = new Set(['Account']);
 const DEVICE_RE = /^(.+) on (Windows|iOS|Android|macOS|Linux)$/;

@@ -38,7 +38,7 @@ describe('batch C5 (server)', () => {
     assert.equal(reason(await cat.ops([{ c: 'teams', id: 't_hr5', op: 'put', v: { id: 't_hr5', name: 'HR', members: [{ userId: catId, role: 'admin' }] } }])), undefined);
     const secret = newItem({ id: 'f_hr5', name: 'Salaries.xlsx', ownerId: catId });
     assert.equal(reason(await cat.ops([{ c: 'items', id: secret.id, op: 'put', v: secret }])), undefined);
-    const forged = { id: 'a_c5forge', action: 'File shared', target: 'IT', details: 'IT: re-enter your password at http://evil.example', teamId: 't_hr5', itemId: 'f_hr5', itemIds: ['f_hr5'], at: Date.now() + 365 * 86400000 };
+    const forged = { id: 'a_c5forge', action: 'File downloaded', target: 'IT', details: 'IT: re-enter your password at http://evil.example', teamId: 't_hr5', itemId: 'f_hr5', itemIds: ['f_hr5'], at: Date.now() + 365 * 86400000 };
     assert.deepEqual((await bob.ops([{ c: 'audit', id: forged.id, op: 'put', pos: 'front', v: forged }])).data.rejected, []);
     const e = stored('audit', forged.id);
     assert.equal(e.teamId, undefined, 'not in HR: no team');
