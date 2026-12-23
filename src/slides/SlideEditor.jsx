@@ -23,6 +23,7 @@ import { diffDeck, applyDeckOps, MASTER, bigDataUrls, moveDataUrls } from './col
 import { smartArtShapes, resizeDeck, resizeGroup, dragBox, cropRotated, lineEnds, moveLineEnd } from './convert';
 import { checkPackage } from './pptxCheck';
 import { shiftListLevels } from './pptx';
+import { pointOnText, defaultCaret } from './textCaret';
 import { imageToDataUrl } from '../editor/images';
 import { sanitizeHtml, htmlToText } from '../editor/richText';
 import { t, subscribeLanguage, activeLanguage, currentLocale } from '../i18n/core';
@@ -1453,11 +1454,13 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     const sel2 = window.getSelection();
     let r = null;
     const at = pendingCaret.current;
-    if (at && document.caretRangeFromPoint) { const p = document.caretRangeFromPoint(at.x, at.y); if (p && el.contains(p.startContainer)) r = p; }
-    if (!r) { r = document.createRange(); r.selectNodeContents(el); r.collapse(false); }
+    if (at?.x != null && document.caretRangeFromPoint) { const p = document.caretRangeFromPoint(at.x, at.y); if (p && el.contains(p.startContainer)) r = p; }
+    if (!r) r = defaultCaret(el); // a table: its first cell; otherwise the end of the text
     sel2.removeAllRanges(); sel2.addRange(r);
-    rangeRef.current = r.cloneRange();
     pendingCaret.current = null;
+    // A key typed on the selected box goes in at the caret (added to its text, never replacing it).
+    if (at?.text) { document.execCommand('insertText', false, at.text); onTyping(); }
+    rangeRef.current = sel2.rangeCount ? sel2.getRangeAt(0).cloneRange() : r.cloneRange();
   }, [editing]); // eslint-disable-line react-hooks/exhaustive-deps
   // While typing in a box: the formatting at the caret, so Bold, Italic, alignment, Bullets… show as pressed.
   const [caretFmt, setCaretFmt] = useState(null);
@@ -1901,6 +1904,10 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
     if (!sel.includes(hitId)) { ids = members; setSel(ids); }
     // Empty placeholders go straight into typing, like PowerPoint.
     if (hitShape.ph && !hitShape.html && editing !== hitId) { startEditing(hitId); return; }
+    // A click on a box's words (or in a table cell) puts the caret there once the button is let go, as in PowerPoint;
+    // a click on the box's empty part or edge only selects it, and a drag moves it.
+    const onText = members.length === 1 && (hitShape.kind === 'text' || hitShape.kind === 'shape') && editing !== hitId
+      && pointOnText(hitEl.querySelector('.pp-text'), e.clientX, e.clientY, e.target);
     const startPos = Object.fromEntries(slide.shapes.filter((s) => ids.includes(s.id)).map((s) => [s.id, { x: s.x, y: s.y }]));
     const others = slide.shapes.filter((s) => !ids.includes(s.id));
     let moved = false;
@@ -1933,7 +1940,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       setGuides([]);
       if (moved) endLive();
       else if (wasGroup) setSel([hitId]);
-      else if (wasOnly && (hitShape.kind === 'text' || hitShape.kind === 'shape')) startEditing(hitId, { x: ev.clientX, y: ev.clientY });
+      else if ((wasOnly || onText) && (hitShape.kind === 'text' || hitShape.kind === 'shape')) startEditing(hitId, { x: ev.clientX, y: ev.clientY });
       else focusCanvas();
     };
     onDrag(drags, onMove, onUp);
@@ -2075,14 +2082,12 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
       setSel([n.id]);
       return;
     }
-    // Typing on a selected shape replaces its text, as in PowerPoint.
+    // Typing on a selected shape opens it for typing, at once, so the next keys land in the text. The key is added
+    // at the end of its text (in a table: in its first cell); a stray key never wipes a box's words or a table.
+    // (Someone else typing in the box: startEditing says so and nothing changes.)
     if (k.length === 1 && !e.altKey && one && (one.kind === 'text' || one.kind === 'shape')) {
       handled();
-      if (blockedByFinal()) return;
-      const t = k.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-      // a content placeholder keeps its bullets
-      updShapes([one.id], (s) => ({ ...s, html: s.ph === 'body' ? `<ul><li>${t}</li></ul>` : `<p>${t}</p>` }));
-      startEditing(one.id); // at once, so the next keys land in the text
+      startEditing(one.id, { text: k });
     }
   };
   /** Copy slides (with fresh ids when pasted). */
@@ -3536,7 +3541,7 @@ export default function SlideEditor({ deck: initial, onChange, name = 'Presentat
           <div className="wd-table-pick"><div className="wd-pal-title">{t('Insert Table')}</div>
             <div className="wd-tgrid">{Array.from({ length: 6 }, (_, r) => Array.from({ length: 8 }, (__, c) => (
               <button key={`${r}-${c}`} type="button" className="wd-tcell" onMouseDown={keep} aria-label={t('{c} by {r} table', { c: c + 1, r: r + 1 })}
-                onClick={() => { setMenu(null); const rows = Array.from({ length: r + 1 }, (___, ri) => `<tr>${Array.from({ length: c + 1 }, () => (ri === 0 ? '<th><br></th>' : '<td><br></td>')).join('')}</tr>`).join(''); addShapes([{ id: uid('sh'), kind: 'text', x: 120, y: 180, w: SW - 240, h: 60 * (r + 1), rot: 0, html: `<table class="${NEW_TABLE_CLASS}"><tbody>${rows}</tbody></table>`, text: { size: 18 } }]); }} />
+                onClick={() => { setMenu(null); const rows = Array.from({ length: r + 1 }, (___, ri) => `<tr>${Array.from({ length: c + 1 }, () => (ri === 0 ? '<th><br></th>' : '<td><br></td>')).join('')}</tr>`).join(''); addShapes([{ id: uid('sh'), kind: 'text', x: 120, y: 180, w: SW - 240, h: 60 * (r + 1), rot: 0, html: `<table class="${NEW_TABLE_CLASS}"><tbody>${rows}</tbody></table>`, text: { size: 18 } }], { edit: true }); }} />
             )))}</div></div>
         </Drop>
       </Group>
