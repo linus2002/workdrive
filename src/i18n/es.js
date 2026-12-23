@@ -7515,4 +7515,5 @@ export default {
   "Guests can’t share items or create share links. Ask someone at {org} to share it.": "Los invitados no pueden compartir elementos ni crear enlaces para compartir. Pide a alguien de {org} que lo comparta.",
   "Turn off link sharing": "Desactivar el uso compartido por enlace",
   "Guests can’t create file requests.": "Los invitados no pueden crear solicitudes de archivos.",
+  "Choose a time: pick “Before this” on a change, or enter a date and time.": "Elige un momento: pulsa «Antes de esto» en un cambio, o introduce una fecha y hora.",
 };
