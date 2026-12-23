@@ -140,6 +140,8 @@ export function openDb(file, { checkpoints = true } = {}) {
     blobAll: q('SELECT key, item_id, size, etag, uploader, created_at FROM blobs'),
     blobsOfUploader: q('SELECT key, item_id, size, created_at FROM blobs WHERE uploader = ?'),
     bytesOfUploader: q('SELECT COALESCE(SUM(size), 0) AS n FROM blobs WHERE uploader = ?'),
+    // Kept previous bytes (item_id '~prior:<id>', see keepPrior in app.js): a range, so the item_id index is used.
+    priorBlobs: q("SELECT key, item_id, size, uploader, created_at FROM blobs WHERE item_id >= '~prior:' AND item_id < '~prior;'"),
     mediaByUploader: q("SELECT uploader, SUM(size) AS n FROM blobs WHERE item_id = '~media' AND uploader IS NOT NULL GROUP BY uploader"),
 
     vdPut: q('INSERT INTO version_data (item_id, version_id, data) VALUES (?, ?, ?) ON CONFLICT(item_id, version_id) DO UPDATE SET data = excluded.data'),
@@ -227,6 +229,7 @@ export function openDb(file, { checkpoints = true } = {}) {
     allBlobs: () => st.blobAll.all(),
     blobsOfUploader: (userId) => st.blobsOfUploader.all(userId),
     bytesOfUploader: (userId) => st.bytesOfUploader.get(userId).n,
+    priorBlobs: () => st.priorBlobs.all(),
     /** Presentation media stored, per uploader: [{ uploader, n }] (they count against the uploader's My Folders). */
     mediaBytesByUploader: () => st.mediaByUploader.all(),
 

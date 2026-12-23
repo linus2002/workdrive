@@ -7516,4 +7516,5 @@ export default {
   "Turn off link sharing": "Desactivar el uso compartido por enlace",
   "Guests can’t create file requests.": "Los invitados no pueden crear solicitudes de archivos.",
   "Choose a time: pick “Before this” on a change, or enter a date and time.": "Elige un momento: pulsa «Antes de esto» en un cambio, o introduce una fecha y hora.",
+  "This file’s storage space has used its share of the server’s memory for file contents. Delete or shrink some files there, or ask your admin.": "El espacio de almacenamiento de este archivo ya usó su parte de la memoria del servidor para el contenido de archivos. Elimina o reduce algunos archivos allí, o pide ayuda a tu administrador.",
 };

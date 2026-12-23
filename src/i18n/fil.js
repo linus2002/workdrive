@@ -7516,4 +7516,5 @@ export default {
   "Turn off link sharing": "I-off ang link sharing",
   "Guests can’t create file requests.": "Hindi maaaring gumawa ng file request ang mga guest.",
   "Choose a time: pick “Before this” on a change, or enter a date and time.": "Pumili ng oras: i-click ang “Bago nito” sa isang pagbabago, o maglagay ng petsa at oras.",
+  "This file’s storage space has used its share of the server’s memory for file contents. Delete or shrink some files there, or ask your admin.": "Nagamit na ng storage space ng file na ito ang bahagi nito sa memory ng server para sa laman ng mga file. Magbura o paliitin ang ilang file doon, o humingi ng tulong sa iyong admin.",
 };
