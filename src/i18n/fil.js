@@ -7515,4 +7515,9 @@ export default {
   "Guests can’t share items or create share links. Ask someone at {org} to share it.": "Hindi maaaring magbahagi ng mga item o gumawa ng share link ang mga guest. Hilingin sa isang tao sa {org} na ibahagi ito.",
   "Turn off link sharing": "I-off ang link sharing",
   "Guests can’t create file requests.": "Hindi maaaring gumawa ng file request ang mga guest.",
+  "This chart can’t be shown here.": "Hindi maipapakita rito ang chart na ito.",
+  "It’s kept in the file as it is.": "Nananatili ito sa file nang walang pagbabago.",
+  "charts this editor can’t draw (they’re kept, but don’t follow changes made here)": "mga chart na hindi kayang iguhit ng editor na ito (nananatili ang mga ito, pero hindi sumusunod sa mga pagbabagong ginawa rito)",
+  "chart details (data labels, trendlines, error bars, secondary axes)": "mga detalye ng chart (data label, trendline, error bar, secondary axis)",
+  "newer Excel chart types (waterfall, histogram, funnel, map and others)": "mga mas bagong uri ng chart ng Excel (waterfall, histogram, funnel, map at iba pa)",
 };

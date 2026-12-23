@@ -21,7 +21,8 @@ import {
 } from 'lucide-react';
 import { THEMES, COLOR_SETS, FONT_SETS, EFFECTS, PAPER, MARGINS, pageSetup, themeOf, autoBreaks } from './layout';
 import { InkLayer, PenIcon, PEN_SIZES, PEN_COLORS, KIND_LABEL, loadPens, savePens, strokeHit, lassoPick, recognizeShape, bbox as inkBox } from './ink';
-import { CHART_KINDS, SPARK_KINDS, Sparkline, chartData, recommendKind, sparkValues } from './charts';
+import { CHART_KINDS, SPARK_KINDS, Sparkline, chartData, objectChartData, recommendKind, sparkValues } from './charts';
+import { mapObjectsRefs } from './chartRefs.js';
 import { SheetObject, SHAPES, ICONS, OBJ_COLORS, readImageFile } from './objects';
 import { FormatCellsDialog, PivotDialog, NoteDialog, PasteSpecialDialog, SymbolDialog } from './dialogs';
 import { InsertFunctionDialog, NameManagerDialog, DefineNameDialog, CreateNamesDialog, ErrorCheckDialog, EvaluateDialog } from './formulaDialogs';
@@ -30,11 +31,11 @@ import { parseDelimited, rowsFromJson, flashFill, validates, ruleAt, ruleAreas, 
 import { ImportDialog, SortDialog, AdvancedFilterDialog, TextToColumnsDialog, RemoveDuplicatesDialog, ValidationDialog, ValidationAlert, ValidationList, ConsolidateDialog, GoalSeekDialog, ForecastDialog, SubtotalDialog } from './dataDialogs';
 import { keep, menuKeys, Btn, Group, Drop, MenuItem, Palette, Combo, useMenuDismiss, useMenuPlacement, useRibbonFit, useF6Regions } from '../editor/ribbon';
 import { t, subscribeLanguage, activeLanguage } from '../i18n/core.js';
-import { Engine, parsed, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal, formulaProblem, moveRefsInFormula, qualifyRefs, maxOf, staleFormulas, scopedNameKey, cycleRefAt } from './formula';
+import { Engine, parsed, colName, cellName, parseRangeName, rangeName, MAX_ROWS, MAX_COLS, FUNCTION_GROUPS, FUNCTION_NAMES, tokenize, isErr, shiftFormula, literal, formulaProblem, moveRefsInFormula, qualifyRefs, maxOf, staleFormulas, scopedNameKey, cycleRefAt, renameSheetInFormula } from './formula';
 import { display, parseInput, editText, NUMBER_FORMATS, fitGeneral, autoDateFormat, csvValue, defaultCurrency, safeColor } from './format';
 import {
   normalizeBook, cloneBook, newSheet, getRaw, effFmt, patchFmt, clampRange, usedRange, shiftAxis as shiftAxis0, renameSheet as renameSheet0, freshSheetName,
-  copyBlock, pasteBlock, fillRange, sortRows as sortRows0, mergesBlockSort, MERGE_SORT_MSG, currentRegion, filteredRows, shownRuns, textOf, cfFor, CF_STYLES, CF_PERIOD_LABELS, SCALES, bookToXlsx, valuesOf, previewValuesOf, csvValuesOf, toCsv,
+  copyBlock, pasteBlock, fillRange, sortRows as sortRows0, mergesBlockSort, MERGE_SORT_MSG, currentRegion, filteredRows, filterEnd, shownRuns, textOf, cfFor, CF_STYLES, CF_PERIOD_LABELS, SCALES, bookToXlsx, valuesOf, previewValuesOf, csvValuesOf, toCsv,
   printSheet, key, DEFAULT_COL_W, DEFAULT_ROW_H, DEFAULT_FONT, DEFAULT_SIZE, pivotRows, xlsxToBook, looksLikeHeader, deleteSheetAt as deleteSheetAt0, xlsxExportGaps,
   isSheetHidden, visibleActive,
 } from './workbook';
@@ -1212,7 +1213,13 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
   const duplicateSheet = (i) => {
     // (Copied before the change: while it runs, the sheet's rows and maps are watched for undo and can't be cloned.)
     const c = cloneBook(bookRef.current.sheets[i]);
-    if (mutate((_, b) => { c.name = uniqueCopyName(b, b.sheets[i].name); b.sheets.splice(i + 1, 0, c); }) === false) return;
+    if (mutate((_, b) => {
+      const from = b.sheets[i].name;
+      c.name = uniqueCopyName(b, from);
+      // Its charts' series on its own cells use the copy's cells, as in Excel.
+      c.objects = mapObjectsRefs(c.objects, (v) => renameSheetInFormula(v, from, c.name));
+      b.sheets.splice(i + 1, 0, c);
+    }) === false) return;
     switchSheet(i + 1);
   };
   const moveSheet = (i, d) => {
@@ -1281,17 +1288,19 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     toast(t(MERGE_SORT_MSG), { type: 'warning' });
     return true;
   };
+  /** The AutoFilter's range taken down to row r2 (rows typed under it join it, as in Excel). */
+  const growFilter = (sh, r2) => { if (sh.filter && r2 > sh.filter.r2) sh.filter = { ...sh.filter, r2 }; };
   /** The block a sort applies to and whether its first row is a header. */
   const sortTarget = () => {
-    if (s.filter && act.c >= s.filter.c1 && act.c <= s.filter.c2) return { g: { ...s.filter, r1: s.filter.r1 + 1, r2: Math.max(s.filter.r2, used.rows - 1) }, header: false };
+    if (s.filter && act.c >= s.filter.c1 && act.c <= s.filter.c2) return { g: { r1: s.filter.r1 + 1, c1: s.filter.c1, r2: filterEnd(s), c2: s.filter.c2 }, header: false, filter: true };
     const g = sel.r1 !== sel.r2 || sel.c1 !== sel.c2 ? clampRange(s, sel) : currentRegion(s, act.r, act.c);
     const header = looksLikeHeader(engine, s, si, g);
     return { g: header ? { ...g, r1: g.r1 + 1 } : g, header };
   };
   const sort = (desc, col = act.c) => {
-    const { g } = sortTarget();
+    const { g, filter } = sortTarget();
     if (g.r2 <= g.r1 || protectBlocks('sort') || mergeBlocks(g)) return;
-    mutate((sh) => sortRows(sh, engine, si, g, col, desc));
+    mutate((sh) => { if (filter) growFilter(sh, g.r2); return sortRows(sh, engine, si, g, col, desc); });
   };
   const toggleFilter = () => {
     if (s.filter) { mutate((sh) => { sh.filter = null; }); return; }
@@ -4630,8 +4639,8 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     };
     return <FilterPopover key={`${filterPop.c}`} phone={phone} pop={filterPop} sheet={fs} engine={engine} si={si} onClose={() => { setFilterPop(null); focusGrid(); }}
       personal={!!mine} together={together} onApplyMine={applyMine}
-      onSort={(desc) => { setFilterPop(null); if (protectBlocks('sort')) return; const g = { ...s.filter, r1: s.filter.r1 + 1, r2: Math.max(s.filter.r2, used.rows - 1) }; if (mergeBlocks(g)) return; mutate((sh) => sortRows(sh, engine, si, g, filterPop.c, desc)); focusGrid(); }}
-      onApply={(hiddenVals) => { if (mine) { applyMine(hiddenVals); return; } setFilterPop(null); mutate((sh) => { const h = { ...(sh.filter.hide || {}) }; if (hiddenVals.length) h[filterPop.c] = hiddenVals; else delete h[filterPop.c]; sh.filter = { ...sh.filter, hide: h }; }); focusGrid(); }} />;
+      onSort={(desc) => { setFilterPop(null); if (protectBlocks('sort')) return; const g = { r1: s.filter.r1 + 1, c1: s.filter.c1, r2: filterEnd(s), c2: s.filter.c2 }; if (mergeBlocks(g)) return; mutate((sh) => { growFilter(sh, g.r2); return sortRows(sh, engine, si, g, filterPop.c, desc); }); focusGrid(); }}
+      onApply={(hiddenVals) => { if (mine) { applyMine(hiddenVals); return; } setFilterPop(null); mutate((sh) => { const h = { ...(sh.filter.hide || {}) }; if (hiddenVals.length) h[filterPop.c] = hiddenVals; else delete h[filterPop.c]; sh.filter = { ...sh.filter, r2: Math.max(sh.filter.r2, filterEnd(sh)), hide: h }; }); focusGrid(); }} />;
   };
 
   /* ----- Right-click menus ----- */
@@ -4730,10 +4739,11 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
               }} />
               <MenuItem icon={Table} label={t('Select Data…')} onClick={() => {
                 setCtxMenu(null);
-                setDialog({ title: t('Select Data'), fields: [{ name: 'g', label: t('Chart data range'), value: rangeName(o.range) }], onOk: ({ g }) => { const r = parseRangeName(g.trim()); if (!r) { toast(t('Enter a range like A1:D8'), { type: 'warning' }); return; } updateObject(o.id, { range: r }); setDialog(null); focusGrid(); } });
+                // A chart from Excel keeps a reference per series (maybe on other sheets): a range typed here replaces them.
+                setDialog({ title: t('Select Data'), fields: [{ name: 'g', label: t('Chart data range'), value: o.range ? rangeName(o.range) : '' }], onOk: ({ g }) => { const r = parseRangeName(g.trim()); if (!r) { toast(t('Enter a range like A1:D8'), { type: 'warning' }); return; } updateObject(o.id, { range: r, series: undefined, raw: undefined, grouping: undefined }); setDialog(null); focusGrid(); } });
               }} />
-              <div className="sx-ctx-label">{t('Change Chart Type')}</div>
-              {Object.entries(CHART_KINDS).map(([k, l]) => <MenuItem key={k} label={t(l)} active={o.kind === k} onClick={() => { setCtxMenu(null); updateObject(o.id, { kind: k }); focusGrid(); }} />)}
+              {!o.raw && <div className="sx-ctx-label">{t('Change Chart Type')}</div>}
+              {!o.raw && Object.entries(CHART_KINDS).map(([k, l]) => <MenuItem key={k} label={t(l)} active={o.kind === k} onClick={() => { setCtxMenu(null); updateObject(o.id, { kind: k, ...(o.series ? { series: o.series.map(({ kind: _k, ...sr }) => sr) } : {}) }); focusGrid(); }} />)}
             </>
           )}
           {(o.type === 'shape' || o.type === 'icon' || o.type === 'text' || o.type === 'wordart') && (
@@ -4939,7 +4949,7 @@ export default function SheetEditor({ book: initial, onChange, name = 'Book', on
     const g = objPreview?.[o.id] ? { ...o, ...objPreview[o.id] } : o;
     const shown = editObj === o.id ? { ...g, text: objText } : g;
     return (
-      <SheetObject key={o.id} obj={shown} left={g.x - p.bx} top={g.y - p.by} data={o.type === 'chart' ? chartData(engine, s, si, o.range) : null} colors={theme.colors}
+      <SheetObject key={o.id} obj={shown} left={g.x - p.bx} top={g.y - p.by} data={o.type === 'chart' ? objectChartData(engine, book, si, o) : null} colors={theme.colors}
         selected={selIds.includes(o.id)} handles={selIds.length === 1} readOnly={readOnly} editing={editObj === o.id}
         onDown={(e, mode) => objDown(e, o, mode)}
         onDouble={(e) => { e.stopPropagation(); if (!readOnly && textual(o)) startObjText(o); }}
@@ -5363,7 +5373,7 @@ function FilterPopover({ pop, sheet, engine, si, onClose, onApply, onSort, toget
   const f = sheet.filter;
   const values = useMemo(() => {
     const set = new Map();
-    const last = Math.max(f.r2, usedRange(sheet).rows - 1);
+    const last = filterEnd(sheet);
     for (let r = f.r1 + 1; r <= last; r++) { const t = textOf(engine, sheet, si, r, pop.c); set.set(t, (set.get(t) || 0) + 1); }
     for (const v of f.hide?.[pop.c] || []) if (!set.has(v)) set.set(v, 0);
     return [...set.keys()].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : FILTER_TEXT.compare(a, b)));

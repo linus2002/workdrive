@@ -7515,4 +7515,9 @@ export default {
   "Guests can’t share items or create share links. Ask someone at {org} to share it.": "Los invitados no pueden compartir elementos ni crear enlaces para compartir. Pide a alguien de {org} que lo comparta.",
   "Turn off link sharing": "Desactivar el uso compartido por enlace",
   "Guests can’t create file requests.": "Los invitados no pueden crear solicitudes de archivos.",
+  "This chart can’t be shown here.": "Este gráfico no se puede mostrar aquí.",
+  "It’s kept in the file as it is.": "Se conserva en el archivo tal como está.",
+  "charts this editor can’t draw (they’re kept, but don’t follow changes made here)": "gráficos que este editor no puede dibujar (se conservan, pero no siguen los cambios hechos aquí)",
+  "chart details (data labels, trendlines, error bars, secondary axes)": "detalles de gráficos (etiquetas de datos, líneas de tendencia, barras de error, ejes secundarios)",
+  "newer Excel chart types (waterfall, histogram, funnel, map and others)": "tipos de gráficos más recientes de Excel (cascada, histograma, embudo, mapa y otros)",
 };
