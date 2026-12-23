@@ -7515,4 +7515,5 @@ export default {
   "Guests can’t share items or create share links. Ask someone at {org} to share it.": "Los invitados no pueden compartir elementos ni crear enlaces para compartir. Pide a alguien de {org} que lo comparta.",
   "Turn off link sharing": "Desactivar el uso compartido por enlace",
   "Guests can’t create file requests.": "Los invitados no pueden crear solicitudes de archivos.",
+  "This file’s storage space has used its share of the server’s memory for file contents. Delete or shrink some files there, or ask your admin.": "El espacio de almacenamiento de este archivo ya usó su parte de la memoria del servidor para el contenido de archivos. Elimina o reduce algunos archivos allí, o pide ayuda a tu administrador.",
 };

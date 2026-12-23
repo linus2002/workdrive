@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { pipeline } from 'node:stream';
 import { openDb } from './lib/db.js';
-import { Workspace, Reject, lazyOf, CONTENT_FIELDS, LAZY_FIELD, defaultOrg } from './lib/workspace.js';
+import { Workspace, Reject, lazyOf, CONTENT_FIELDS, LAZY_FIELD, defaultOrg, usageKey } from './lib/workspace.js';
 import { createFileStore, KEY_RE, itemIdOf } from './lib/files.js';
 import {
   COOKIE, IDLE_GRACE_MS, ENDED_IDLE, parseCookies, cookieHeader, createSessions, createRateLimiter, verifyPassword, burnTime, hashPassword,
@@ -426,7 +426,7 @@ export function createApp(config = {}) {
     () => { try { then?.(); } catch (e) { console.error(`After removing the bytes of ${key}: ${e?.message || e}`); } },
     (e) => console.warn(`Could not remove the stored bytes of ${key}: ${e?.code || ''} ${e?.message || e}`),
   );
-  const sweeper = setInterval(() => { safely('Pruning sessions', () => db.pruneSessions(Date.now() - 90 * 86400000)); safely('Cleaning unused files', cleanOrphanBlobs); safely('Cleaning kept previous bytes', cleanPriors); safely('Emptying expired trash', purgeTrash); safely('Cleaning old version contents', () => ws.cleanVersionData()); }, 6 * 3600000);
+  const sweeper = setInterval(() => { safely('Pruning sessions', () => db.pruneSessions(Date.now() - 90 * 86400000)); safely('Cleaning unused files', cleanOrphanBlobs); safely('Cleaning kept previous bytes', cleanPriors); safely('Trimming kept previous bytes', trimPriorsToQuotas); safely('Emptying expired trash', purgeTrash); safely('Cleaning old version contents', () => ws.cleanVersionData()); }, 6 * 3600000);
   sweeper.unref?.();
   const firstSweep = setTimeout(() => safely('Emptying expired trash', purgeTrash), 60000);
   firstSweep.unref?.();
@@ -574,9 +574,11 @@ export function createApp(config = {}) {
         const by = cur.uploader || ws.items[id]?.ownerId || null;
         db.putBlob({ key: aside, itemId: priorOf(id), size: cur.size, mime: cur.mime, etag: cur.etag, uploader: by });
         const priors = db.blobsOfItem(priorOf(id)).sort((a, b) => b.created_at - a.created_at);
-        for (const b of priors.slice(PRIOR_MAX_PER_ITEM)) dropBlob(b.key);
-        // Once the new bytes are recorded too (this runs inside the transaction that records them).
+        const extra = priors.slice(PRIOR_MAX_PER_ITEM).map((b) => dropBlob(b.key));
+        // Once the new bytes are recorded too (this runs inside the transaction that records them), and the extra
+        // kept bytes above are gone.
         if (by && userQuota > 0) setImmediate(() => safely('Trimming kept previous bytes', () => trimPriors(by)));
+        Promise.all(extra).then(() => setImmediate(() => safely('Trimming kept previous bytes', trimPriorsToQuotas)));
       },
     };
   }
@@ -591,6 +593,45 @@ export function createApp(config = {}) {
       over -= b.size;
     }
   }
+  /**
+   * The storage limits set in Admin Console hold for kept previous bytes too, so they never take more disk than the
+   * limits allow: those of a file count where the file does (its owner's My Folders, or its team folder; the
+   * uploader's My Folders once the file is gone) against that place's quota, and all of them against the
+   * organization's total. Those over a limit go, oldest first. They aren't added to the storage people see or are
+   * checked against: they're a safety net, and must never stop anyone from uploading.
+   */
+  function trimPriorsToQuotas() {
+    const org = ws.org || {};
+    const userLimit = Number(org.userQuota) || 0;
+    const total = Number(org.quota) || 0;
+    const teamQuota = (k) => Number(ws.lists.get('teams')?.map.get(k)?.v?.quota) || 0;
+    const limitOf = (k) => (k.startsWith('my:') ? userLimit : teamQuota(k));
+    if (!userLimit && !total && !ws.array('teams').some((t) => Number(t.quota) > 0)) return null;
+    let priors = db.priorBlobs().filter((b) => !priorsDropping.has(b.key)).sort((a, b) => a.created_at - b.created_at);
+    if (!priors.length) return null;
+    const placeOf = (b) => {
+      const it = ws.items[b.item_id.slice('~prior:'.length)];
+      if (it) return usageKey(it);
+      return b.uploader ? `my:${b.uploader}` : null;
+    };
+    const usedAt = (k) => (ws.usage.get(k) || 0) + (k.startsWith('my:') ? ws.mediaUse?.get(k.slice(3)) || 0 : 0);
+    const gone = new Set();
+    const byPlace = new Map();
+    for (const b of priors) { const k = placeOf(b); if (k) { if (!byPlace.has(k)) byPlace.set(k, []); byPlace.get(k).push(b); } }
+    for (const [k, list] of byPlace) {
+      const limit = limitOf(k);
+      if (!(limit > 0)) continue;
+      let over = usedAt(k) + list.reduce((n, b) => n + b.size, 0) - limit;
+      for (const b of list) { if (over <= 0) break; gone.add(b.key); over -= b.size; }
+    }
+    priors = priors.filter((b) => !gone.has(b.key));
+    if (total > 0) {
+      let over = ws.usedTotal() + priors.reduce((n, b) => n + b.size, 0) - total;
+      for (const b of priors) { if (over <= 0) break; gone.add(b.key); over -= b.size; }
+    }
+    return Promise.all([...gone].map((key) => { priorsDropping.add(key); return dropBlob(key).finally(() => priorsDropping.delete(key)); }));
+  }
+  const priorsDropping = new Set(); // kept previous bytes being removed (not counted again meanwhile)
   /** Remove kept previous bytes older than the retention (and those of files deleted for good: removeItemBlobs). */
   function cleanPriors() {
     const drops = [];
@@ -2352,6 +2393,7 @@ export function createApp(config = {}) {
     flushLinkLog,
     cleanOrphanBlobs,
     cleanPriors,
+    trimPriorsToQuotas,
     purgeTrash,
     revalidateStreams,
     close() {

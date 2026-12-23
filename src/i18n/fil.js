@@ -7515,4 +7515,5 @@ export default {
   "Guests can’t share items or create share links. Ask someone at {org} to share it.": "Hindi maaaring magbahagi ng mga item o gumawa ng share link ang mga guest. Hilingin sa isang tao sa {org} na ibahagi ito.",
   "Turn off link sharing": "I-off ang link sharing",
   "Guests can’t create file requests.": "Hindi maaaring gumawa ng file request ang mga guest.",
+  "This file’s storage space has used its share of the server’s memory for file contents. Delete or shrink some files there, or ask your admin.": "Nagamit na ng storage space ng file na ito ang bahagi nito sa memory ng server para sa laman ng mga file. Magbura o paliitin ang ilang file doon, o humingi ng tulong sa iyong admin.",
 };

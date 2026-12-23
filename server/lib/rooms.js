@@ -296,6 +296,17 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
     for (const r of rooms.values()) if (r.itemId !== exceptItemId) n += r.unsaved || 0;
     return n;
   };
+  /** The same for the files of one place (a usageKey: someone's My Folders, a team folder). */
+  ws.liveContentAt = (key, exceptItemId = null) => {
+    if (!key) return 0;
+    let n = 0;
+    for (const r of rooms.values()) {
+      if (r.itemId === exceptItemId || !r.unsaved) continue;
+      const it = ws.items[r.itemId];
+      if (it && usageKey(it) === key) n += r.unsaved;
+    }
+    return n;
+  };
   /**
    * Refuse a change that makes the content `before` -> `after` (a RoomError) when saving it would take the file's
    * place over its storage quota (with the other unsaved live edits there), or the server's contents over what it
@@ -314,7 +325,7 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
       try { ws.checkQuota(it, grows + others); } catch (e) { throw new RoomError(e.message, 413, { code: 'quota' }); }
     }
     const adding = Math.max(0, after - room.stored) - Math.max(0, before - room.stored);
-    try { ws.checkContentRoom?.(adding); } catch (e) { throw new RoomError(e.message, e.status || 507, { code: 'content_full' }); }
+    try { ws.checkContentRoom?.(adding, undefined, usageKey(it)); } catch (e) { throw new RoomError(e.message, e.status || 507, { code: 'content_full' }); }
   };
   const measure = (room) => { room.bytes = JSON.stringify(room.content).length; room.growth = 0; room.measuredAt = Date.now(); return room.bytes; };
 
@@ -395,31 +406,55 @@ export function createRooms({ ws, send, changed, bytesSuperseded = () => {}, log
     try {
       next = ws.patchItem(room.itemId, (it) => {
         const now = Date.now();
-        let n = { ...it, ...saved, modifiedAt: now, modifiedBy: by || it.modifiedBy, ...derived };
+        const base = { ...it, ...saved, modifiedAt: now, modifiedBy: by || it.modifiedBy, ...derived };
         // The size counted against storage is worked out here, never taken from the browser alone (it may say
         // more: the size of the Word / Excel file a download makes).
-        n.size = Math.max(Number(derived.size) || 0, bytes);
-        // An automatic version: the content as it was when this round of editing started.
-        const since = it.autoVersionAt || 0;
-        if (hasBytes || (it[field] && now - since >= VERSION_EVERY_MS)) {
+        base.size = Math.max(Number(derived.size) || 0, bytes);
+        // An automatic version: the content as it was when this round of editing started. `light`: without a copy
+        // of the content (only the stored bytes, moved there: they take no more room), for when a full copy doesn't
+        // fit the storage quota.
+        const withVersion = (light) => {
           const v = {
             id: `v_${now.toString(36)}`, no: it.version || 1, at: it.modifiedAt, by: it.modifiedBy || it.ownerId, size: it.size, note: '',
-            content: it.content ?? null, html: it.html || null, book: it.book || null, deck: it.deck || null, sheet: it.sheet || null, slides: it.slides || null,
+            content: light ? null : it.content ?? null, html: light ? null : it.html || null, book: light ? null : it.book || null,
+            deck: light ? null : it.deck || null, sheet: light ? null : it.sheet || null, slides: light ? null : it.slides || null,
             dataUrl: null, mime: it.mime || null, hasBlob: hasBytes, auto: true,
           };
           const keep = ws.org?.policies?.maxVersions || MAX_VERSIONS;
           const all = [v, ...(Array.isArray(it.versions) ? it.versions : [])];
           const { kept, dropped } = trimVersions(all, keep);
+          return { n: { ...base, version: (it.version || 1) + 1, versions: kept, autoVersionAt: now }, dropped };
+        };
+        // The same limits as any other change to the file (Admin Console quotas, field and item sizes).
+        const check = (n) => {
+          const big = itemSizeProblem(n, [field, 'sheet', 'content', 'slides']);
+          if (big) throw new SaveError(big, 'too_large');
+          try { ws.checkContent?.(it, n); } catch (e) { throw new SaveError(e.message, e.extra?.code === 'too_large' ? 'too_large' : 'quota'); }
+          try { ws.checkQuota(n, ws.sizeOf(n) - (ws.counted?.get(it.id) || 0)); } catch (e) { throw new SaveError(e.message, 'quota'); }
+          return n;
+        };
+        const since = it.autoVersionAt || 0;
+        if (!(hasBytes || (it[field] && now - since >= VERSION_EVERY_MS))) return check(base);
+        const tries = hasBytes ? [false, true] : [false, null];
+        for (let i = 0; i < tries.length; i++) {
+          const light = tries[i];
+          // Last try without a version at all: the edits themselves were accepted (they fit when sent, see
+          // mustFit), so they are saved even when the automatic copy of the earlier content doesn't fit too.
+          if (light === null) {
+            log.warn?.(`Live edits to ${it.id} were saved without an automatic version: it doesn't fit the storage quota`);
+            return check({ ...base, autoVersionAt: now }); // (tried again after VERSION_EVERY_MS, not at every save)
+          }
+          const { n, dropped } = withVersion(light);
+          try { check(n); } catch (e) {
+            if (!(e instanceof SaveError) || e.code !== 'quota' || i === tries.length - 1) throw e;
+            continue;
+          }
+          if (light) log.warn?.(`Live edits to ${it.id} were saved with an automatic version of its stored bytes only: a copy of the content doesn't fit the storage quota`);
           droppedKeys = dropped.filter((x) => Number.isInteger(x?.no)).map((x) => `${it.id}@v${x.no}`);
           if (hasBytes) supersededNo = it.version || 1;
-          n = { ...n, version: (it.version || 1) + 1, versions: kept, autoVersionAt: now };
+          return n;
         }
-        // The same limits as any other change to the file (Admin Console quotas, field and item sizes).
-        const big = itemSizeProblem(n, [field, 'sheet', 'content', 'slides']);
-        if (big) throw new SaveError(big, 'too_large');
-        try { ws.checkContent?.(it, n); } catch (e) { throw new SaveError(e.message, e.extra?.code === 'too_large' ? 'too_large' : 'quota'); }
-        try { ws.checkQuota(n, ws.sizeOf(n) - (ws.counted?.get(it.id) || 0)); } catch (e) { throw new SaveError(e.message, 'quota'); }
-        return n;
+        return check(base);
       });
     } catch (e) { room.dirty = true; throw e; }
     room.editors.clear();

@@ -265,6 +265,13 @@ export const MAX_CONTENT_TOTAL = 40 * 1024 * 1024;
  * at start-up): a third of the memory Node.js may use. CONTENT_MEMORY_MB sets it (0: no limit).
  */
 export const defaultContentBudget = () => Math.floor(v8.getHeapStatistics().heap_size_limit / 3);
+/**
+ * The part of that budget the contents of one place may take (a person's My Folders, or a team folder: see
+ * usageKey), so one person can't fill the memory every other person's edits need: CONTENT_SHARE of it, but never
+ * less than one item's most (MAX_CONTENT_TOTAL). Workspace.contentShare sets the fraction (tests).
+ */
+export const CONTENT_SHARE = 0.2;
+export const contentShareOf = (budget, fraction = CONTENT_SHARE) => Math.max(Math.floor(budget * fraction), MAX_CONTENT_TOTAL);
 /** The item as browsers get it: without its contents when they're large (see lazyOf). */
 function lightItem(it) {
   const lz = lazyOf(it);
@@ -435,6 +442,7 @@ export class Workspace {
     this.usage = new Map(); // usageKey -> bytes of files stored there (each person's My Folders, each team folder)
     this.counted = new Map(); // file id -> the bytes it counts for in `usage` (see sizeOf)
     this.contentTotal = 0; // contents of every item together (see contentBytes, checkContent)
+    this.contentBy = new Map(); // usageKey -> contents of the items there (see checkContentRoom)
     this.refreshMediaUsage();
     for (const it of Object.values(this.items)) this.index(it);
     const budget = this.contentBudget ?? defaultContentBudget();
@@ -506,20 +514,37 @@ export class Workspace {
    */
   checkContent(prev, next) {
     const now = contentBytes(next);
+    // What the item had where it is now (moved here: nothing, its contents now count here).
+    const it = next || prev;
+    const place = it && (it.ownerId || it.space) ? usageKey(it) : null;
+    const had = prev && place && usageKey(prev) === place ? contentBytes(prev) : 0;
     const adding = now - contentBytes(prev);
     if (!(adding > 0)) return;
     if (now > MAX_CONTENT_TOTAL) throw new Reject('This file is too large to save. Its contents can be at most 40 MB.', 413, { code: 'too_large' });
     // Edits made live and not saved yet are held in memory too (lib/rooms.js); this item's own are what's being saved.
-    this.checkContentRoom(adding, this.liveContent?.(next?.id ?? prev?.id) || 0);
+    const id = next?.id ?? prev?.id;
+    this.checkContentRoom(adding, this.liveContent?.(id) || 0, place, now - had, this.liveContentAt?.(place, id) || 0);
   }
   /**
    * Refuses `adding` more bytes of contents when all contents together (stored, plus `live`: edits made live and not
-   * saved yet, see lib/rooms.js) would be more than the server keeps in memory (contentBudget).
+   * saved yet, see lib/rooms.js) would be more than the server keeps in memory (contentBudget); and, with `place`
+   * (a usageKey), when that place's contents (plus `placeLive`, its unsaved live edits) would take more than its share
+   * of it (contentShareOf): one person filling the memory never stops everyone else's edits. `placeAdding`: what the
+   * place gains (more than `adding` for an item moved there), default `adding`.
    */
-  checkContentRoom(adding, live = this.liveContent?.() || 0) {
+  checkContentRoom(adding, live = this.liveContent?.() || 0, place = null, placeAdding = adding, placeLive = this.liveContentAt?.(place) || 0) {
     if (!(adding > 0)) return;
     const budget = this.contentBudget ?? defaultContentBudget();
-    if (budget > 0 && this.contentTotal + live + adding > budget) {
+    if (!(budget > 0)) return;
+    if (place && placeAdding > 0) {
+      const share = contentShareOf(budget, this.contentShare ?? CONTENT_SHARE);
+      const mine = (this.contentBy?.get(place) || 0) + placeLive;
+      if (share < budget && mine + placeAdding > share) {
+        console.warn(`[workspace] Refused ${placeAdding} more bytes of file contents in ${place}: it holds ${mine} of its share of ${share} (of ${budget}, CONTENT_MEMORY_MB)`);
+        throw new Reject('This file’s storage space has used its share of the server’s memory for file contents. Delete or shrink some files there, or ask your admin.', 507, { code: 'content_full', share: true });
+      }
+    }
+    if (this.contentTotal + live + adding > budget) {
       console.warn(`[workspace] Refused ${adding} more bytes of file contents: the server holds ${this.contentTotal} (+${live} unsaved live edits) of ${budget} (CONTENT_MEMORY_MB)`);
       throw new Reject('The server has no room for more file contents. Ask your admin to free up space.', 507, { code: 'content_full' });
     }
@@ -548,7 +573,7 @@ export class Workspace {
     addTo(this.bySpace, it.space, it.id);
     if (it.ownerId) addTo(this.ownedBy, it.ownerId, it.id);
     for (const s of arr(it.sharedWith)) if (s.userId) addTo(this.sharedTo, s.userId, it.id);
-    this.contentTotal += contentBytes(it);
+    { const cb = contentBytes(it); this.contentTotal += cb; if (cb > 0) { const k = usageKey(it); this.contentBy.set(k, (this.contentBy.get(k) || 0) + cb); } }
     // Every item counts (a folder only for contents it holds, normally none).
     { const n = this.sizeOf(it); this.counted.set(it.id, n); if (n > 0) { const k = usageKey(it); this.usage.set(k, (this.usage.get(k) || 0) + n); } }
   }
@@ -590,7 +615,7 @@ export class Workspace {
     takeFrom(this.bySpace, it.space, it.id);
     if (it.ownerId) takeFrom(this.ownedBy, it.ownerId, it.id);
     for (const s of arr(it.sharedWith)) if (s.userId) takeFrom(this.sharedTo, s.userId, it.id);
-    this.contentTotal = Math.max(0, this.contentTotal - contentBytes(it));
+    { const cb = contentBytes(it); this.contentTotal = Math.max(0, this.contentTotal - cb); if (cb > 0) { const k = usageKey(it); const left = (this.contentBy.get(k) || 0) - cb; if (left > 0) this.contentBy.set(k, left); else this.contentBy.delete(k); } }
     { const n = this.counted.get(it.id) || 0; this.counted.delete(it.id); if (n > 0) { const k = usageKey(it); this.usage.set(k, Math.max(0, (this.usage.get(k) || 0) - n)); } }
   }
   /**
