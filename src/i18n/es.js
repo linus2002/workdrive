@@ -7517,4 +7517,11 @@ export default {
   "Guests can’t create file requests.": "Los invitados no pueden crear solicitudes de archivos.",
   "Choose a time: pick “Before this” on a change, or enter a date and time.": "Elige un momento: pulsa «Antes de esto» en un cambio, o introduce una fecha y hora.",
   "This file’s storage space has used its share of the server’s memory for file contents. Delete or shrink some files there, or ask your admin.": "El espacio de almacenamiento de este archivo ya usó su parte de la memoria del servidor para el contenido de archivos. Elimina o reduce algunos archivos allí, o pide ayuda a tu administrador.",
+  "Not enough storage space in your organization": "No hay suficiente espacio de almacenamiento en tu organización",
+  "Organization storage limit": "Límite de almacenamiento de la organización",
+  "The most all files together may take: every My Folders and team folder. When it’s reached, nobody can add more.": "El máximo que pueden ocupar todos los archivos juntos: todas las carpetas Mis carpetas y de equipo. Cuando se alcanza, nadie puede agregar más.",
+  "Organization storage limit updated": "Límite de almacenamiento de la organización actualizado",
+  "{used} used across the organization": "{used} usados en toda la organización",
+  "No organization limit": "Sin límite para la organización",
+  "Invalid storage limit": "Límite de almacenamiento no válido",
 };

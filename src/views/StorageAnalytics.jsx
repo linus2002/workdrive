@@ -331,7 +331,8 @@ export default function StorageAnalytics({ stats: given = null }) {
   const s = useStorageStats(state, staleDays, stats.data);
   const staleSize = s.staleSize;
   const dupeWaste = s.dupeWaste;
-  const pct = (s.used / state.org.quota) * 100;
+  const orgQuota = Number(state.org.quota) || 0; // 0: no limit (Admin Console → Storage → Quotas)
+  const pct = orgQuota > 0 ? (s.used / orgQuota) * 100 : 0;
   // On a server, nothing is shown until the whole organization's figures arrive (a partial count would mislead).
   if (stats.server && !stats.data) return given ? null : <StatsStatus stats={stats} />;
 
@@ -339,7 +340,7 @@ export default function StorageAnalytics({ stats: given = null }) {
     <>
       {!given && <StatsStatus stats={stats} />}
       <div className="stat-row">
-        <StatTile label={t('Storage used')} value={formatSize(s.used)} sub={t('{pct}% of {quota}', { pct: pct < 0.1 ? '<0.1' : pct.toFixed(1), quota: formatSize(state.org.quota) })} />
+        <StatTile label={t('Storage used')} value={formatSize(s.used)} sub={orgQuota > 0 ? t('{pct}% of {quota}', { pct: pct < 0.1 ? '<0.1' : pct.toFixed(1), quota: formatSize(orgQuota) }) : t('No organization limit')} />
         <StatTile label={t('Files')} value={s.count.toLocaleString()} sub={t('{n, plural, one {# team folder} other {# team folders}}', { n: state.teams.length })} />
         <StatTile label={t('In Trash')} value={formatSize(s.trash)} sub={state.org.policies.trashRetentionDays ? t('Cleared after {n, plural, one {# day} other {# days}}', { n: state.org.policies.trashRetentionDays }) : t('Kept until emptied')} />
         <StatTile label={t('Older versions')} value={formatSize(s.versions)} sub={t('Up to {n} kept per file', { n: state.org.policies.maxVersions || 25 })} />

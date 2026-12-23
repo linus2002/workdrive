@@ -7517,4 +7517,11 @@ export default {
   "Guests can’t create file requests.": "Hindi maaaring gumawa ng file request ang mga guest.",
   "Choose a time: pick “Before this” on a change, or enter a date and time.": "Pumili ng oras: i-click ang “Bago nito” sa isang pagbabago, o maglagay ng petsa at oras.",
   "This file’s storage space has used its share of the server’s memory for file contents. Delete or shrink some files there, or ask your admin.": "Nagamit na ng storage space ng file na ito ang bahagi nito sa memory ng server para sa laman ng mga file. Magbura o paliitin ang ilang file doon, o humingi ng tulong sa iyong admin.",
+  "Not enough storage space in your organization": "Kulang ang storage space sa iyong organisasyon",
+  "Organization storage limit": "Storage limit ng organisasyon",
+  "The most all files together may take: every My Folders and team folder. When it’s reached, nobody can add more.": "Ang pinakamalaking puwedeng sakupin ng lahat ng file: bawat My Folders at team folder. Kapag naabot ito, wala nang makakapagdagdag.",
+  "Organization storage limit updated": "Na-update ang storage limit ng organisasyon",
+  "{used} used across the organization": "{used} ang nagamit sa buong organisasyon",
+  "No organization limit": "Walang limit para sa organisasyon",
+  "Invalid storage limit": "Hindi wastong storage limit",
 };

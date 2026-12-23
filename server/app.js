@@ -75,8 +75,12 @@ const PRIOR_MAX_PER_ITEM = 3;
 const STREAMS_PER_SESSION = 20;
 const STREAMS_PER_USER = 40;
 const STREAMS_PER_IP = 2000;
-/** Bytes that arrive before their item (an offline upload) are kept at least as long as browsers keep the change that creates the item (14 days, src/data/storage/pendingStore.js). */
-const ORPHAN_KEEP_MS = 15 * 86400000;
+/**
+ * Bytes that arrive before their item (an upload sends a file's bytes, then the change adding the file right after)
+ * are kept a day from when they were first sent (sending them again doesn't renew them): they count toward the
+ * organization's total meanwhile, and nobody can read them until their item arrives.
+ */
+const ORPHAN_KEEP_MS = 86400000;
 /** Unfinished resumable uploads are kept this long after their last piece (also across restarts). */
 const UPLOAD_IDLE_MS = 86400000;
 /** Bytes sent before the item they belong to exists (an upload racing the change that creates the item). */
@@ -449,8 +453,7 @@ export function createApp(config = {}) {
   let ops = null; // health, alerts, password links (set up with the routes below)
 
   /**
-   * Bytes uploaded for an item that never arrived (upload abandoned): removed after ORPHAN_KEEP_MS (15 days: a
-   * browser that went offline keeps the change creating the item for 14 days, see pendingStore.js). Presentation
+   * Bytes uploaded for an item that never arrived (upload abandoned): removed after ORPHAN_KEEP_MS (a day). Presentation
    * media that no deck (or deck version) refers to is removed a day after it was uploaded.
    */
   function cleanOrphanBlobs() {
@@ -1286,7 +1289,9 @@ export function createApp(config = {}) {
   /** Can this user read the bytes stored under key? */
   function canReadBytes(userId, key) {
     const it = ws.items[itemIdOf(key)];
-    if (!it) return db.blob(key)?.uploader === userId; // bytes that arrived before their item: the uploader's only
+    // Bytes that arrived before their item: nobody's until it arrives (they count against no one's own storage limit,
+    // so they mustn't be a place to keep files). Copying them into a file that exists is allowed (see the copy route).
+    if (!it) return false;
     return accessOf(ws.stateFor(userId), it) !== 'none';
   }
   /**
@@ -1310,6 +1315,11 @@ export function createApp(config = {}) {
     }
     return { count, bytes };
   };
+  /**
+   * When bytes stored under key were first sent, for bytes still waiting for their item: sending them again keeps
+   * that time, so they're cleared a day after the first upload all the same (cleanOrphanBlobs). Undefined: now.
+   */
+  const firstSent = (key) => (ws.items[itemIdOf(key)] ? undefined : db.blob(key)?.created_at);
   /** Bytes just stored by userId under key: waiting for their item when it doesn't exist yet. */
   const notePending = (userId, key, size) => {
     const p = pendingSeen.get(userId);
@@ -1378,6 +1388,11 @@ export function createApp(config = {}) {
       if (blob && blob.uploader !== userId) throw new HttpError(403, 'You can’t change this file');
       const p = pendingOf(userId);
       if (p.count >= PENDING_BLOBS || p.bytes + adding > pendingMax) throw new HttpError(429, 'Too many uploads are waiting for their files to be saved. Try again in a moment.', { code: 'too_many_pending' });
+      // They're stored all the same: they count toward the organization's total (Admin Console → Storage).
+      try { ws.checkPendingQuota(adding - (Number(blob?.size) || 0)); } catch (e) {
+        if (e instanceof Reject) throw new HttpError(e.status || 413, e.message, { code: 'quota_exceeded' });
+        throw e;
+      }
       return 'pending';
     }
     const S = ws.stateFor(userId);
@@ -1517,7 +1532,7 @@ export function createApp(config = {}) {
       r = await files.finishPart(u.part, u.key, {
         ...kp,
         check: () => { checkWrite(user.id, u.key); settledFirst(u.key); },
-        onStored: (x) => { db.tx(() => { kp.recordPrior?.(); db.putBlob({ key: u.key, itemId: itemIdOf(u.key), size: x.size, mime: u.mime, etag: x.etag, uploader: user.id }); }); notePending(user.id, u.key, x.size); },
+        onStored: (x) => { db.tx(() => { kp.recordPrior?.(); db.putBlob({ key: u.key, itemId: itemIdOf(u.key), size: x.size, mime: u.mime, etag: x.etag, uploader: user.id, createdAt: firstSent(u.key) }); }); notePending(user.id, u.key, x.size); },
       });
     } catch (e) { await files.dropPart(u.part); throw e; } finally { release(user.id, u.hold); }
     ws.bytesChanged(itemIdOf(u.key));
@@ -1550,7 +1565,7 @@ export function createApp(config = {}) {
       r = await files.write(key, req, maxUpload, {
         ...kp,
         check: () => { checkWrite(user.id, key); settledFirst(key); }, // still allowed (and no earlier version's bytes got there meanwhile)
-        onStored: (x) => { db.tx(() => { kp.recordPrior?.(); db.putBlob({ key, itemId: itemIdOf(key), size: x.size, mime, etag: x.etag, uploader: user.id }); }); notePending(user.id, key, x.size); },
+        onStored: (x) => { db.tx(() => { kp.recordPrior?.(); db.putBlob({ key, itemId: itemIdOf(key), size: x.size, mime, etag: x.etag, uploader: user.id, createdAt: firstSent(key) }); }); notePending(user.id, key, x.size); },
       });
     } catch (e) {
       if (e.code === 'TOO_LARGE') throw new HttpError(413, `Files can be at most ${Math.round(maxUpload / 1048576)} MB`);
@@ -1568,7 +1583,9 @@ export function createApp(config = {}) {
     const from = String(body.from || '');
     if (!fileKeyOk(p.key) || !fileKeyOk(from)) throw new HttpError(400, 'Invalid file key');
     const srcItem = ws.items[itemIdOf(from)];
-    if (!canReadBytes(user.id, from) || (srcItem && !canDownload(ws.stateFor(user.id), srcItem))) throw new HttpError(403, 'You can’t copy this file');
+    // Bytes still waiting for their item can only go into a file that exists (and counts them), by whoever sent them.
+    const ownWaiting = !srcItem && db.blob(from)?.uploader === user.id && !!ws.items[itemIdOf(p.key)];
+    if (!(ownWaiting || canReadBytes(user.id, from)) || (srcItem && !canDownload(ws.stateFor(user.id), srcItem))) throw new HttpError(403, 'You can’t copy this file');
     const src = db.blob(from);
     if (!src) throw new HttpError(404, 'No stored contents');
     // Keeping the current bytes as an earlier version that the server already kept (a retry): nothing to do.
@@ -1585,7 +1602,7 @@ export function createApp(config = {}) {
       await files.copy(from, p.key, {
         ...kp,
         check: () => { checkWrite(user.id, p.key, 0, from); settledFirst(p.key); },
-        onStored: () => { db.tx(() => { kp.recordPrior?.(); db.putBlob({ key: p.key, itemId: itemIdOf(p.key), size: src.size, mime: src.mime, etag: src.etag, uploader: user.id }); }); notePending(user.id, p.key, src.size); },
+        onStored: () => { db.tx(() => { kp.recordPrior?.(); db.putBlob({ key: p.key, itemId: itemIdOf(p.key), size: src.size, mime: src.mime, etag: src.etag, uploader: user.id, createdAt: firstSent(p.key) }); }); notePending(user.id, p.key, src.size); },
       });
     } finally { release(user.id, hold); }
     ws.bytesChanged(itemIdOf(p.key));

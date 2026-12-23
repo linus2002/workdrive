@@ -81,6 +81,11 @@ const OPS_PER_ENTITY = 50;
  * folders.
  */
 export const MEMBER_TEAM_QUOTA = 5 * 1024 ** 3;
+/** The organization's total storage every installation had built in before admins could set it (see load). */
+const OLD_ORG_QUOTA = 1024 ** 4;
+const ORG_FULL = 'Not enough storage space in your organization';
+/** Stored bytes under this item id wait for their item: it doesn't exist, and it isn't one of the server's own (~media, ~prior:…). */
+const isPendingItem = (items, itemId) => !!itemId && !String(itemId).startsWith('~') && !items[itemId];
 /**
  * Item ids: they are also the keys of the item's stored bytes, so the same characters as blob keys, and never a
  * key of the server's own (presentation media are stored as media_<hash>, versions as <id>@v<no>).
@@ -174,6 +179,7 @@ export const defaultOrg = (name = '') => JSON.parse(JSON.stringify({
   name: String(name || '').trim().slice(0, 120) || 'My organization',
   domain: '',
   userQuota: 100 * 1024 ** 3, // 100 GB each (the server enforces it; the demo's 1 GB is too small for real work)
+  quota: 0, // the organization's total: no limit until an admin sets one (Admin Console → Storage → Quotas)
   policies: { ...ORG.policies, allowedDomains: '' },
   labels: LABELS,
   dataTemplates: DATA_TEMPLATES,
@@ -420,6 +426,9 @@ export class Workspace {
       }
     }
     if (!this.org) { this.org = defaultOrg(); this.db.putEntity('org', 'org', 0, this.org); }
+    // Organizations made before the total could be set in Admin Console have the old built-in 1 TB, which no admin
+    // chose and none could change: it becomes no limit (until an admin sets one).
+    if (Number(this.org.quota) === OLD_ORG_QUOTA && !this.org.quotaSetByAdmin) { this.org = { ...this.org, quota: 0 }; this.db.putEntity('org', 'org', 0, this.org); }
     this.tokens = new Map();
     for (const it of Object.values(this.items)) if (it.link?.token) this.tokens.set(it.link.token, it.id);
     // Indexes kept up to date on every change (see index()), so finding what someone can see never scans everything.
@@ -445,6 +454,10 @@ export class Workspace {
     this.contentBy = new Map(); // usageKey -> contents of the items there (see checkContentRoom)
     this.refreshMediaUsage();
     for (const it of Object.values(this.items)) this.index(it);
+    // Bytes stored for items that don't exist (yet): see pendingBytes.
+    this.pendingBytes = new Map();
+    this.pendingSum = 0;
+    for (const b of this.db.allBlobs()) if (isPendingItem(this.items, b.item_id)) this.setPending(b.item_id, (this.pendingBytes.get(b.item_id) || 0) + (Number(b.size) || 0));
     const budget = this.contentBudget ?? defaultContentBudget();
     if (budget > 0 && this.contentTotal > budget) {
       console.warn(`[workspace] Stored file contents (${Math.round(this.contentTotal / 1048576)} MB) are more than the server keeps in memory (${Math.round(budget / 1048576)} MB): larger contents are refused until some are deleted. Set CONTENT_MEMORY_MB, or give Node.js more memory (NODE_OPTIONS=--max-old-space-size=…).`);
@@ -470,10 +483,27 @@ export class Workspace {
     const m = {};
     for (const b of this.db.blobsOfItem(itemId)) m[b.key] = b.etag;
     if (Object.keys(m).length) this.bytes.set(itemId, m); else this.bytes.delete(itemId);
+    this.setPending(itemId, isPendingItem(this.items, itemId) ? this.db.blobsOfItem(itemId).reduce((n, b) => n + (Number(b.size) || 0), 0) : 0);
     if (cur?.type === 'file') { this.unindexUsage(cur); this.indexUsage(cur); }
     if (this.items[itemId]) { this.noteItem(itemId, this.items[itemId]); this.pend.bytes.add(itemId); } // everyone who sees it gets the new etags
   }
   bytesOf(itemId) { return this.bytes.get(itemId) || {}; }
+  /**
+   * Bytes uploaded for an item that doesn't exist (yet): an upload sends a file's bytes first and the change that
+   * adds the file right after (see src/store/UploadContext.jsx). Until it arrives (or the bytes are cleared, a day
+   * later: server/app.js cleanOrphanBlobs) they are stored all the same, so they count toward the organization's
+   * total (usedTotal). itemId -> bytes; pendingSum: all of them.
+   */
+  setPending(itemId, n) {
+    if (!this.pendingBytes) return;
+    this.pendingSum += (n > 0 ? n : 0) - (this.pendingBytes.get(itemId) || 0);
+    if (n > 0) this.pendingBytes.set(itemId, n); else this.pendingBytes.delete(itemId);
+  }
+  /** Refuses `adding` more bytes for an item that doesn't exist yet when they would take the organization over its total. */
+  checkPendingQuota(adding) {
+    const total = Number(this.org?.quota) || 0;
+    if (adding > 0 && total > 0 && this.usedTotal() + adding > total) throw new Reject(ORG_FULL, 413);
+  }
   indexUsage(it) { const n = this.sizeOf(it); this.counted.set(it.id, n); const k = usageKey(it); this.usage.set(k, (this.usage.get(k) || 0) + n); }
   unindexUsage(it) { const n = this.counted.get(it.id) || 0; this.counted.delete(it.id); const k = usageKey(it); this.usage.set(k, Math.max(0, (this.usage.get(k) || 0) - n)); }
   /**
@@ -499,7 +529,7 @@ export class Workspace {
    *   admins) }. Sent in each snapshot and again in live updates whenever it changes (see drain).
    */
   storageOf(userId) {
-    const used = (this.usage.get(`my:${userId}`) || 0) + (this.mediaUse?.get(userId) || 0);
+    const used = this.personalUsed(userId);
     const admin = this.isAdmin(userId);
     const teams = {};
     for (const t of this.array('teams')) {
@@ -574,6 +604,7 @@ export class Workspace {
     if (it.ownerId) addTo(this.ownedBy, it.ownerId, it.id);
     for (const s of arr(it.sharedWith)) if (s.userId) addTo(this.sharedTo, s.userId, it.id);
     { const cb = contentBytes(it); this.contentTotal += cb; if (cb > 0) { const k = usageKey(it); this.contentBy.set(k, (this.contentBy.get(k) || 0) + cb); } }
+    if (this.pendingBytes?.has(it.id)) this.setPending(it.id, 0); // its bytes now count where the item is (below)
     // Every item counts (a folder only for contents it holds, normally none).
     { const n = this.sizeOf(it); this.counted.set(it.id, n); if (n > 0) { const k = usageKey(it); this.usage.set(k, (this.usage.get(k) || 0) + n); } }
   }
@@ -622,22 +653,50 @@ export class Workspace {
    * Storage quotas set in Admin Console, checked here so they hold whatever the browser does: each person's My
    * Folders (org.userQuota) and each team folder (its quota). Throws when `adding` bytes would take the place over
    * its quota. Going down is always allowed, even when already over.
+   * A team folder a member made (chargedTo, see applyList) also counts against its maker's own limit, with their My
+   * Folders and media (personalUsed).
+   * orgAdding: what the organization's total gains (Admin Console → Storage, org.quota; 0 = no limit). The same as
+   * `adding`, except for a move to another My Folders or team folder (from: the item where it was): the bytes only
+   * change place. A person's own limit gains no more than that either when they counted for that person before.
    */
-  checkQuota(item, adding) {
-    if (!(adding > 0)) return;
-    const k = usageKey(item);
-    let quota = 0; let where = 'My Folders';
-    if (k.startsWith('my:')) quota = Number(this.org?.userQuota) || 0;
-    else { const team = this.lists.get('teams')?.map.get(item.space)?.v; quota = Number(team?.quota) || 0; where = team?.name || 'this team folder'; }
-    const used = (this.usage.get(k) || 0) + (k.startsWith('my:') ? this.mediaUse?.get(k.slice(3)) || 0 : 0); // + their media
-    if (quota > 0 && used + adding > quota) throw new Reject(`Not enough storage space in ${where}`, 413);
-    // The organization's total (Admin Console → Storage): everyone's My Folders, every team folder, all media.
+  checkQuota(item, adding, orgAdding = adding, from = null) {
+    if (adding > 0) {
+      const k = usageKey(item);
+      const person = this.personOf(k);
+      const mine = person && from && this.personOf(usageKey(from)) === person ? orgAdding : adding; // what that person's own limit gains
+      let quota = 0; let where = 'My Folders'; let used = 0; let more = adding;
+      if (k.startsWith('my:')) { quota = Number(this.org?.userQuota) || 0; used = this.personalUsed(person); more = mine; } else {
+        const team = this.lists.get('teams')?.map.get(item.space)?.v;
+        quota = Number(team?.quota) || 0; where = team?.name || 'this team folder'; used = this.usage.get(k) || 0;
+      }
+      if (quota > 0 && more > 0 && used + more > quota) throw new Reject(`Not enough storage space in ${where}`, 413);
+      const own = Number(this.org?.userQuota) || 0;
+      if (person && !k.startsWith('my:') && own > 0 && mine > 0 && this.personalUsed(person) + mine > own) throw new Reject('Not enough storage space in My Folders', 413);
+    }
+    // The organization's total: everyone's My Folders, every team folder, all media and bytes waiting for their item.
+    // An item arriving brings bytes already counted as waiting for it (pendingBytes).
     const total = Number(this.org?.quota) || 0;
-    if (total > 0 && this.usedTotal() + adding > total) throw new Reject('Not enough storage space in your organization', 413);
+    const waiting = item?.id && !this.items[item.id] ? this.pendingBytes?.get(item.id) || 0 : 0;
+    if (total > 0 && orgAdding > 0 && this.usedTotal() - waiting + orgAdding > total) throw new Reject(ORG_FULL, 413);
   }
-  /** Everything stored, as counted against quotas: every My Folders and team folder, and all presentation media. */
+  /** Whose own limit bytes stored under usage key k count against: a My Folders' owner, a member-made team folder's maker (chargedTo). */
+  personOf(k) {
+    if (k.startsWith('my:')) return k.slice(3);
+    const by = this.lists.get('teams')?.map.get(k)?.v?.chargedTo;
+    return typeof by === 'string' && by ? by : null;
+  }
+  /**
+   * What counts against userId's own limit (org.userQuota): their My Folders, their presentation media, and every
+   * team folder they made as a member (chargedTo).
+   */
+  personalUsed(userId) {
+    let n = (this.usage.get(`my:${userId}`) || 0) + (this.mediaUse?.get(userId) || 0);
+    for (const { v } of this.lists.get('teams')?.map.values() || []) if (v?.chargedTo === userId) n += this.usage.get(v.id) || 0;
+    return n;
+  }
+  /** Everything stored, as counted against quotas: every My Folders and team folder, all presentation media, and bytes waiting for their item. */
   usedTotal() {
-    let n = 0;
+    let n = this.pendingSum || 0;
     for (const v of this.usage.values()) n += v;
     for (const v of this.mediaUse?.values() || []) n += v;
     return n;
@@ -1793,7 +1852,8 @@ export class Workspace {
     this.checkContent(cur, next);
     if (usageKey(next) !== usageKey(cur)) {
       const bytes = this.sizeOf(next) + (cur.type === 'file' ? 0 : descendantIds(this.items, cur.id).reduce((n, d) => n + (this.counted.get(d) || 0), 0));
-      this.checkQuota(next, bytes);
+      // The organization's total only gains what the item itself gains: the rest just changes place.
+      this.checkQuota(next, bytes, this.sizeOf(next) - (this.counted.get(cur.id) || 0), cur);
     } else {
       // A file that says it grew (its size isn't counted, see sizeOf) must still fit, as for a new one.
       const was = this.counted.get(cur.id) || 0;
@@ -1967,6 +2027,12 @@ export class Workspace {
       if (JSON.stringify(set.legalHolds).length > 4 * 1024 * 1024) throw new Reject('legalHolds is too large', 413);
     }
     if ('domain' in set) next.domainSetByAdmin = true;
+    // Storage limits (Admin Console → Storage → Quotas): bytes, 0 = no limit.
+    for (const f of ['quota', 'userQuota']) {
+      if (f in set && !(Number.isSafeInteger(set[f]) && set[f] >= 0)) throw new Reject('Invalid storage limit', 400);
+      if (unset.includes(f)) next[f] = 0;
+    }
+    if ('quota' in set || unset.includes('quota')) next.quotaSetByAdmin = true;
     const gone = (f) => { const keep = new Set(arr(next[f]).map((x) => x.id)); return new Set(arr(this.org[f]).map((x) => x.id).filter((id) => !keep.has(id))); };
     const goneLabels = gone('labels'); const goneTemplates = gone('dataTemplates');
     this.org = next;
@@ -2477,7 +2543,9 @@ export class Workspace {
         // A team folder id that still has files (e.g. a deleted team's) can't be taken by a new team.
         if (this.bySpace.get(op.id)?.size) throw new Reject('This team folder id is already in use', 409);
         // Storage limits are the organization's admins' to set: a team folder a member makes starts small.
-        if (!ctx.admin) v.quota = MEMBER_TEAM_QUOTA;
+        // And it counts against its maker's own storage limit too (chargedTo, see checkQuota), so making team folders
+        // doesn't give anyone more room than their own limit.
+        if (!ctx.admin) { v.quota = MEMBER_TEAM_QUOTA; v.chargedTo = userId; } else if (v.chargedTo != null && (typeof v.chargedTo !== 'string' || !v.chargedTo)) delete v.chargedTo;
         this.checkTeamMembers(op.id, [], v.members);
       }
       if (c === 'fileRequests' && this.org?.policies?.fileRequests === false && !ctx.admin) throw new Reject('File requests are turned off by your administrator', 403);
@@ -2533,7 +2601,7 @@ export class Workspace {
         }
       }
     }
-    if (c === 'teams' && op.op !== 'del' && !ctx.admin && ((isObj(op.set) && 'quota' in op.set) || (Array.isArray(op.unset) && op.unset.includes('quota')))) {
+    if (c === 'teams' && op.op !== 'del' && !ctx.admin && ['quota', 'chargedTo'].some((f) => (isObj(op.set) && f in op.set) || (Array.isArray(op.unset) && op.unset.includes(f)))) {
       throw new Reject('Only admins can change a team folder’s storage limit', 403);
     }
     if (op.op === 'del') {
@@ -2557,6 +2625,9 @@ export class Workspace {
     if (c === 'teams') {
       const why = teamProblem(v, cur.v); if (why) throw new Reject(why, 400);
       this.checkTeamMembers(op.id, cur.v.members, v.members);
+      // An admin who sets a member-made team folder's own storage limit takes it over: from then on it counts against
+      // that limit only, no longer against its maker's own (see checkQuota).
+      if (cur.v.chargedTo && 'quota' in set && Number(set.quota) !== Number(cur.v.quota) && !('chargedTo' in set)) delete v.chargedTo;
     }
     if (c === 'fileRequests') this.checkRequestSecret(v, cur.v);
     v = this.listPatch(ctx, c, cur.v, v, S);
