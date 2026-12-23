@@ -508,6 +508,9 @@ export function quotaError(state, space, bytes, ownerId = state.meId) {
   if (isTeamSpace(space)) {
     const team = state.teams.find((x) => x.id === space);
     if (team?.quota && teamUsage(state, space) + bytes > team.quota) return t('Not enough storage space in {name}', { name: team.name });
+    // A team folder I made as a member counts against my own limit too (chargedTo, see Workspace.checkQuota).
+    const quota = myQuota(state);
+    if (team?.chargedTo && team.chargedTo === state.meId && quota > 0 && myUsage(state) + bytes > quota) return t('Not enough storage space in My Folders');
   } else if ((space === 'my' || space === 'user' || !space) && ownerId === state.meId) {
     const quota = myQuota(state);
     if (quota > 0 && myUsage(state) + bytes > quota) return t('Not enough storage space in My Folders');

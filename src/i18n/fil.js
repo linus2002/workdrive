@@ -7515,4 +7515,11 @@ export default {
   "Guests can’t share items or create share links. Ask someone at {org} to share it.": "Hindi maaaring magbahagi ng mga item o gumawa ng share link ang mga guest. Hilingin sa isang tao sa {org} na ibahagi ito.",
   "Turn off link sharing": "I-off ang link sharing",
   "Guests can’t create file requests.": "Hindi maaaring gumawa ng file request ang mga guest.",
+  "Not enough storage space in your organization": "Kulang ang storage space sa iyong organisasyon",
+  "Organization storage limit": "Storage limit ng organisasyon",
+  "The most all files together may take: every My Folders and team folder. When it’s reached, nobody can add more.": "Ang pinakamalaking puwedeng sakupin ng lahat ng file: bawat My Folders at team folder. Kapag naabot ito, wala nang makakapagdagdag.",
+  "Organization storage limit updated": "Na-update ang storage limit ng organisasyon",
+  "{used} used across the organization": "{used} ang nagamit sa buong organisasyon",
+  "No organization limit": "Walang limit para sa organisasyon",
+  "Invalid storage limit": "Hindi wastong storage limit",
 };

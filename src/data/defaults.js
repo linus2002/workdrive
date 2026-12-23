@@ -47,7 +47,7 @@ export const BRANDING = {
 export const ORG = {
   name: 'Getmeds',
   domain: 'getmeds.ph',
-  quota: 1024 ** 4, // 1 TB org pool
+  quota: 0, // the organization's total storage: 0 = no limit (Admin Console → Storage → Quotas)
   userQuota: 1024 ** 3, // 1 GB per user (kept small so the meter is meaningful)
   policies: {
     externalSharing: true,

@@ -393,12 +393,19 @@ function StorageTab() {
   // While waiting for the server's figures nothing below is shown, so don't count this browser's items for it.
   const total = stats.data ? stats.data.totals.stored : waiting ? 0 : usageByOwner(state).total;
   // My Folders only (trash included on a server): the same bytes the per-user quota counts.
+  const orgQuota = Number(state.org.quota) || 0; // 0: no limit
   const users = waiting ? [] : [...state.users].map((u) => ({ u, used: userUsage(state, u.id, stats.data).my })).sort((a, b) => b.used - a.used);
   return (
     <>
       <StatsStatus stats={stats} />
       <StorageAnalytics stats={stats} />
-      <Section title={t('Quotas')} desc={waiting ? '' : t('{used} of {quota} used across the organization', { used: formatSize(total), quota: formatSize(state.org.quota) })}>
+      <Section title={t('Quotas')} desc={waiting ? '' : orgQuota > 0 ? t('{used} of {quota} used across the organization', { used: formatSize(total), quota: formatSize(orgQuota) }) : t('{used} used across the organization', { used: formatSize(total) })}>
+        <SettingRow title={t('Organization storage limit')} desc={t('The most all files together may take: every My Folders and team folder. When it’s reached, nobody can add more.')}>
+          <select className="select" aria-label={t('Organization storage limit')} value={orgQuota} onChange={(e) => { api.updateOrg({ quota: Number(e.target.value) }); toast(t('Organization storage limit updated'), { type: 'success' }); }}>
+            <option value={0}>{t('No limit')}</option>
+            {[...new Set([100, 250, 500, 1024, 2048, 5120, 10240, 51200, 102400, orgQuota / 1024 ** 3])].filter(Boolean).sort((a, b) => a - b).map((g) => <option key={g} value={g * 1024 ** 3}>{formatSize(g * 1024 ** 3)}</option>)}
+          </select>
+        </SettingRow>
         <SettingRow title={t('Per-user storage quota')} desc={t("Applies to each user's My Folders space.")}>
           <select className="select" aria-label={t('Per-user storage quota')} value={state.org.userQuota} onChange={(e) => { api.updateOrg({ userQuota: Number(e.target.value) }); toast(t('User quota updated'), { type: 'success' }); }}>
             {[...new Set([0.5, 1, 5, 15, 50, 100, 250, 500, 1024, (state.org.userQuota || 0) / 1024 ** 3])].filter(Boolean).sort((a, b) => a - b).map((g) => <option key={g} value={g * 1024 ** 3}>{formatSize(g * 1024 ** 3)}</option>)}

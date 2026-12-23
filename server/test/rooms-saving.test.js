@@ -240,13 +240,14 @@ describe('live rooms and the saved file', () => {
 });
 
 describe('server housekeeping', () => {
-  test('bytes waiting for an item that is still offline are kept for 15 days', async () => {
+  // Audit 7 S3: a day, not 15 (they count against no one's own storage limit meanwhile).
+  test('bytes waiting for their item are kept for a day after they were first sent', async () => {
     const s = await startServer();
     try {
       const put = (key, days) => s.app.db.putBlob({ key, itemId: key, size: 1, mime: 'x', etag: 'e', uploader: 'u', createdAt: Date.now() - days * 86400000 });
-      put('f_twodays', 2); put('f_old', 16);
+      put('f_hours', 0.5); put('f_old', 2);
       await s.app.cleanOrphanBlobs();
-      assert.ok(s.app.db.blob('f_twodays'), 'kept while the browser may still send the item');
+      assert.ok(s.app.db.blob('f_hours'), 'kept while the browser is about to send the item');
       assert.equal(s.app.db.blob('f_old'), null);
     } finally { await s.close(); }
   });

@@ -7515,4 +7515,11 @@ export default {
   "Guests can’t share items or create share links. Ask someone at {org} to share it.": "Los invitados no pueden compartir elementos ni crear enlaces para compartir. Pide a alguien de {org} que lo comparta.",
   "Turn off link sharing": "Desactivar el uso compartido por enlace",
   "Guests can’t create file requests.": "Los invitados no pueden crear solicitudes de archivos.",
+  "Not enough storage space in your organization": "No hay suficiente espacio de almacenamiento en tu organización",
+  "Organization storage limit": "Límite de almacenamiento de la organización",
+  "The most all files together may take: every My Folders and team folder. When it’s reached, nobody can add more.": "El máximo que pueden ocupar todos los archivos juntos: todas las carpetas Mis carpetas y de equipo. Cuando se alcanza, nadie puede agregar más.",
+  "Organization storage limit updated": "Límite de almacenamiento de la organización actualizado",
+  "{used} used across the organization": "{used} usados en toda la organización",
+  "No organization limit": "Sin límite para la organización",
+  "Invalid storage limit": "Límite de almacenamiento no válido",
 };
