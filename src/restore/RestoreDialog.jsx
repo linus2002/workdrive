@@ -21,7 +21,9 @@ export default function RestoreDialog({ folderId, space, onClose }) {
   const scopeName = folderId ? state.items[folderId]?.name : state.teams.find((x) => x.id === space)?.name || t('Team folder');
   const history = useMemo(() => scopeHistory(state, scope, 40), [state, folderId, space]); // eslint-disable-line react-hooks/exhaustive-deps
   // The exact point in time (ms). The picker shows it to the second; "Before this" sets it to 1 ms before a change.
-  const [T, setT] = useState(() => (history[0] ? history[0].at - 1 : Date.now() - 86400000));
+  // No time is chosen until the user picks one: any default would plan a restore they didn't ask for (and the
+  // oldest point would roll the whole folder back).
+  const [T, setT] = useState(null);
   const plan = useMemo(() => (T ? planRestore(state, scope, T) : { ops: [], gone: [], skipped: [] }), [state, T, folderId, space]); // eslint-disable-line react-hooks/exhaustive-deps
   const [off, setOff] = useState(() => new Set()); // op itemIds the user unticked
   const chosen = plan.ops.filter((op) => !off.has(op.itemId));
@@ -84,7 +86,8 @@ export default function RestoreDialog({ folderId, space, onClose }) {
         <div className="restore-right">
           <div className="setting-title">{t('What will change')} {T ? <span className="muted small">· {t('back to {date}', { date: formatDateTime(T) })}</span> : null}</div>
           {future && <div className="banner warning">{t('Choose a time in the past.')}</div>}
-          {!future && !plan.ops.length && <div className="muted small pad-y"><Info size={13} /> {t('“{name}” already looks the way it did then.', { name: scopeName })}</div>}
+          {!T && <div className="muted small pad-y"><Info size={13} /> {t('Choose a time: pick “Before this” on a change, or enter a date and time.')}</div>}
+          {T && !future && !plan.ops.length && <div className="muted small pad-y"><Info size={13} /> {t('“{name}” already looks the way it did then.', { name: scopeName })}</div>}
           {plan.ops.length > 0 && (
             <>
               <div className="chip-row restore-counts">{Object.entries(counts).map(([k, n]) => <span key={k} className={`pill ${k === 'trash' || k === 'retrash' ? 'pill-amber' : 'pill-blue'}`}>{t(KIND_LABEL[k])}: {n}</span>)}</div>

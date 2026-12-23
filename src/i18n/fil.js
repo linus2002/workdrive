@@ -7515,4 +7515,5 @@ export default {
   "Guests can’t share items or create share links. Ask someone at {org} to share it.": "Hindi maaaring magbahagi ng mga item o gumawa ng share link ang mga guest. Hilingin sa isang tao sa {org} na ibahagi ito.",
   "Turn off link sharing": "I-off ang link sharing",
   "Guests can’t create file requests.": "Hindi maaaring gumawa ng file request ang mga guest.",
+  "Choose a time: pick “Before this” on a change, or enter a date and time.": "Pumili ng oras: i-click ang “Bago nito” sa isang pagbabago, o maglagay ng petsa at oras.",
 };

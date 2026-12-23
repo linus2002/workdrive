@@ -3,11 +3,27 @@
 import { descendantIds, lockedByOther } from '../store/selectors';
 import { t } from '../i18n';
 
+/**
+ * The change journal, oldest first. The server sends it newest first and entries that arrive live are appended,
+ * so the array as kept in state can be in any order: everything here reads it through this (sorted by `at`;
+ * the sort is stable, so entries with the same time keep their order). Cached per journal array.
+ */
+const sortedCache = new WeakMap();
+export function journalOldestFirst(state) {
+  const j = state.journal || [];
+  let s = sortedCache.get(j);
+  if (!s) {
+    s = j.every((e, i) => i === 0 || j[i - 1].at <= e.at) ? j : [...j].sort((a, b) => a.at - b.at);
+    sortedCache.set(j, s);
+  }
+  return s;
+}
+
 const snap = (it) => ({ name: it.name, parentId: it.parentId, space: it.space, trashed: !!it.trashed, version: it.version || 1, type: it.type, ext: it.ext, size: it.size });
 
 /** Map of itemId -> snapshot at time T (null = didn't exist then). Covers current items and items in the journal. */
 export function stateAt(state, T) {
-  const journal = state.journal || [];
+  const journal = journalOldestFirst(state);
   const firstAfter = new Map(); // itemId -> first journal entry after T
   for (const e of journal) if (e.at > T && !firstAfter.has(e.itemId)) firstAfter.set(e.itemId, e);
   const out = new Map();
@@ -117,7 +133,7 @@ export function planRestore(state, scope, T) {
 
 /** Human-readable description of one journal entry (what changed). */
 export function describeEntry(state, entry) {
-  const journal = state.journal || [];
+  const journal = journalOldestFirst(state);
   const next = journal.find((e) => e.itemId === entry.itemId && e.at > entry.at && e.id !== entry.id);
   const after = next ? next.before : state.items[entry.itemId] ? snap(state.items[entry.itemId]) : null;
   const b = entry.before;
@@ -139,7 +155,7 @@ export function scopeHistory(state, scope, limit = 40) {
   const now = new Map(Object.values(state.items).map((i) => [i.id, i]));
   const parentOf = (id, e) => (e?.before?.parentId ?? now.get(id)?.parentId ?? null);
   const spaceOf = (id, e) => (e?.before?.space ?? now.get(id)?.space);
-  return [...(state.journal || [])].reverse().filter((e) => {
+  return [...journalOldestFirst(state)].reverse().filter((e) => {
     if (scope.space) return spaceOf(e.itemId, e) === scope.space || now.get(e.itemId)?.space === scope.space;
     let p = parentOf(e.itemId, e); let g = 0;
     while (p && g++ < 200) { if (p === scope.folderId) return true; p = now.get(p)?.parentId ?? null; }
