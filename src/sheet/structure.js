@@ -4,6 +4,7 @@
  * server (live co-editing) can replay these exactly as the browser does.
  */
 import { adjustFormula, renameSheetInFormula, deleteSheetInFormula, shiftFormula, scopedNameKey, MAX_ROWS, MAX_COLS } from './formula.js';
+import { mapObjectsRefs } from './chartRefs.js';
 
 /** Is `order` a reordering of the rows r1 … r1 + order.length - 1? */
 export function isRowOrder(r1, order) {
@@ -151,6 +152,8 @@ export function shiftSheetFields(s, axis, at, count, name = s.name, sheets = nul
   s.sparks = Object.fromEntries(Object.entries(remapKeys(s.sparks, axis, at, count))
     .map(([k, sp]) => [k, { ...sp, range: remapRange(sp.range, axis, at, count) }]).filter(([, sp]) => sp.range));
   for (const o of s.objects || []) if (o.range) o.range = remapRange(o.range, axis, at, count) || o.range;
+  // Charts read from Excel keep each series' own (sheet-qualified) references: those to this sheet move.
+  if (s.objects) s.objects = mapObjectsRefs(s.objects, (v) => adjustFormula(v, shift));
   s.validation = adjustRules((s.validation || []).map((v) => (v.range ? remapRule(v, axis, at, count) : v)).filter(Boolean), shift);
   if (s.outline) {
     const k = axis === 'row' ? 'rows' : 'cols';
@@ -182,6 +185,7 @@ export function shiftOtherSheetRules(sh, sheetName, axis, at, count, sheets = nu
   const shift = { formulaSheet: sh.name, sheetName, axis, at, count, sheets };
   if (sh.validation?.length) sh.validation = adjustRules(sh.validation, shift);
   if (sh.cf?.length) sh.cf = adjustRules(sh.cf, shift);
+  if (sh.objects?.length) sh.objects = mapObjectsRefs(sh.objects, (v) => adjustFormula(v, shift));
 }
 
 /** Insert (count > 0) or delete (count < 0) rows / columns at `at` in sheet `si`, keeping formulas pointing at the same cells. */
@@ -219,7 +223,7 @@ export function shiftAxis(book, si, axis, at, count) {
 
 /**
  * Rename sheet si: formulas in cells, validation lists and limits, conditional formats and defined names follow,
- * and names kept to that sheet move with it. (Charts, print areas and filters name no sheet, so they need nothing.)
+ * and names kept to that sheet move with it, as do charts' series references (print areas and filters name no sheet).
  */
 export function renameSheet(book, si, name) {
   const old = book.sheets[si].name;
@@ -229,6 +233,7 @@ export function renameSheet(book, si, name) {
     for (const row of sh.data) for (let c = 0; c < row.length; c++) if (row[c][0] === '=') row[c] = fix(row[c]);
     if (sh.validation?.length) sh.validation = mapRuleFormulas(sh.validation, fix);
     if (sh.cf?.length) sh.cf = mapRuleFormulas(sh.cf, fix);
+    if (sh.objects?.length) sh.objects = mapObjectsRefs(sh.objects, fix);
   }
   if (!book.names) return;
   const up = String(old).toUpperCase();
@@ -252,6 +257,7 @@ export function deleteSheetAt(book, i) {
     for (const row of sh.data) for (let c = 0; c < row.length; c++) if (row[c][0] === '=') row[c] = fix(row[c]);
     if (sh.validation?.length) sh.validation = mapRuleFormulas(sh.validation, fix);
     if (sh.cf?.length) sh.cf = mapRuleFormulas(sh.cf, fix);
+    if (sh.objects?.length) sh.objects = mapObjectsRefs(sh.objects, fix);
   }
   const up = String(name).toUpperCase();
   for (const [k, d] of Object.entries(book.names || {})) {

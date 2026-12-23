@@ -2,7 +2,8 @@
 // data validation, page setup / print settings, sparklines, and drawings (charts as real DrawingML charts,
 // pictures, shapes and text boxes). Writers return XML strings; readers take parsed worksheet / part documents.
 import { cellName, colName, parseDateText, serialToDate, parseRangeName, quoteSheet, toFileFormula, fromFileFormula, scopedNameKey } from './formula';
-import { chartData } from './charts';
+import { chartData, seriesData } from './charts';
+import { hasSeries, splitRef } from './chartRefs.js';
 import { passwordLost } from './xlsxProtect';
 import { CF_STYLES, SCALES } from './workbook';
 
@@ -252,7 +253,7 @@ const PRESET = {
 const MIME_EXT = { 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/jpg': 'jpeg', 'image/gif': 'gif', 'image/bmp': 'bmp' };
 /** Can this object be written into an .xlsx drawing? */
 export function drawable(o) {
-  if (o.type === 'chart') return !!o.range;
+  if (o.type === 'chart') return !!o.range || hasSeries(o) || typeof o.raw === 'string';
   if (o.type === 'image') return /^data:image\/(png|jpe?g|gif|bmp);base64,/i.test(o.src || '');
   return o.type === 'shape' || o.type === 'text' || o.type === 'wordart';
 }
@@ -297,7 +298,7 @@ export function drawingXml(book, si, engine, ctx) {
     const name = xmlEsc(o.name || `${{ chart: 'Chart', image: 'Picture', shape: 'Shape', text: 'TextBox', wordart: 'WordArt' }[o.type]} ${id - 1}`);
     let body;
     if (o.type === 'chart') {
-      const rid = ctx.addChart(chartXml(o, s, si, engine, ctx.colors));
+      const rid = ctx.addChart(chartXml(o, s, si, engine, ctx.colors, book));
       body = `<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${id}" name="${name}"${o.alt ? ` descr="${xmlEsc(o.alt)}"` : ''}/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="${rid}"/></a:graphicData></a:graphic></xdr:graphicFrame>`;
     } else if (o.type === 'image') {
       const mime = /^data:([^;]+);/.exec(o.src)[1].toLowerCase();
@@ -318,41 +319,87 @@ export function drawingXml(book, si, engine, ctx) {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${NS.r}">${anchors.join('')}</xdr:wsDr>`;
 }
 
-/** A DrawingML chart for a chart object: each series refers to its cells (with cached values for other apps). */
-export function chartXml(o, s, si, engine, colors) {
-  const g = o.range;
+/** A chart part kept as Excel wrote it (a type this editor can't draw), without links to parts that aren't kept. */
+function keptChartXml(raw) {
+  return String(raw)
+    .replace(/<(\w+:)?externalData\b[^>]*\/>|<(\w+:)?externalData\b[^>]*>[\s\S]*?<\/(\w+:)?externalData>/g, '')
+    .replace(/<(\w+:)?userShapes\b[^>]*\/>/g, '')
+    .replace(/<(\w+:)?blipFill\b[^>]*>[\s\S]*?<\/(\w+:)?blipFill>/g, (m, p) => `<${p || ''}noFill/>`);
+}
+
+/** A range chart's series as references (what Excel's Select Data shows for it). */
+function rangeSpecs(engine, s, si, g) {
   const data = chartData(engine, s, si, g);
+  const { r0 } = data;
+  const cat = data.catCols.length && g.r2 >= r0 ? sheetRef(s.name, { r1: r0, r2: g.r2, c1: data.catCols[0], c2: data.catCols[data.catCols.length - 1] }) : null;
+  return data.series.map((sr) => ({
+    val: sheetRef(s.name, { r1: r0, r2: Math.max(r0, g.r2), c1: sr.col, c2: sr.col }),
+    ...(cat ? { cat } : {}),
+    ...(data.nameRow != null ? { nameRef: sheetRef(s.name, { r1: data.nameRow, r2: data.nameRow, c1: sr.col, c2: sr.col }) } : { name: sr.name }),
+  }));
+}
+
+/**
+ * A DrawingML chart for a chart object: each series refers to its own cells, on any sheet (with cached values for
+ * other apps); a combo chart's series of another type go in a second chart type sharing the axes. A chart read
+ * from Excel that can't be drawn here (o.raw) is written back as it was.
+ */
+export function chartXml(o, s, si, engine, colors, book = { sheets: [s] }) {
+  if (typeof o.raw === 'string') return keptChartXml(o.raw);
   const kind = o.kind || 'column';
-  const r0 = data.r0; const n = Math.max(0, g.r2 - r0 + 1);
-  const catRef = data.catCol != null && n ? sheetRef(s.name, { r1: r0, r2: g.r2, c1: data.catCol, c2: data.catCol }) : null;
+  const specs = hasSeries(o) ? o.series : o.range ? rangeSpecs(engine, s, si, o.range) : [];
+  const data = seriesData(engine, book, specs);
   const strCache = (vals) => `<c:strCache><c:ptCount val="${vals.length}"/>${vals.map((v, i) => `<c:pt idx="${i}"><c:v>${xmlEsc(v)}</c:v></c:pt>`).join('')}</c:strCache>`;
   const numCache = (vals) => `<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${vals.length}"/>${vals.map((v, i) => (v == null ? '' : `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`)).join('')}</c:numCache>`;
-  const catNums = data.categories.map((x, i) => data.catValues?.[i] ?? Number(x));
   const radial = kind === 'pie' || kind === 'doughnut';
   const scatter = kind === 'scatter';
-  const ser = data.series.slice(0, radial ? 1 : 12).map((sr, i) => {
-    const c = data.c0 + i;
-    const valRef = sheetRef(s.name, { r1: r0, r2: g.r2, c1: c, c2: c });
-    const tx = data.nameRow != null ? `<c:tx><c:strRef><c:f>${xmlEsc(sheetRef(s.name, { r1: data.nameRow, r2: data.nameRow, c1: c, c2: c }))}</c:f>${strCache([sr.name])}</c:strRef></c:tx>` : `<c:tx><c:v>${xmlEsc(sr.name)}</c:v></c:tx>`;
-    const color = hex6(colors[i % colors.length]);
-    const sp = kind === 'line' || scatter ? `<c:spPr><a:ln w="28575" cap="rnd"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:round/></a:ln></c:spPr>` : radial ? '' : `<c:spPr><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></c:spPr>`;
-    const pts = radial ? data.categories.map((_, k) => `<c:dPt><c:idx val="${k}"/><c:bubble3D val="0"/><c:spPr><a:solidFill><a:srgbClr val="${hex6(colors[k % colors.length])}"/></a:solidFill><a:ln w="19050"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:ln></c:spPr></c:dPt>`).join('') : '';
-    const marker = kind === 'line' || scatter ? '<c:marker><c:symbol val="none"/></c:marker>' : '';
-    if (scatter) {
-      const x = catRef ? `<c:xVal><c:numRef><c:f>${xmlEsc(catRef)}</c:f>${numCache(catNums.map((v) => (Number.isFinite(v) ? v : null)))}</c:numRef></c:xVal>` : '';
-      return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx}${sp}${marker}${x}<c:yVal><c:numRef><c:f>${xmlEsc(valRef)}</c:f>${numCache(sr.values)}</c:numRef></c:yVal><c:smooth val="0"/></c:ser>`;
+  const barLike = (k) => k === 'bar' || k === 'column';
+  const typeOf = (sp) => (radial || scatter || !sp.kind || (barLike(sp.kind) && barLike(kind)) ? kind : sp.kind);
+  const catXml = (sp, cats) => {
+    if (!sp.cat || !cats) return '';
+    if (cats.levels.length > 1) {
+      const lvls = [...cats.levels].reverse().map((l) => `<c:lvl>${l.map((v, i) => (v === '' ? '' : `<c:pt idx="${i}"><c:v>${xmlEsc(v)}</c:v></c:pt>`)).join('')}</c:lvl>`).join('');
+      return `<c:cat><c:multiLvlStrRef><c:f>${xmlEsc(sp.cat)}</c:f><c:multiLvlStrCache><c:ptCount val="${cats.labels.length}"/>${lvls}</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>`;
     }
-    const cat = catRef ? `<c:cat><c:strRef><c:f>${xmlEsc(catRef)}</c:f>${strCache(data.categories)}</c:strRef></c:cat>` : '';
-    return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx}${sp}${marker}${pts}${cat}<c:val><c:numRef><c:f>${xmlEsc(valRef)}</c:f>${numCache(sr.values)}</c:numRef></c:val>${kind === 'line' ? '<c:smooth val="0"/>' : ''}</c:ser>`;
-  }).join('');
+    return `<c:cat><c:strRef><c:f>${xmlEsc(sp.cat)}</c:f>${strCache(cats.labels)}</c:strRef></c:cat>`;
+  };
+  const serXml = (sp, i) => {
+    const sr = data.series[i];
+    const k = typeOf(sp);
+    const tx = sp.nameRef ? `<c:tx><c:strRef><c:f>${xmlEsc(sp.nameRef)}</c:f>${strCache([sr.name])}</c:strRef></c:tx>` : `<c:tx><c:v>${xmlEsc(sr.name)}</c:v></c:tx>`;
+    const color = hex6(colors[i % colors.length]);
+    const sp2 = k === 'line' || scatter ? `<c:spPr><a:ln w="28575" cap="rnd"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:round/></a:ln></c:spPr>` : radial ? '' : `<c:spPr><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></c:spPr>`;
+    const pts = radial ? data.categories.map((_, n) => `<c:dPt><c:idx val="${n}"/><c:bubble3D val="0"/><c:spPr><a:solidFill><a:srgbClr val="${hex6(colors[n % colors.length])}"/></a:solidFill><a:ln w="19050"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:ln></c:spPr></c:dPt>`).join('') : '';
+    const marker = k === 'line' || scatter ? '<c:marker><c:symbol val="none"/></c:marker>' : '';
+    const val = `<c:numRef><c:f>${xmlEsc(sp.val || '#REF!')}</c:f>${numCache(sr.values)}</c:numRef>`;
+    if (scatter) {
+      const x = sp.cat && sr.cats ? `<c:xVal><c:numRef><c:f>${xmlEsc(sp.cat)}</c:f>${numCache(sr.cats.nums)}</c:numRef></c:xVal>` : '';
+      return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx}${sp2}${marker}${x}<c:yVal>${val}</c:yVal><c:smooth val="0"/></c:ser>`;
+    }
+    return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx}${sp2}${marker}${pts}${catXml(sp, sr.cats)}<c:val>${val}</c:val>${k === 'line' ? '<c:smooth val="0"/>' : ''}</c:ser>`;
+  };
+  // The chart's own type first, then each other type its series use (a combo chart), in the order they appear.
+  const groups = new Map([[kind, []]]);
+  specs.slice(0, radial ? 1 : 64).forEach((sp, i) => { const k = typeOf(sp); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(serXml(sp, i)); });
   const ax = '<c:axId val="500000001"/><c:axId val="500000002"/>';
-  let plot;
-  if (kind === 'bar' || kind === 'column') plot = `<c:barChart><c:barDir val="${kind === 'bar' ? 'bar' : 'col'}"/><c:grouping val="clustered"/><c:varyColors val="0"/>${ser}<c:gapWidth val="150"/>${ax}</c:barChart>`;
-  else if (kind === 'line') plot = `<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>${ser}<c:marker val="1"/>${ax}</c:lineChart>`;
-  else if (kind === 'area') plot = `<c:areaChart><c:grouping val="standard"/><c:varyColors val="0"/>${ser}${ax}</c:areaChart>`;
-  else if (kind === 'pie') plot = `<c:pieChart><c:varyColors val="1"/>${ser}<c:firstSliceAng val="0"/></c:pieChart>`;
-  else if (kind === 'doughnut') plot = `<c:doughnutChart><c:varyColors val="1"/>${ser}<c:firstSliceAng val="0"/><c:holeSize val="50"/></c:doughnutChart>`;
-  else plot = `<c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/>${ser}${ax}</c:scatterChart>`;
+  const grouping = (k, first) => {
+    const g = first && o.grouping ? o.grouping : null;
+    if (k === 'bar' || k === 'column') return `<c:grouping val="${g === 'stacked' || g === 'percentStacked' ? g : 'clustered'}"/>`;
+    return `<c:grouping val="${g === 'stacked' || g === 'percentStacked' ? g : 'standard'}"/>`;
+  };
+  let first = true;
+  const plot = [...groups].filter(([, list]) => list.length || groups.size === 1).map(([k, list]) => {
+    const ser = list.join('');
+    const gr = grouping(k, first);
+    const stacked = first && (o.grouping === 'stacked' || o.grouping === 'percentStacked');
+    first = false;
+    if (k === 'bar' || k === 'column') return `<c:barChart><c:barDir val="${k === 'bar' ? 'bar' : 'col'}"/>${gr}<c:varyColors val="0"/>${ser}<c:gapWidth val="150"/>${stacked ? '<c:overlap val="100"/>' : ''}${ax}</c:barChart>`;
+    if (k === 'line') return `<c:lineChart>${gr}<c:varyColors val="0"/>${ser}<c:marker val="1"/>${ax}</c:lineChart>`;
+    if (k === 'area') return `<c:areaChart>${gr}<c:varyColors val="0"/>${ser}${ax}</c:areaChart>`;
+    if (k === 'pie') return `<c:pieChart><c:varyColors val="1"/>${ser}<c:firstSliceAng val="0"/></c:pieChart>`;
+    if (k === 'doughnut') return `<c:doughnutChart><c:varyColors val="1"/>${ser}<c:firstSliceAng val="0"/><c:holeSize val="50"/></c:doughnutChart>`;
+    return `<c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/>${ser}${ax}</c:scatterChart>`;
+  }).join('');
   const common = '<c:delete val="0"/>';
   const lbl = '<c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>';
   const horiz = kind === 'bar';
@@ -559,7 +606,7 @@ const solid = (el) => { const c = desc(kid(el, 'solidFill'), 'srgbClr')[0]; retu
  * Objects from a drawing part. `part(path)` → parsed XML of a package part, `media(path)` → data URL, `rel(id)` →
  * the target path of a drawing relationship; sizes give column / row widths in px.
  */
-export function readDrawing(doc, s, { rel, part, media, colW, rowH }) {
+export function readDrawing(doc, s, { rel, part, media, colW, rowH, sheetNames = null, notes = null }) {
   const out = [];
   const hidC = new Set(s.hiddenCols || []); const hidR = new Set(s.hiddenRows || []);
   const cw = (c) => (hidC.has(c) ? 0 : s.colW?.[c] ?? colW);
@@ -576,7 +623,11 @@ export function readDrawing(doc, s, { rel, part, media, colW, rowH }) {
     } else continue;
     if (ext && w == null) { w = Number(attr(ext, 'cx')) / EMU; h = Number(attr(ext, 'cy')) / EMU; }
     const el = [...a.childNodes].find((n) => n.nodeType === 1 && ['graphicFrame', 'pic', 'sp', 'cxnSp'].includes(n.localName));
-    if (!el) continue;
+    if (!el) {
+      // Excel 2016's chart types (waterfall, histogram, funnel, map…) come wrapped for older apps: not read here.
+      if (desc(a, 'AlternateContent').length && desc(a, 'chart').length) notes?.add('newer Excel chart types (waterfall, histogram, funnel, map and others)');
+      continue;
+    }
     if (!(w > 0) || !(h > 0)) { const e2 = desc(el, 'ext')[0]; w = Number(attr(e2, 'cx')) / EMU || 100; h = Number(attr(e2, 'cy')) / EMU || 60; }
     const nv = desc(el, 'cNvPr')[0];
     const box = { id: `x${Date.now().toString(36)}${seq++}`, x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h), ...(attr(nv, 'name') && !/^(Chart|Picture|Shape|TextBox|WordArt) \d+$/.test(attr(nv, 'name')) ? { name: attr(nv, 'name') } : {}) };
@@ -584,7 +635,7 @@ export function readDrawing(doc, s, { rel, part, media, colW, rowH }) {
       const ch = desc(el, 'chart')[0];
       const id = ch && (ch.getAttributeNS(NS.r, 'id') || attr(ch, 'r:id'));
       const cdoc = id ? part(rel(id)) : null;
-      const chart = cdoc && readChart(cdoc, s);
+      const chart = cdoc && readChart(cdoc, s, sheetNames || [s.name], notes);
       if (chart) out.push({ ...box, type: 'chart', ...chart, ...(attr(nv, 'descr') ? { alt: attr(nv, 'descr') } : {}) });
     } else if (el.localName === 'pic') {
       const blip = desc(el, 'blip')[0];
@@ -619,27 +670,67 @@ export function readDrawing(doc, s, { rel, part, media, colW, rowH }) {
 }
 
 const KIND_OF = { barChart: null, bar3DChart: null, lineChart: 'line', line3DChart: 'line', areaChart: 'area', area3DChart: 'area', pieChart: 'pie', pie3DChart: 'pie', doughnutChart: 'doughnut', scatterChart: 'scatter' };
-/** A DrawingML chart → { kind, range, title } when its data is on this sheet. */
-export function readChart(doc, s) {
-  const plotArea = desc(doc.documentElement, 'plotArea')[0];
-  const type = [...(plotArea?.childNodes || [])].find((n) => n.nodeType === 1 && n.localName in KIND_OF);
-  if (!type) return null;
-  let kind = KIND_OF[type.localName];
-  if (kind == null) kind = attr(desc(type, 'barDir')[0], 'val') === 'bar' ? 'bar' : 'column';
-  let g = null;
-  for (const f of desc(type, 'f')) {
-    const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec((f.textContent || '').trim());
-    if (!m || (m[1] || m[2]).replace(/''/g, "'").toUpperCase() !== s.name.toUpperCase()) continue;
-    const r = parseRangeName(m[3].replace(/\$/g, ''));
-    if (!r) continue;
-    g = g ? { r1: Math.min(g.r1, r.r1), c1: Math.min(g.c1, r.c1), r2: Math.max(g.r2, r.r2), c2: Math.max(g.c2, r.c2) } : r;
-  }
-  if (!g) return null;
-  const tEl = kid(desc(doc.documentElement, 'chart')[0], 'title');
+const kindOfType = (type) => KIND_OF[type.localName] ?? (attr(kid(type, 'barDir'), 'val') === 'bar' ? 'bar' : 'column');
+/** The reference in a series part (<c:tx>, <c:cat>, <c:val>…): its <c:f>, or null when it holds only literals. */
+const refIn = (el) => { const f = desc(el, 'f')[0]; return f ? (f.textContent || '').trim() : null; };
+
+/**
+ * A DrawingML chart → { kind, series, title, legend?, grouping? }: every chart type in the plot area (a combo
+ * chart's second type marks its series with `kind`), each series with its own sheet-qualified references (see
+ * ./chartRefs.js), on this sheet or another one (`sheetNames`: the workbook's sheets). A chart that can't be drawn
+ * here (radar, bubble, stock…, or data that isn't plain cell references) → { raw } with the part's XML, written
+ * back as it was. What a save here drops is added to `notes`.
+ */
+export function readChart(doc, s, sheetNames = [s.name], notes = null) {
+  const root = doc.documentElement;
+  const plotArea = desc(root, 'plotArea')[0];
+  const types = [...(plotArea?.childNodes || [])].filter((n) => n.nodeType === 1 && /Chart$/.test(n.localName));
+  const tEl = kid(desc(root, 'chart')[0], 'title');
   const title = tEl ? desc(tEl, 't').map((t) => t.textContent).join('') : '';
-  const deleted = attr(desc(doc.documentElement, 'autoTitleDeleted')[0], 'val') === '1';
-  const hasLegend = desc(doc.documentElement, 'legend').length > 0;
-  return { kind, range: g, title: title || (deleted ? '' : 'Chart Title'), ...(hasLegend ? {} : { legend: false }) };
+  const deleted = attr(desc(root, 'autoTitleDeleted')[0], 'val') === '1';
+  const hasLegend = desc(root, 'legend').length > 0;
+  if (!types.length) return null;
+  const known = types.filter((x) => x.localName in KIND_OF);
+  const base = { kind: known.length ? kindOfType(known[0]) : 'column', title: title || (deleted ? '' : 'Chart Title'), ...(hasLegend ? {} : { legend: false }) };
+  const sheets = new Set((sheetNames || []).map((n) => String(n).toUpperCase()));
+  const okRef = (ref) => { const p = splitRef(ref); return !!p && sheets.has(p.sheet.toUpperCase()); };
+  const keep = () => {
+    notes?.add('charts this editor can’t draw (they’re kept, but don’t follow changes made here)');
+    return { ...base, raw: new XMLSerializer().serializeToString(doc) };
+  };
+  if (known.length !== types.length) return keep();
+  const kind = base.kind;
+  const series = [];
+  for (const type of types) {
+    const k = kindOfType(type);
+    const radial = k === 'pie' || k === 'doughnut';
+    if ((radial || k === 'scatter') !== (kind === 'pie' || kind === 'doughnut' || kind === 'scatter') || (radial && k !== kind)) return keep();
+    const list = kids(type, 'ser').map((ser, i) => ({ ser, order: Number(attr(kid(ser, 'order'), 'val') ?? i) })).sort((a, b) => a.order - b.order);
+    for (const { ser } of list) {
+      const valEl = kid(ser, 'val') || kid(ser, 'yVal');
+      const catEl = kid(ser, 'cat') || kid(ser, 'xVal');
+      const txEl = kid(ser, 'tx');
+      const val = refIn(valEl);
+      const cat = catEl ? refIn(catEl) : null;
+      if (!val || !okRef(val) || (catEl && (!cat || !okRef(cat)))) return keep();
+      const sp = { val };
+      if (cat) sp.cat = cat;
+      const nameRef = txEl ? refIn(txEl) : null;
+      if (nameRef && okRef(nameRef)) sp.nameRef = nameRef;
+      else if (txEl) { const v = desc(txEl, 'v')[0]?.textContent ?? desc(txEl, 't').map((t) => t.textContent).join(''); if (v) sp.name = v; }
+      if (k !== kind && !((k === 'bar' || k === 'column') && (kind === 'bar' || kind === 'column'))) sp.kind = k;
+      series.push(sp);
+    }
+  }
+  if (!series.length) return keep();
+  // What the chart has that a save here doesn't write (its look is redrawn in the standard style).
+  const valAxes = kids(plotArea, 'valAx').length;
+  if (desc(root, 'trendline').length || desc(root, 'errBars').length || valAxes > (kind === 'scatter' ? 2 : 1)
+    || desc(root, 'dLbls').some((d) => ['showVal', 'showPercent', 'showCatName'].some((n) => attr(kid(d, n), 'val') === '1'))) {
+    notes?.add('chart details (data labels, trendlines, error bars, secondary axes)');
+  }
+  const grouping = attr(kid(types[0], 'grouping'), 'val');
+  return { ...base, series, ...(grouping === 'stacked' || grouping === 'percentStacked' ? { grouping } : {}) };
 }
 
 /* ---------------- What a download leaves out ---------------- */
@@ -652,7 +743,7 @@ export function exportGaps(book) {
     for (const o of s.objects || []) {
       if (o.type === 'icon') gaps.add('icons');
       else if (o.type === 'image' && !drawable(o)) gaps.add('some pictures');
-      else if (o.type === 'chart' && !o.range) gaps.add('some charts');
+      else if (o.type === 'chart' && !drawable(o)) gaps.add('some charts');
     }
     if (s.bg) gaps.add('sheet background pictures');
     const both = Object.keys(s.notes || {}).filter((k) => s.comments?.[k]?.thread?.length);

@@ -7524,4 +7524,9 @@ export default {
   "{used} used across the organization": "{used} ang nagamit sa buong organisasyon",
   "No organization limit": "Walang limit para sa organisasyon",
   "Invalid storage limit": "Hindi wastong storage limit",
+  "This chart can’t be shown here.": "Hindi maipapakita rito ang chart na ito.",
+  "It’s kept in the file as it is.": "Nananatili ito sa file nang walang pagbabago.",
+  "charts this editor can’t draw (they’re kept, but don’t follow changes made here)": "mga chart na hindi kayang iguhit ng editor na ito (nananatili ang mga ito, pero hindi sumusunod sa mga pagbabagong ginawa rito)",
+  "chart details (data labels, trendlines, error bars, secondary axes)": "mga detalye ng chart (data label, trendline, error bar, secondary axis)",
+  "newer Excel chart types (waterfall, histogram, funnel, map and others)": "mga mas bagong uri ng chart ng Excel (waterfall, histogram, funnel, map at iba pa)",
 };

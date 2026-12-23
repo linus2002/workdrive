@@ -522,12 +522,25 @@ export function shownRuns(at, count, skip) {
   return runs;
 }
 
+/**
+ * The last row of the sheet's AutoFilter: its range, grown through rows typed directly below it with no blank row
+ * between, as Excel's AutoFilter does. Totals or notes under a blank row stay out of its sorts and filters.
+ */
+export function filterEnd(s) {
+  const f = s?.filter;
+  if (!f) return -1;
+  const filled = (r) => { const row = s.data[r]; if (!row) return false; for (let c = f.c1; c <= f.c2; c++) if (row[c] != null && row[c] !== '') return true; return false; };
+  let r = f.r2;
+  while (r + 1 < s.data.length && filled(r + 1)) r++;
+  return r;
+}
+
 /** Rows hidden by the sheet's filter. */
 export function filteredRows(s, engine, si) {
   const out = new Set();
   const f = s.filter;
   if (!f || !Object.keys(f.hide || {}).length) return out;
-  const last = Math.max(f.r2, usedRange(s).rows - 1);
+  const last = filterEnd(s);
   for (let r = f.r1 + 1; r <= last; r++) {
     for (const [c, hidden] of Object.entries(f.hide)) {
       if (hidden.includes(textOf(engine, s, si, r, Number(c)))) { out.add(r); break; }
@@ -1185,6 +1198,9 @@ export async function xlsxToBook(blob) {
 
   const sheets = [];
   const rangeNotes = new Set();
+  // Charts may use data on any sheet: their references are checked against every sheet's name.
+  const sheetNames = [...wb.getElementsByTagNameNS(S, 'sheet')].map((sh, i) => sh.getAttribute('name') || `Sheet${i + 1}`);
+  const chartNotes = new Set();
   let truncated = false;
   let cells = 0;
   let slice = performance.now();
@@ -1343,7 +1359,7 @@ export async function xlsxToBook(blob) {
       const ddoc = drRel ? xml(get(drRel.target)) : null;
       if (ddoc) {
         const drels = relsOf(drRel.target);
-        s.objects = readDrawing(ddoc, s, { rel: (id) => drels[id]?.target || '', part: (pp) => xml(get(pp)), media: dataUrl, colW: DEFAULT_COL_W, rowH: DEFAULT_ROW_H });
+        s.objects = readDrawing(ddoc, s, { rel: (id) => drels[id]?.target || '', part: (pp) => xml(get(pp)), media: dataUrl, colW: DEFAULT_COL_W, rowH: DEFAULT_ROW_H, sheetNames, notes: chartNotes });
       }
     } catch (e) { if (e instanceof XlsxError) throw e; /* a part we can't read: keep the cells */ }
     sheets.push(s);
@@ -1361,7 +1377,7 @@ export async function xlsxToBook(blob) {
   // What this file has that the editor doesn't keep (a save here replaces the file without it): listed from the
   // package's table of contents, so nothing big has to be read. Not stored with the workbook (not enumerable).
   const types = get('[Content_Types].xml') ? new TextDecoder().decode(get('[Content_Types].xml').data) : '';
-  const notes = [...cfNotes, ...rangeNotes];
+  const notes = [...cfNotes, ...rangeNotes, ...chartNotes];
   const has = (re) => re.test(types);
   if (has(/PartName="\/xl\/tables\//i)) notes.push('Excel tables (their names, styles and structured references)');
   if (has(/PartName="\/xl\/pivotTables\//i)) notes.push('pivot tables');

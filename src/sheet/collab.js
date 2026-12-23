@@ -32,6 +32,7 @@
  * Pure functions with no browser APIs: the server imports this file too.
  */
 import { shiftAxis, renameSheet, deleteSheetAt, trim, shiftSheetFields, shiftOtherSheetRules, permuteRows, isRowOrder } from './structure.js';
+import { mapChartRefs, mapObjectsRefs } from './chartRefs.js';
 import { adjustFormula, renameSheetInFormula, deleteSheetInFormula, shiftFormula } from './formula.js';
 
 /** Per-cell maps keyed "r,c". */
@@ -494,12 +495,12 @@ export function transformOp(op, m, opFirst = false) {
   if (op.s !== m.s) {
     if (!shift) return [op];
     if (op.t === 'cell') return [{ ...op, v: fx(op.v, OTHER_SHEET) }];
-    if (op.t === 'sf' && !op.del && (op.f === 'validation' || op.f === 'cf')) {
+    if (op.t === 'sf' && !op.del && (op.f === 'validation' || op.f === 'cf' || op.f === 'objects')) {
       const tmp = { name: OTHER_SHEET, [op.f]: clone(op.v) };
       shiftOtherSheetRules(tmp, m.name, m.axis, m.at, m.count);
       return [{ ...op, v: tmp[op.f] }];
     }
-    if (op.t === 'item' && op.v && (op.f === 'validation' || op.f === 'cf')) {
+    if (op.t === 'item' && op.v && (op.f === 'validation' || op.f === 'cf' || op.f === 'objects')) {
       const tmp = { name: OTHER_SHEET, [op.f]: [clone(op.v)] };
       shiftOtherSheetRules(tmp, m.name, m.axis, m.at, m.count);
       return [{ ...op, v: tmp[op.f][0] }];
@@ -666,6 +667,9 @@ function ruleFormulasPast(op, fix, drop = null, ren = null) {
   };
   if ((op.t === 'item' && (op.f === 'cf' || op.f === 'validation')) && op.v) return { ...op, v: fixRule(op.v) };
   if (op.t === 'sf' && !op.del && (op.f === 'cf' || op.f === 'validation') && Array.isArray(op.v)) return { ...op, v: op.v.map(fixRule) };
+  // Charts' series references (charts read from Excel) name their sheets too.
+  if (op.t === 'item' && op.f === 'objects' && isObj(op.v)) return { ...op, v: mapChartRefs(op.v, fix) };
+  if (op.t === 'sf' && !op.del && op.f === 'objects' && Array.isArray(op.v)) return { ...op, v: mapObjectsRefs(op.v, fix) };
   if (op.t === 'bk' && op.f === 'names' && op.v) {
     if (drop?.(op.v)) return { ...op, v: null };
     const v = fixName(op.v);
