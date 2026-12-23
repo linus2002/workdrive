@@ -17,7 +17,8 @@ import { useT } from '../i18n';
 import { csvBlob } from '../utils/csv';
 
 const ITEM_ROLES = ['viewer', 'commenter', 'editor'];
-const TEAM_ROLES = ['viewer', 'editor', 'organizer'];
+// Guests are team Viewers or Editors only (an Organizer adds people, which shares the team folder).
+const TEAM_ROLES = ['viewer', 'editor'];
 const ROLE_LABEL = { viewer: 'Viewer', commenter: 'Commenter', editor: 'Editor', organizer: 'Organizer', admin: 'Admin' };
 // Whole-sentence toast per role (translated where shown).
 const ROLE_TOAST = {
@@ -108,8 +109,8 @@ function ResourceRows({ row, onChangeExpiry }) {
       <tbody>
         {row.resources.map((r) => {
           const by = state.users.find((u) => u.id === r.sharedBy);
-          // Team roles: Viewer / Editor / Organizer (Admin only shown when the guest already has it).
-          const roles = r.kind === 'team' ? (r.role === 'admin' ? [...TEAM_ROLES, 'admin'] : TEAM_ROLES) : ITEM_ROLES;
+          // Team roles: Viewer / Editor (Organizer or Admin only shown when the guest already has it).
+          const roles = r.kind === 'team' ? (TEAM_ROLES.includes(r.role) ? TEAM_ROLES : [...TEAM_ROLES, r.role]) : ITEM_ROLES;
           const can = canChangeGrant(state, r); // the server only takes changes from owners and managers
           return (
             <tr key={r.key} className={r.state === 'expired' || r.trashed ? 'is-expired' : ''}>

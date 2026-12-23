@@ -28,5 +28,11 @@ export const CLIENT_AUDIT_ACTIONS = new Set([
   'Versions compared', 'Workspace exported', 'Workspace restored from backup',
 ]);
 
+/**
+ * Of those, the ones the server records itself (see src/data/serverAudit.js): a browser's copy is not kept. They stay
+ * listed above because the browser-only demo logs them.
+ */
+export { SERVER_AUDIT_ACTIONS } from '../../src/data/serverAudit.js';
+
 /** Longest `details` text kept from a browser (longer text is cut). */
 export const CLIENT_AUDIT_DETAILS = 1000;

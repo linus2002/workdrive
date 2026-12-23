@@ -16,7 +16,7 @@ import { employeeIdOwner } from './users.js';
 import { mediaRefs } from './mediaIndex.js';
 import { scanText, SEVERITY } from '../../src/dlp/detect.js';
 import { computeStatus } from '../../src/signatures/status.js';
-import { CLIENT_AUDIT_ACTIONS, CLIENT_AUDIT_DETAILS } from './auditActions.js';
+import { CLIENT_AUDIT_ACTIONS, CLIENT_AUDIT_DETAILS, SERVER_AUDIT_ACTIONS } from './auditActions.js';
 import { itemFieldProblem, itemSizeProblem, teamProblem, linkSecretProblem, labelsProblem, templatesProblem, legalHoldsProblem, MAX_FIELD_BYTES, MAX_ITEM_BYTES, discussionProblem } from './validate.js';
 
 export class Reject extends Error {
@@ -41,6 +41,9 @@ const MANAGE_FIELDS = new Set(['sharedWith', 'link', 'ownerId', 'linkLog']);
 /** Outside guests: no My Folders of their own, and no sharing (see canWriteTo, guestShareProblem). */
 const GUEST_NO_MY = 'Guests don’t have My Folders. Add files to a folder that is shared with you.';
 const GUEST_NO_SHARING = 'Guests can’t share items or create share links';
+/** Team folder roles an outside guest may have: Organizers and Admins add people, which shares the whole team folder. */
+const GUEST_TEAM_ROLES = new Set(['editor', 'viewer']);
+const GUEST_TEAM_ROLE = 'Outside guests can only be team Editors or Viewers';
 /** An item's contents: frozen while a legal hold covers it (held data can't be rewritten or emptied). */
 const HELD_FIELDS = new Set(['content', 'html', 'book', 'deck', 'sheet', 'slides', 'dataUrl', 'versions']);
 const SERVER_FIELDS = new Set(['favoriteBy', 'openedBy']);
@@ -1247,7 +1250,7 @@ export class Workspace {
     const actor = this.userRows.get(userId);
     if (!actor || actor.status !== 'active') throw new Reject('Your account is not active', 403);
     // Lists are copied on write, so the maps as they are now stay as "before"; items record their old values in batch.
-    const before = { lists: new Map([...this.lists].map(([c, l]) => [c, l.map])) };
+    const before = { lists: new Map([...this.lists].map(([c, l]) => [c, l.map])), org: this.org, users: this.userRows };
     const ctx = { userId, admin: actor.role === 'Admin', ip, dirty: new Set(), moved: new Set(), removedBlobs: [], superseded: [], droppedBlobs: [], usersChanged: false, prefs: null, sessionsChanged: false, notes: [], prev: new Map(), versionData: [] };
     this.batch = ctx.prev;
     this.vpend = new Map(); // sizes of the version contents in ctx.versionData (counted before they're stored)
@@ -1288,6 +1291,7 @@ export class Workspace {
         }
         this.fixSpaces(ctx);
         this.journalItems(ctx);
+        this.auditChanges(ctx, before);
         this.sideEffects(ctx, before);
         this.trimLists(ctx);
         this.persist(ctx);
@@ -2141,6 +2145,7 @@ export class Workspace {
     for (const it of owned) {
       const next = { ...it, ownerId: toId, sharedWith: arr(it.sharedWith).filter((x) => x.userId !== toId) };
       if (topIds.has(it.id)) { next.parentId = out.folderId; next.space = 'my'; }
+      (ctx.auditQuiet ||= new Set()).add(it.id); // the one 'Files transferred' entry below covers it
       this.setItem(next);
       ctx.dirty.add(entityKey('items', it.id));
       if (it.type === 'folder') out.folders++; else out.files++;
@@ -2165,6 +2170,7 @@ export class Workspace {
       if (shares && arr(it.sharedWith).some((x) => x.userId === from.id)) { next.sharedWith = arr(it.sharedWith).filter((x) => x.userId !== from.id); out.shares++; }
       if (locks && it.lock?.by === from.id) { next.lock = null; out.locks++; }
       if (next.sharedWith === it.sharedWith && next.lock === it.lock) continue;
+      (ctx.auditQuiet ||= new Set()).add(id); // the one 'Access removed' entry below covers it
       this.setItem(next);
       ctx.dirty.add(entityKey('items', id));
     }
@@ -2183,7 +2189,8 @@ export class Workspace {
       // Admin Console → Offboard: everything this person owns goes to someone else, including files only they could see.
       if (!ctx.admin) throw new Reject('Only admins can transfer files', 403);
       const to = this.userRows.get(op.to);
-      if (!to || to.status === 'disabled' || op.to === op.id) throw new Reject('Choose an active person to receive the files', 400);
+      // Never an outside guest (audit 7 D1): guests have no My Folders and never own the organization's files.
+      if (!to || to.status === 'disabled' || to.role === 'Guest' || op.to === op.id) throw new Reject('Choose an active person to receive the files', 400);
       ctx.transferred = this.transferOwned(ctx, row, op.to);
       return;
     }
@@ -2200,6 +2207,7 @@ export class Workspace {
       if (row.role === 'Admin' && this.activeAdmins().length <= 1) throw new Reject('This is the last admin', 400);
       // Nothing may be left owned by an account that no longer exists (nobody could open it): whatever they still own
       // goes to the person named in transferTo, else to the admin removing them.
+      if (op.transferTo && this.userRows.get(op.transferTo)?.role === 'Guest') throw new Reject('Choose an active person to receive the files', 400);
       const heir = op.transferTo && this.userRows.get(op.transferTo)?.status !== 'disabled' && op.transferTo !== op.id ? op.transferTo : ctx.userId;
       this.transferOwned(ctx, row, heir);
       this.db.deleteUser(op.id);
@@ -2241,6 +2249,45 @@ export class Workspace {
     if (status !== 'active' && row.status === 'active') { this.db.endUserSessions(row.id, ctx.userId); ctx.sessionsChanged = true; ctx.endedUser = row.id; }
     ctx.usersChanged = true;
     this.reloadUsers();
+    if (role === 'Guest' && row.role !== 'Guest') this.capGuestTeamRoles(ctx, row.id);
+  }
+
+  /**
+   * Someone who has just become an outside guest keeps their team folders, but no longer as an Admin or Organizer
+   * (who add people, which shares the team folder): those become Editor (audit 7 S5 / D2).
+   */
+  capGuestTeamRoles(ctx, userId) {
+    const l = this.lists.get('teams');
+    for (const [tid, e] of [...l.map]) {
+      const members = arr(e.v?.members);
+      if (!members.some((m) => isObj(m) && m.userId === userId && !GUEST_TEAM_ROLES.has(String(m.role).toLowerCase()))) continue;
+      const v = { ...e.v, members: members.map((m) => (isObj(m) && m.userId === userId && !GUEST_TEAM_ROLES.has(String(m.role).toLowerCase()) ? { ...m, role: 'Editor' } : m)) };
+      this.noteList('teams', tid, e.v);
+      l.map = new Map(l.map).set(tid, { ord: e.ord, v });
+      this.arrays.delete('teams');
+      ctx.dirty.add(entityKey('teams', tid));
+      (ctx.alsoTouched ||= []).push(['teams', tid]);
+    }
+  }
+
+  /** Outside guests may be team Editors or Viewers only: refuses giving one (newly) a higher team role. */
+  checkGuestTeamRoles(prev, next) {
+    const was = new Map(arr(prev).filter(isObj).map((m) => [m.userId, String(m.role).toLowerCase()]));
+    for (const m of arr(next)) {
+      if (!isObj(m) || !this.isGuest(m.userId)) continue;
+      const role = String(m.role).toLowerCase();
+      if (!GUEST_TEAM_ROLES.has(role) && was.get(m.userId) !== role) throw new Reject(GUEST_TEAM_ROLE, 400);
+    }
+  }
+
+  /** A guest's change to a team folder that only takes themselves off it (leaving is all a guest may do there). */
+  guestLeavesTeam(team, op, userId) {
+    const set = isObj(op.set) ? op.set : {};
+    if (Object.keys(set).join() !== 'members' || (Array.isArray(op.unset) && op.unset.length) || !Array.isArray(set.members)) return false;
+    const members = arr(team.members);
+    if (!members.some((m) => isObj(m) && m.userId === userId)) return false;
+    const rest = members.filter((m) => !(isObj(m) && m.userId === userId));
+    return hashValue(rest) === hashValue(set.members);
   }
 
   activeAdmins() { return [...this.userRows.values()].filter((u) => u.role === 'Admin' && u.status === 'active'); }
@@ -2265,6 +2312,9 @@ export class Workspace {
       case 'teams': {
         // Creating one: members (not guests), or only admins when the organization says so (Permission policies).
         if (kind === 'put') { const role = this.userRows.get(userId)?.role; return role === 'Admin' || (role !== 'Guest' && this.org?.policies?.teamCreation !== 'admins'); }
+        // Outside guests never add people or change roles (that shares the team folder, audit 7 S5), nor rename or
+        // delete one, whatever role they were given before that rule: they may only leave (applyList).
+        if (this.isGuest(userId)) return false;
         return ['admin', 'organizer'].includes(teamRoleOf(S, e.id, userId));
       }
       // Tasks: anyone who can see the file may add one, for someone who can see it too (the task names the file); its
@@ -2521,6 +2571,9 @@ export class Workspace {
         // What it says is one of the app's own actions, when is now, and whose activity it shows up in is limited to
         // what the writer may see: an entry can't be slipped into another team's (or another file's) activity.
         if (typeof v.action !== 'string' || !CLIENT_AUDIT_ACTIONS.has(v.action)) throw new Reject('Invalid activity entry', 400);
+        // Recorded by the server itself from what it applied (auditChanges): a browser's copy (an older app) isn't kept,
+        // so the entry is there once, and only for what really happened.
+        if (SERVER_AUDIT_ACTIONS.has(v.action)) return;
         if (!ctx.admin) {
           const seen = (id) => typeof id === 'string' && (!this.items[id] || accessOf(S, this.items[id]) !== 'none');
           if (v.itemId != null && !seen(v.itemId)) delete v.itemId;
@@ -2546,6 +2599,7 @@ export class Workspace {
         // And it counts against its maker's own storage limit too (chargedTo, see checkQuota), so making team folders
         // doesn't give anyone more room than their own limit.
         if (!ctx.admin) { v.quota = MEMBER_TEAM_QUOTA; v.chargedTo = userId; } else if (v.chargedTo != null && (typeof v.chargedTo !== 'string' || !v.chargedTo)) delete v.chargedTo;
+        this.checkGuestTeamRoles([], v.members);
         this.checkTeamMembers(op.id, [], v.members);
       }
       if (c === 'fileRequests' && this.org?.policies?.fileRequests === false && !ctx.admin) throw new Reject('File requests are turned off by your administrator', 403);
@@ -2580,7 +2634,8 @@ export class Workspace {
     if (c === 'audit') return;
     const sees = (id) => !!this.items[id] && accessOf(S, this.items[id]) !== 'none';
     if (!this.listVisible(c, cur.v, userId, ctx.admin, sees, S)) throw new Reject('Not found', 404);
-    if (!this.listAllowed(ctx, c, cur.v, S, op.op === 'del' ? 'del' : 'patch')) throw new Reject('You can’t change this', 403);
+    const leaving = c === 'teams' && op.op !== 'del' && !ctx.admin && this.isGuest(userId) && this.guestLeavesTeam(cur.v, op, userId);
+    if (!leaving && !this.listAllowed(ctx, c, cur.v, S, op.op === 'del' ? 'del' : 'patch')) throw new Reject(c === 'teams' && this.isGuest(userId) && isObj(op.set) && 'members' in op.set ? GUEST_NO_SHARING : 'You can’t change this', 403);
     if (c === 'teams' && op.op === 'del') {
       // A team folder goes only once it is empty: otherwise its files would stay behind where nobody could see them,
       // and never be cleaned up. Asked to (withItems), it goes together with everything in it, all or nothing:
@@ -2624,6 +2679,7 @@ export class Workspace {
     if (JSON.stringify(v).length > Math.max(LIST_ENTRY_BYTES[c] ?? LIST_ENTRY_DEFAULT, JSON.stringify(cur.v).length)) throw new Reject('This entry is too large', 413);
     if (c === 'teams') {
       const why = teamProblem(v, cur.v); if (why) throw new Reject(why, 400);
+      this.checkGuestTeamRoles(cur.v.members, v.members);
       this.checkTeamMembers(op.id, cur.v.members, v.members);
       // An admin who sets a member-made team folder's own storage limit takes it over: from then on it counts against
       // that limit only, no longer against its maker's own (see checkQuota).
@@ -2652,6 +2708,144 @@ export class Workspace {
     this.setItem({ ...it, labels: [...arr(it.labels), label.id] });
     ctx.dirty.add(entityKey('items', it.id));
     (ctx.alsoTouched ||= []).push(['items', it.id]);
+  }
+
+  /**
+   * The security-relevant changes this request made, recorded by the server itself from what it applied (before →
+   * now), whatever the browser logs or leaves out (audit 7 S1): who items were shared with (outside guests marked),
+   * share links turned on, changed or off, permanent deletes, team membership and roles, other people's accounts (role,
+   * status, email, removal), legal holds and organization settings. Browsers don't log these on a server (see
+   * SERVER_AUDIT_ACTIONS). Changes the server already summed up in one entry (offboarding's transfer and access
+   * removal: ctx.auditQuiet) get no entry per item.
+   */
+  auditChanges(ctx, before) {
+    const out = [];
+    const cut = (x) => String(x ?? '').slice(0, CLIENT_AUDIT_DETAILS);
+    const add = (action, target, details = '', extra = {}) => out.push({ action, target: cut(target), details: cut(details), ...extra });
+    const userOf = (id) => this.userRows.get(id) || before.users.get(id);
+    const who = (id) => { const u = userOf(id); return u ? `${u.name || u.email} <${u.email}>` : String(id); };
+    const isGuest = (id) => userOf(id)?.role === 'Guest';
+    const low = (r) => String(r ?? '').toLowerCase();
+    const plain = (v) => (v == null ? 'none' : typeof v === 'object' ? JSON.stringify(v).slice(0, 120) : String(v).slice(0, 120));
+    try {
+      // Items: shares with people, share links, permanent deletes.
+      const deleted = [];
+      for (const [id, a] of ctx.prev) {
+        const b = this.items[id];
+        if (a === b) continue;
+        if (a && !b) { if (!(a.parentId && ctx.prev.has(a.parentId) && !this.items[a.parentId])) deleted.push(a); continue; }
+        if (!b || ctx.auditQuiet?.has(id)) continue;
+        const on = { itemId: id };
+        const was = new Map(arr(a?.sharedWith).filter(isObj).map((x) => [x.userId, x]));
+        const now = new Map(arr(b.sharedWith).filter(isObj).map((x) => [x.userId, x]));
+        const added = [...now.values()].filter((x) => !was.has(x.userId));
+        if (added.length) {
+          const outside = added.some((x) => isGuest(x.userId));
+          add('File shared', b.name, `${added.map((x) => `${who(x.userId)} (${low(x.role)})`).join(', ')}${outside ? ' · Includes outside guests' : ''}`, on);
+        }
+        for (const x of now.values()) {
+          const p = was.get(x.userId);
+          if (p && low(p.role) !== low(x.role)) add('Permission changed', b.name, `${who(x.userId)} → ${low(x.role)}`, on);
+        }
+        const gone = [...was.keys()].filter((u) => !now.has(u));
+        if (gone.length) add('Share removed', b.name, gone.map(who).join(', '), on);
+        const la = isObj(a?.link) && a.link.enabled ? a.link : null;
+        const lb = isObj(b.link) && b.link.enabled ? b.link : null;
+        const access = (l) => (l.access === 'anyone' ? 'Anyone with the link' : 'Organization');
+        if (!la && lb) add('Link created', b.name, access(lb), on);
+        else if (la && !lb) add('Link turned off', b.name, '', on);
+        else if (la && lb) {
+          const parts = [];
+          if (la.access !== lb.access) parts.push(access(lb));
+          if (low(la.role) !== low(lb.role)) parts.push('Role changed');
+          if (!!la.secretHash !== !!lb.secretHash) parts.push(lb.secretHash ? 'Password set' : 'Password removed');
+          if ((la.expires ?? null) !== (lb.expires ?? null)) parts.push('Expiry changed');
+          if (la.token !== lb.token) parts.push('New link address');
+          if ((la.allowDownload !== false) !== (lb.allowDownload !== false)) parts.push(lb.allowDownload !== false ? 'Downloads allowed' : 'Downloads blocked');
+          if (parts.length) add('Link changed', b.name, parts.join(' · '), on);
+        }
+      }
+      if (deleted.length) {
+        const names = deleted.map((x) => String(x.name ?? ''));
+        add('Permanently deleted', names.length === 1 ? names[0] : `${names.length} items`, names.length === 1 ? '' : names.join(', '),
+          names.length === 1 ? { itemId: deleted[0].id } : { itemIds: deleted.slice(0, 500).map((x) => x.id) });
+      }
+      // Team folders: who was added or removed, and role changes (a deleted team folder's members aren't listed).
+      const tb = before.lists.get('teams'); const ta = this.lists.get('teams').map;
+      if (tb !== ta) {
+        for (const [tid, e] of ta) {
+          const t1 = e.v; const t0 = tb.get(tid)?.v;
+          if (t0 === t1) continue;
+          const was = new Map(arr(t0?.members).filter(isObj).map((m) => [m.userId, m]));
+          const now = new Map(arr(t1.members).filter(isObj).map((m) => [m.userId, m]));
+          const on = { teamId: tid };
+          // A new team folder's creator is its first Admin: not "added".
+          const added = [...now.values()].filter((m) => !was.has(m.userId) && !(!t0 && m.userId === ctx.userId));
+          if (added.length) {
+            const outside = added.some((m) => isGuest(m.userId));
+            add('Member added', t1.name, `${added.map((m) => `${who(m.userId)} as ${m.role}`).join(', ')}${outside ? ' · Includes outside guests' : ''}`, on);
+          }
+          for (const m of now.values()) {
+            const p = was.get(m.userId);
+            if (p && low(p.role) !== low(m.role)) add('Permission changed', t1.name, `${who(m.userId)} → ${m.role}`, on);
+          }
+          const gone = [...was.keys()].filter((u) => !now.has(u));
+          if (gone.length) add('Member removed', t1.name, gone.map(who).join(', '), on);
+        }
+      }
+      // Other people's accounts: role, status, email, name and the rest of their profile; removal.
+      if (before.users !== this.userRows) {
+        for (const [uid, u0] of before.users) {
+          if (uid === ctx.userId) continue; // their own profile (name, picture…): role and status can't be their own to change
+          const u1 = this.userRows.get(uid);
+          if (!u1) { add('User removed', u0.name || u0.email, u0.email); continue; }
+          if (u1 === u0) continue;
+          const parts = [];
+          for (const f of ['role', 'status', 'email', 'name']) if ((u0[f] ?? '') !== (u1[f] ?? '')) parts.push(`${f}: ${plain(u0[f])} → ${plain(u1[f])}`);
+          const p0 = isObj(u0.profile) ? u0.profile : {}; const p1 = isObj(u1.profile) ? u1.profile : {};
+          for (const f of new Set([...Object.keys(p0), ...Object.keys(p1)])) {
+            if (f === 'joined' || hashValue(p0[f]) === hashValue(p1[f])) continue; // joined: copied into the profile on any change
+            parts.push(f === 'employeeId' ? `${f}: ${plain(p0[f])} → ${plain(p1[f])}` : f);
+          }
+          if (parts.length) add('User updated', u1.name || u1.email, `${u1.email} · ${parts.join(', ')}`);
+        }
+      }
+      // Organization: legal holds and settings (labels and data templates have their own entries, from the browser).
+      if (before.org !== this.org) {
+        const o0 = before.org || {}; const o1 = this.org || {};
+        const holds = (o) => new Map(arr(o.legalHolds).filter(isObj).map((h) => [h.id, h]));
+        const h0 = holds(o0); const h1 = holds(o1);
+        const ids = (v) => (Array.isArray(v) ? v : []); // lists of ids (arr() keeps only objects)
+        const where = (h) => `${ids(h.itemIds).length + ids(h.spaces).length} location(s)`;
+        for (const [hid, h] of h1) {
+          const p = h0.get(hid);
+          if (h.active !== false && (!p || p.active === false)) add('Legal hold placed', h.name || hid, where(h));
+          else if (h.active === false && p && p.active !== false) add('Legal hold released', h.name || hid, where(p));
+          else if (h.active !== false && p && hashValue([ids(p.itemIds), ids(p.spaces)]) !== hashValue([ids(h.itemIds), ids(h.spaces)])) add('Legal hold changed', h.name || hid, where(h));
+        }
+        for (const [hid, p] of h0) if (!h1.has(hid) && p.active !== false) add('Legal hold released', p.name || hid, where(p));
+        const parts = [];
+        const pol0 = isObj(o0.policies) ? o0.policies : {}; const pol1 = isObj(o1.policies) ? o1.policies : {};
+        for (const k of new Set([...Object.keys(pol0), ...Object.keys(pol1)])) if (hashValue(pol0[k]) !== hashValue(pol1[k])) parts.push(`${k}: ${plain(pol0[k])} → ${plain(pol1[k])}`);
+        const skip = new Set(['policies', 'legalHolds', 'labels', 'dataTemplates', 'domainSetByAdmin']);
+        for (const k of new Set([...Object.keys(o0), ...Object.keys(o1)])) {
+          if (skip.has(k) || hashValue(o0[k]) === hashValue(o1[k])) continue;
+          parts.push(typeof o1[k] === 'object' && o1[k] !== null ? k : `${k}: ${plain(o0[k])} → ${plain(o1[k])}`);
+        }
+        if (parts.length) add('Organization settings updated', o1.name || 'Organization', parts.join(', '));
+      }
+    } catch (e) { console.error('Could not record this change in the activity log', e); }
+    if (!out.length) return;
+    const l = this.lists.get('audit');
+    l.map = new Map(l.map);
+    const at = Date.now();
+    for (const e of out) {
+      const v = { id: `a_s${randomToken(9)}`, actorId: ctx.userId, at, ip: ctx.ip || '', ...e };
+      this.noteList('audit', v.id, undefined);
+      l.map.set(v.id, { ord: --l.min, v });
+      ctx.dirty.add(entityKey('audit', v.id));
+    }
+    this.arrays.delete('audit');
   }
 
   /** Notify the people a change is for: new shares, task assignments, approval requests, comments and mentions. */

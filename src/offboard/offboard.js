@@ -46,5 +46,9 @@ export const DEFAULT_OFFBOARD = {
   transferRequests: true, removeShares: true, leaveTeams: true, account: 'deactivate',
 };
 
-/** People who can receive a hand-over: active or invited, not the person leaving. */
-export const transferCandidates = (state, userId) => state.users.filter((u) => u.id !== userId && u.status !== 'disabled');
+/**
+ * People who can receive a hand-over: active or invited, not the person leaving, and never an outside guest (guests
+ * have no My Folders and never own the organization's files; the one who receives them also becomes Admin of team
+ * folders the leaver was the only Admin of). The server refuses a guest too.
+ */
+export const transferCandidates = (state, userId) => state.users.filter((u) => u.id !== userId && u.status !== 'disabled' && u.role !== 'Guest');
