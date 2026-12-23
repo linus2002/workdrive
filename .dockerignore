@@ -15,6 +15,8 @@ dist-*
 tests/e2e/shots
 coverage
 Dockerfile
+docker-compose*.yaml
+docker-compose*.yml
 .dockerignore
 DEPLOY.md
 SELF-HOSTING.md

@@ -1,0 +1,63 @@
+# WorkDrive for Coolify (Build Pack "Docker Compose").
+#
+# In Coolify: + New -> Public/Private Git Repository -> Build Pack "Docker Compose",
+#   Base Directory "/", Docker Compose Location "/docker-compose.coolify.yaml".
+#   Then on the "workdrive" service set Domains to  https://drive.example.com:8080
+#   (the ":8080" tells Coolify's proxy which container port to use; visitors still use plain https on 443).
+#   Set PUBLIC_URL to the same address without ":8080". Deploy. See DEPLOY.md -> "Docker Compose".
+#
+# The two named volumes below are created and kept by Coolify across redeploys: workdrive-data holds the
+# database and every uploaded file; workdrive-backups holds the nightly backups. Don't delete them.
+#
+# This file is only for Coolify. For a plain server, follow SELF-HOSTING.md (it uses its own docker-compose.yml).
+
+services:
+  workdrive:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        RUN_CHECKS: ${RUN_CHECKS:-false}   # "true" stops the deploy when lint or the tests fail
+    restart: unless-stopped
+    expose:
+      - "8080"
+    environment:
+      # The address people open, e.g. https://drive.example.com (links in emails, password reset).
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      # Behind Coolify's proxy: take the visitor's address and HTTPS from it (sign-in limits, activity log,
+      # Secure cookies). Only believed from private-network addresses such as Coolify's Docker network.
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      # Optional one-time token for the first-run setup screen; without it one is printed in the log.
+      SETUP_TOKEN: ${SETUP_TOKEN:-}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-1024}
+      USER_QUOTA_MB: ${USER_QUOTA_MB:-0}
+      # Backups go to their own volume (mount another disk there if you can).
+      BACKUP_DIR: /app/backups
+      BACKUP_HOUR: ${BACKUP_HOUR:-2}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      ALERT_DISK_FREE_MB: ${ALERT_DISK_FREE_MB:-2048}
+      # Email (optional; also settable in Admin Console -> Email). Email is off while SMTP_HOST or SMTP_FROM is empty.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_SECURE: ${SMTP_SECURE:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      # Optional: turns on GET /metrics for "Authorization: Bearer <token>".
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+    volumes:
+      - workdrive-data:/app/data
+      - workdrive-backups:/app/backups
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    # Give the server time to finish writes and close the database on redeploy.
+    stop_grace_period: 30s
+
+volumes:
+  workdrive-data:
+  workdrive-backups:

@@ -14,6 +14,7 @@ Coolify's proxy (Traefik or Caddy) sits in front and handles the domain and HTTP
 | File | What it does |
 |---|---|
 | `Dockerfile` | Two stages: `node:24-alpine` runs `npm ci` and builds the app for server mode, then a clean `node:24-alpine` runs `node server/index.js` as a non-root user |
+| `docker-compose.coolify.yaml` | Optional: the same image for Coolify’s **Docker Compose** build pack, with the data and backup volumes, health check and every setting already declared (see below) |
 | `.dockerignore` | Keeps `data/` (your local workspace), `node_modules`, `.git`, `.env*` and other local files out of the image |
 | `server/lib/securityHeaders.js` | Content-Security-Policy and the other security headers for every app page |
 | `server/README.md` | How the server works: data, permissions, sign-in security, limits |
@@ -54,6 +55,19 @@ Coolify's proxy (Traefik or Caddy) sits in front and handles the domain and HTTP
 8. *(Optional)* **Build Variable** `RUN_CHECKS=true` stops a deploy when lint or the tests fail. It adds a few
    minutes to each build.
 9. **Deploy.** For automatic deploys on every push, turn on the webhook / auto-deploy for the branch.
+
+## Or: set up with Docker Compose (volumes included)
+
+Instead of steps 2–7 above, Coolify can read everything from `docker-compose.coolify.yaml`:
+
+1. **+ New → Public (or Private) Git Repository**, branch `main`.
+2. **Build Pack:** `Docker Compose`. Base directory `/`, Docker Compose Location **`/docker-compose.coolify.yaml`**.
+3. On the **workdrive** service, **Domains:** `https://drive.example.com:8080`. The `:8080` only tells Coolify’s proxy
+   which container port to use; people still open `https://drive.example.com`.
+4. **Environment Variables:** Coolify lists every setting from the file. Set `PUBLIC_URL` to `https://drive.example.com`;
+   the others can stay as they are (same meanings as the table above; email can also be set later in Admin Console).
+5. **Deploy.** Coolify creates two volumes that survive redeploys: `workdrive-data` (`/app/data`, the database and files)
+   and `workdrive-backups` (`/app/backups`, nightly backups). Check they appear under **Persistent Storage**.
 
 ## First sign-in
 

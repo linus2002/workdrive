@@ -5,7 +5,8 @@
 #   serves the app and the API on one port (8080) and keeps everything in /app/data.
 #   Build locally:  docker build -t workdrive .
 #   Run locally:    docker run --rm -p 8080:8080 -v workdrive-data:/app/data -e COOKIE_SECURE=0 -e TRUST_PROXY=0 workdrive
-#   Coolify:        Build Pack "Dockerfile", Ports Exposes 8080, a persistent volume on /app/data (see DEPLOY.md).
+#   Coolify:        Build Pack "Dockerfile", Ports Exposes 8080, a persistent volume on /app/data (see DEPLOY.md),
+#                   or Build Pack "Docker Compose" with docker-compose.coolify.yaml (volumes and settings included).
 
 # ---------- 1. Build ----------
 FROM node:24-alpine AS build
@@ -43,7 +44,8 @@ COPY --chown=node:node server/lib ./server/lib
 COPY --chown=node:node src ./src
 
 # Database and uploaded files. Mount a persistent volume here, or every redeploy starts empty.
-RUN mkdir -p /app/data && chown node:node /app/data
+# /app/backups is for a second volume (BACKUP_DIR=/app/backups); made here so a new volume belongs to "node".
+RUN mkdir -p /app/data /app/backups && chown node:node /app/data /app/backups
 VOLUME ["/app/data"]
 
 USER node
