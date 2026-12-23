@@ -2827,9 +2827,13 @@ export class Workspace {
         const parts = [];
         const pol0 = isObj(o0.policies) ? o0.policies : {}; const pol1 = isObj(o1.policies) ? o1.policies : {};
         for (const k of new Set([...Object.keys(pol0), ...Object.keys(pol1)])) if (hashValue(pol0[k]) !== hashValue(pol1[k])) parts.push(`${k}: ${plain(pol0[k])} → ${plain(pol1[k])}`);
-        const skip = new Set(['policies', 'legalHolds', 'labels', 'dataTemplates', 'domainSetByAdmin']);
+        const skip = new Set(['policies', 'legalHolds', 'labels', 'dataTemplates', 'domainSetByAdmin', 'quotaSetByAdmin']);
+        // Storage limits read as sizes ("No limit" for 0), not raw byte counts.
+        const sizeKeys = new Set(['quota', 'userQuota']);
+        const limitText = (v) => { const n = Number(v) || 0; if (!(n > 0)) return 'No limit'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; let x = n; while (x >= 1024 && i < u.length - 1) { x /= 1024; i += 1; } return `${Math.round(x * 10) / 10} ${u[i]}`; };
         for (const k of new Set([...Object.keys(o0), ...Object.keys(o1)])) {
           if (skip.has(k) || hashValue(o0[k]) === hashValue(o1[k])) continue;
+          if (sizeKeys.has(k)) { parts.push(`${k === 'quota' ? 'Organization storage limit' : 'Per-user storage quota'}: ${limitText(o0[k])} → ${limitText(o1[k])}`); continue; }
           parts.push(typeof o1[k] === 'object' && o1[k] !== null ? k : `${k}: ${plain(o0[k])} → ${plain(o1[k])}`);
         }
         if (parts.length) add('Organization settings updated', o1.name || 'Organization', parts.join(', '));

@@ -115,6 +115,14 @@ describe('batch A7 govern (server)', () => {
       await ann.ops([{ c: 'users', id: tmp, op: 'del' }]);
       assert.deepEqual(newAudit(since).map((e) => [e.action, e.details]), [['User removed', 'tim@corp.com']]);
     });
+
+    test('a storage limit change reads as sizes, without internal fields', async () => {
+      const since = auditIds();
+      assert.equal(reason(await orgOp(ann, { quota: 100 * 1024 ** 3, quotaSetByAdmin: true })), undefined);
+      const got = newAudit(since).filter((e) => e.action === 'Organization settings updated');
+      assert.equal(got.length, 1);
+      assert.equal(got[0].details, 'Organization storage limit: No limit → 100 GB');
+    });
   });
 
   describe('S5 / D2: guests and team folders', () => {

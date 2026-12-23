@@ -7541,4 +7541,5 @@ export default {
   "Downloads allowed": "Descargas permitidas",
   "Downloads blocked": "Descargas bloqueadas",
   "Outside guests can only be team Editors or Viewers": "Los invitados externos solo pueden ser Editores o Lectores del equipo",
+  "{what}: {from} → {to}": "{what}: {from} → {to}",
 };

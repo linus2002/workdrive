@@ -7541,4 +7541,5 @@ export default {
   "Downloads allowed": "Pinapayagan ang pag-download",
   "Downloads blocked": "Naka-block ang pag-download",
   "Outside guests can only be team Editors or Viewers": "Ang mga guest mula sa labas ay maaari lamang maging Editor o Viewer ng team",
+  "{what}: {from} → {to}": "{what}: {from} → {to}",
 };

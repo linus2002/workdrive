@@ -201,6 +201,11 @@ function auditPart(t, p, whole) {
   // An approval request names who it was sent to ("From …" in entries recorded before that was fixed).
   if ((m = p.match(/^(?:Sent to|From) (.+) \((everyone must approve|any one approver)\)$/))) return t('Sent to {names} ({rule})', { names: m[1], rule: t(m[2]) });
   if ((m = p.match(/^Role: (Admin|Member|Guest)$/))) return t('Role: {role}', { role: t(m[1]) });
+  // A storage limit change, recorded by the server: "Organization storage limit: No limit → 100 GB".
+  if ((m = p.match(/^(Organization storage limit|Per-user storage quota): (.+) → (.+)$/))) {
+    const lim = (v) => (v === 'No limit' ? t('No limit') : v);
+    return t('{what}: {from} → {to}', { what: t(m[1]), from: lim(m[2]), to: lim(m[3]) });
+  }
   if ((m = p.match(/^(\d+) kept for legal hold$/))) return t('{n} kept for legal hold', { n: m[1] });
   if (DEVICE_RE.test(p) || p === 'Browser') return deviceLabel(t, p);
   // Sharing: "Gina Guest (viewer), Bob (editor)": the roles in the reader's language, as notifications show them.

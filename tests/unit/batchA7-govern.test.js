@@ -112,3 +112,16 @@ describe('D1: offboarding hands over to colleagues only', () => {
     serverMode = true;
   });
 });
+
+// Integration follow-up: a storage limit change recorded by the server reads in the reader's language.
+import { auditDetails as auditDetailsA7 } from '../../src/utils/productivity.js';
+import esA7 from '../../src/i18n/es.js';
+describe('batch A7 integration: storage limit entries', () => {
+  it('shows the limit change translated, sizes kept', () => {
+    const t = (k, p = {}) => String(esA7[k] ?? k).replace(/\{(\w+)\}/g, (x, n) => (n in p ? p[n] : x));
+    expect(auditDetailsA7(t, 'Organization storage limit: No limit → 100 GB'))
+      .toBe(`${esA7['Organization storage limit']}: ${esA7['No limit']} → 100 GB`);
+    expect(auditDetailsA7(t, 'Per-user storage quota: 100 GB → No limit'))
+      .toBe(`${esA7['Per-user storage quota']}: 100 GB → ${esA7['No limit']}`);
+  });
+});
